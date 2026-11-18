@@ -300,11 +300,16 @@ const same = (i: number, j: number): [number, number] => [i, j];
 
 /**
  * floor + blockLight of the expected block at every centre; a failure names the symmetry, a missing mirror, the alpha, the
- * misreads, or up to four blocks off within their codes, each read and the value it wants. The plain θ = 0 read (no
- * `expect`) shows the uv mapping alone, with no turn and no mirror: a mirrored read is judged against it, so a u or v flip
- * is named once, at 0°, and a missing mirror (spriteAxes) only when the mirrored read is not the 0° read's mapping
- * mirrored; a quarter turn at θ = 0 is the uv's, at another angle the uv's only if 0° shows the same one. Without a plain
- * θ = 0 read, the identity stands for it. NaN-safe.
+ * misreads, or up to four blocks off within their codes, each read and the value it wants. A plain read (no `expect`) is
+ * judged against the identity, so a u or v flip is named at each plain read that shows it (in checkSprite at 0°, 90° and
+ * 30°). The plain θ = 0 read shows the uv mapping through the square's frame for a positive determinant (spriteAxes, the
+ * identity when it is right), with no turn and no mirror; no read can tell a flip or a quarter turn of the uv from the
+ * same one of that frame (v: its side axis turned over for an unmirrored transform, or a GPU row's column 1 with the
+ * wrong sign; u: its facing turned over; a quarter turn: a facing taken from column 1), and the causes name the uv. A
+ * mirrored read is judged against the 0° read: one that shows the 0° read's mapping mirrored is "mirrored as expected",
+ * and a missing mirror (spriteAxes) is named only when the mirrored read is not that; a quarter turn at θ = 0 is the
+ * uv's, at another angle the uv's only if 0° shows the same one. Without a plain θ = 0 read, the identity stands for it.
+ * NaN-safe.
  */
 export function cookieVerdict(reads: readonly CookieRead[], energy: number): Verdict {
   const parts: string[] = [];

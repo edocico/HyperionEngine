@@ -59,8 +59,10 @@ export interface LightGroups {
    * A sprite light in the light list has no texture this renderer loaded
    * (untexturedPredicate: layer 0, or a layer at or past its array's used
    * count when `textureLayersUsed` is given), so it lights nothing (round
-   * step 8; on an ASTC device a layer its array allocated but never loaded
-   * shows the error colour instead). The renderer warns once (dev builds)
+   * step 8; a layer an ASTC array (a primary tier of an ASTC device)
+   * allocated but never loaded shows the error colour instead; in an rgba8
+   * overflow array, where PNG and JPEG cookies live, it holds zeroes and
+   * lights nothing). The renderer warns once (dev builds)
    * when one such light stays so for UNTEXTURED_SPRITE_MS of lit time with
    * no texture load in flight, each light timed on its own
    * (`untexturedSpriteKeys` in frame-inputs.ts). Never raised without a
@@ -104,8 +106,8 @@ export interface LightGroupsInput {
    * Slot -> packed texture index (round step 8): a sprite light's cookie. A
    * sprite light without one (layer 0, TEXTURE_LAYER_MASK; with
    * `textureLayersUsed`, also a layer at or past its array's used count
-   * (`untexturedPredicate`)) draws nothing (on an ASTC device a layer its
-   * array allocated but never loaded shows the error colour instead, as
+   * (`untexturedPredicate`)) draws nothing (a layer an ASTC array allocated
+   * but never loaded shows the error colour instead, as
    * `untexturedSpriteLight` says), so its shadows need no SDF. A
    * column shorter than `entityCount`, or none, is ignored whole, and every
    * sprite light counts as textured: a flood too many costs time, one too few
