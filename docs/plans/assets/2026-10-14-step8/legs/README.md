@@ -38,17 +38,20 @@ sistema, quindi il cancello al bit confronta solo catture di questa sessione):
   uguali nei 18 punti delle tre fasi (`maxPairDiff` 0). Passa (verificatore 10/10).
 - `task-9e-result.json`: l'avviso dev della sprite senza texture, dal vivo (`sprite-warning-m2.json`, coi
   passi di `tools/sprite-warning-spawn.js` e `tools/sprite-warning-gate.js`). In B e in A una sprite senza texture alza
-  `untexturedSpriteLight`, entro 600 ms non avvisa e dopo un secondo di frame illuminati avvisa una volta sola, col suo
-  id (in B a 1026 ms dal `setBackend`; in A l'avviso viene dal render worker); dopo due secondi l'avviso è ancora
-  uno. Con ogni `fetch` trattenuto 2,5 s (B), la sprite resta senza texture e in lista per 2507 ms di frame
-  illuminati (300 frame) senza nessun avviso, perché il conteggio si ferma mentre un caricamento è in corso; poi prende
-  la sua texture e il flag scende. Passa (verificatore 6/6).
+  `untexturedSpriteLight` e avvisa una volta sola, col suo id; dopo due secondi l'avviso è ancora uno. In B entro
+  600 ms non avvisa, e avvisa dopo un secondo di frame illuminati (a 1026 ms dal `setBackend`); in A l'avviso viene dal
+  render worker, la cui console non passa dal contatore della pagina: lì si legge l'avviso, non i suoi tempi. Con ogni
+  `fetch` trattenuto 2,5 s (B), la sprite resta senza texture e in lista per 2507 ms di frame illuminati (300 frame)
+  senza nessun avviso, perché il conteggio si ferma mentre un caricamento è in corso; poi prende la sua texture e il
+  flag scende. Passa (verificatore 6/6).
 - `task-9d-result.json`: il cancello M4 ricatturato (`baseline/`: i dieci tab per modo, `statuses-{B,C}.json`), con
   lo stesso `capture.js` (SHA-256 `9912ecff…`, 10322 caratteri uguali) e un caricamento per modo. Contro la base
   committata del passo 7 (`compare-{B,C}.txt`) e contro quella del motore del passo 7 ricatturata in questa sessione
   (`compare-session-{B,C}.txt`, la gamba 9a) l'unico problema è lo spostamento degli id dei mover di twin-2d (183-186
   → 187-190: +4, le entità della sotto-scena della sprite); gli stati sono `OK`, Lighting 16/16 in B e in C, 2D Twins
-  6/7 in B e 7/7 in C, e ogni riga dei conteggi C è identica a quella del passo 7 in entrambi i modi. Passa
-  (verificatore 6/6).
+  6/7 in B e 7/7 in C. Ogni riga dei conteggi C di `compare-{B,C}.txt` è identica a quella del passo 7 in entrambi i
+  modi; `compare-session-B.txt` ne differisce solo nel conteggio C di twin-2d, 3608 invece di 3606 (l'impronta dei
+  mover della base di sessione copre 154 punti invece di 156: il ritmo dei frame, solo riportato), e
+  `compare-session-C.txt` è identico a `compare-C.txt`. Passa (verificatore 6/6).
 
 Tutte le gambe hanno `pass: true`.
