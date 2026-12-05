@@ -1,0 +1,59 @@
+{
+  "format": "hyperion-step8-sprite-warning/1",
+  "head": "179f8c6",
+  "date": "2026-12-05T06:27:29.474Z",
+  "adapterLine": "[Hyperion] WebGPU adapter: apple / metal-3 / 0x0000, subgroups 32-32",
+  "runs": [
+    {
+      "mode": "B",
+      "spawn": {
+        "id": 1,
+        "untexturedSpriteLight": true,
+        "warnsBy600": 0
+      },
+      "afterFirst": [
+        "[Hyperion] Sprite light 1 has no texture this renderer loaded (index 0, the reserved layer 0, or a handle from another session, a tape, a snapshot or Mode A) after a second of lit frames with no texture load in flight: a sprite light's cookie is its shape, so it lights nothing until it has one. Load the texture first (const cookie = await engine.loadTexture(url)) and set .texture(cookie) with .light(); a loadTexture that rejected leaves it without one, a handle is valid only in the session that loaded it, and in Mode A textures do not load (no main-thread renderer)."
+      ],
+      "timesAfter1s": [
+        1026
+      ],
+      "after1s": [
+        "[Hyperion] Sprite light 1 has no texture this renderer loaded (index 0, the reserved layer 0, or a handle from another session, a tape, a snapshot or Mode A) after a second of lit frames with no texture load in flight: a sprite light's cookie is its shape, so it lights nothing until it has one. Load the texture first (const cookie = await engine.loadTexture(url)) and set .texture(cookie) with .light(); a loadTexture that rejected leaves it without one, a handle is valid only in the session that loaded it, and in Mode A textures do not load (no main-thread renderer)."
+      ],
+      "timesAfter2s": [
+        1026
+      ],
+      "after2s": [
+        "[Hyperion] Sprite light 1 has no texture this renderer loaded (index 0, the reserved layer 0, or a handle from another session, a tape, a snapshot or Mode A) after a second of lit frames with no texture load in flight: a sprite light's cookie is its shape, so it lights nothing until it has one. Load the texture first (const cookie = await engine.loadTexture(url)) and set .texture(cookie) with .light(); a loadTexture that rejected leaves it without one, a handle is valid only in the session that loaded it, and in Mode A textures do not load (no main-thread renderer)."
+      ]
+    },
+    {
+      "mode": "A",
+      "spawn": {
+        "id": 1,
+        "untexturedSpriteLight": true,
+        "warnsBy600": 0
+      },
+      "afterFirst": [
+        "[Hyperion] Sprite light 1 has no texture this renderer loaded (index 0, the reserved layer 0, or a handle from another session, a tape, a snapshot or Mode A) after a second of lit frames with no texture load in flight: a sprite light's cookie is its shape, so it lights nothing until it has one. Load the texture first (const cookie = await engine.loadTexture(url)) and set .texture(cookie) with .light(); a loadTexture that rejected leaves it without one, a handle is valid only in the session that loaded it, and in Mode A textures do not load (no main-thread renderer)."
+      ],
+      "timesAfter1s": [],
+      "after1s": [
+        "[Hyperion] Sprite light 1 has no texture this renderer loaded (index 0, the reserved layer 0, or a handle from another session, a tape, a snapshot or Mode A) after a second of lit frames with no texture load in flight: a sprite light's cookie is its shape, so it lights nothing until it has one. Load the texture first (const cookie = await engine.loadTexture(url)) and set .texture(cookie) with .light(); a loadTexture that rejected leaves it without one, a handle is valid only in the session that loaded it, and in Mode A textures do not load (no main-thread renderer)."
+      ],
+      "timesAfter2s": [],
+      "after2s": [
+        "[Hyperion] Sprite light 1 has no texture this renderer loaded (index 0, the reserved layer 0, or a handle from another session, a tape, a snapshot or Mode A) after a second of lit frames with no texture load in flight: a sprite light's cookie is its shape, so it lights nothing until it has one. Load the texture first (const cookie = await engine.loadTexture(url)) and set .texture(cookie) with .light(); a loadTexture that rejected leaves it without one, a handle is valid only in the session that loaded it, and in Mode A textures do not load (no main-thread renderer)."
+      ]
+    }
+  ],
+  "gate": {
+    "mode": "B",
+    "result": {
+      "untexturedMs": 2507.004999998957,
+      "frames": 300,
+      "flagAtEnd": false
+    },
+    "warnings": []
+  }
+}

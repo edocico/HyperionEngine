@@ -55,6 +55,20 @@ export interface LightGroups {
    * warns once (dev builds); use a directional light for a sun.
    */
   shadowedGlobalLight: boolean;
+  /**
+   * A sprite light in the light list has no texture this renderer loaded
+   * (untexturedPredicate: layer 0, or a layer at or past its array's used
+   * count when `textureLayersUsed` is given), so it lights nothing (round
+   * step 8; a layer an ASTC array (a primary tier of an ASTC device)
+   * allocated but never loaded shows the error colour instead; in an rgba8
+   * overflow array, where PNG and JPEG cookies live, it holds zeroes and
+   * lights nothing). The renderer warns once (dev builds)
+   * when one such light stays so for UNTEXTURED_SPRITE_MS of lit time with
+   * no texture load in flight, each light timed on its own
+   * (`untexturedSpriteKeys` in frame-inputs.ts). Never raised without a
+   * usable `texIndices` column.
+   */
+  untexturedSpriteLight: boolean;
   /** The distinct light mask values in view: what splits the groups. */
   lightMasks: number[];
   /** The distinct occluder mask values in view, 0 normalised to 0xFFFF. */
@@ -88,6 +102,29 @@ export interface LightGroupsInput {
    * restore.
    */
   entityIds?: Uint32Array;
+  /**
+   * Slot -> packed texture index (round step 8): a sprite light's cookie. A
+   * sprite light without one (layer 0, TEXTURE_LAYER_MASK; with
+   * `textureLayersUsed`, also a layer at or past its array's used count
+   * (`untexturedPredicate`)) draws nothing (a layer an ASTC array allocated
+   * but never loaded shows the error colour instead, as
+   * `untexturedSpriteLight` says), so its shadows need no SDF. A
+   * column shorter than `entityCount`, or none, is ignored whole, and every
+   * sprite light counts as textured: a flood too many costs time, one too few
+   * would cost shadows.
+   */
+  texIndices?: Uint32Array;
+  /**
+   * The layers in use of each texture array (round step 8, sub-decision 4
+   * (c)): primary tiers 0-3, then overflow tiers 0-3, the reserved layer 0
+   * included, 0 for an array never allocated (`textureLayerCounts`). A sprite
+   * light whose cookie's layer is at or past its array's count names no
+   * texture this renderer loaded: untextured, like layer 0. A tier past 3
+   * reads tier 0's count, as sampleTier's default arm samples tier 0. Absent,
+   * or shorter than 8 (Mode A's main thread, tests): layer 0 alone is
+   * untextured.
+   */
+  textureLayersUsed?: ArrayLike<number>;
 }
 
 /**
@@ -116,13 +153,14 @@ const POINT = 0;
 const SPOT = 1;
 const DIRECTIONAL = 2;
 const GLOBAL = 3;
+const SPRITE = 4;
 /**
  * The light types whose shadowIntensity makes light-accum.wgsl march the SDF:
  * its `shadowedLightType`, which light-groups.test.ts compares with this list.
  * Never GLOBAL: a global light has no position and no direction to cast from.
- * Sprite lights join in round step 8, on both sides in the same commit.
+ * A sprite light casts from its centre, like a point light (round step 8).
  */
-export const SHADOWED_LIGHT_TYPES: readonly number[] = [POINT, SPOT, DIRECTIONAL];
+export const SHADOWED_LIGHT_TYPES: readonly number[] = [POINT, SPOT, DIRECTIONAL, SPRITE];
 const SHADOWED = new Uint8Array(8);
 for (const type of SHADOWED_LIGHT_TYPES) SHADOWED[type] = 1;
 /**
@@ -135,6 +173,46 @@ for (const type of SHADOWED_LIGHT_TYPES) SHADOWED[type] = 1;
  */
 const MARGIN_SCALE = 1.01;
 const MARGIN_ADD = 1e-3;
+
+/**
+ * The layer field of a packed texture index (bits 0-15), as the prelude's
+ * finishVertex and light-accum.wgsl's vs_main decode it. Layer 0 is reserved
+ * in every tier array, primary or overflow, and never holds a texture; the
+ * untextured index 0 (tier 0, layer 0, not overflow) is one such index. A
+ * sprite light at layer 0 draws nothing (round step 8): vs_main tests
+ * `layer == 0u`, whatever the tier and the overflow bit.
+ */
+export const TEXTURE_LAYER_MASK = 0xffff;
+
+/**
+ * The one rule for a sprite light without a texture this renderer loaded
+ * (round step 8): the SDF gate, `untexturedSpriteLight` and
+ * `untexturedSpriteIds` all ask it. Untextured: the layer of the slot's
+ * packed index is 0 (TEXTURE_LAYER_MASK), which light-accum.wgsl's vs_main
+ * draws nothing for; or, when `textureLayersUsed` is given, a layer at or
+ * past the layers its array has in use (a handle from another session, a
+ * tape, a snapshot or Mode A: fs_main discards a layer past the array, and a
+ * layer the array allocated but never loaded holds zeroes). Every handle this
+ * renderer's TextureManager gave names a layer below its array's count, so the
+ * rule never flags a loaded cookie. The tier maps as sampleTier's arms do: a
+ * tier past 3 takes the default arm, tier 0 (never "a tier past 3 is
+ * untextured"). All or nothing, like the ids: without a usable `texIndices`
+ * column (shorter than `entityCount`, or none) no slot is untextured, since a
+ * flood too many costs time where one too few would cost shadows.
+ */
+export function untexturedPredicate(input: Pick<LightGroupsInput, 'entityCount' | 'texIndices' | 'textureLayersUsed'>): (slot: number) => boolean {
+  const tex = input.texIndices !== undefined && input.texIndices.length >= input.entityCount ? input.texIndices : null;
+  const used = input.textureLayersUsed !== undefined && input.textureLayersUsed.length >= 8 ? input.textureLayersUsed : null;
+  return (slot) => {
+    if (tex === null) return false;
+    const packed = tex[slot];
+    const layer = packed & TEXTURE_LAYER_MASK;
+    if (layer === 0) return true;
+    if (used === null) return false;
+    const tier = (packed >>> 16) & 7;
+    return layer >= used[(packed >>> 31) * 4 + (tier < 4 ? tier : 0)];
+  };
+}
 
 /**
  * The primitive types whose shader samples the light buffer: the `lit` rows of
@@ -197,6 +275,9 @@ export function deriveLightGroups(input: LightGroupsInput): LightGroups {
   // All or nothing: a short column is a transport bug, and mixing ids with
   // slots as keys would compare two numberings.
   const ids = input.entityIds !== undefined && input.entityIds.length >= entityCount ? input.entityIds : null;
+  // The same all-or-nothing rule for the cookies (untexturedPredicate):
+  // without a usable column every sprite light counts as textured.
+  const untextured = untexturedPredicate(input);
   const listed: number[] = [];
 
   const lightMasks = new Set<number>();
@@ -205,6 +286,7 @@ export function deriveLightGroups(input: LightGroupsInput): LightGroups {
   let receiverLayers = 0;
   let multiBitReceiver = false;
   let shadowedGlobalLight = false;
+  let untexturedSpriteLight = false;
 
   for (let i = 0; i < entityCount; i++) {
     const word = renderMeta[i * 2 + 1];
@@ -220,16 +302,24 @@ export function deriveLightGroups(input: LightGroupsInput): LightGroups {
       if (!drawn && !inView(i)) continue;
       if (drawn) listed.push(i);
       lightMasks.add(mask);
-      // The shader's gate (shadowedLightType in light-accum.wgsl): point, spot
-      // or directional, with a shadow strength above 0. A global light's
-      // strength is ignored there: flag it for the renderer's warning.
+      // The shader's gate (shadowedLightType in light-accum.wgsl): point,
+      // spot, directional or sprite, with a shadow strength above 0. A global
+      // light's strength is ignored there: flag it for the renderer's warning.
       const type = (word >>> LIGHT_TYPE_SHIFT) & 7;
+      // Listed only, as LightAccumStage gets the lights: the renderer's warning.
+      if (drawn && type === SPRITE && untextured(i)) untexturedSpriteLight = true;
       const strength = Math.min(Math.max(primParams[i * 8 + 7], 0), 1);
       if (strength > 0) {
         if (SHADOWED[type] === 1) {
-          // A sun's shadow is `range` long: at 0 or less sunShadow returns
-          // before its first SDF read, so its flood would be read by nobody.
-          if (type !== DIRECTIONAL || primParams[i * 8 + 3] > 0) shadowedLayers |= mask;
+          // Only a light that reads the flood asks for one, and none does
+          // with a range of 0 or less: sunShadow returns before its first SDF
+          // read, fs_main discards every point or spot pixel at d >= range
+          // before its march, and vs_main drops such a sprite light. Nor does
+          // a sprite light untexturedPredicate flags: vs_main drops layer 0,
+          // fs_main discards a layer past its array, and a layer this renderer
+          // never loaded holds no cookie (zeroes, or ASTC's error colour, which
+          // the dev warning reports).
+          if (primParams[i * 8 + 3] > 0 && (type !== SPRITE || !untextured(i))) shadowedLayers |= mask;
         } else if (type === GLOBAL) {
           shadowedGlobalLight = true;
         }
@@ -300,8 +390,27 @@ export function deriveLightGroups(input: LightGroupsInput): LightGroups {
     layerToGroup: [table[0] >>> 0, table[1] >>> 0],
     multiBitReceiver,
     shadowedGlobalLight,
+    untexturedSpriteLight,
     lightMasks: lights,
     occluderMasks: occluders,
     ...orderLights(listed, renderMeta, bounds, ids),
   };
+}
+
+/**
+ * The external ids of the listed sprite lights without a texture
+ * (untexturedPredicate), in list order: the keys the renderer's dev warning
+ * times, each light on its own, and the ids it names (round step 8,
+ * `untexturedSpriteKeys`). Empty unless `entityIds` covers `entityCount` (a
+ * slot is no id to name) and `texIndices` does (no rule without it).
+ */
+export function untexturedSpriteIds(groups: Pick<LightGroups, 'lightOrder' | 'lightIds'>, input: LightGroupsInput): number[] {
+  if (input.entityIds === undefined || input.entityIds.length < input.entityCount) return [];
+  const untextured = untexturedPredicate(input);
+  const ids: number[] = [];
+  for (let j = 0; j < groups.lightOrder.length; j++) {
+    const slot = groups.lightOrder[j];
+    if (((input.renderMeta[slot * 2 + 1] >>> LIGHT_TYPE_SHIFT) & 7) === SPRITE && untextured(slot)) ids.push(groups.lightIds[j]);
+  }
+  return ids;
 }

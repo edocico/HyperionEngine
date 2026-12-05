@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, vi } from "vitest";
+import { describe, it, expect, beforeAll, afterEach, vi } from "vitest";
 import { selectTier, TIER_SIZES, packTextureIndex, unpackTextureIndex, TextureManager, mipLevelCount } from "./texture-manager";
 import { KTX2_MAGIC } from './ktx2-parser';
 
@@ -711,5 +711,81 @@ describe("onViewsChanged", () => {
     tm.ensureOverflowCapacity(2, 1);
     expect(changed).toHaveBeenCalledTimes(1);
     expect(tm.getOverflowTierView(2)).not.toBe(placeholder);
+  });
+});
+
+// Round step 8: the renderer's untextured-sprite warning pauses while a
+// texture load is in flight (TextureManager.pendingLoads).
+describe("pendingLoads", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  /** A macrotask: every promise chain a settled fetch started has run. */
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  it("counts a load from its call until its promise settles, resolved or rejected; a cached URL never enters", async () => {
+    const replies = new Map<string, { resolve: (response: unknown) => void; reject: (err: Error) => void }>();
+    vi.stubGlobal("fetch", vi.fn((url: string) => new Promise((resolve, reject) => { replies.set(url, { resolve, reject }); })));
+    vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: 64, height: 64, close: () => {} })));
+    const ok = { ok: true, arrayBuffer: async () => new ArrayBuffer(8) };
+    const tm = new TextureManager(createMockDevice());
+    expect(tm.pendingLoads).toBe(0);
+    const loads = Array.from({ length: 7 }, (_, k) => tm.loadTexture(`t${k}.png`));
+    expect(replies.size, "6 fetches at once").toBe(6);
+    expect(tm.pendingLoads, "6 fetching, 1 queued").toBe(7);
+    const priority = tm.loadTextureWithPriority("p.png", 1);
+    expect(tm.pendingLoads, "and one by priority").toBe(8);
+    replies.get("t0.png")!.resolve(ok);
+    await loads[0];
+    await settle();
+    expect(tm.pendingLoads, "a resolved load leaves").toBe(7);
+    replies.get("t1.png")!.reject(new Error("offline"));
+    await expect(loads[1]).rejects.toThrow("offline");
+    await settle();
+    expect(tm.pendingLoads, "a rejected load leaves").toBe(6);
+    for (const url of ["t2.png", "t3.png", "t4.png", "t5.png", "t6.png", "p.png"]) replies.get(url)!.resolve(ok);
+    await Promise.all([...loads.slice(2), priority]);
+    await settle();
+    expect(tm.pendingLoads).toBe(0);
+    await tm.loadTexture("t0.png");
+    expect(tm.pendingLoads, "a cached URL never enters").toBe(0);
+  });
+});
+
+// Round step 8 (sub-decision 4 (c)): every handle names a layer below its
+// array's used count (getLayerCount / getOverflowLayerCount), and layer 0 is
+// reserved. light-groups.ts untexturedPredicate counts a sprite light at or
+// past that count as untextured: it must never flag a handle this manager gave.
+describe("every handle names a layer below its array's used count, layer 0 reserved", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([null, "bc7-rgba-unorm", "astc-4x4-unorm"] as const)("PNG, compressedFormat %s: layers 1 then 2, in the overflow array exactly on a compressed device", async (format) => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) })));
+    vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: 64, height: 64, close: () => {} })));
+    const tm = new TextureManager(createMockDevice(), { compressedFormat: format });
+    for (const [url, want] of [["a.png", 1], ["b.png", 2]] as const) {
+      const { tier, layer, overflow } = unpackTextureIndex(await tm.loadTexture(url));
+      expect({ tier, layer, overflow }, url).toEqual({ tier: 0, layer: want, overflow: format !== null });
+      expect(overflow ? tm.getOverflowLayerCount(tier) : tm.getLayerCount(tier), url).toBeGreaterThan(layer);
+    }
+  });
+
+  it("KTX2 uploaded as stored on a BC7 device (vkFormat 145, no supercompression): the primary tier, layer 1", async () => {
+    // The fixture of 'rejects direct-upload KTX2 with mismatched vkFormat', with BC7_UNORM_BLOCK.
+    const headerSize = 80;
+    const buf = new ArrayBuffer(headerSize + 24 + 64);
+    const view = new DataView(buf);
+    new Uint8Array(buf).set(KTX2_MAGIC, 0);
+    view.setUint32(12, 145, true);
+    view.setUint32(20, 64, true);
+    view.setUint32(24, 64, true);
+    view.setUint32(40, 1, true);
+    view.setUint32(44, 0, true);
+    view.setBigUint64(headerSize, BigInt(headerSize + 24), true);
+    view.setBigUint64(headerSize + 8, BigInt(64), true);
+    view.setBigUint64(headerSize + 16, BigInt(64), true);
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, arrayBuffer: async () => buf })));
+    const tm = new TextureManager(createMockDevice(), { compressedFormat: "bc7-rgba-unorm" });
+    const { tier, layer, overflow } = unpackTextureIndex(await tm.loadTexture("cookie.ktx2"));
+    expect({ tier, layer, overflow }).toEqual({ tier: 0, layer: 1, overflow: false });
+    expect(tm.getLayerCount(tier)).toBeGreaterThan(layer);
   });
 });

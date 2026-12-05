@@ -1,0 +1,67 @@
+{
+  "ok": true,
+  "legs": {
+    "step7VsStep8": [
+      {
+        "n": 2304,
+        "identical": 2304,
+        "maxAbs": 0
+      },
+      {
+        "n": 2304,
+        "identical": 2304,
+        "maxAbs": 0
+      }
+    ],
+    "step8VsOldShader": [
+      {
+        "n": 2304,
+        "identical": 2304,
+        "maxAbs": 0
+      },
+      {
+        "n": 2304,
+        "identical": 2304,
+        "maxAbs": 0
+      }
+    ],
+    "step7VsOldShader": [
+      {
+        "n": 2304,
+        "identical": 2304,
+        "maxAbs": 0
+      },
+      {
+        "n": 2304,
+        "identical": 2304,
+        "maxAbs": 0
+      }
+    ],
+    "oldShaderStep7VsStep8": [
+      {
+        "n": 2304,
+        "identical": 2304,
+        "maxAbs": 0
+      },
+      {
+        "n": 2304,
+        "identical": 2304,
+        "maxAbs": 0
+      }
+    ]
+  },
+  "shaders": {
+    "step7": {
+      "live": "33dc96b0",
+      "old": "407a7243"
+    },
+    "step8": {
+      "live": "6626cb32",
+      "old": "407a7243"
+    }
+  },
+  "cullPath": {
+    "step7": "subgroup",
+    "step8": "subgroup"
+  }
+}

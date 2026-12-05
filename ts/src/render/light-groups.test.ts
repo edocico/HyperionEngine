@@ -1,6 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { deriveLightGroups, receiverLayer, LIT_PRIMITIVE_TYPES, SHADOWED_LIGHT_TYPES, BLEND_MIX, LIGHT2D, type LightGroupsInput } from './light-groups';
+import {
+  deriveLightGroups, receiverLayer, LIT_PRIMITIVE_TYPES, SHADOWED_LIGHT_TYPES, BLEND_MIX, LIGHT2D, TEXTURE_LAYER_MASK, untexturedSpriteIds, type LightGroupsInput,
+} from './light-groups';
+import { packTextureIndex } from '../texture-manager';
+import { persistentWarning, untexturedSpriteKeys, untexturedSpriteMessage, UNNAMED_SPRITE_LIGHT, UNTEXTURED_SPRITE_MS } from './frame-inputs';
 import { PRIMITIVE_LIBRARIES, composeTypeModules, composeUberModule } from './primitive-shaders';
 import { RenderPrimitiveType } from '../entity-handle';
 import { RenderPrimitiveType as SchemaPrimitiveType } from '../prim-params-schema';
@@ -18,7 +22,7 @@ import { extractFrustumPlanes, isSphereInFrustum, orthographic } from '../camera
 //   occluder — the layers it shadows; 0 is every layer
 
 const LIGHT = LIGHT2D, CAST = 1 << 9, RECV = 1 << 10;
-const POINT = 0, DIRECTIONAL = 2, GLOBAL = 3;
+const POINT = 0, SPOT = 1, DIRECTIONAL = 2, GLOBAL = 3, SPRITE = 4;
 /** Light blend modes on the wire, renderMeta bits 14-15 (LightBlendMode in components.rs). */
 const ADD = 0, SUB = 1, MIX = 2;
 
@@ -30,6 +34,8 @@ type E = {
   /** The external id; default: the row. */
   id?: number;
   blend?: number;
+  /** The packed texture index (round step 8). The column exists only when some entity of the scene sets it. */
+  tex?: number;
 };
 
 /** Every `if (cond) { block }` of a comment-blanked WGSL body, `else if` and nested ones included. */
@@ -59,6 +65,7 @@ function scene(es: E[]): LightGroupsInput {
   const renderMeta = new Uint32Array(n * 2), primParams = new Float32Array(n * 8), bounds = new Float32Array(n * 4);
   const boundsBits = new Uint32Array(bounds.buffer);
   const entityIds = new Uint32Array(n);
+  const texIndices = es.some((e) => e.tex !== undefined) ? Uint32Array.from(es, (e) => e.tex ?? 0) : undefined;
   es.forEach((e, i) => {
     const mask = (e.mask ?? (e.kind === 'light' ? 0xffff : 0)) << 16;
     const lightWord = LIGHT | ((e.type ?? POINT) << 11) | ((e.blend ?? ADD) << 14);
@@ -73,7 +80,7 @@ function scene(es: E[]): LightGroupsInput {
     entityIds[i] = e.id ?? i;
   });
   const cameraViewProjection = new Float32Array([0.1, 0, 0, 0, 0, 0.1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
-  return { entityCount: n, renderMeta, primParams, bounds, cameraViewProjection, entityIds };
+  return { entityCount: n, renderMeta, primParams, bounds, cameraViewProjection, entityIds, ...(texIndices ? { texIndices } : {}) };
 }
 
 const light = (mask?: number, shadow = 0, extra: Partial<E> = {}): E => ({ kind: 'light', mask, shadow, ...extra });
@@ -299,21 +306,40 @@ describe('deriveLightGroups', () => {
     expect(deriveLightGroups(scene([sun(0), drawable(CAST | RECV)])).groups).toEqual([{ layers: 1, sdfSet: -1 }]);
   });
 
-  it('a sun whose shadow has no length (range <= 0) gets no SDF set: nothing would read the flood', () => {
+  it('a shadowed light that reads no SDF (range <= 0) gets no SDF set, and its shadow splits no group: nothing would read the flood', () => {
     // Review wf_cf354af4-c53 [5]: such a sun cost a seed and a full flood
     // (~1.8 ms at 1080p) every frame for an image identical to shadow 0.
-    const sun = (range: number) => light(0xffff, 1, { type: DIRECTIONAL, x: 100, r: 3.4e38, range });
-    for (const range of [0, -5]) {
-      const g = deriveLightGroups(scene([sun(range), drawable(CAST | RECV)]));
-      expect(g.sdfSets, `range ${range}`).toEqual([]);
-      expect(g.groups, `range ${range}`).toEqual([{ layers: 1, sdfSet: -1 }]);
+    // Round step 8: point and spot lights too (step 6 fixed the sun only);
+    // sprite lights: the tests of round step 8 below. Rust gives a point or
+    // spot light of range <= 0 the radius 0: listed while its centre is in view.
+    const shapes: Array<[string, Partial<E>]> = [
+      ['directional', { type: DIRECTIONAL, x: 100, r: 3.4e38 }], ['point', { type: POINT, r: 0 }], ['spot', { type: SPOT, r: 0 }],
+    ];
+    for (const [name, shape] of shapes) {
+      for (const range of [0, -5]) {
+        const g = deriveLightGroups(scene([light(0xffff, 1, { ...shape, range }), drawable(CAST | RECV)]));
+        expect(g.sdfSets, `${name}, range ${range}`).toEqual([]);
+        expect(g.groups, `${name}, range ${range}`).toEqual([{ layers: 1, sdfSet: -1 }]);
+        expect([...g.lightOrder], `${name}, range ${range}: still listed`).toEqual([0]);
+      }
+      expect(deriveLightGroups(scene([light(0xffff, 1, { ...shape, range: 0.5 }), drawable(CAST | RECV)])).sdfSets, name).toEqual([{ occluderLayers: 1 }]);
     }
-    expect(deriveLightGroups(scene([sun(0.5), drawable(CAST | RECV)])).sdfSets).toEqual([{ occluderLayers: 1 }]);
-    // Why the shader reads no SDF for it: the range is clamped at 0, so the
-    // ray's length is 0, and sunShadow returns before its first read.
+    // Nor does it split a group: layer 1, which no caster shadows, joins layer 0.
+    const merged = deriveLightGroups(scene([
+      light(0xffff, 1, { range: 0, r: 0 }), light(0xffff), drawable(RECV, 0b01), drawable(RECV, 0b10), drawable(CAST, 0b01),
+    ]));
+    expect(merged.groups).toEqual([{ layers: 0b11, sdfSet: -1 }]);
+    // Why the shader reads no SDF for them. A sun: the range is clamped at 0,
+    // so the ray's length is 0, and sunShadow returns before its first read.
     const wgsl = stripComments(readFileSync(new URL('../shaders/light-accum.wgsl', import.meta.url), 'utf8'));
     expect(functionBody(wgsl, 'directionalRay')).toMatch(/min\(\s*max\(\s*primParams\[e \* 8u \+ 3u\]\s*,\s*0\.0\s*\)/);
     expect(functionBody(wgsl, 'sunShadow')).toMatch(/if\s*\(\s*travel\s*<\s*1\.0\s*\)\s*\{\s*return\s+1\.0\s*;/);
+    // A point or spot light: fs_main discards every pixel at d >= range
+    // (all of them, d >= 0 >= range) before its march.
+    const fs = functionBody(wgsl, 'fs_main')!;
+    const cut = fs.search(/let d = distance\(in\.world, center\);\s*if \(d >= range\) \{\s*discard;\s*\}/);
+    expect(cut, 'the range discard of a point or spot light').toBeGreaterThan(-1);
+    expect(cut).toBeLessThan(fs.search(/\bpointShadow\(/));
   });
 
   it('a sun shadows only the layers in its mask', () => {
@@ -337,8 +363,8 @@ describe('deriveLightGroups', () => {
     expect([...types].sort()).toEqual([...SHADOWED_LIGHT_TYPES].sort());
     expect(types).not.toContain(ids.get('GLOBAL'));
     // Each gated type reaches a march in fs_main. A type both lists count but
-    // no branch marches (a sprite light added to the gates in step 8 without
-    // its branch) floods an SDF set nothing reads, and never shadows.
+    // no branch marches (a type added to the gates without its march branch)
+    // floods an SDF set nothing reads, and never shadows.
     const main = functionBody(wgsl, 'fs_main')!;
     const marched = new Set<number | undefined>();
     for (const { cond, block } of branches(main)) {
@@ -361,6 +387,55 @@ describe('deriveLightGroups', () => {
     }
   });
 
+  // Round step 8. COOKIE: where a PNG cookie lands on a BC/ASTC device.
+  const COOKIE = packTextureIndex(0, 1, true);
+  const sprite = (shadow: number, extra: Partial<E> = {}): E => light(0xffff, shadow, { type: SPRITE, tex: COOKIE, ...extra });
+
+  it('a shadowed sprite light with a texture gets an SDF set like a point light (round step 8)', () => {
+    const on = deriveLightGroups(scene([sprite(1), drawable(CAST | RECV)]));
+    expect(on.groups).toEqual([{ layers: 1, sdfSet: 0 }]);
+    expect(on.sdfSets).toEqual([{ occluderLayers: 1 }]);
+    expect(deriveLightGroups(scene([sprite(0), drawable(CAST | RECV)])).sdfSets).toEqual([]);
+    expect(deriveLightGroups(scene([drawable(CAST | RECV), sprite(1)])).sdfSets, 'a sprite light in slot 1: its own index').toEqual([{ occluderLayers: 1 }]);
+  });
+
+  it('a shadowed sprite light that draws nothing gets no SDF set: a range of 0 or less, or no texture (layer 0)', () => {
+    // 0x7ff80000: bits nobody decodes; then reserved layers 0 of two arrays.
+    for (const extra of [{ range: 0 }, { range: -5 }, { tex: 0 }, { tex: 0x7ff80000 }, { tex: packTextureIndex(0, 0, true) }, { tex: packTextureIndex(1, 0) }]) {
+      const g = deriveLightGroups(scene([sprite(1, extra), drawable(CAST | RECV)]));
+      expect(g.sdfSets, JSON.stringify(extra)).toEqual([]);
+      expect(g.groups).toEqual([{ layers: 1, sdfSet: -1 }]);
+      expect([...g.lightOrder], 'still listed: vs_main drops it').toEqual([0]);
+    }
+    expect(deriveLightGroups(scene([sprite(1, { range: 0.5 }), drawable(CAST | RECV)])).sdfSets).toEqual([{ occluderLayers: 1 }]);
+    // Why nothing reads it: vs_main drops such a light before its square.
+    const wgsl = stripComments(readFileSync(new URL('../shaders/light-accum.wgsl', import.meta.url), 'utf8'));
+    expect(functionBody(wgsl, 'vs_main')).toMatch(/if\s*\(\s*layer == 0u\s*\|\|\s*!\(\s*range > 0\.0\s*\)\s*\)/);
+  });
+
+  it('without a usable tex-indices column every sprite light counts as textured: all or nothing, never read past it', () => {
+    const s = scene([sprite(1, { tex: 0 }), drawable(CAST | RECV)]);
+    expect(deriveLightGroups(s).sdfSets).toEqual([]);
+    for (const texIndices of [undefined, new Uint32Array(0), s.texIndices!.slice(0, 1)]) {
+      expect(deriveLightGroups({ ...s, texIndices }).sdfSets, `${texIndices?.length ?? 'no'} indices`).toEqual([{ occluderLayers: 1 }]);
+    }
+  });
+
+  it("TEXTURE_LAYER_MASK is the layer field light-accum.wgsl decodes and drops at 0: bits 0-15, whatever the tier and the overflow bit", () => {
+    expect(TEXTURE_LAYER_MASK).toBe(packTextureIndex(0, 0xffff) >>> 0);
+    const vs = functionBody(stripComments(readFileSync(new URL('../shaders/light-accum.wgsl', import.meta.url), 'utf8')), 'vs_main');
+    expect(vs).toMatch(/let layer = packed & 0xFFFFu;/);
+    expect(vs).toMatch(/if \(layer == 0u \|\|/);
+    for (const tier of [0, 1, 7]) {
+      for (const layer of [0, 1, 0xffff]) {
+        for (const overflow of [false, true]) {
+          const untextured = (packTextureIndex(tier, layer, overflow) & TEXTURE_LAYER_MASK) === 0;
+          expect(untextured, `tier ${tier}, layer ${layer}, overflow ${overflow}`).toBe(layer === 0);
+        }
+      }
+    }
+  });
+
   it('a global light never shadows: its shadowIntensity makes no SDF set and raises shadowedGlobalLight', () => {
     const glob = (shadow: number) => light(0xffff, shadow, { type: GLOBAL, r: 3.4e38 });
     const g = deriveLightGroups(scene([glob(1), drawable(CAST | RECV)]));
@@ -373,13 +448,195 @@ describe('deriveLightGroups', () => {
     expect(withPoint.shadowedGlobalLight).toBe(true);
   });
 
-  it('renderer.ts warns once, in dev builds, about a shadowed global light', () => {
-    // createRenderer needs a GPU: the wiring is pinned on the text, like the
-    // piece registration above.
+  /** renderer.ts's one-time dev warning for `flag`, pinned on the text: a guard declared once, before render(). Returns the message. */
+  function warnsOnce(flag: string, guard: string): string {
     const renderer = readFileSync(new URL('../renderer.ts', import.meta.url), 'utf8');
-    expect(renderer).toMatch(/let warnedShadowedGlobalLight = false;/);
+    const declaration = `let ${guard} = false;`;
+    expect(renderer.split(declaration), `${guard} declared once`).toHaveLength(2);
+    expect(renderer.indexOf(declaration), `${guard} declared before render()`).toBeLessThan(renderer.indexOf('render(state: GPURenderState'));
     const block = renderer.slice(renderer.indexOf('frameState.lightGroups = deriveLightGroups(frameState);'));
-    expect(block).toMatch(/if \(dev && frameState\.lightGroups\.shadowedGlobalLight && !warnedShadowedGlobalLight\) \{\s*warnedShadowedGlobalLight = true;\s*console\.warn\(/);
+    const branch = new RegExp(`if \\(dev && frameState\\.lightGroups\\.${flag} && !${guard}\\) \\{\\s*${guard} = true;\\s*console\\.warn\\("([^"]*)"\\);`).exec(block);
+    expect(branch, `the ${flag} warning`).not.toBeNull();
+    return branch![1];
+  }
+
+  it('renderer.ts warns once, in dev builds, about a shadowed global light', () => {
+    expect(warnsOnce('shadowedGlobalLight', 'warnedShadowedGlobalLight')).toMatch(/^\[Hyperion\] A global light has shadowIntensity > 0/);
+  });
+
+  it('renderer.ts warns once, in dev builds, about a sprite light that stays without a texture for UNTEXTURED_SPRITE_MS of lit time with no texture load in flight, each light timed on its own, naming them (round step 8)', () => {
+    const renderer = readFileSync(new URL('../renderer.ts', import.meta.url), 'utf8');
+    const declaration = 'const untexturedSpriteWarning = persistentWarning(UNTEXTURED_SPRITE_MS);';
+    expect(renderer.split(declaration), 'declared once').toHaveLength(2);
+    expect(renderer.indexOf(declaration), 'declared before render()').toBeLessThan(renderer.indexOf('render(state: GPURenderState'));
+    const lit = renderer.slice(renderer.indexOf('frameState.lightGroups = deriveLightGroups(frameState);'), renderer.indexOf('// Dev readback (engine.debug.readTransparentSort'));
+    // The keys, the tracker and the message: frame-inputs.test.ts, and renderer.ts's frames below.
+    expect(lit, "in the lit graph's block: one key per light, paused while a texture loads, the lights named").toMatch(
+      /if \(dev\) \{\s*const due = untexturedSpriteWarning\.update\(untexturedSpriteKeys\(frameState\.lightGroups, frameState\), textureManager\.pendingLoads > 0, performance\.now\(\)\);\s*if \(due\.length > 0\) console\.warn\(untexturedSpriteMessage\(due\)\);\s*\}/,
+    );
+    // A frame the lit graph does not draw pauses the count (Task 4 review, k10): it is lit time, so the
+    // first lit frame after an unlit stretch must not bridge it. The block's own braces, then its else.
+    const head = 'if (host.mode.lighting) {';
+    expect(renderer.split(head), 'one lit block').toHaveLength(2);
+    let close = renderer.indexOf(head) + head.length - 1;
+    for (let depth = 0; close < renderer.length; close++) {
+      if (renderer[close] === '{') depth++;
+      else if (renderer[close] === '}' && --depth === 0) break;
+    }
+    expect(renderer.slice(close + 1, close + 600), "the lit block's else: the tracker paused, dev builds only").toMatch(
+      /^\s*else if \(dev\) \{(?:\s*\/\/[^\n]*)*\s*untexturedSpriteWarning\.update\(\[\], true, performance\.now\(\)\);\s*\}/,
+    );
+  });
+
+  /**
+   * renderer.ts's lit frames, one every 1000/hz ms (each a whole ms, as rAF
+   * gives them) from 0 to `to`, with no texture load in flight: the scene of
+   * `t` through deriveLightGroups, its keys into one tracker, the message when
+   * it warns. `columns` edits the scene's columns (an id column lost in
+   * transport).
+   */
+  function litFrames(hz: number, to: number, at: (t: number) => E[], columns = (s: LightGroupsInput): LightGroupsInput => s): Array<[number, string]> {
+    const warning = persistentWarning(UNTEXTURED_SPRITE_MS);
+    const warned: Array<[number, string]> = [];
+    for (let k = 0; Math.round((k * 1000) / hz) <= to; k++) {
+      const t = Math.round((k * 1000) / hz);
+      const s = columns(scene(at(t)));
+      const due = warning.update(untexturedSpriteKeys(deriveLightGroups(s), s), false, t);
+      if (due.length > 0) warned.push([t, untexturedSpriteMessage(due)]);
+    }
+    return warned;
+  }
+
+  for (const hz of [60, 120]) {
+    it(`renderer.ts's frames time each listed sprite light without a texture on its own: stretches on different lights never add up (${hz} Hz; review wf_a2ed3389-7aa, AR6)`, () => {
+      // Light 10 untextured below 700 ms; light 11 spawned at 500 ms, untextured until 1200 ms.
+      expect(litFrames(hz, 1500, (t) => [
+        sprite(0, { id: 10, tex: t < 700 ? 0 : COOKIE }),
+        ...(t >= 500 ? [sprite(0, { id: 11, tex: t < 1200 ? 0 : COOKIE })] : []),
+      ]), 'two overlapping stretches').toEqual([]);
+      // Six lights, 300 ms each: the next one spawns in the frame the previous gets its texture.
+      expect(litFrames(hz, 2000, (t) => Array.from({ length: Math.min(6, Math.floor(t / 300) + 1) }, (_, n) =>
+        sprite(0, { id: 20 + n, tex: t < 300 * (n + 1) ? 0 : COOKIE }))), 'six stretches in sequence').toEqual([]);
+    });
+
+    it(`renderer.ts's frames: a sprite light untextured for a second warns once, naming it; without an id column one anonymous key still warns (${hz} Hz)`, () => {
+      // Light 10 untextured below 1100 ms; light 12, untextured from 1500 ms on, comes after the one warning.
+      const at = (t: number): E[] => [sprite(0, { id: 10, tex: t < 1100 ? 0 : COOKIE }), ...(t >= 1500 ? [sprite(0, { id: 12, tex: 0 })] : [])];
+      const named = litFrames(hz, 3000, at);
+      expect(named.map(([t]) => t)).toEqual([1000]);
+      expect(named[0][1]).toMatch(/^\[Hyperion\] Sprite light 10 has no texture/);
+      const anonymous = litFrames(hz, 3000, at, (s) => ({ ...s, entityIds: new Uint32Array(0) }));
+      expect(anonymous.map(([t]) => t)).toEqual([1000]);
+      expect(anonymous[0][1]).toMatch(/^\[Hyperion\] A sprite light has no texture/);
+    });
+  }
+
+  it('untexturedSpriteKeys: the ids of untexturedSpriteIds, each its own key; UNNAMED_SPRITE_LIGHT alone without an id column; none without the flag (round step 8)', () => {
+    // List order is z back to front: slot 1 (z 0.25) before slot 0 (z 0.5).
+    const s = scene([sprite(0, { tex: 0, id: 42, z: 0.5 }), sprite(0, { tex: 0, id: 7, z: 0.25 }), sprite(0, { id: 57 })]);
+    const g = deriveLightGroups(s);
+    expect(untexturedSpriteKeys(g, s)).toEqual([7, 42]);
+    expect(untexturedSpriteKeys(g, s)).toEqual(untexturedSpriteIds(g, s));
+    expect(untexturedSpriteKeys(g, { ...s, entityIds: s.entityIds!.slice(0, 2) }), 'a short id column: one anonymous key').toEqual([UNNAMED_SPRITE_LIGHT]);
+    expect(untexturedSpriteKeys({ ...g, untexturedSpriteLight: false }, s), 'the flag gates the lookup').toEqual([]);
+    const textured = scene([sprite(0, { id: 57 })]);
+    expect(untexturedSpriteKeys(deriveLightGroups(textured), textured), 'every sprite light textured').toEqual([]);
+    // Without a usable texIndices column the flag is never raised: no key, named or not.
+    const short = { ...s, texIndices: s.texIndices!.slice(0, 2) };
+    expect(untexturedSpriteKeys(deriveLightGroups(short), short)).toEqual([]);
+  });
+
+  it('raises untexturedSpriteLight for a listed sprite light at layer 0 (packed index 0 among them), and for no other (round step 8)', () => {
+    const raised = (es: E[]): boolean => {
+      const s = scene(es);
+      const g = deriveLightGroups(s);
+      // untexturedSpriteIds names a light exactly when the flag is raised (these scenes carry every column).
+      expect(untexturedSpriteIds(g, s).length > 0, JSON.stringify(es)).toBe(g.untexturedSpriteLight);
+      return g.untexturedSpriteLight;
+    };
+    expect(raised([sprite(0, { tex: 0 })])).toBe(true);
+    expect(raised([sprite(0, { tex: 0x7ff80000 })]), 'only bits nobody decodes').toBe(true);
+    expect(raised([sprite(0, { tex: 0, mask: 0 })]), 'mask 0: listed, still without a cookie').toBe(true);
+    expect(raised([sprite(0), sprite(0, { tex: 0 })]), 'one among textured ones').toBe(true);
+    expect(raised([sprite(0)])).toBe(false);
+    // Layer 0 of any array is reserved: vs_main draws nothing there either.
+    expect(raised([sprite(0, { tex: packTextureIndex(0, 0, true) })]), 'overflow tier 0, layer 0').toBe(true);
+    expect(raised([sprite(0, { tex: packTextureIndex(1, 0) })]), 'tier 1, layer 0').toBe(true);
+    expect(raised([sprite(0, { tex: packTextureIndex(1, 1) })]), 'tier 1, layer 1').toBe(false);
+    // The list's members only (the cull's exact test), as LightAccumStage gets them.
+    expect(raised([sprite(0, { tex: 0, x: 100 })]), 'out of view').toBe(false);
+    expect(raised([sprite(0, { tex: 0, x: 15.02, r: 5 })]), "kept by the grouping's margin only").toBe(false);
+    expect(raised([sprite(0, { tex: 0, x: 14.98, r: 5 })]), 'just listed').toBe(true);
+    // Without a usable column: never (all or nothing, like the ids).
+    const s = scene([sprite(0, { tex: 0 }), sprite(0, { tex: 0 })]);
+    for (const texIndices of [undefined, new Uint32Array(0), s.texIndices!.slice(0, 1)]) {
+      expect(deriveLightGroups({ ...s, texIndices }).untexturedSpriteLight, `${texIndices?.length ?? 'no'} indices`).toBe(false);
+    }
+  });
+
+  it('each flag names its own type, over all eight wire values: shadowedGlobalLight a global light, untexturedSpriteLight a sprite light', () => {
+    for (let t = 0; t < 8; t++) {
+      const g = deriveLightGroups(scene([light(0xffff, 1, { type: t, r: 3.4e38, tex: 0 }), drawable(CAST | RECV)]));
+      expect(g.shadowedGlobalLight, `type ${t}`).toBe(t === GLOBAL);
+      expect(g.untexturedSpriteLight, `type ${t}`).toBe(t === SPRITE);
+    }
+    expect(deriveLightGroups(scene([drawable(RECV, 0, { tex: 0 })])).untexturedSpriteLight, 'a drawable at index 0').toBe(false);
+    // Out of view, neither flag: the global light's flag too (round plan §4, step 6).
+    const away = deriveLightGroups(scene([light(0xffff, 1, { type: GLOBAL, x: 100, r: 5 }), light(0xffff, 1, { type: SPRITE, x: 100, r: 5, tex: 0 }), drawable(CAST | RECV)]));
+    expect(away.shadowedGlobalLight, 'a global light out of view').toBe(false);
+    expect(away.untexturedSpriteLight, 'a sprite light out of view').toBe(false);
+  });
+
+  it('untexturedSpriteIds names the listed sprite lights without a texture by external id, in list order; nobody without both columns (round step 8)', () => {
+    // List order is z back to front: slot 1 (z 0.25) before slot 0 (z 0.5).
+    const s = scene([
+      sprite(0, { tex: 0, id: 42, z: 0.5 }),
+      sprite(0, { tex: packTextureIndex(1, 0), id: 7, z: 0.25 }),
+      sprite(0, { id: 57 }),
+      light(0xffff, 0, { tex: 0, id: 61 }),
+      sprite(0, { tex: 0, x: 100, id: 99 }),
+    ]);
+    const g = deriveLightGroups(s);
+    expect(untexturedSpriteIds(g, s), 'ids, not slots; a textured sprite light, a point light at index 0 and an unlisted one named by none').toEqual([7, 42]);
+    // A short column names nobody: no ids to name, or no rule.
+    expect(untexturedSpriteIds(g, { ...s, entityIds: s.entityIds!.slice(0, 2) })).toEqual([]);
+    expect(untexturedSpriteIds(g, { ...s, texIndices: s.texIndices!.slice(0, 2) })).toEqual([]);
+  });
+
+  it("with the texture arrays' used layers, a sprite light whose cookie names a layer at or past its array's count is untextured too: the flag, no SDF set, still listed (round step 8, sub-decision 4 (c))", () => {
+    // Used layers: primary tiers 0-3, then overflow 0-3, the reserved layer 0 included.
+    const used = Uint16Array.from([1, 4, 0, 0, 3, 0, 0, 0]);
+    // null, not undefined, for no counts: an undefined argument takes the default.
+    const run = (tex: number, counts: ArrayLike<number> | null = used) => {
+      const g = deriveLightGroups({ ...scene([sprite(1, { tex }), drawable(CAST | RECV)]), textureLayersUsed: counts ?? undefined });
+      return { flag: g.untexturedSpriteLight, sets: g.sdfSets.length, listed: [...g.lightOrder] };
+    };
+    // Below its array's count: a texture this renderer loaded.
+    expect(run(packTextureIndex(1, 3)), 'primary tier 1, layer 3 of 4').toEqual({ flag: false, sets: 1, listed: [0] });
+    expect(run(packTextureIndex(0, 2, true)), 'overflow tier 0: entry 4').toEqual({ flag: false, sets: 1, listed: [0] });
+    // At or past it: untextured, still listed (vs_main keeps its square; fs_main discards past the array).
+    for (const tex of [packTextureIndex(1, 4), packTextureIndex(1, 9), packTextureIndex(0, 3, true), packTextureIndex(2, 1), packTextureIndex(0, 1)]) {
+      expect(run(tex), `0x${(tex >>> 0).toString(16)}`).toEqual({ flag: true, sets: 0, listed: [0] });
+    }
+    // The primary and the overflow entries apart: overflow tier 1 holds nothing.
+    expect(run(packTextureIndex(1, 3, true)).flag, 'overflow tier 1: entry 5').toBe(true);
+    // A tier past 3 samples tier 0's array (sampleTier's default arm): it reads tier 0's count.
+    expect(run(packTextureIndex(5, 3), Uint16Array.from([4, 0, 0, 0, 0, 0, 0, 0])).flag, 'tier 5, layer 3 below 4').toBe(false);
+    expect(run(packTextureIndex(5, 3), Uint16Array.from([3, 4, 4, 4, 4, 4, 4, 4])).flag, 'tier 5, layer 3 at 3').toBe(true);
+    // Without the counts, or a short list: layer 0 alone.
+    for (const counts of [null, Uint16Array.from([1, 4, 0, 0])]) {
+      expect(run(packTextureIndex(1, 9), counts).flag, `${counts?.length ?? 'no'} counts`).toBe(false);
+      expect(run(packTextureIndex(1, 0), counts).flag, `${counts?.length ?? 'no'} counts, layer 0`).toBe(true);
+    }
+  });
+
+  it("renderer.ts hands deriveLightGroups the texture arrays' used layers, refreshed in every frame's FrameState (round step 8)", () => {
+    const renderer = readFileSync(new URL('../renderer.ts', import.meta.url), 'utf8');
+    const declaration = 'const textureLayersUsed = new Uint16Array(8);';
+    expect(renderer.split(declaration), 'one buffer, declared once').toHaveLength(2);
+    expect(renderer.indexOf(declaration), 'declared before render()').toBeLessThan(renderer.indexOf('render(state: GPURenderState'));
+    const literal = renderer.slice(renderer.indexOf('const frameState: FrameState = {'), renderer.indexOf('frameState.lightGroups = deriveLightGroups(frameState);'));
+    expect(literal).toMatch(/textureLayersUsed: textureLayerCounts\(textureManager, textureLayersUsed\),/);
   });
 });
 
@@ -520,9 +777,9 @@ describe('deriveLightGroups: the light list (round step 7)', () => {
   });
 
   it('lists what the cull draws as a light: a mask-0 light, a sprite light, a type past Light2D; the unclaimed blend 3 sorts with add', () => {
-    // vs_main drops a mask-0 light in every group, fs_main discards a sprite
-    // light until step 8, and cull.wgsl clamps a type past Light2D to Light2D.
-    const SPRITE = 4, PAST_LAST = LIGHT2D + 1;
+    // vs_main drops a mask-0 light in every group and a sprite light without
+    // a texture, and cull.wgsl clamps a type past Light2D to Light2D.
+    const PAST_LAST = LIGHT2D + 1;
     expect(drawn(scene([light(0, 0, { id: 1 }), light(0xffff, 0, { id: 2, type: SPRITE }), drawable(PAST_LAST, 0xffff, { id: 3 }), drawable(RECV, 0, { id: 4 })])))
       .toEqual([1, 2, 3]);
     // Rust stores a 3 (masked, never rejected): light-accum.wgsl draws it like add, so it sorts with add.

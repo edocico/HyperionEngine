@@ -4,6 +4,8 @@ import { LightAccumStage, LIGHT_BLEND, MIN_LIGHT_ORDER_CAPACITY, SLICE } from '.
 import { ResourcePool } from '../resource-pool';
 import { SCENE_HDR_FORMAT } from '../formats';
 import { BLEND_MIX } from '../light-groups';
+import { textureTierLayoutEntries } from '../primitive-bindings';
+import { loadPrimitivePieces } from '../primitive-pieces.fixture';
 import type { FrameState } from '../render-pass';
 import lightShaderSource from '../../shaders/light-accum.wgsl?raw';
 import { bindingDecls, callGraph, functionBody, functionParams, reachableFrom, stripComments } from '../../shaders/wgsl-analysis';
@@ -16,9 +18,11 @@ import { structSize } from '../../shaders/uniform-layout';
 // every group draws the frame's ONE light list (deriveLightGroups), in one
 // direct draw, through ONE pipeline with a premultiplied "over" blend.
 
-const POOL_BUFFERS = ['entity-transforms', 'visible-indices', 'indirect-args', 'render-meta', 'prim-params'];
+const POOL_BUFFERS = ['entity-transforms', 'visible-indices', 'indirect-args', 'render-meta', 'prim-params', 'tex-indices'];
+/** The texture tier views createRenderer registers in the pool (the sampler too), group 1 of the light pipeline since round step 8. */
+const TIER_VIEWS = ['tier0', 'tier1', 'tier2', 'tier3', 'ovf0', 'ovf1', 'ovf2', 'ovf3'];
 
-function setUp(poolBuffers = POOL_BUFFERS) {
+function setUp(poolBuffers = POOL_BUFFERS, { tiers = true }: { tiers?: boolean } = {}) {
   const g = globalThis as Record<string, unknown>;
   g.GPUBufferUsage ??= { COPY_DST: 0x8, INDEX: 0x10, VERTEX: 0x20, UNIFORM: 0x40, STORAGE: 0x80, INDIRECT: 0x100 };
   g.GPUShaderStage ??= { VERTEX: 0x1, FRAGMENT: 0x2, COMPUTE: 0x4 };
@@ -28,6 +32,7 @@ function setUp(poolBuffers = POOL_BUFFERS) {
   const bindGroups: GPUBindGroupDescriptor[] = [];
   const writes: Array<{ buffer: unknown; offset: number; data: ArrayBuffer }> = [];
   const layouts: GPUBindGroupLayoutDescriptor[] = [];
+  const pipelineLayouts: GPUPipelineLayoutDescriptor[] = [];
   const device = {
     createBuffer: (d: GPUBufferDescriptor) => {
       const b = { size: d.size, usage: d.usage, label: d.label, destroyed: false, destroy() { b.destroyed = true; } };
@@ -35,8 +40,8 @@ function setUp(poolBuffers = POOL_BUFFERS) {
       return b;
     },
     createShaderModule: () => ({}),
-    createBindGroupLayout: (d: GPUBindGroupLayoutDescriptor) => { layouts.push(d); return {}; },
-    createPipelineLayout: () => ({}),
+    createBindGroupLayout: (d: GPUBindGroupLayoutDescriptor) => { layouts.push(d); return { d }; },
+    createPipelineLayout: (d: GPUPipelineLayoutDescriptor) => { pipelineLayouts.push(d); return { d }; },
     createRenderPipeline: (d: GPURenderPipelineDescriptor) => { pipelines.push(d); return {}; },
     createBindGroup: (d: GPUBindGroupDescriptor) => { bindGroups.push(d); return { d }; },
     queue: {
@@ -58,6 +63,10 @@ function setUp(poolBuffers = POOL_BUFFERS) {
     poolBuffer.set(name, b);
     pool.setBuffer(name, b as unknown as GPUBuffer);
   }
+  if (tiers) {
+    for (const name of TIER_VIEWS) pool.setTextureView(name, view(name));
+    pool.setSampler('texSampler', { name: 'texSampler' } as unknown as GPUSampler);
+  }
   const stage = new LightAccumStage();
   stage.setup(device, pool);
   const frame = (over: Partial<FrameState> = {}) =>
@@ -67,34 +76,50 @@ function setUp(poolBuffers = POOL_BUFFERS) {
   const list = () => buffers.filter((b) => (b.usage & GPUBufferUsage.STORAGE) !== 0 && !b.destroyed).at(-1)!;
 
   const encode = (g: number, target: GPUTextureView, sdf: GPUTextureView, f = frame()) => {
-    const passes: Array<{ desc: GPURenderPassDescriptor; draws: number[]; indexed: number[][]; groups: unknown[] }> = [];
+    const passes: Array<{
+      desc: GPURenderPassDescriptor; draws: number[]; indexed: number[][]; groups: unknown[];
+      /** Every setBindGroup with its index, and the calls in order: `group <i>`, `draw`. */
+      sets: Array<[number, unknown]>; ops: string[];
+    }> = [];
     const encoder = {
       beginRenderPass: (desc: GPURenderPassDescriptor) => {
-        const rec = { desc, draws: [] as number[], indexed: [] as number[][], groups: [] as unknown[] };
+        const rec = { desc, draws: [] as number[], indexed: [] as number[][], groups: [] as unknown[], sets: [] as Array<[number, unknown]>, ops: [] as string[] };
         passes.push(rec);
         return {
           setPipeline() {}, setVertexBuffer() {}, setIndexBuffer() {}, end() {},
-          setBindGroup: (_i: number, bg: unknown) => { rec.groups.push(bg); },
+          setBindGroup: (i: number, bg: unknown) => { rec.groups.push(bg); rec.sets.push([i, bg]); rec.ops.push(`group ${i}`); },
           drawIndexedIndirect: (_b: GPUBuffer, offset: number) => { rec.draws.push(offset); },
-          drawIndexed: (...args: number[]) => { rec.indexed.push(args); },
+          drawIndexed: (...args: number[]) => { rec.indexed.push(args); rec.ops.push('draw'); },
         };
       },
     } as unknown as GPUCommandEncoder;
-    stage.encode(encoder, g, target, sdf, f);
+    stage.encode(encoder, g, target, sdf, f, pool);
     return passes[0];
   };
-  return { stage, device, pipelines, buffers, bindGroups, writes, layouts, pool, poolBuffer, frame, uniform, list, encode };
+  return { stage, device, pipelines, buffers, bindGroups, writes, layouts, pipelineLayouts, pool, poolBuffer, frame, uniform, list, encode };
 }
 
 /** drawIndexed's five arguments, WebGPU's defaults filled in. */
 const direct = (args: number[]) => [args[0], args[1] ?? 1, args[2] ?? 0, args[3] ?? 0, args[4] ?? 0];
-/** The resource a recorded bind group (the mock returns { d: descriptor }) binds at `binding`. */
-const bindingOf = (bg: unknown, binding: number) =>
-  [...(bg as { d: GPUBindGroupDescriptor }).d.entries].find((e) => e.binding === binding)!.resource;
+/**
+ * The resource a recorded bind group (the mock returns { d: descriptor }) binds at `binding`. A missing bind group or
+ * entry throws an error that names the binding (a bare `find(…)!.resource` threw a TypeError naming none).
+ */
+const bindingOf = (bg: unknown, binding: number) => {
+  if (bg === undefined) throw new Error(`no bind group to read binding ${binding} from`);
+  const entries = [...(bg as { d: GPUBindGroupDescriptor }).d.entries];
+  const entry = entries.find((e) => e.binding === binding);
+  if (entry === undefined) throw new Error(`no binding ${binding} in the bind group (bindings: ${entries.map((e) => e.binding).join(', ')})`);
+  return entry.resource;
+};
 /** A frame without lights. */
 const NO_LIGHTS = new Uint32Array(0);
 /** A frame's light list: slots in draw order. */
 const lights = (...slots: number[]) => Uint32Array.from(slots);
+/** The bind group a recorded pass set last at group `index`. */
+const groupAt = (pass: { sets: Array<[number, unknown]> }, index: number): unknown => pass.sets.filter(([i]) => i === index).at(-1)?.[1];
+/** The descriptor a mock object was made from: the fake device's create* calls return `{ d }`. */
+const descOf = <T>(made: unknown): T => (made as { d: T }).d;
 
 const view = (name: string) => ({ name }) as unknown as GPUTextureView;
 const groups3 = [{ layers: 0b001, sdfSet: 0 }, { layers: 0b010, sdfSet: 1 }, { layers: 0b100, sdfSet: -1 }];
@@ -142,11 +167,9 @@ describe('LightAccumStage', () => {
   });
 
   it('binds slice g: offset g * 256, the 80 bytes of LightUniform', () => {
-    const { stage, device, frame, bindGroups, encode } = setUp();
+    const { stage, device, frame, encode } = setUp();
     stage.prepare(device, frame(), groups3, NO_LIGHTS);
-    encode(2, view('layer2'), view('sdf'));
-    const entry = [...bindGroups.at(-1)!.entries].find((e) => e.binding === 0)!;
-    expect(entry.resource).toMatchObject({ offset: 2 * 256, size: 80 });
+    expect(bindingOf(groupAt(encode(2, view('layer2'), view('sdf')), 0), 0)).toMatchObject({ offset: 2 * 256, size: 80 });
   });
 
   // Round step 7: every light comes from deriveLightGroups' list, in its order
@@ -287,7 +310,7 @@ describe('LightAccumStage', () => {
   });
 
   it('needs neither visible-indices nor indirect-args from the pool', () => {
-    const { stage, device, frame, encode } = setUp(['entity-transforms', 'render-meta', 'prim-params']);
+    const { stage, device, frame, encode } = setUp(['entity-transforms', 'render-meta', 'prim-params', 'tex-indices']);
     stage.prepare(device, frame(), groups3, lights(1));
     expect(encode(0, view('t'), view('sdf')).indexed.map(direct)).toEqual([[6, 1, 0, 0, 0]]);
   });
@@ -313,6 +336,115 @@ describe('LightAccumStage', () => {
       color: { operation: 'add', srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
       alpha: { operation: 'add', srcFactor: 'zero', dstFactor: 'one' },
     });
+  });
+});
+
+// Round step 8: the prelude's group 1 (a TextureTierBinding resolved from the
+// pool in every encode(): a grown tier destroys its old texture) and binding 6,
+// the pool's tex-indices.
+describe('LightAccumStage: the texture tiers, group 1 (round step 8)', () => {
+  beforeAll(() => { LightAccumStage.SHADER_SOURCE = lightShaderSource; });
+
+  it("builds its one pipeline on two groups: its own group 0 (bindings 0-6) and the prelude's texture-tier layout as group 1", () => {
+    const { pipelines, pipelineLayouts, layouts } = setUp();
+    expect(pipelines).toHaveLength(1);
+    expect(pipelineLayouts).toHaveLength(1);
+    expect(descOf<GPUPipelineLayoutDescriptor>(pipelines[0].layout)).toBe(pipelineLayouts[0]);
+    const groups = [...pipelineLayouts[0].bindGroupLayouts].map((l) => descOf<GPUBindGroupLayoutDescriptor>(l));
+    // Group 0 is created first: the tests above read layouts[0] as group 0.
+    expect(groups).toEqual([layouts[0], layouts[1]]);
+    expect([...groups[0].entries].map((e) => e.binding)).toEqual([0, 1, 2, 3, 4, 5, 6]);
+    expect([...groups[1].entries]).toEqual(textureTierLayoutEntries());
+  });
+
+  it("culls no face: a sprite light under a mirroring transform is wound clockwise, and both windings must draw", () => {
+    const { pipelines } = setUp();
+    expect(pipelines[0].primitive).toEqual({ topology: 'triangle-list', cullMode: 'none' });
+  });
+
+  it("binding 6 is the pool's tex-indices: vertex-only read-only storage, minBindingSize 4, in every group's bind group; setup() throws without it", () => {
+    const { stage, device, frame, layouts, pool, encode } = setUp();
+    const entry = [...layouts[0].entries].find((e) => e.binding === 6);
+    expect(entry, 'binding 6').toBeDefined();
+    expect(entry!.visibility).toBe(GPUShaderStage.VERTEX);
+    expect(entry!.buffer).toEqual({ type: 'read-only-storage', minBindingSize: 4 });
+    stage.prepare(device, frame(), groups3, lights(1));
+    for (let g = 0; g < groups3.length; g++) {
+      const bound = bindingOf(groupAt(encode(g, view(`layer${g}`), view('sdf')), 0), 6) as GPUBufferBinding;
+      expect(bound.buffer, `group ${g}`).toBe(pool.getBuffer('tex-indices'));
+    }
+    expect(() => setUp(POOL_BUFFERS.filter((n) => n !== 'tex-indices'))).toThrow(/'tex-indices'/);
+  });
+
+  it("sets group 1 in every group's pass, before its draw: the pool's eight tier views and the sampler, in binding order", () => {
+    const { stage, device, frame, encode } = setUp();
+    stage.prepare(device, frame(), groups3, lights(5, 9));
+    const want = ['tier0', 'tier1', 'tier2', 'tier3', 'texSampler', 'ovf0', 'ovf1', 'ovf2', 'ovf3'].map((name, binding) => [binding, name]);
+    for (let g = 0; g < groups3.length; g++) {
+      const pass = encode(g, view(`layer${g}`), view('sdf'));
+      const tiers = groupAt(pass, 1);
+      expect(tiers, `group ${g}`).toBeDefined();
+      expect([...descOf<GPUBindGroupDescriptor>(tiers).entries].map((e) => [e.binding, (e.resource as unknown as { name: string }).name])).toEqual(want);
+      expect(pass.ops).toEqual(['group 0', 'group 1', 'draw']);
+      expect(pass.indexed.map(direct)).toEqual([[6, 2, 0, 0, 0]]);
+    }
+  });
+
+  it('builds group 1 in setup() already: the graph host and the HMR probes validate it there', () => {
+    const { bindGroups, pipelineLayouts } = setUp();
+    expect(bindGroups).toHaveLength(1);
+    expect([...bindGroups[0].entries].map((e) => e.binding)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8]);
+    // On the pipeline's group-1 layout, never group 0's.
+    expect(bindGroups[0].layout).toBe([...pipelineLayouts[0].bindGroupLayouts][1]);
+  });
+
+  it("rebuilds group 1 when a tier's view changes (a tier that grows destroys its old texture), keeps it while nothing changes, and group 0 does not follow the tiers", () => {
+    const { stage, device, frame, pool, encode, bindGroups } = setUp();
+    stage.prepare(device, frame(), groups3, lights(1));
+    const sdf = view('sdf');
+    const before = encode(0, view('t'), sdf);
+    const made = bindGroups.length;
+    expect(groupAt(encode(0, view('t'), sdf), 1)).toBe(groupAt(before, 1));
+    expect(bindGroups.length, 'nothing changed: no bind group made').toBe(made);
+    // What TextureManager.onViewsChanged -> registerTextureViews (renderer.ts) does on a growth.
+    const grown = view('ovf0 after growth');
+    pool.setTextureView('ovf0', grown);
+    const after = encode(0, view('t'), sdf);
+    expect(groupAt(after, 1)).not.toBe(groupAt(before, 1));
+    expect(bindingOf(groupAt(after, 1), 5)).toBe(grown);  // ovf0 is group-1 binding 5
+    expect(groupAt(after, 0)).toBe(groupAt(before, 0));
+    expect(after.indexed.map(direct)).toEqual([[6, 1, 0, 0, 0]]);
+  });
+
+  it('without the tier views in the pool it still clears the layer to the ambient, and draws nothing: the one pipeline has group 1', () => {
+    const { stage, device, frame, encode } = setUp(POOL_BUFFERS, { tiers: false });
+    stage.prepare(device, frame(), groups3, lights(5, 9));
+    const pass = encode(0, view('layer0'), view('sdf'), frame({ ambient: [0.2, 0.4, 0.6, 0.5] }));
+    expect([...pass.desc.colorAttachments][0]!.clearValue).toEqual({ r: 0.1, g: 0.2, b: 0.3, a: 1 });
+    expect(pass.indexed).toEqual([]);
+    expect(groupAt(pass, 1)).toBeUndefined();
+  });
+
+  it("an HMR probe on the same pool destroys no pool buffer, tex-indices included, and the live stage still binds the pool's tier views", () => {
+    const { stage, device, frame, pool, poolBuffer, encode } = setUp();
+    const probe = new LightAccumStage();
+    probe.setup(device, pool);
+    probe.destroy();
+    for (const [name, b] of poolBuffer) expect(b.destroyed, name).toBe(false);
+    stage.prepare(device, frame(), groups3, lights(1));
+    const g1 = groupAt(encode(0, view('t'), view('sdf')), 1);
+    expect(g1, 'group 1').toBeDefined();
+    expect(bindingOf(g1, 0)).toBe(pool.getTextureView('tier0'));
+  });
+
+  it('at most 8 storage buffers per shader stage, counted on the layout entries (an unread one counts too): vertex 5, fragment 3', () => {
+    const { layouts } = setUp();
+    const entries = layouts.flatMap((l) => [...l.entries]);
+    const storage = (stage: number) => entries.filter((e) => e.buffer?.type === 'read-only-storage' && (e.visibility & stage) !== 0).length;
+    expect(storage(GPUShaderStage.VERTEX)).toBe(5);
+    expect(storage(GPUShaderStage.FRAGMENT)).toBe(3);
+    // Sampled textures, of 16 per stage: the SDF and the eight tiers.
+    expect(entries.filter((e) => e.texture !== undefined && (e.visibility & GPUShaderStage.FRAGMENT) !== 0)).toHaveLength(9);
   });
 });
 
@@ -364,7 +496,7 @@ describe('light-accum.wgsl', () => {
     expect(march).toMatch(/let\s+start\s*=\s*t\s*;/);
   });
 
-  it("caps a point or spot light's apparent size by its real one: min(1/k, sourceRadius / distance)", () => {
+  it("caps a point, spot or sprite light's apparent size by its real one: min(1/k, sourceRadius / distance)", () => {
     expect(body('pointShadow')).toMatch(/min\(\s*1\.0\s*\/\s*u\.shadowHardness\s*,\s*sourceRadius\s*\/\s*travel\s*\)/);
   });
 
@@ -413,17 +545,20 @@ describe('light-accum.wgsl', () => {
     expect(callGraph(lightShaderSource).get('fs_main')!.has('lightFacing')).toBe(true);
   });
 
-  it('every binding an entry point reaches is visible to its stage: the SDF to vs_main too', () => {
+  it('every binding an entry point reaches is in its group of the pipeline layout, visible to its stage: the SDF to vs_main too', () => {
     // A binding the vertex stage uses but the layout hides fails
     // createRenderPipeline; GPU validation then rejects the lit graph and
-    // lighting silently stays off. No mock device sees it.
+    // lighting silently stays off. No mock device sees it. Keyed by group AND
+    // binding: group 1's bindings 0-8 are not group 0's (round step 8).
     LightAccumStage.SHADER_SOURCE = lightShaderSource;
-    const { layouts } = setUp();
-    const visibility = new Map([...layouts[0].entries].map((e) => [e.binding, e.visibility]));
+    const { pipelineLayouts } = setUp();
+    const groups = [...pipelineLayouts[0].bindGroupLayouts].map((l) => descOf<GPUBindGroupLayoutDescriptor>(l));
+    const visibility = (group: number, binding: number): number =>
+      [...(groups[group]?.entries ?? [])].find((e) => e.binding === binding)?.visibility ?? 0;
     for (const [entry, stage] of [['vs_main', GPUShaderStage.VERTEX], ['fs_main', GPUShaderStage.FRAGMENT]] as const) {
       const reached = reachableFrom(lightShaderSource, entry);
       for (const b of bindingDecls(lightShaderSource).filter((d) => reached.has(d.name))) {
-        expect((visibility.get(b.binding) ?? 0) & stage, `${entry} reaches ${b.name} (binding ${b.binding})`).not.toBe(0);
+        expect(visibility(b.group, b.binding) & stage, `${entry} reaches ${b.name} (group ${b.group}, binding ${b.binding})`).not.toBe(0);
       }
     }
     expect(reachableFrom(lightShaderSource, 'vs_main').has('sdf')).toBe(true);  // not vacuous
@@ -513,8 +648,9 @@ describe('light-accum.wgsl: the light list and the blend modes (round step 7)', 
     expect(fs).toMatch(/if\s*\(\s*blend\s*==\s*BLEND_SUB\s*\)\s*\{\s*c\s*=\s*-c\s*;/);
     // The add and sub arithmetic of before step 7: the over blend adds c whole.
     expect(fs).toMatch(/var\s+c\s*=\s*color\s*\*\s*intensity\s*;/);
-    // The weight is the WHOLE intensity (decision 3: falloff × cone × shadow):
-    // the mix branch comes after the last factor, never between two of them.
+    // The weight is the WHOLE intensity (decision 3: the attenuation × cone ×
+    // shadow; a sprite light's, its cookie's alpha × shadow): the mix branch
+    // comes after the last factor, never between two of them.
     expect(fs.indexOf('if (blend == BLEND_MIX)')).toBeGreaterThan(fs.lastIndexOf('intensity *='));
   });
 
@@ -536,9 +672,226 @@ describe('light-accum.wgsl: the light list and the blend modes (round step 7)', 
     expect(code).not.toMatch(/[<>]=?\s*BLEND_(?:MIX|SUB)\b/);
   });
 
-  it('the header no longer says mix is added like add', () => {
+  it('the header no longer says mix is added like add, nor that sprite lights are discarded', () => {
     // At HEAD the phrase breaks across two comment lines: "(added" / "// like `add`)".
-    expect(lightShaderSource.slice(0, lightShaderSource.indexOf('struct LightUniform'))).not.toMatch(/added\s+(?:\/\/\s*)?like\s+`?add/);
-    expect(lightShaderSource).toMatch(/Not yet: the `sprite` light type \(discarded\)\./);
+    const header = lightShaderSource.slice(0, lightShaderSource.indexOf('struct LightUniform'));
+    expect(header).not.toMatch(/added\s+(?:\/\/\s*)?like\s+`?add/);
+    expect(lightShaderSource).not.toMatch(/Not yet: the `sprite` light type/);
+    expect(header).toMatch(/A sprite light \(round step 8\) takes its shape from its cookie/);
+  });
+});
+
+// Round step 8: the sprite light. The prelude is the reference for group 1,
+// the packed-index decode, sampleTier and the textured quad's uv.
+const PRELUDE = stripComments(loadPrimitivePieces().prelude);
+const DECL = /@group\((\d+)\)\s*@binding\((\d+)\)\s*var(?:<([^>]+)>)?\s+(\w+)\s*:\s*([^;]+);/g;
+/** `<binding> <name>: <address space>type` of every declaration of group `group`, whitespace dropped. */
+const declsOf = (src: string, group: number): string[] => [...stripComments(src).matchAll(DECL)]
+  .filter((m) => Number(m[1]) === group)
+  .map((m) => `${m[2]} ${m[4]}: ${m[3] ? `<${m[3].replace(/\s+/g, '')}>` : ''}${m[5].replace(/\s+/g, '')}`);
+/** The `{ … }` block that follows `head` in `text`, braces included; fails the test when `head` is missing. */
+function blockAfter(text: string, head: string): string {
+  const at = text.indexOf(head);
+  expect(at, head).toBeGreaterThan(-1);
+  const open = text.indexOf('{', at + head.length - 1);
+  for (let i = open, depth = 0; i < text.length; i++) {
+    if (text[i] === '{') depth++;
+    else if (text[i] === '}' && --depth === 0) return text.slice(open, i + 1);
+  }
+  return text.slice(open);
+}
+const TIERS = ['tier0Tex', 'tier1Tex', 'tier2Tex', 'tier3Tex', 'ovf0Tex', 'ovf1Tex', 'ovf2Tex', 'ovf3Tex'];
+
+describe('light-accum.wgsl: the sprite light (round step 8)', () => {
+  it('declares group 1 exactly as the prelude does: the same nine bindings, names and types', () => {
+    expect(declsOf(PRELUDE, 1)).toHaveLength(9);
+    expect(declsOf(lightShaderSource, 1)).toEqual(declsOf(PRELUDE, 1));
+  });
+
+  it("every entry of both layouts is a binding the shader declares in that group; binding 6 is texLayerIndices, a read-only array<u32>", () => {
+    LightAccumStage.SHADER_SOURCE = lightShaderSource;
+    const { pipelineLayouts } = setUp();
+    const groups = [...pipelineLayouts[0].bindGroupLayouts].map((l) => descOf<GPUBindGroupLayoutDescriptor>(l));
+    const decls = bindingDecls(lightShaderSource);
+    groups.forEach((layout, group) => {
+      for (const e of layout.entries) {
+        expect(decls.some((d) => d.group === group && d.binding === e.binding), `group ${group} binding ${e.binding}`).toBe(true);
+      }
+    });
+    expect(declsOf(lightShaderSource, 0)).toContain('6 texLayerIndices: <storage,read>array<u32>');
+  });
+
+  it("sampleTier is the prelude's, text for text: the same eight arms at LOD 0, the only function that samples a tier; cookieLayers only counts their layers, arm for arm", () => {
+    const squash = (t: string): string => t.replace(/\s+/g, ' ').trim();
+    const reference = functionBody(PRELUDE, 'sampleTier');
+    expect(reference).not.toBeNull();
+    expect(squash(body('sampleTier'))).toBe(squash(reference!));
+    expect(functionParams(lightShaderSource, 'sampleTier')).toEqual(functionParams(PRELUDE, 'sampleTier'));
+    for (const tier of TIERS) {
+      expect(body('sampleTier')).toMatch(new RegExp(`textureSampleLevel\\(\\s*${tier}\\s*,\\s*texSampler\\s*,\\s*in\\.uv\\s*,\\s*in\\.texLayer\\s*,\\s*0\\.0\\s*\\)`));
+    }
+    const readers = [...callGraph(lightShaderSource)].filter(([, refs]) => TIERS.some((t) => refs.has(t))).map(([name]) => name);
+    expect(readers).toEqual(['sampleTier', 'cookieLayers']);
+    // cookieLayers: sampleTier's eight arms, one textureNumLayers each, nothing sampled.
+    const layers = body('cookieLayers');
+    for (const tier of TIERS) expect(layers).toMatch(new RegExp(`textureNumLayers\\(\\s*${tier}\\s*\\)`));
+    expect(layers.match(/textureNumLayers\(/g)).toHaveLength(8);
+    expect(layers).not.toMatch(/textureSample/);
+    expect(functionParams(lightShaderSource, 'cookieLayers')).toEqual(functionParams(PRELUDE, 'sampleTier'));
+    // Arm for arm: each case counts the array that the same case of the prelude's sampleTier samples, whose body is
+    // cookieLayers' line for line once every sample is turned into a count. Two arms swapping their arrays (case 1u
+    // and case 2u, or case 3u and default) keep every count above, and would discard a cookie against another array's
+    // layer count, while the GPU checks put cookies in tier 0's arrays only.
+    const counted = reference!
+      .replace(/var\s+texColor\s*:\s*vec4f\s*;/, 'var layers: u32;')
+      .replace(/texColor\s*=\s*textureSampleLevel\(\s*(\w+)\s*,\s*texSampler\s*,\s*in\.uv\s*,\s*in\.texLayer\s*,\s*0\.0\s*\)/g, 'layers = textureNumLayers($1)')
+      .replace(/return\s+texColor\s*;/, 'return layers;');
+    expect(counted, "the prelude's sampleTier, every sample turned into a count").not.toMatch(/texColor|textureSample/);
+    expect(squash(layers)).toBe(squash(counted));
+    // Explicit LOD 0: non-uniform control flow, and only mip 0 is filled.
+    const code = stripComments(lightShaderSource);
+    expect(code.match(/textureSampleLevel\(/g)).toHaveLength(8);
+    expect(code.match(/textureSampleLevel\([^;]*,\s*0\.0\s*\)/g)).toHaveLength(8);
+  });
+
+  it("vs_main decodes the packed index as the prelude's finishVertex does, and hands fs_main the cookie in the prelude's varyings", () => {
+    const finish = functionBody(PRELUDE, 'finishVertex');
+    expect(finish).not.toBeNull();
+    const vs = body('vs_main');
+    for (const line of [/let isOverflow = \(packed >> 31u\) & 1u;/, /let tier = \(packed >> 16u\) & 0x7u;/, /let layer = packed & 0xFFFFu;/]) {
+      expect(finish).toMatch(line);
+      expect(vs).toMatch(line);
+    }
+    expect(vs).toMatch(/let packed = texLayerIndices\[e\];/);
+    // …and hands them on as finishVertex does: a field swapped or dropped samples another layer or another array.
+    const sprite = blockAfter(vs, 'if (kind == SPRITE) {');
+    for (const line of [/out\.texTier = tier;/, /out\.texLayer = layer;/, /out\.isOverflow = isOverflow;/]) {
+      expect(finish).toMatch(line);
+      expect(sprite).toMatch(line);
+    }
+    expect(reachableFrom(lightShaderSource, 'vs_main').has('texLayerIndices')).toBe(true);
+    expect(reachableFrom(lightShaderSource, 'fs_main').has('texLayerIndices')).toBe(false);
+    expect(lightShaderSource).toMatch(/@location\(4\)\s*uv:\s*vec2f,/);
+    expect(lightShaderSource).toMatch(/@location\(5\)\s*@interpolate\(flat\)\s*texTier:\s*u32,/);
+    expect(lightShaderSource).toMatch(/@location\(6\)\s*@interpolate\(flat\)\s*texLayer:\s*u32,/);
+    expect(lightShaderSource).toMatch(/@location\(7\)\s*@interpolate\(flat\)\s*isOverflow:\s*u32,/);
+  });
+
+  it('a sprite light at layer 0 (no texture: the untextured index 0 among them) or without extent (range 0 or less) is a degenerate triangle, dropped before its square', () => {
+    const sprite = blockAfter(body('vs_main'), 'if (kind == SPRITE) {');
+    const drop = sprite.search(/if\s*\(\s*layer == 0u\s*\|\|\s*!\(\s*range > 0\.0\s*\)\s*\)\s*\{\s*out\.position = vec4f\(0\.0, 0\.0, 0\.0, 1\.0\);\s*return out;/);
+    expect(drop).toBeGreaterThan(sprite.indexOf('let layer = packed & 0xFFFFu;'));
+    expect(drop).toBeLessThan(sprite.indexOf('out.world ='));
+  });
+
+  it("the square turns with the light (spriteAxes: its facing and a mirrored side axis), half-side range, at the textured quad's uv", () => {
+    const axes = body('spriteAxes');
+    expect(axes).toMatch(/let facing = lightFacing\(m\);/);
+    expect(axes).toMatch(/let side = vec2f\(-facing\.y, facing\.x\);/);
+    expect(axes).toMatch(/return mat2x2f\(facing, select\(side, -side, dot\(side, m\[1\]\.xy\) < 0\.0\)\);/);
+    const sprite = blockAfter(body('vs_main'), 'if (kind == SPRITE) {');
+    expect(sprite).toMatch(/out\.world = center \+ spriteAxes\(m\) \* \(position\.xy \* 2\.0 \* range\);/);
+    expect(sprite).toMatch(/out\.uv = position\.xy \+ 0\.5;/);
+    // The textured quad's mapping (quad_vs): the cookie lies on the square as an image on a quad.
+    expect(stripComments(loadPrimitivePieces().libraries[0])).toMatch(/unitQuadVertex\(position, entityIdx, position\.xy \+ 0\.5\)/);
+  });
+
+  it('fs_main: the cookie is the shape, without falloff or cone; a layer past its array is discarded; its rgb tints the colour, its alpha is the intensity', () => {
+    const fs = body('fs_main');
+    expect(fs).not.toMatch(/if\s*\(\s*kind\s*==\s*SPRITE\s*\)\s*\{\s*discard/);
+    expect(fs).toMatch(/var color = vec3f\(primParams\[p\], primParams\[p \+ 1u\], primParams\[p \+ 2u\]\);/);
+    expect(fs).toMatch(/if \(kind == POINT \|\| kind == SPOT \|\| kind == SPRITE\) \{/);
+    const sprite = blockAfter(fs, 'if (kind == SPRITE) {');
+    expect(sprite).toMatch(/if \(in\.texLayer >= cookieLayers\(in\)\) \{\s*discard;\s*\}\s*var image = in;\s*image\.uv = vec2f\(in\.uv\.x, 1\.0 - in\.uv\.y\);\s*let cookie = sampleTier\(image\);\s*color \*= cookie\.rgb;\s*intensity = cookie\.a;/);
+    // The bound's discard is the branch's only one: no range test, no falloff, no cone.
+    expect(sprite.match(/\bdiscard\b/g)).toHaveLength(1);
+    expect(sprite).not.toMatch(/\b(?:pow|distance|smoothstep|lightFacing)\b/);
+    expect(fs.match(/sampleTier\(/g)).toHaveLength(1);
+    expect(fs.match(/cookieLayers\(/g)).toHaveLength(1);
+  });
+
+  it("the cookie is turned over as the prelude's sampleTierOrWhite turns every tier image: the same two lines, right before its sample", () => {
+    const squash = (t: string): string => t.replace(/\s+/g, ' ').trim();
+    const white = functionBody(PRELUDE, 'sampleTierOrWhite');
+    expect(white).not.toBeNull();
+    const flip = /var image = in;\s*image\.uv = [^;]*;/.exec(white!);
+    expect(flip, "the prelude's flip").not.toBeNull();
+    const sprite = squash(blockAfter(body('fs_main'), 'if (kind == SPRITE) {'));
+    expect(sprite).toContain(`${squash(flip![0])} let cookie = sampleTier(image);`);
+  });
+
+  it('fs_main: falloff, range discard and cone unreachable for a sprite light; the march reachable', () => {
+    // The bound's discard (the sprite branch's own) aside, every distance,
+    // pow, discard and smoothstep of fs_main sits in the non-sprite branch,
+    // and the shared march comes after both.
+    const fs = body('fs_main').replace(/if \(in\.texLayer >= cookieLayers\(in\)\) \{\s*discard;\s*\}/, '');
+    const outer = blockAfter(fs, 'if (kind == POINT || kind == SPOT || kind == SPRITE) {');
+    const sprite = blockAfter(outer, 'if (kind == SPRITE) {');
+    const after = outer.slice(outer.indexOf(sprite) + sprite.length);
+    expect(after).toMatch(/^\s*else\s*\{/);
+    const otherwise = blockAfter(after, 'else {');
+    for (const re of [/\bdistance\(in\.world/g, /\bpow\(/g, /\bdiscard\b/g, /\bsmoothstep\(/g]) {
+      expect(fs.match(re)?.length ?? 0, String(re)).toBe(otherwise.match(re)?.length ?? 0);
+    }
+    const tail = after.slice(after.indexOf(otherwise) + otherwise.length);
+    expect(tail).toMatch(/if \(shadowStrength > 0\.0 && intensity > 0\.0\) \{[^]*\bpointShadow\(/);
+    expect(otherwise).not.toMatch(/\bpointShadow\(/);
+  });
+
+  // The step-9 list's text guards on the march (round plan §4, step 6): the
+  // sprite light marches through pointShadow and shadow() too.
+  it('pointShadow: from the pixel toward the centre, the travel checked before it divides', () => {
+    expect(body('pointShadow')).toMatch(/let travel = distance\(origin, lightPos\);\s*if \(travel < 1\.0\) \{\s*return 1\.0;\s*\}\s*let dir = \(lightPos - origin\) \/ travel;/);
+  });
+
+  it("SHADOW_HARDNESS's JSDoc names every light type whose shadow goes through pointShadow", () => {
+    // The stage writes SHADOW_HARDNESS into LightUniform.shadowHardness, which
+    // pointShadow alone reads: every kind of the fs_main conditions guarding
+    // its call takes its penumbra from the constant (sprite lights too, since
+    // round step 8), so the constant's doc must name each one.
+    const stage = readFileSync(new URL('./light-accum-stage.ts', import.meta.url), 'utf8');
+    const doc = /\/\*\*((?:(?!\*\/)[^])*)\*\/\s*export const SHADOW_HARDNESS\b/.exec(stage)?.[1];
+    expect(doc, 'the JSDoc right before export const SHADOW_HARDNESS').toBeDefined();
+    // Every `if` whose block holds the call guards it (the branches() idiom of
+    // light-groups.test.ts); its `kind == X` terms are the kinds that reach it.
+    const fs = body('fs_main');
+    const shut = (from: number, open: string, close: string): number => {
+      for (let i = from, depth = 0; i < fs.length; i++) {
+        if (fs[i] === open) depth++;
+        else if (fs[i] === close && --depth === 0) return i;
+      }
+      return fs.length;
+    };
+    const kinds = new Set<string>();
+    for (const m of fs.matchAll(/\bif\s*\(/g)) {
+      const p0 = m.index! + m[0].length - 1;
+      const p1 = shut(p0, '(', ')');
+      const b0 = fs.indexOf('{', p1);
+      if (!/\bpointShadow\(/.test(fs.slice(b0, shut(b0, '{', '}') + 1))) continue;
+      for (const k of fs.slice(p0 + 1, p1).matchAll(/kind\s*==\s*([A-Z_]+)/g)) kinds.add(k[1]);
+    }
+    expect([...kinds], 'the kinds of the conditions that guard the pointShadow call').not.toHaveLength(0);
+    for (const kind of kinds) {
+      expect(doc!, `the JSDoc names ${kind.toLowerCase()} lights`).toMatch(new RegExp(`\\b${kind.toLowerCase()}\\b`, 'i'));
+    }
+  });
+
+  it("shadow(): a pixel inside an occluder leaves it from its first read on; res starts lit and leaves clamped", () => {
+    const march = body('shadow');
+    expect(march).toMatch(/var h = sdfDistance\(vec2i\(origin\), size\);\s*var i = 0u;\s*while \(h <= 0\.0 && i < steps\) \{/);
+    expect(march).toMatch(/var res = 1\.0;/);
+    expect(march).toMatch(/return clamp\(res, 0\.0, 1\.0\);\s*$/);
+  });
+
+  it('exitDistance takes (origin, dir, size), the order sunShadow passes them in', () => {
+    expect(functionParams(lightShaderSource, 'exitDistance')).toEqual(['origin', 'dir', 'size']);
+  });
+
+  it("the light type ids are Rust's LightType (components.rs), SPRITE 4 among them", () => {
+    const rust = readFileSync(new URL('../../../../crates/hyperion-core/src/components.rs', import.meta.url), 'utf8');
+    const types = new Map([.../pub enum LightType \{([^}]*)\}/.exec(rust)![1].matchAll(/(\w+)\s*=\s*(\d+)/g)].map((m) => [m[1].toUpperCase(), Number(m[2])]));
+    expect(types).toEqual(new Map([['POINT', 0], ['SPOT', 1], ['DIRECTIONAL', 2], ['GLOBAL', 3], ['SPRITE', 4]]));
+    const ids = new Map([...stripComments(lightShaderSource).matchAll(/const\s+([A-Z_]+)\s*:\s*u32\s*=\s*(\d+)u\s*;/g)].map((m) => [m[1], Number(m[2])]));
+    for (const [name, id] of types) expect(ids.get(name), name).toBe(id);
   });
 });

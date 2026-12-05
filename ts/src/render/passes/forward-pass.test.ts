@@ -11,8 +11,9 @@ import {
   type PrimitiveLibrary, type PrimitiveLibraryName,
 } from '../primitive-shaders';
 import { loadPrimitivePieces } from '../primitive-pieces.fixture';
-import { bindingDecls, callGraph, functionBody, reachableFrom, stripComments } from '../../shaders/wgsl-analysis';
+import { bindingDecls, callGraph, functionBody, reachableFrom, stripComments, topLevelDecls } from '../../shaders/wgsl-analysis';
 import { structSize } from '../../shaders/uniform-layout';
+import lightAccumSource from '../../shaders/light-accum.wgsl?raw';
 
 // The WebGPU enums the fake devices and the shared layouts read (node has no WebGPU).
 const g = globalThis as Record<string, unknown>;
@@ -373,14 +374,48 @@ describe('the composed primitive modules', () => {
 const TIERS = ['tier0Tex', 'tier1Tex', 'tier2Tex', 'tier3Tex', 'ovf0Tex', 'ovf1Tex', 'ovf2Tex', 'ovf3Tex'];
 const WHITE_AT_INDEX_0: PrimitiveLibraryName[] = ['quad', 'line', 'bezier'];
 
-describe('packed index 0 is white in every tier-sampling primitive', () => {
+describe('packed index 0: white in every tier-sampling primitive, no light in light-accum.wgsl (layer 0 there)', () => {
   it('sampleTierOrWhite returns white for packed index 0 before it samples a tier', () => {
     const fn = body(prelude, 'sampleTierOrWhite');
     // The untextured check returns white itself, as the per-file shaders did.
     const untextured = fn.search(/in\.isOverflow == 0u && in\.texTier == 0u && in\.texLayer == 0u\s*\)\s*\{\s*return vec4f\(1\.0\);/);
     expect(untextured, 'the untextured early return').toBeGreaterThan(-1);
-    expect(fn.indexOf('sampleTier(in)')).toBeGreaterThan(untextured);
+    expect(fn.indexOf('sampleTier(image)')).toBeGreaterThan(untextured);
     expect(fn).not.toMatch(/textureSample/);
+  });
+
+  // Round step 8 (sub-decision 2 (e)): a tier image is drawn upright in its
+  // primitive's local frame, its first row along local +y. The local uv grows
+  // toward +y (quad_vs: position + 0.5) and texture memory keeps the image's
+  // row order (no flipY at upload), so sampleTierOrWhite turns v over once,
+  // after the white answer. No library changes its vertex uv, and msdf, whose
+  // atlas rect is in texture coordinates, keeps the raw sampleTier.
+  it('a tier image is drawn upright: sampleTierOrWhite turns v over after the white answer, the one turn-over of every composed module, and no vertex uv changes', () => {
+    const fn = body(prelude, 'sampleTierOrWhite');
+    const white = fn.search(/in\.isOverflow == 0u && in\.texTier == 0u && in\.texLayer == 0u\s*\)\s*\{\s*return vec4f\(1\.0\);\s*\}/);
+    const flip = fn.search(/var image = in;\s*image\.uv = vec2f\(in\.uv\.x, 1\.0 - in\.uv\.y\);\s*return sampleTier\(image\);/);
+    expect(white, 'the white answer').toBeGreaterThan(-1);
+    expect(flip, 'the flip, then the raw sample').toBeGreaterThan(white);
+    expect(body(prelude, 'sampleTier'), 'sampleTier stays in texture coordinates').not.toMatch(/1\.0 - in\.uv/);
+    // Once per composed module, in sampleTierOrWhite: a second turn-over in a library's <p>_shade or <p>_fs would
+    // draw that library's images upside down again, and no other headless test sees it (on the GPU, 2D Twins reads
+    // a textured quad and a textured line only). No library computes 1.0 - in.uv.y for another purpose; one that had
+    // to would be named here.
+    const flips = (text: string): number => text.match(/1\.0\s*-\s*in\.uv\.y/g)?.length ?? 0;
+    const composed: Array<[string, string]> = [...PRIMITIVE_LIBRARIES.map((l): [string, string] => [l.name, moduleOf(l.name)]), ['uber', uber]];
+    // Every module at once (each count over the whole comment-stripped module, and the functions holding them).
+    const found = composed.map(([name, src]) => ({
+      module: name,
+      count: flips(src),
+      in: topLevelDecls(src).filter((d) => d.kind === 'fn' && flips(body(src, d.name)) > 0).map((d) => d.name),
+    }));
+    expect(found).toEqual(composed.map(([name]) => ({ module: name, count: 1, in: ['sampleTierOrWhite'] })));
+    for (const name of ['quad', 'bezier'] as PrimitiveLibraryName[]) {
+      expect(body(moduleOf(name), fnOf(name, 'vs'))).toMatch(/unitQuadVertex\(position, entityIdx, position\.xy \+ 0\.5\)/);
+    }
+    expect(body(moduleOf('line'), fnOf('line', 'vs'))).toMatch(/finishVertex\(clipPosition, vec2f\(along, across \+ 0\.5\), entityIdx\)/);
+    expect(body(moduleOf('msdf-text'), fnOf('msdf-text', 'vs'))).toMatch(/mix\(atlasV0, atlasV1, localUV\.y\)/);
+    expect(body(moduleOf('msdf-text'), fnOf('msdf-text', 'shade'))).toMatch(/let msdf = sampleTier\(in\);/);
   });
 
   it('sampleTier is the one function that samples the tiers: all eight, with textureSampleLevel', () => {
@@ -401,8 +436,9 @@ describe('packed index 0 is white in every tier-sampling primitive', () => {
     }
   });
 
-  // A glyph with index 0 stays what the raw sample gives (on BC7/ASTC
-  // transparent black, discarded), not a solid white box.
+  // A glyph with index 0 stays what the raw sample gives (on BC7 transparent
+  // black, discarded; on ASTC the error colour, round plan §4 (4)), not a
+  // solid white box.
   it('msdf-text samples the atlas raw, without the white answer', () => {
     for (const src of [moduleOf('msdf-text'), uber]) {
       const refs = callGraph(src).get(fnOf('msdf-text', 'shade'));
@@ -416,6 +452,28 @@ describe('packed index 0 is white in every tier-sampling primitive', () => {
     const reached = reachableFrom(moduleOf(name), 'fs_main');
     expect(reached.has('sampleTier')).toBe(false);
     expect(reached.has('sampleTierOrWhite')).toBe(false);
+  });
+
+  // A sprite light's cookie is its shape (round step 8): at layer 0, reserved
+  // in every array (index 0 among them), it lights NOTHING, never white nor a
+  // device-dependent reserved layer; a layer past its array is discarded.
+  it('light-accum.wgsl: layer 0 (packed index 0 among them) lights nothing, decided in vs_main before any tier is sampled; a layer past its array is discarded', () => {
+    const light = stripComments(lightAccumSource);
+    const vs = body(light, 'vs_main');
+    const untextured = vs.search(/if\s*\(\s*layer == 0u\s*\|\|[^)]*\)\s*\)\s*\{\s*out\.position = vec4f\(0\.0, 0\.0, 0\.0, 1\.0\);\s*return out;/);
+    expect(untextured, 'the untextured early return').toBeGreaterThan(-1);
+    expect(untextured).toBeLessThan(vs.indexOf('out.uv = position.xy + 0.5;'));
+    expect(light).not.toMatch(/sampleTierOrWhite/);
+    // sampleTier samples the tiers; cookieLayers only counts their layers.
+    const readers = [...callGraph(light)].filter(([, refs]) => TIERS.some((t) => refs.has(t))).map(([name]) => name);
+    expect(readers).toEqual(['sampleTier', 'cookieLayers']);
+    expect(body(light, 'cookieLayers')).not.toMatch(/textureSample/);
+    expect(reachableFrom(light, 'fs_main').has('sampleTier')).toBe(true);
+    expect(reachableFrom(light, 'fs_main').has('cookieLayers')).toBe(true);
+    expect(reachableFrom(light, 'vs_main').has('sampleTier')).toBe(false);
+    for (const tier of TIERS) {
+      expect(body(light, 'sampleTier')).toMatch(new RegExp(`textureSampleLevel\\(\\s*${tier}\\s*,\\s*texSampler\\s*,\\s*in\\.uv\\s*,\\s*in\\.texLayer\\s*,\\s*0\\.0\\s*\\)`));
+    }
   });
 });
 

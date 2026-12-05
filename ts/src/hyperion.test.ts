@@ -936,6 +936,32 @@ describe('Hyperion lighting quality', () => {
     expect(engine.lighting._needsRebuild).toBe(false);
     engine.destroy();
   });
+
+  it("engine.lighting.groups reads the main-thread renderer's texture counts: a sprite light at or past its array's used layers is untextured (round step 8)", () => {
+    const SPRITE_LIGHT = (6 | (4 << 11) | (0xffff << 16)) >>> 0;  // Light2D, LightType::Sprite, every layer
+    const state = makeRenderState({
+      entityCount: 1, renderMeta: new Uint32Array([0, SPRITE_LIGHT]), bounds: new Float32Array([0, 0, 0, 1]),
+      primParams: new Float32Array(8), texIndices: new Uint32Array([(1 << 16) | 3]),  // primary tier 1, layer 3
+    });
+    const bridgeWith = (): EngineBridge => {
+      const bridge = mockBridge();
+      Object.defineProperty(bridge, 'latestRenderState', { get: () => state });
+      return bridge;
+    };
+    const used = [1, 4, 0, 0, 0, 0, 0, 0];
+    const renderer = mockRenderer();
+    Object.assign(renderer.textureManager, { getLayerCount: (t: number) => used[t], getOverflowLayerCount: (t: number) => used[4 + t] });
+    const engine = Hyperion.fromParts(defaultConfig(), bridgeWith(), renderer);
+    engine.cam.setOrthographic(20, 20);
+    expect(engine.lighting.groups!.untexturedSpriteLight, 'layer 3 below the 4 in use').toBe(false);
+    used[1] = 3;
+    expect(engine.lighting.groups!.untexturedSpriteLight, 'layer 3 at the count').toBe(true);
+    const modeA = Hyperion.fromParts(defaultConfig(), bridgeWith(), null);
+    modeA.cam.setOrthographic(20, 20);
+    expect(modeA.lighting.groups!.untexturedSpriteLight, 'no renderer on this thread: layer 0 alone').toBe(false);
+    engine.destroy();
+    modeA.destroy();
+  });
 });
 
 describe('Hyperion.create', () => {
@@ -991,6 +1017,28 @@ describe('debug API', () => {
     engine.pause();
     await expect(engine.debug!.readTransparentSort()).rejects.toThrow(/paused/);
     expect(request).not.toHaveBeenCalled();
+  });
+
+  it("textureTiers reports the texture manager's layer counts per tier, and null without a main-thread renderer (round step 8)", () => {
+    expect(Hyperion.fromParts(defaultConfig(), mockBridge(), null).debug!.textureTiers()).toBeNull();
+    const renderer = mockRenderer();
+    Object.assign(renderer.textureManager, {
+      compressedFormat: 'bc7-rgba-unorm',
+      getLayerCount: (t: number) => t,
+      getAllocatedLayers: (t: number) => 16 * t,
+      getOverflowLayerCount: (t: number) => 2 + t,
+      getOverflowAllocatedLayers: (t: number) => (t === 0 ? 16 : 0),
+    });
+    const engine = Hyperion.fromParts(defaultConfig(), mockBridge(), renderer);
+    expect(engine.debug!.textureTiers()).toEqual({
+      compressedFormat: 'bc7-rgba-unorm',
+      tiers: [
+        { size: 64, layers: 0, allocated: 0, overflowLayers: 2, overflowAllocated: 16 },
+        { size: 128, layers: 1, allocated: 16, overflowLayers: 3, overflowAllocated: 0 },
+        { size: 256, layers: 2, allocated: 32, overflowLayers: 4, overflowAllocated: 0 },
+        { size: 512, layers: 3, allocated: 48, overflowLayers: 5, overflowAllocated: 0 },
+      ],
+    });
   });
 
   it('readTransparentSort delegates to the renderer sort probe', async () => {

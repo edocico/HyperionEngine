@@ -4,6 +4,13 @@ export interface FrameState {
   bounds: Float32Array;        // 4 f32/entity
   renderMeta: Uint32Array;     // 2 u32/entity
   texIndices: Uint32Array;     // 1 u32/entity
+  /**
+   * The used layers of the eight texture arrays, primary tiers 0-3 then
+   * overflow 0-3 (`textureLayerCounts`, round step 8): `deriveLightGroups`
+   * counts a sprite light whose cookie names a layer at or past its array's
+   * count as untextured. Absent: layer 0 alone is.
+   */
+  textureLayersUsed?: ArrayLike<number>;
   primParams: Float32Array;    // 8 f32/entity
   /**
    * Slot -> external id (`GPURenderState.entityIds`): the tie-break of the
@@ -25,8 +32,8 @@ export interface FrameState {
   ambient?: readonly [number, number, number, number];
   /**
    * Sphere-march step budget per shadowed light pixel
-   * (`LightingQuality.shadowSteps`), as point and spot lights use it; a
-   * directional light marches 4x it (`sunShadow` in light-accum.wgsl).
+   * (`LightingQuality.shadowSteps`), as point, spot and sprite lights use
+   * it; a directional light marches 4x it (`sunShadow` in light-accum.wgsl).
    * `LightAccumStage` writes it capped at 2^30 − 1, so that 4x fits a u32.
    */
   shadowSteps?: number;

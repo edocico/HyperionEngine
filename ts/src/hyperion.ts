@@ -43,9 +43,19 @@ import { CommandTapeRecorder } from './replay/command-tape';
 import type { CommandTape } from './replay/command-tape';
 import { PhysicsAPI } from './physics-api';
 import { LightingAPI } from './lighting-api';
+import { TIER_SIZES } from './texture-manager';
+import { textureLayerCounts } from './render/frame-inputs';
 
 const NO_DEBUG_PROBE = 'The debug probe needs the main-thread renderer of a dev build (Mode B or C, not Mode A or headless)';
 const PROBE_PAUSED = 'The engine is paused: the debug probe reads the next rendered frame';
+
+/** `engine.debug.textureTiers()`: the texture tiers' layer counts (round step 8). */
+export interface TextureTiersState {
+  /** The primary tiers' format, null for rgba8unorm (then PNG and JPEG go to the primary tiers too). */
+  compressedFormat: GPUTextureFormat | null;
+  /** Per tier (TIER_SIZES): layers used (the reserved layer 0 included) and allocated, primary and overflow. */
+  tiers: Array<{ size: number; layers: number; allocated: number; overflowLayers: number; overflowAllocated: number }>;
+}
 
 /**
  * Top-level engine facade. Owns the bridge, renderer, camera, game loop,
@@ -113,7 +123,8 @@ export class Hyperion implements Disposable {
     this.physicsApi = new PhysicsAPI();
     this.physicsApi._initProducer(bridge.commandBuffer);
     this.lightingApi = new LightingAPI();
-    this.lightingApi._init(bridge.commandBuffer, bridge, () => this.camera.viewProjection);
+    this.lightingApi._init(bridge.commandBuffer, bridge, () => this.camera.viewProjection,
+      () => (this.renderer ? textureLayerCounts(this.renderer.textureManager) : undefined));
     this.prefabRegistry = new PrefabRegistry(this);
     this.loop = new GameLoop((dt) => this.tick(dt));
   }
@@ -335,6 +346,25 @@ export class Hyperion implements Disposable {
         return probe.request();
       },
       /**
+       * The texture tiers' layer counts now (round step 8): per tier, used
+       * (the reserved layer 0 included) and allocated, primary and rgba8
+       * overflow. `null` without a main-thread renderer (Mode A, headless).
+       */
+      textureTiers(): TextureTiersState | null {
+        const tm = self.renderer?.textureManager;
+        if (!tm) return null;
+        return {
+          compressedFormat: tm.compressedFormat,
+          tiers: TIER_SIZES.map((size, tier) => ({
+            size,
+            layers: tm.getLayerCount(tier),
+            allocated: tm.getAllocatedLayers(tier),
+            overflowLayers: tm.getOverflowLayerCount(tier),
+            overflowAllocated: tm.getOverflowAllocatedLayers(tier),
+          })),
+        };
+      },
+      /**
        * Toggle physics debug rendering (Phase 16). Sends CommandType 47;
        * only effective on physics-debug WASM builds (no-op otherwise).
        */
@@ -512,9 +542,31 @@ export class Hyperion implements Disposable {
   }
 
   /**
-   * Load a single texture from a URL. Returns a packed TextureHandle
-   * (tier << 16 | layer) suitable for `entity.texture(handle)`.
-   * Throws if no renderer is available.
+   * Load a single texture from a URL (`blob:` and `data:` URLs too). Returns a
+   * packed TextureHandle (overflow << 31 | tier << 16 | layer) for
+   * `entity.texture(handle)`: a quad's image, a sprite light's cookie, shown
+   * upright (the image keeps its row order: nothing is flipped at upload;
+   * see `EntityHandle.texture`). A PNG
+   * or JPEG is resized to the square of the smallest tier that holds its
+   * larger side (64, 128, 256 or 512 px; a larger image to 512) and, on a
+   * device with a compressed format (BC7/ASTC), goes to the rgba8 overflow
+   * tiers. `tier` (0-3), when given, forces the tier of a load that fetches:
+   * a PNG or JPEG is then resized to that tier's square whatever its own size
+   * (a 512-px image loaded with tier 0 is stored at 64 px; a KTX2 is never
+   * resized). The URL is the cache key once a load has resolved: a load
+   * started after one of the same URL has resolved fetches nothing and
+   * returns the cached handle (that of the latest load to resolve), valid in
+   * this session only, whatever `tier` it passes (then neither applied nor
+   * checked). Loads of one URL in flight at the same time are not merged:
+   * each fetches the file, takes a layer of its own and resolves to a handle
+   * of its own. So await one load, before the spawn chain that uses it, and
+   * reuse its handle (`const cookie = await engine.loadTexture(url)` before
+   * the spawns: see `LightType`'s `sprite`).
+   * Throws if no renderer is available: in Mode A (the render worker loads no
+   * textures) and without WebGPU, where a sprite light therefore lights
+   * nothing. Throws too when the target array of that tier (primary, or the
+   * rgba8 overflow array on a device with a compressed format) already holds
+   * 255 textures (256 layers, layer 0 reserved).
    */
   async loadTexture(url: string, tier?: number): Promise<TextureHandle> {
     this.checkDestroyed();
@@ -525,7 +577,7 @@ export class Hyperion implements Disposable {
   /**
    * Load multiple textures in sequence. Returns an array of TextureHandles
    * in the same order as the input URLs. An optional `onProgress` callback
-   * is invoked after each texture finishes loading.
+   * is invoked after each texture finishes loading. Throws like `loadTexture`.
    */
   async loadTextures(
     urls: string[],
