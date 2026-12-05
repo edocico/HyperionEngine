@@ -51,7 +51,9 @@ sistema, quindi il cancello al bit confronta solo catture di questa sessione):
   → 187-190: +4, le entità della sotto-scena della sprite); gli stati sono `OK`, Lighting 16/16 in B e in C, 2D Twins
   6/7 in B e 7/7 in C. Ogni riga dei conteggi C di `compare-{B,C}.txt` è identica a quella del passo 7 in entrambi i
   modi; `compare-session-B.txt` ne differisce solo nel conteggio C di twin-2d, 3608 invece di 3606 (l'impronta dei
-  mover della base di sessione copre 154 punti invece di 156: il ritmo dei frame, solo riportato), e
+  mover della base di sessione copre 154 punti invece di 156: in ogni cattura i mover percorrono 61 tick fra le due
+  istantanee, e cambia dove li coglie la prima, 34 tick dopo lo spawn nella base committata, 40 in quella di sessione
+  e 36 nella corsa, cioè quanti tick dura il setup del tab, come dice il README del Mac §M4; solo riportato), e
   `compare-session-C.txt` è identico a `compare-C.txt`. Passa (verificatore 6/6).
 
 Tutte le gambe hanno `pass: true`.
