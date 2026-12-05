@@ -1,0 +1,194 @@
+{
+  "B": {
+    "mode": "B",
+    "canvas": [
+      1920,
+      1080
+    ],
+    "chrome": "158.0.8127.108",
+    "platformVersion": "27.2.1",
+    "regressCount": 1,
+    "label": "443dc7f",
+    "shaders": {
+      "live": "33dc96b0",
+      "old": "407a7243"
+    },
+    "cullPath": "subgroup",
+    "lights": [
+      [
+        4,
+        4
+      ],
+      [
+        5,
+        5
+      ],
+      [
+        6,
+        6
+      ],
+      [
+        7,
+        7
+      ],
+      [
+        8,
+        8
+      ]
+    ],
+    "list": {
+      "lightOrder": [
+        4,
+        5,
+        6,
+        7,
+        8
+      ],
+      "lightIds": [
+        4,
+        5,
+        6,
+        7,
+        8
+      ]
+    },
+    "layers": [
+      {
+        "count": 2304,
+        "oldCount": 2304,
+        "sameAsStep7Run": true,
+        "oldSameAsStep7Run": true
+      },
+      {
+        "count": 2304,
+        "oldCount": 2304,
+        "sameAsStep7Run": true,
+        "oldSameAsStep7Run": true
+      }
+    ],
+    "step7Run": {
+      "chrome": "155.0.8059.40",
+      "platformVersion": "27.0.1"
+    },
+    "mix": {
+      "mode": "B",
+      "label": "443dc7f",
+      "K": 3,
+      "apart": 1,
+      "blend": "mix",
+      "reads": 8,
+      "cullPath": "subgroup",
+      "distinct": 1,
+      "lights": [
+        [
+          1,
+          10
+        ],
+        [
+          2,
+          11
+        ],
+        [
+          3,
+          12
+        ]
+      ]
+    }
+  },
+  "C": {
+    "mode": "C",
+    "canvas": [
+      1920,
+      1080
+    ],
+    "chrome": "158.0.8127.108",
+    "platformVersion": "27.2.1",
+    "regressCount": 1,
+    "label": "443dc7f",
+    "shaders": {
+      "live": "33dc96b0",
+      "old": "407a7243"
+    },
+    "cullPath": "subgroup",
+    "lights": [
+      [
+        4,
+        4
+      ],
+      [
+        5,
+        5
+      ],
+      [
+        6,
+        6
+      ],
+      [
+        7,
+        7
+      ],
+      [
+        8,
+        8
+      ]
+    ],
+    "list": {
+      "lightOrder": [
+        4,
+        5,
+        6,
+        7,
+        8
+      ],
+      "lightIds": [
+        4,
+        5,
+        6,
+        7,
+        8
+      ]
+    },
+    "layers": [
+      {
+        "count": 2304,
+        "oldCount": 2304,
+        "sameAsStep7Run": true,
+        "oldSameAsStep7Run": true
+      },
+      {
+        "count": 2304,
+        "oldCount": 2304,
+        "sameAsStep7Run": true,
+        "oldSameAsStep7Run": true
+      }
+    ],
+    "step7Run": {
+      "chrome": "155.0.8059.40",
+      "platformVersion": "27.0.1"
+    },
+    "mix": {
+      "mode": "C",
+      "label": "443dc7f",
+      "K": 3,
+      "apart": 1,
+      "blend": "mix",
+      "reads": 8,
+      "cullPath": "subgroup",
+      "distinct": 1,
+      "lights": [
+        [
+          1,
+          10
+        ],
+        [
+          2,
+          11
+        ],
+        [
+          3,
+          12
+        ]
+      ]
+    }
+  }
+}
