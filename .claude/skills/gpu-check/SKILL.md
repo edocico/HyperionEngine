@@ -201,10 +201,14 @@ cannot see: DOM overlays, and anything in Mode A (§7: there `vp` is the render 
 2. `take_screenshot` with `filePath: <out>/shot.png`.
 3. `python3 .claude/skills/gpu-check/scripts/pixels.py <out>/shot.png <out>/map.json 15.6,4 15.6,2.8`
    or `--line x0,y0:x1,y1:N` for a profile. Coordinates are WORLD units. It needs Pillow, so
-   `python3` must be a python that has it (`python3 -c "import PIL"` says): on the Mac it is
-   Homebrew's (3.14, Pillow 12.3 from `brew install pillow`, no venv), while Apple's
-   `/usr/bin/python3` has none and dies with `ModuleNotFoundError: No module named 'PIL'`, which is
-   what a shell with a bare PATH gets. If Pillow lives in a venv, call `<venv>/bin/python` instead.
+   `python3` must be a python that has it (`python3 -c "import PIL"` says). On the Mac call
+   Homebrew's by its versioned name, `/opt/homebrew/bin/python3.14 .claude/skills/gpu-check/scripts/pixels.py …`
+   (3.14.10, Pillow 13.0.0 from `brew install pillow`, no venv; checked 2026-12-05). Homebrew's
+   python@3.14 is installed as `/opt/homebrew/bin/python3.14` only: its unversioned `python3` lives
+   in `/opt/homebrew/opt/python@3.14/libexec/bin`, off the PATH, so the bare `python3`, and the
+   script's `#!/usr/bin/env python3`, resolve to Apple's `/usr/bin/python3` (3.9.6), which has no
+   Pillow and dies with `ModuleNotFoundError: No module named 'PIL'`. If Pillow lives in a venv,
+   call `<venv>/bin/python` instead.
 
 `<out>` is ONE absolute path, the same string for the MCP tools (paste it expanded into `filePath`:
 they do not expand `$OUT`) and for `pixels.py`:
@@ -233,11 +237,11 @@ no probe, no bloom, no outlines, no particles and no texture loading on the main
 like §3, with the anti-reload initScript for a tab run.
 
 **Expected: no `fail` from Mode A itself.** A check that passes in B passes or skips in A, and a
-`fail` there is real. Measured on 2026-10-10 (M2 Pro, Chrome 155, `83a9b9d`, `?mode=A&bench`, the
+`fail` there is real. Measured on 2026-12-05 (M2 Pro, Chrome 158, `179f8c6`, `?mode=A&bench`, the
 §4 runner waiting for the end of each tab's setup instead of 3.5 s): Primitives 0/9 · 9 skipped,
 Scene Graph 1/5 · 4 skipped, Input 1/6 · 1 skipped (+ the 4 ⏳), Audio 4/4, Particles 0/4 · 4
-skipped, Rendering FX 0/4 · 4 skipped, Lighting 4/12 · 8 skipped, Debug Tools 6/7 · 1 skipped,
-Lifecycle 1/6 · 5 skipped, 2D Twins 0/6 · 6 skipped: 17 pass, 42 skips and 4 pending over the 63
+skipped, Rendering FX 0/4 · 4 skipped, Lighting 4/16 · 12 skipped, Debug Tools 6/7 · 1 skipped,
+Lifecycle 1/6 · 5 skipped, 2D Twins 0/7 · 7 skipped: 17 pass, 47 skips and 4 pending over the 68
 checks, no `fail`. The skips fall in a few classes: "pixel probe unavailable" (every check that
 reads pixels: the probe needs a main-thread renderer), "no renderer" (selection, particles, bloom,
 outlines), "no main-thread renderer" (test textures), the ones B has too (MSDF atlas, Tonemap stub,
@@ -287,7 +291,10 @@ in front: 202, 126, 51 along its gradient. The light list's id tie-break (round 
 `entityIds` in the render worker too: checked by the step-7 bench's `scene` phase 3 in
 `?mode=A&bench` (2026-10-10, `83a9b9d`: at equal depths Q, the higher id, is in front of P, with
 its slot below P's; A, B and the expected colours equal at 18 of 18 points over the three phases,
-`docs/plans/assets/2026-10-08-step7/modeA-vs-B/pixels.json`). The quality (README M6c in
+`docs/plans/assets/2026-10-08-step7/modeA-vs-B/pixels.json`). Re-run at `179f8c6` (2026-12-05, Chrome
+158), where `LightAccumStage` binds the texture tiers as group 1 in the render worker too: the same 18
+points, A, B and the expected colours within 0/255 (`maxPairDiff` 0,
+`docs/plans/assets/2026-10-14-step8/modeA-vs-B/pixels.json`). The quality (README M6c in
 `docs/plans/assets/2026-09-29-mac-m2/`, not re-run): `shadowSteps` 4 against 48 on a static lit
 scene changes 6.35 % of the canvas. Textures do not travel: in Mode A `loadTexture` throws (no
 main-thread renderer) and the render worker's tier arrays hold one placeholder layer, so a sprite
