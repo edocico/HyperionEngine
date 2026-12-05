@@ -1,0 +1,100 @@
+diff --git a/ts/src/physics-api.test.ts b/ts/src/physics-api.test.ts
+index b32990a..ec19dbb 100644
+--- a/ts/src/physics-api.test.ts
++++ b/ts/src/physics-api.test.ts
+@@ -345,4 +345,38 @@ describe('PhysicsAPI entity forgetting', () => {
+     expect(enter).not.toHaveBeenCalled();
+     expect(exit).not.toHaveBeenCalled();
+   });
++
++  describe('panel d4: callback isolation', () => {
++    function twoStarts(api: PhysicsAPI) {
++      const buf = new ArrayBuffer(24);
++      const dv = new DataView(buf);
++      dv.setUint32(0, 1, true); dv.setUint32(4, 2, true); dv.setUint8(8, 0); dv.setUint8(9, 1);
++      dv.setUint32(12, 3, true); dv.setUint32(16, 4, true); dv.setUint8(20, 0); dv.setUint8(21, 1);
++      (api as any)._wasm = {
++        memory: { buffer: buf },
++        engine_collision_events_count: () => 2,
++        engine_collision_events_ptr: () => 0,
++        engine_contact_force_events_count: () => 0,
++        engine_contact_force_events_ptr: () => 0,
++      };
++    }
++    it('a throwing callback does not skip the others, and is reported once', () => {
++      const api = new PhysicsAPI();
++      const err = vi.spyOn(console, 'error').mockImplementation(() => {});
++      const bad = vi.fn(() => { throw new Error('game bug'); });
++      const good = vi.fn();
++      const enter = vi.fn();
++      api.onCollisionStart(bad);
++      api.onCollisionStart(good);
++      api.onSensorEnter(2, () => { throw new Error('sensor bug'); });
++      api.onSensorEnter(4, enter);
++      twoStarts(api);
++      expect(() => api._dispatch()).not.toThrow();
++      expect(good).toHaveBeenCalledTimes(2);
++      expect(enter).toHaveBeenCalledWith(3);
++      expect(bad).toHaveBeenCalledTimes(2);
++      expect(err).toHaveBeenCalledTimes(2); // bad once, the sensor callback once
++      err.mockRestore();
++    });
++  });
+ });
+diff --git a/ts/src/physics-api.ts b/ts/src/physics-api.ts
+index 866e8d4..eec1bef 100644
+--- a/ts/src/physics-api.ts
++++ b/ts/src/physics-api.ts
+@@ -252,20 +252,22 @@ export class PhysicsAPI {
+       ? drainContactForceEvents(mem, this._wasm.engine_contact_force_events_ptr(), forceCount)
+       : null;
+ 
+-    // Phase 2: Dispatch from copied data (WASM memory no longer referenced)
++    // Phase 2: Dispatch from copied data (WASM memory no longer referenced).
++    // Each callback runs in isolation: a throw must not skip the callbacks
++    // after it, the id release after the dispatch, or the next frame.
+     if (colEvents) {
+       const startCbs = [...this._startCbs];
+       const endCbs = [...this._endCbs];
+       for (const e of colEvents) {
+         const cbs = e.started ? startCbs : endCbs;
+-        for (const cb of cbs) cb(e.entityA, e.entityB, e.isSensor);
++        for (const cb of cbs) this._guard(cb, () => cb(e.entityA, e.entityB, e.isSensor));
+ 
+         if (e.isSensor) {
+           const map = e.started ? this._sensorEnter : this._sensorExit;
+           const cbsA = map.get(e.entityA);
+-          if (cbsA) for (const cb of cbsA) cb(e.entityB);
++          if (cbsA) for (const cb of [...cbsA]) this._guard(cb, () => cb(e.entityB));
+           const cbsB = map.get(e.entityB);
+-          if (cbsB) for (const cb of cbsB) cb(e.entityA);
++          if (cbsB) for (const cb of [...cbsB]) this._guard(cb, () => cb(e.entityA));
+         }
+       }
+     }
+@@ -273,7 +275,24 @@ export class PhysicsAPI {
+     if (forceEvents) {
+       const forceCbs = [...this._forceCbs];
+       for (const e of forceEvents) {
+-        for (const cb of forceCbs) cb(e.entityA, e.entityB, e.totalForceMagnitude, e.directionX, e.directionY);
++        for (const cb of forceCbs) {
++          this._guard(cb, () => cb(e.entityA, e.entityB, e.totalForceMagnitude, e.directionX, e.directionY));
++        }
++      }
++    }
++  }
++
++  /** Callbacks currently failing: reported when they start failing, like GameLoop hooks. */
++  private _failing = new WeakSet<object>();
++
++  private _guard(cb: object, call: () => void): void {
++    try {
++      call();
++      this._failing.delete(cb);
++    } catch (err) {
++      if (!this._failing.has(cb)) {
++        this._failing.add(cb);
++        console.error('[Hyperion] physics callback threw:', err);
+       }
+     }
+   }

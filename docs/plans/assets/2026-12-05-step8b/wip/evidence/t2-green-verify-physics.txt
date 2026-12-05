@@ -1,0 +1,106 @@
+   Compiling hyperion-core v0.1.0 (/private/tmp/claude-501/s/071674104610/scratchpad/step8b/plan-8b/mirror/crates/hyperion-core)
+    Finished `test` profile [optimized + debuginfo] target(s) in 1.18s
+     Running tests/verify_physics.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b/plan-8b/target/debug/deps/verify_physics-214002c556798412)
+
+running 51 tests
+P11 dynamic body after SetPosition(500,500) + 2 frames = (500.0, 500.0)
+P10 colliders created = 1 (only the valid one)
+P11b after TeleportBody: pos=(10,20.17014) linvel.y=16.333334 (was 163.33333)
+P17 id 1: rapier-derived want (0.000,13.951) world (0.000,13.951) GPU (0.000,13.951) sphere (0.000,13.951)
+P17 id 2: rapier-derived want (10.000,13.951) world (10.000,13.951) GPU (10.000,13.951) sphere (10.000,13.951)
+P12 joint_map.len=1 impulse_joint_set.len=1
+P14 character x after walking through a sensor wall = 100
+P15 stopped events after despawning one side = [(0, 1)]
+P13c explicit up = (1, 0)
+test p10_degenerate_collider_dimensions_are_rejected ... ok
+test p11b_teleport_body_clears_velocity ... ok
+test p17_a_parented_physics_body_is_drawn_on_its_collider ... ok
+test p14_sensors_do_not_block_the_character ... ok
+test p13b_explicit_character_up_overrides_gravity ... ok
+P16 body y=13.951392 child ECS ty=13.951392 GPU ty=13.951392
+test p15_stopped_event_survives_a_despawn ... ok
+P13 char y=29.802176 grounded=true
+P18 after rotation(1.0): angle=1 linvel.y=179.66664 (was 163.33333)
+test p11_setposition_repositions_a_dynamic_body ... ok
+test p16_child_of_a_physics_body_follows_it_on_the_gpu ... ok
+test p13_character_up_follows_gravity ... ok
+test p12_joint_id_reuse_is_rejected ... ok
+test p18_rotation_angle_rotates_a_3d_body_and_keeps_its_momentum ... ok
+test p18c_rotation_then_position_in_one_batch_keeps_the_angle ... ok
+test p18b_setposition_on_a_3d_body_still_keeps_its_rotation ... ok
+test p18f_a_non_finite_angle_cancels_nothing ... ok
+test p18h_a_rotation_alone_sticks_on_a_kinematic_body ... ok
+test p18d_a_kinematic_body_driven_every_frame_neither_loses_nor_flickers_its_angle ... ok
+test p18e_a_rotation_in_the_creation_batch_reaches_rapier ... ok
+test p19_a_position_after_a_teleport_wins_and_keeps_the_zeroed_velocity ... ok
+P1 sensor=true friction=0.95 restitution=0.9 density=7
+P1b gravity_scale=0 linear_damping=3 friction=0.25 sensor=true y_after_1s=0
+test p19d_a_teleport_after_a_position_wins ... ok
+test p1_collider_overrides_apply_to_a_live_collider ... ok
+despawn: stopped = [(0, 1)]
+test p19c_the_same_holds_in_the_creation_batch ... ok
+test p19b_a_rotation_after_a_teleport_wins_and_keeps_its_position ... ok
+test p1b_collider_and_body_overrides_survive_the_creation_batch ... ok
+test p20_reused_index_despawn ... ok
+spawn on a live id: stopped = [(0, 1)]
+CreateRigidBody on a live body: stopped = [(0, 1)]
+CreateCollider on a live collider: stopped = [(0, 1)]
+test p21_reused_index_spawn_on_a_live_id ... ok
+test p22_reused_index_create_rigid_body_on_a_live_body ... ok
+DestroyCollider: stopped = [(0, 1)]
+test p23_reused_index_create_collider_on_a_live_collider ... ok
+P26 stopped = [(0, 1)]
+test p25_reused_index_destroy_collider ... ok
+DestroyRigidBody: stopped = [(0, 1)]
+P29 stopped = [(20, 30), (21, 31)]
+P27 events = [((10, 11), 1, 1)]
+test p26_reused_index_after_a_frame_with_no_tick ... P28 events = [((0, 1), 1)]
+ok
+P2 active_events=ActiveEvents(COLLISION_EVENTS) collision events seen=1
+test p29_reused_index_two_sensors_replace_their_colliders ... ok
+test p27_reused_index_pickup_and_respawn_on_a_sensor ... ok
+test p28_reused_index_both_sides_removed ... ok
+P31 events = [((0, 1), 1), ((0, 1), 0)]
+test p2_collision_events_fire_once_enabled ... ok
+test p24_reused_index_destroy_rigid_body ... ok
+test p2b_events_stay_off_by_default ... ok
+test p31_reused_index_self_replacement_stops_then_starts ... ok
+P3b revolute AngX target_vel=1.5 max_force=99
+test p3b_revolute_motor_still_uses_the_angular_axis ... ok
+P4 stiffness=500 damping=12 rest_length=40 | LinY=None
+P3 LinX target_vel=2.5 max_force=777 | AngX=None
+P5 body_count 1 -> 1 -> 0, colliders left = 0
+P5b collider_set.len=1 radius=40
+P32 separated: [((0, 1), 1, 0, 0)]
+test p4_set_spring_params_configures_the_spring ... ok
+P33 out [((10, 11), 1, 1, 0)], back [((10, 11), 0, 1, 0)], coin collected [((10, 11), 1, 1, 1)], player destroyed [((10, 11), 1, 1, 1)]
+test p5_recreating_a_body_replaces_it ... ok
+test p3_joint_motor_targets_the_free_axis ... ok
+test p5b_recreating_a_collider_replaces_it ... ok
+P6b controller survives DestroyRigidBody = true
+test p33_removed_flag_on_a_sensor ... ok
+P6 character_map still has ext 7 = false
+P32 despawn: [((0, 1), 1, 0, 1)]
+test p6b_destroy_rigid_body_keeps_the_character_controller ... ok
+test p6_character_controller_does_not_leak_on_same_batch_despawn ... ok
+P7b x after a 30fps frame with MoveCharacter(+50) = 50
+P7c x after MoveCharacter(+10) then (+20) in one frame = 30
+test p7b_move_character_survives_a_multi_tick_frame ... ok
+test p7c_two_moves_in_one_frame_compose ... ok
+P32 spawn on a live id: [((0, 1), 1, 0, 1)]
+P9 box(40,60) -> half_extents Vec2(20.0, 30.0); capsule(halfHeight 40, r 5) -> half_height 40 radius 5
+test p9_shape_param_conventions ... ok
+P32 CreateRigidBody on a live body: [((0, 1), 1, 0, 1)]
+P32 CreateCollider on a live collider, shape rejected: [((0, 1), 1, 0, 1)]
+test p18g_the_quaternion_form_rotates_a_sleeping_body_too ... ok
+P7 x after 144 x MoveCharacter(+1) at 144Hz = 142 (expected ~144)
+test p7_move_character_preserves_displacement_at_high_refresh ... ok
+P32 DestroyRigidBody: [((0, 1), 1, 0, 1)]
+P32 DestroyCollider: [((0, 1), 1, 0, 1)]
+P32 replaced: [((0, 1), 1, 0, 1), ((0, 1), 0, 0, 0)]
+test p32_removed_flag_tells_a_removal_from_a_separation ... ok
+P30 churn: 200 Stopped, 200 Started, 0 misattributed, first None; map len 2 colliders 2
+test p30_reused_index_churn_of_200_frames ... ok
+
+test result: ok. 51 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+

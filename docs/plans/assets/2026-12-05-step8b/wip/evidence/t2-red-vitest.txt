@@ -1,0 +1,225 @@
+
+ RUN  v4.1.10 /private/tmp/claude-501/s/071674104610/scratchpad/step8b/plan-8b/tmp-task2/ts
+
+ ❯ src/physics-api.test.ts (22 tests | 7 failed) 11ms
+     × parses 12-byte events correctly 4ms
+     × reads byte 10 as removed: any non-zero value, byte 11 ignored 1ms
+     × onCollisionStart fires callback on dispatch 1ms
+     × onCollisionEnd fires callback on dispatch 0ms
+     × passes removed last to the end and sensor-exit callbacks 1ms
+     × onSensorEnter filters by entity ID 0ms
+     × onSensorEnter bidirectional check 0ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 7 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/physics-api.test.ts > drainCollisionEvents > parses 12-byte events correctly
+AssertionError: expected { entityA: 10, entityB: 20, …(2) } to deeply equal { entityA: 10, entityB: 20, …(3) }
+
+- Expected
++ Received
+
+  {
+    "entityA": 10,
+    "entityB": 20,
+    "isSensor": false,
+-   "removed": false,
+    "started": true,
+  }
+
+ ❯ src/physics-api.test.ts:30:23
+     28|     const events = drainCollisionEvents(buf, 0, 2);
+     29|     expect(events).toHaveLength(2);
+     30|     expect(events[0]).toEqual({ entityA: 10, entityB: 20, started: tru…
+       |                       ^
+     31|     expect(events[1]).toEqual({ entityA: 30, entityB: 40, started: fal…
+     32|   });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/7]⎯
+
+ FAIL  src/physics-api.test.ts > drainCollisionEvents > reads byte 10 as removed: any non-zero value, byte 11 ignored
+AssertionError: expected [ …(3) ] to deeply equal [ …(3) ]
+
+- Expected
++ Received
+
+  [
+    {
+      "entityA": 1,
+      "entityB": 2,
+      "isSensor": false,
+-     "removed": true,
+      "started": false,
+    },
+    {
+      "entityA": 3,
+      "entityB": 4,
+      "isSensor": true,
+-     "removed": false,
+      "started": false,
+    },
+    {
+      "entityA": 5,
+      "entityB": 6,
+      "isSensor": true,
+-     "removed": true,
+      "started": false,
+    },
+  ]
+
+ ❯ src/physics-api.test.ts:53:45
+     51|     });
+     52|
+     53|     expect(drainCollisionEvents(buf, 0, 3)).toEqual([
+       |                                             ^
+     54|       { entityA: 1, entityB: 2, started: false, isSensor: false, remov…
+     55|       { entityA: 3, entityB: 4, started: false, isSensor: true, remove…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/7]⎯
+
+ FAIL  src/physics-api.test.ts > PhysicsAPI > onCollisionStart fires callback on dispatch
+AssertionError: expected "vi.fn()" to be called with arguments: [ 1, 2, false, false ]
+
+Received:
+
+  1st vi.fn() call:
+
+  [
+    1,
+    2,
+    false,
+-   false,
+  ]
+
+
+Number of calls: 1
+
+ ❯ src/physics-api.test.ts:118:16
+    116|
+    117|     api._dispatch();
+    118|     expect(cb).toHaveBeenCalledWith(1, 2, false, false);
+       |                ^
+    119|   });
+    120|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/7]⎯
+
+ FAIL  src/physics-api.test.ts > PhysicsAPI > onCollisionEnd fires callback on dispatch
+AssertionError: expected "vi.fn()" to be called with arguments: [ 3, 4, false, false ]
+
+Received:
+
+  1st vi.fn() call:
+
+  [
+    3,
+    4,
+    false,
+-   false,
+  ]
+
+
+Number of calls: 1
+
+ ❯ src/physics-api.test.ts:142:16
+    140|
+    141|     api._dispatch();
+    142|     expect(cb).toHaveBeenCalledWith(3, 4, false, false);
+       |                ^
+    143|   });
+    144|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/7]⎯
+
+ FAIL  src/physics-api.test.ts > PhysicsAPI > passes removed last to the end and sensor-exit callbacks
+AssertionError: expected [ [ 3, 4, false ], …(2) ] to deeply equal [ [ 3, 4, false, true ], …(2) ]
+
+- Expected
++ Received
+
+  [
+    [
+      3,
+      4,
+      false,
+-     true,
+    ],
+    [
+      7,
+      9,
+      true,
+-     true,
+    ],
+    [
+      7,
+      8,
+      true,
+-     false,
+    ],
+  ]
+
+ ❯ src/physics-api.test.ts:180:28
+    178|
+    179|     api._dispatch();
+    180|     expect(end.mock.calls).toEqual([[3, 4, false, true], [7, 9, true, …
+       |                            ^
+    181|     expect(exit7.mock.calls).toEqual([[9, true], [8, false]]);
+    182|     expect(exit9.mock.calls).toEqual([[7, true]]);
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[5/7]⎯
+
+ FAIL  src/physics-api.test.ts > PhysicsAPI > onSensorEnter filters by entity ID
+AssertionError: expected "vi.fn()" to be called with arguments: [ 5, false ]
+
+Received:
+
+  1st vi.fn() call:
+
+  [
+    5,
+-   false,
+  ]
+
+
+Number of calls: 1
+
+ ❯ src/physics-api.test.ts:256:16
+    254|
+    255|     api._dispatch();
+    256|     expect(cb).toHaveBeenCalledWith(5, false); // other entity, then r…
+       |                ^
+    257|   });
+    258|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[6/7]⎯
+
+ FAIL  src/physics-api.test.ts > PhysicsAPI > onSensorEnter bidirectional check
+AssertionError: expected "vi.fn()" to be called with arguments: [ 1, false ]
+
+Received:
+
+  1st vi.fn() call:
+
+  [
+    1,
+-   false,
+  ]
+
+
+Number of calls: 1
+
+ ❯ src/physics-api.test.ts:280:16
+    278|
+    279|     api._dispatch();
+    280|     expect(cb).toHaveBeenCalledWith(1, false); // other entity, then r…
+       |                ^
+    281|   });
+    282|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[7/7]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  7 failed | 15 passed (22)
+   Start at  11:31:45
+   Duration  139ms (transform 31ms, setup 0ms, import 37ms, tests 11ms, environment 0ms)
+

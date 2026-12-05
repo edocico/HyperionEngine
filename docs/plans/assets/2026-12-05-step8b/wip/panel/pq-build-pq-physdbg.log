@@ -1,0 +1,13 @@
+[INFO]: 🎯  Checking for the Wasm target...
+[INFO]: 🌀  Compiling to Wasm...
+    Blocking waiting for file lock on build directory
+   Compiling rapier2d v0.34.0
+   Compiling hyperion-core v0.1.0 (/private/tmp/claude-501/s/071674104610/scratchpad/step8b-panel/tmp-product-quality-d2/crates/hyperion-core)
+    Finished `release` profile [optimized] target(s) in 16.08s
+[INFO]: ⬇️  Installing wasm-bindgen...
+[INFO]: found wasm-opt at "/opt/homebrew/bin/wasm-opt"
+[INFO]: Optimizing wasm binaries with `wasm-opt`...
+[INFO]: Optional fields missing from Cargo.toml: 'description', 'repository', and 'license'. These are not necessary, but recommended
+[INFO]: ✨   Done in 20.17s
+[INFO]: 📦   Your wasm pkg is ready to publish at ../ts/pq-physdbg.
+[WARN]: ⚠️   There's a newer version of wasm-pack available, the new version is: 0.15.1, you are using: 0.14.0. To update, navigate to: https://drager.github.io/wasm-pack/installer/

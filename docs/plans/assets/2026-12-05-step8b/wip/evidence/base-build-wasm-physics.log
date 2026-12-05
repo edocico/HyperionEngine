@@ -1,0 +1,49 @@
+
+> hyperion-engine@0.1.0 build:wasm:physics
+> wasm-pack build ../crates/hyperion-core --target web --out-dir ../../ts/wasm-physics -- --features physics-2d
+
+[INFO]: 🎯  Checking for the Wasm target...
+[INFO]: 🌀  Compiling to Wasm...
+   Compiling autocfg v1.5.1
+   Compiling libm v0.2.16
+   Compiling rawpointer v0.2.1
+   Compiling thiserror v2.0.19
+   Compiling typenum v1.20.1
+   Compiling syn v3.0.3
+   Compiling log v0.4.33
+   Compiling nalgebra-macros v0.3.0
+   Compiling profiling-procmacros v1.0.18
+   Compiling wide v1.6.0
+   Compiling num-derive v0.4.2
+   Compiling ena v0.14.4
+   Compiling num-traits v0.2.19
+   Compiling matrixmultiply v0.3.11
+   Compiling arrayvec v0.7.8
+   Compiling either v1.17.0
+   Compiling smallvec v1.15.2
+   Compiling downcast-rs v2.0.2
+   Compiling bitflags v2.13.1
+   Compiling slab v0.4.12
+   Compiling profiling v1.0.18
+   Compiling static_assertions v1.1.0
+   Compiling thiserror-impl v2.0.19
+   Compiling approx v0.5.1
+   Compiling num-integer v0.1.46
+   Compiling num-complex v0.4.6
+   Compiling ordered-float v5.3.0
+   Compiling glam v0.33.2
+   Compiling num-rational v0.4.2
+   Compiling simba v0.10.0
+   Compiling nalgebra v0.35.0
+   Compiling glamx v0.3.0
+   Compiling parry2d v0.29.0
+   Compiling rapier2d v0.34.0
+   Compiling hyperion-core v0.1.0 (/private/tmp/claude-501/s/071674104610/scratchpad/step8b/plan-8b/mirror/crates/hyperion-core)
+    Finished `release` profile [optimized] target(s) in 21.77s
+[INFO]: ⬇️  Installing wasm-bindgen...
+[INFO]: found wasm-opt at "/opt/homebrew/bin/wasm-opt"
+[INFO]: Optimizing wasm binaries with `wasm-opt`...
+[INFO]: Optional fields missing from Cargo.toml: 'description', 'repository', and 'license'. These are not necessary, but recommended
+[INFO]: ✨   Done in 25.21s
+[INFO]: 📦   Your wasm pkg is ready to publish at ../ts/wasm-physics.
+[WARN]: ⚠️   There's a newer version of wasm-pack available, the new version is: 0.15.1, you are using: 0.14.0. To update, navigate to: https://drager.github.io/wasm-pack/installer/

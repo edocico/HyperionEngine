@@ -1,0 +1,16 @@
+test systems::tests::sprite_light_radius_is_its_range_times_sqrt_2 ... ok
+test systems::tests::sprite_light_radius_saturates_at_f32_max ... ok
+test systems::tests::transform_applies_scale ... ok
+test systems::tests::sprite_light_radius_rejects_non_positive_and_non_finite_range ... ok
+test systems::tests::transform_computes_matrix ... ok
+test systems::tests::transform_system_2d_builds_identity_model_matrix ... ok
+test systems::tests::transform_system_2d_with_rotation ... ok
+test systems::tests::transform_system_2d_with_translation ... ok
+test systems::tests::velocity_moves_position ... ok
+test systems::tests::velocity_system_2d_does_not_affect_3d_entities ... ok
+test systems::tests::velocity_system_2d_updates_transform2d ... ok
+test engine::tests::ids_and_transparency::recount_and_generation_hold_over_seeded_random_churn ... ok
+
+test result: ok. 301 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+exit=0

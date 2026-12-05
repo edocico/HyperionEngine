@@ -1,0 +1,21 @@
+     Running unittests src/lib.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b-panel/panel-target/debug/deps/hyperion_core-3f26f100ead0ecba)
+test result: ok. 347 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/panel_d4.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b-panel/panel-target/debug/deps/panel_d4-8e3a018133005a9d)
+test result: ok. 9 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/verify_2d.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b-panel/panel-target/debug/deps/verify_2d-005afcc32784fc5a)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/verify_determinism.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b-panel/panel-target/debug/deps/verify_determinism-cb025fc2e8ee46f9)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/verify_findings.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b-panel/panel-target/debug/deps/verify_findings-ed062036e02d0fb0)
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/verify_hier.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b-panel/panel-target/debug/deps/verify_hier-d0691c8a71c80d37)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/verify_physics.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b-panel/panel-target/debug/deps/verify_physics-3a8d785e3730b39f)
+test result: ok. 37 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/verify_reuse.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b-panel/panel-target/debug/deps/verify_reuse-9d9c9bc550407026)
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/verify_ring.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b-panel/panel-target/debug/deps/verify_ring-4a3493e6c9d0ea89)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/verify_snapshot.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b-panel/panel-target/debug/deps/verify_snapshot-8f20310f3481f158)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

@@ -1,0 +1,330 @@
+   Compiling hyperion-core v0.1.0 (/private/tmp/claude-501/s/071674104610/scratchpad/step8b/plan-8b/mirror/crates/hyperion-core)
+    Finished `test` profile [optimized + debuginfo] target(s) in 0.59s
+     Running unittests src/lib.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b/plan-8b/target/debug/deps/hyperion_core-d331d83bd4154929)
+
+running 223 tests
+test command_processor::tests::is_entity_2d_flag_tracks_correctly ... ok
+test command_processor::tests::entity_map_shrink_to_fit ... ok
+test command_processor::tests::commands_on_nonexistent_entity_are_ignored ... ok
+test command_processor::tests::lighting_commands_on_unknown_entity_are_ignored ... ok
+test command_processor::tests::despawn_removes_entity ... ok
+test command_processor::tests::lighting_commands_mark_meta_dirty ... ok
+test command_processor::tests::batch_spawn_detection ... ok
+test command_processor::tests::batch_spawn_interrupted_by_other_command ... ok
+test command_processor::tests::engine_level_lighting_commands_do_not_reach_the_ecs ... ok
+test command_processor::tests::lighting_flags_preserve_bits_make_the_two_flags_independent ... ok
+test command_processor::tests::process_set_prim_params ... ok
+test command_processor::tests::batch_spawn_mixed_2d_and_3d ... ok
+test command_processor::tests::lighting_flags_and_light_flags_do_not_clobber_each_other ... ok
+test command_processor::tests::set_depth_adds_depth_component ... ok
+test command_processor::tests::remove_child_from_overflow ... ok
+test command_processor::tests::set_depth_is_ignored_on_a_3d_entity ... ok
+test command_processor::tests::set_light_flags_masks_out_of_range_fields ... ok
+test command_processor::tests::set_light_flags_preserve_bits_change_only_the_mask ... ok
+test command_processor::tests::set_light_flags_writes_type_blend_and_mask ... ok
+test command_processor::tests::set_mesh_handle_updates_component ... ok
+test command_processor::tests::set_parent_adds_parent_component ... ok
+test command_processor::tests::set_parent_with_max_sentinel_unparents ... ok
+test command_processor::tests::set_parent_overflow_children_beyond_32 ... ok
+test command_processor::tests::set_position_on_2d_entity_updates_transform2d ... ok
+test command_processor::tests::set_position_on_3d_entity_updates_position ... ok
+test command_processor::tests::set_position_updates_component ... ok
+test command_processor::tests::set_render_primitive_out_of_range_is_rejected_and_counted ... ok
+test command_processor::tests::set_render_primitive_updates_component ... ok
+test command_processor::tests::set_rotation_2d_on_3d_entity_marks_it_dirty ... ok
+test command_processor::tests::set_rotation_2d_on_3d_entity_rotates_about_z ... ok
+test command_processor::tests::set_rotation_2d_replaces_a_3d_tilt_and_ignores_a_non_finite_angle ... ok
+test command_processor::tests::set_rotation_2d_updates_transform2d ... ok
+test command_processor::tests::set_rotation_quat_on_2d_entity_extracts_angle ... ok
+test command_processor::tests::set_scale_on_2d_entity_updates_transform2d ... ok
+test command_processor::tests::set_texture_layer_updates_component ... ok
+test command_processor::tests::set_transparent_toggles_component ... ok
+test command_processor::tests::spawn_2d_entity_creates_transform2d ... ok
+test command_processor::tests::spawn_3d_entity_creates_position ... ok
+test command_processor::tests::spawn_creates_entity ... ok
+test command_processor::tests::spawn_sets_external_id ... ok
+test components::tests::bounding_radius_is_pod ... ok
+test components::tests::children_add_and_get ... ok
+test components::tests::children_default_is_empty ... ok
+test components::tests::children_max_capacity ... ok
+test components::tests::children_remove ... ok
+test components::tests::children_remove_returns_false_when_not_found ... ok
+test components::tests::children_remove_returns_true_when_found ... ok
+test components::tests::default_bounding_radius_is_half ... ok
+test components::tests::default_position_is_origin ... ok
+test components::tests::default_rotation_is_identity ... ok
+test components::tests::default_scale_is_one ... ok
+test components::tests::default_texture_layer_index_is_zero ... ok
+test components::tests::depth_is_pod ... ok
+test components::tests::local_matrix_default_is_identity ... ok
+test components::tests::mesh_handle_default_is_unit_quad ... ok
+test components::tests::mesh_handle_is_pod ... ok
+test components::tests::model_matrix_is_pod ... ok
+test components::tests::overflow_children_basic ... ok
+test components::tests::parent_default_is_none_sentinel ... ok
+test components::tests::primitive_params_is_pod_and_default_zero ... ok
+test components::tests::render_primitive_default_is_quad ... ok
+test components::tests::render_primitive_is_pod ... ok
+test components::tests::rotation_z_angle_is_the_angle_about_z_whatever_the_length ... ok
+test components::tests::texture_layer_index_is_pod ... ok
+test components::tests::texture_layer_index_pack_unpack ... ok
+test components::tests::transform2d_default_has_unit_scale ... ok
+test components::tests::transform2d_is_pod ... ok
+test components::tests::transparent_is_pod ... ok
+test engine::tests::ambient_light_defaults_to_black_at_full_intensity ... ok
+test engine::tests::engine_level_lighting_does_not_spawn_or_touch_entity_zero ... ok
+test engine::tests::engine_listener_defaults_to_origin ... ok
+test engine::tests::engine_processes_set_listener_position ... ok
+test engine::tests::engine_listener_extrapolates_position ... ok
+test engine::tests::engine_processes_commands_and_ticks ... ok
+test engine::tests::engine_propagates_parent_transforms ... ok
+test engine::tests::fixed_timestep_accumulates ... ok
+test engine::tests::ids_and_transparency::generation_ignores_shrink_to_fit ... ok
+test engine::tests::ids_and_transparency::generation_bumps_once_per_frame_that_changes_the_mapping ... ok
+test engine::tests::ids_and_transparency::spawn_on_a_live_id_gives_a_new_generation_and_the_right_ids ... ok
+test engine::tests::lighting_backend_accepts_known_values_and_falls_back_to_off ... ok
+test engine::tests::model_matrix_updated_after_tick ... ok
+test engine::tests::ids_and_transparency::transparent_count_follows_set_transparent_and_a_despawn_in_the_same_frame ... ok
+test engine::tests::non_finite_ambient_is_rejected_wholesale ... ok
+test engine::tests::render_state_collected_after_update ... ok
+test engine::tests::set_ambient_light_stores_all_four_channels ... ok
+test engine::tests::spiral_of_death_capped ... ok
+test engine::tests::switching_a_light_to_global_reaches_the_gpu_bounds ... ok
+test render_state::tests::as_ptr_returns_null_when_empty ... ok
+test engine::tests::switching_a_light_to_sprite_reaches_the_gpu_bounds ... ok
+test render_state::tests::as_ptr_returns_valid_pointer ... ok
+test render_state::tests::assign_slot_returns_sequential_indices ... ok
+test render_state::tests::bitset_clear ... ok
+test render_state::tests::bitset_ensure_capacity_grows ... ok
+test render_state::tests::bitset_get_out_of_bounds ... ok
+test render_state::tests::bitset_set_and_get ... ok
+test render_state::tests::bitset_set_idempotent ... ok
+test render_state::tests::clear_slot_drops_light_flags_from_recycled_slot ... ok
+test render_state::tests::collect_clears_previous_data ... ok
+test render_state::tests::collect_dirty_staging_3d_root_uses_full_matrix ... ok
+test render_state::tests::collect_dirty_staging_compressed_root ... ok
+test render_state::tests::collect_dirty_staging_precomputed_child ... ok
+test render_state::tests::collect_dirty_staging_writes_only_dirty_slots ... ok
+test render_state::tests::collect_gathers_active_matrices ... ok
+test render_state::tests::collect_gpu_agrees_with_write_slot_on_light_bits ... ok
+test render_state::tests::collect_gpu_gathers_texture_layer_indices ... ok
+test render_state::tests::collect_gpu_counts_like_the_retained_path ... ok
+test render_state::tests::collect_gpu_includes_entity_ids ... ok
+test render_state::tests::collect_gpu_includes_prim_params ... ok
+test render_state::tests::collect_gpu_multiple_entities ... ok
+test render_state::tests::collect_gpu_produces_entity_gpu_data ... ok
+test render_state::tests::collect_gpu_skips_entities_without_bounding_radius ... ok
+test render_state::tests::collect_gpu_soa_produces_separate_buffers ... ok
+test render_state::tests::dirty_tracker_clear_resets_all ... ok
+test render_state::tests::dirty_tracker_dirty_ratio ... ok
+test render_state::tests::dirty_tracker_ensure_capacity_pre_sizes_bitsets ... ok
+test render_state::tests::dirty_tracker_is_meta_dirty ... ok
+test render_state::tests::dirty_tracker_marks_transform_dirty ... ok
+test render_state::tests::dirty_tracker_meta_dirty_ratio ... ok
+test render_state::tests::entity_to_slot_lookup ... ok
+test render_state::tests::gpu_tex_indices_empty_when_no_entities ... ok
+test render_state::tests::ids_changed_ignores_row_rewrites_staging_and_shrink ... ok
+test render_state::tests::ids_changed_is_raised_by_a_flush_that_removes_a_row_only ... ok
+test render_state::tests::ids_changed_is_raised_by_assign_slot_but_not_by_an_idempotent_one ... ok
+test render_state::tests::ids_changed_is_raised_by_collect_gpu ... ok
+test render_state::tests::light_flags_absent_leaves_bits_9_31_clear ... ok
+test render_state::tests::light_flags_cannot_corrupt_prim_type_or_transparent ... ok
+test render_state::tests::light_flags_round_trip_through_render_meta ... ok
+test render_state::tests::light_mask_uses_all_sixteen_bits ... ok
+test render_state::tests::recount_drops_a_transparent_dead_slot_filled_by_an_opaque_last_row ... ok
+test render_state::tests::recount_ignores_the_stale_tail_past_gpu_count ... ok
+test render_state::tests::recount_sees_a_transparent_last_row_moved_into_an_opaque_dead_slot ... ok
+test render_state::tests::set_light_preserves_shadow_and_receive_bits ... ok
+test render_state::tests::render_state_shrink_to_fit ... ok
+test render_state::tests::shadow_and_receive_bits_are_independent_of_light_fields ... ok
+test render_state::tests::soa_bounds_contain_position_and_radius ... ok
+test render_state::tests::soa_render_meta_packs_mesh_and_primitive ... ok
+test render_state::tests::swap_remove_batch_descending ... ok
+test render_state::tests::swap_remove_last_slot ... ok
+test render_state::tests::swap_remove_single_despawn ... ok
+test render_state::tests::transparent_bit_survives_alongside_light_flags ... ok
+test render_state::tests::write_slot_2d_defaults_depth_to_zero ... ok
+test render_state::tests::write_slot_2d_encodes_light_flags ... ok
+test render_state::tests::write_slot_2d_populates_depth_from_depth_component ... ok
+test render_state::tests::write_slot_encodes_transparent_in_render_meta ... ok
+test render_state::tests::write_slot_no_transparent_flag_when_absent ... ok
+test render_state::tests::write_slot_populates_depth_from_position_z ... ok
+test render_state::tests::write_slot_prefers_depth_component_over_position_z ... ok
+test render_state::tests::write_slot_updates_soa_in_place ... ok
+test render_state::tests::write_slot_works_for_2d_entity ... ok
+test render_state::tests::zero_entity_frame_clears_the_tracker ... ok
+test ring_buffer::tests::audit_2026_07_command_types_round_trip ... ok
+test ring_buffer::tests::audit_2026_07_payload_sizes ... ok
+test ring_buffer::tests::character_controller_command_types_round_trip ... ok
+test ring_buffer::tests::character_controller_payload_sizes ... ok
+test ring_buffer::tests::drain_advances_read_head ... ok
+test ring_buffer::tests::empty_buffer_drains_nothing ... ok
+test ring_buffer::tests::every_declared_command_type_is_decodable_and_fits_the_wire ... ok
+test ring_buffer::tests::header_size_is_32_bytes ... ok
+test ring_buffer::tests::max_command_type_matches_last_discriminant ... ok
+test ring_buffer::tests::parse_commands_handles_empty ... ok
+test ring_buffer::tests::parse_commands_handles_incomplete ... ok
+test ring_buffer::tests::parse_commands_reads_multiple ... ok
+test ring_buffer::tests::parse_commands_reads_position_payload ... ok
+test ring_buffer::tests::parse_commands_reads_set_texture_layer ... ok
+test ring_buffer::tests::parse_commands_reads_spawn ... ok
+test ring_buffer::tests::parse_commands_reads_spawn_2d ... ok
+test ring_buffer::tests::parse_set_depth ... ok
+test ring_buffer::tests::parse_set_listener_position ... ok
+test ring_buffer::tests::parse_set_mesh_handle ... ok
+test ring_buffer::tests::parse_set_parent ... ok
+test ring_buffer::tests::parse_set_render_primitive ... ok
+test ring_buffer::tests::parse_set_rotation_2d ... ok
+test ring_buffer::tests::parse_set_transparent ... ok
+test ring_buffer::tests::phase17_lighting_command_types_round_trip ... ok
+test ring_buffer::tests::phase17_lighting_payload_sizes ... ok
+test ring_buffer::tests::physics_command_types_round_trip ... ok
+test ring_buffer::tests::physics_debug_command_type_round_trip ... ok
+test ring_buffer::tests::physics_payload_sizes_within_limit ... ok
+test ring_buffer::tests::reads_multiple_commands ... ok
+test ring_buffer::tests::reads_position_command_with_payload ... ok
+test ring_buffer::tests::reads_spawn_2d_command ... ok
+test ring_buffer::tests::reads_spawn_command ... ok
+test ring_buffer::tests::set_depth_payload_size_is_4 ... ok
+test ring_buffer::tests::set_depth_round_trip ... ok
+test ring_buffer::tests::set_listener_position_payload_size_is_12 ... ok
+test ring_buffer::tests::set_prim_params_0_round_trip ... ok
+test ring_buffer::tests::set_prim_params_1_round_trip ... ok
+test ring_buffer::tests::set_rotation_2d_payload_size_is_4 ... ok
+test ring_buffer::tests::set_rotation_2d_round_trip ... ok
+test ring_buffer::tests::set_transparent_payload_size_is_1 ... ok
+test ring_buffer::tests::set_transparent_round_trip ... ok
+test ring_buffer::tests::spawn_entity_payload_size_is_1 ... ok
+test systems::tests::bounds_override_pins_a_light_radius_too ... ok
+test systems::tests::bounds_override_pins_a_sprite_light_radius_too ... ok
+test systems::tests::count_active_entities ... ok
+test systems::tests::global_and_directional_lights_are_never_culled ... ok
+test systems::tests::light_radius_follows_prim_params_slot_3 ... ok
+test systems::tests::light_radius_ignores_transform_scale ... ok
+test systems::tests::light_radius_rejects_negative_and_non_finite_range ... ok
+test systems::tests::line_radius_covers_its_endpoints_and_half_its_width ... ok
+test systems::tests::line_radius_follows_the_transform_scale ... ok
+test systems::tests::line_radius_holds_under_shear ... ok
+test systems::tests::line_radius_yields_to_bounds_override ... ok
+test systems::tests::non_light_entities_keep_matrix_derived_radius ... ok
+test systems::tests::pixel_width_line_radius_is_its_endpoints ... ok
+test systems::tests::point_and_spot_lights_keep_their_range ... ok
+test systems::tests::propagate_transforms_applies_parent_matrix ... ok
+test systems::tests::propagate_transforms_includes_overflow_children ... ok
+test systems::tests::propagate_transforms_skips_unparented ... ok
+test systems::tests::sprite_light_radius_ignores_a_scaled_rotated_parent ... ok
+test systems::tests::sprite_light_radius_is_its_range_times_sqrt_2 ... ok
+test systems::tests::sprite_light_radius_reaches_its_farthest_corner_at_any_rotation ... ok
+test systems::tests::sprite_light_radius_saturates_at_f32_max ... ok
+test systems::tests::sprite_light_radius_rejects_non_positive_and_non_finite_range ... ok
+test systems::tests::transform_applies_scale ... ok
+test systems::tests::transform_computes_matrix ... ok
+test systems::tests::transform_system_2d_builds_identity_model_matrix ... ok
+test systems::tests::transform_system_2d_with_rotation ... ok
+test systems::tests::transform_system_2d_with_translation ... ok
+test systems::tests::velocity_moves_position ... ok
+test systems::tests::velocity_system_2d_does_not_affect_3d_entities ... ok
+test systems::tests::velocity_system_2d_updates_transform2d ... ok
+test engine::tests::ids_and_transparency::recount_and_generation_hold_over_seeded_random_churn ... ok
+
+test result: ok. 223 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/verify_2d.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b/plan-8b/target/debug/deps/verify_2d-a32adb8dd11db1ff)
+
+running 9 tests
+test d7_a_2d_twin_at_depth_d_shares_its_row_with_a_3d_twin_at_z_minus_d ... ok
+test d1_a_2d_entity_and_its_3d_twin_share_their_gpu_row ... ok
+test d6_depth_on_a_3d_entity_is_ignored ... ok
+test d3_a_light_on_transform2d_culls_against_its_range_in_format_0 ... ok
+test d5_a_2d_childs_depth_is_relative_and_follows_its_parent ... ok
+test d2_moving_twins_stay_on_the_same_row ... ok
+test d8_a_sprite_light_culls_on_its_half_diagonal_and_carries_its_cookie_in_both_archetypes ... ok
+test d4_depth_is_the_z_of_a_2d_root_in_its_row_its_bounds_and_format_0 ... ok
+test d9_a_texture_set_frames_before_the_light_and_a_cookie_cleared_or_changed_alone_reach_the_gpu ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/verify_determinism.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b/plan-8b/target/debug/deps/verify_determinism-4191e84508c8c656)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/verify_findings.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b/plan-8b/target/debug/deps/verify_findings-5416eb35facb049a)
+
+running 19 tests
+test v4b_2d_root_still_uses_the_compressed_format ... ok
+test v4_3d_root_staging_keeps_z_scale_and_xy_rotation ... ok
+test v5_hierarchy_propagates_at_any_depth ... ok
+test v10_stale_dirty_bits_survive_empty_frame ... ok
+test v5b_self_parent_is_rejected ... ok
+test v5a_scale_and_rotation_compose_down_the_chain ... ok
+test v1_despawn_then_spawn_same_batch_keeps_both_correct ... ok
+test v2_repeated_id_recycling_never_corrupts_slots ... ok
+test v3_velocity_entity_is_staged_this_frame ... ok
+test v5c_parent_cycle_is_rejected ... ok
+test v5d_parent_to_unknown_id_is_rejected ... ok
+test v6_out_of_range_entity_id_is_rejected_not_allocated ... ok
+test v6b_u32_max_id_is_rejected ... ok
+test v2b_object_pool_churn_keeps_slots_and_world_in_sync ... ok
+test v7_unknown_opcode_drops_rest_of_batch ... ok
+test v8_duplicate_spawn_retires_the_previous_entity ... ok
+test v9_nan_never_reaches_gpu_buffers ... ok
+test v9b_nan_does_not_poison_descendants ... ok
+test v6c_highest_legal_id_still_works ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/verify_hier.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b/plan-8b/target/debug/deps/verify_hier-a568151eb11a4af7)
+
+running 8 tests
+test h2_despawning_a_child_removes_it_from_the_parent ... ok
+test h1_despawning_a_parent_orphans_its_children_cleanly ... ok
+test h6_a_2d_child_is_drawn_at_its_world_position ... ok
+test h4_parenting_to_an_unknown_id_is_rejected ... ok
+test h3_children_list_never_holds_duplicates ... ok
+test h7_every_culling_sphere_is_centred_on_the_world_position ... ok
+test h5_overflow_children_are_removed_on_despawn ... ok
+test h8_an_orphaned_child_is_restaged_at_its_new_world_position ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/verify_physics.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b/plan-8b/target/debug/deps/verify_physics-120b05a43d22eaaa)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/verify_reuse.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b/plan-8b/target/debug/deps/verify_reuse-1df059e355c0ff94)
+
+running 1 test
+test r4_duplicate_id_inside_one_spawn_run_leaves_one_entity ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/verify_ring.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b/plan-8b/target/debug/deps/verify_ring-f6a6dd1f910f9b50)
+
+running 8 tests
+test r2b_out_of_range_write_head_is_rejected ... ok
+test r2_zero_capacity_is_rejected ... ok
+test r3_full_reads_as_empty ... ok
+test r4_empty_frame_clears_dirty_bits ... ok
+test r1_drain_resyncs_after_an_unknown_opcode ... ok
+test r5_staging_pointer_moves_every_frame ... ok
+test r6_bounding_radius_follows_scale ... ok
+test r6b_explicit_bounding_radius_wins ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/verify_snapshot.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b/plan-8b/target/debug/deps/verify_snapshot-8ac1197451ed45b9)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests hyperion_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

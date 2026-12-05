@@ -1,0 +1,45 @@
+     Running unittests src/lib.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b-panel/panel-target/debug/deps/hyperion_core-3f26f100ead0ecba)
+test engine::tests::character_controller_grounded_on_floor ... FAILED
+test engine::tests::ball_falls_under_gravity ... FAILED
+test physics::tests::physics_sync_post_writes_back_transform2d ... FAILED
+test physics::tests::physics_world_default_gravity ... FAILED
+test physics::tests::physics_world_default_trait ... FAILED
+test physics::tests::physics_world_default_length_unit ... FAILED
+test physics::tests::physics_world_step_moves_dynamic_body ... FAILED
+thread 'engine::tests::character_controller_grounded_on_floor' (953706) panicked at crates/hyperion-core/src/engine.rs:2481:9:
+thread 'engine::tests::ball_falls_under_gravity' (953704) panicked at crates/hyperion-core/src/engine.rs:2307:9:
+thread 'physics::tests::physics_sync_post_writes_back_transform2d' (953797) panicked at crates/hyperion-core/src/physics.rs:1871:9:
+thread 'physics::tests::physics_world_default_gravity' (953806) panicked at crates/hyperion-core/src/physics.rs:1528:9:
+thread 'physics::tests::physics_world_default_trait' (953808) panicked at crates/hyperion-core/src/physics.rs:1571:9:
+thread 'physics::tests::physics_world_default_length_unit' (953807) panicked at crates/hyperion-core/src/physics.rs:1534:9:
+thread 'physics::tests::physics_world_step_moves_dynamic_body' (953813) panicked at crates/hyperion-core/src/physics.rs:1592:9:
+test result: FAILED. 340 passed; 7 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+     Running tests/verify_2d.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b-panel/panel-target/debug/deps/verify_2d-005afcc32784fc5a)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/verify_determinism.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b-panel/panel-target/debug/deps/verify_determinism-cb025fc2e8ee46f9)
+test d2_ccd_prevents_tunneling_and_the_control_still_tunnels ... FAILED
+thread 'd2_ccd_prevents_tunneling_and_the_control_still_tunnels' (953996) panicked at crates/hyperion-core/tests/verify_determinism.rs:163:5:
+test result: FAILED. 3 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/verify_findings.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b-panel/panel-target/debug/deps/verify_findings-ed062036e02d0fb0)
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/verify_hier.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b-panel/panel-target/debug/deps/verify_hier-d0691c8a71c80d37)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/verify_physics.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b-panel/panel-target/debug/deps/verify_physics-3a8d785e3730b39f)
+test p13_character_up_follows_gravity ... FAILED
+test p18_rotation_angle_rotates_a_3d_body_and_keeps_its_momentum ... FAILED
+test p17_a_parented_physics_body_is_drawn_on_its_collider ... FAILED
+test p16_child_of_a_physics_body_follows_it_on_the_gpu ... FAILED
+test p11b_teleport_body_clears_velocity ... FAILED
+thread 'p13_character_up_follows_gravity' (954137) panicked at crates/hyperion-core/tests/verify_physics.rs:696:5:
+thread 'p18_rotation_angle_rotates_a_3d_body_and_keeps_its_momentum' (954143) panicked at crates/hyperion-core/tests/verify_physics.rs:467:5:
+thread 'p17_a_parented_physics_body_is_drawn_on_its_collider' (954142) panicked at crates/hyperion-core/tests/verify_physics.rs:874:5:
+thread 'p16_child_of_a_physics_body_follows_it_on_the_gpu' (954141) panicked at crates/hyperion-core/tests/verify_physics.rs:828:5:
+thread 'p11b_teleport_body_clears_velocity' (954135) panicked at crates/hyperion-core/tests/verify_physics.rs:435:5:
+test result: FAILED. 32 passed; 5 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/verify_reuse.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b-panel/panel-target/debug/deps/verify_reuse-9d9c9bc550407026)
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/verify_ring.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b-panel/panel-target/debug/deps/verify_ring-4a3493e6c9d0ea89)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/verify_snapshot.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b-panel/panel-target/debug/deps/verify_snapshot-8f20310f3481f158)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

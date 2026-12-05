@@ -1,0 +1,20 @@
+   Compiling hyperion-core v0.1.0 (/private/tmp/claude-501/s/071674104610/scratchpad/step8b/plan-8b/tmp-task3/crates/hyperion-core)
+    Finished `test` profile [optimized + debuginfo] target(s) in 2.46s
+     Running tests/verify_physics.rs (target-red/debug/deps/verify_physics-3a8d785e3730b39f)
+
+running 12 tests
+test p33_removed_flag_on_a_sensor ... ok
+test p39_a_pair_touching_without_pushing_reports_no_contact_force ... ok
+test p36_set_collider_sensor_gives_and_takes_back_the_kinematic_pairs ... ok
+test p37_a_restored_sensor_keeps_the_kinematic_pairs ... ok
+test p34_a_kinematic_character_fires_a_sensor_zone ... ok
+test p31_reused_index_self_replacement_stops_then_starts ... ok
+test p38_a_pressed_pair_reports_one_contact_force_per_tick_until_it_sleeps ... ok
+test p3_joint_motor_targets_the_free_axis ... ok
+test p35_kinematic_solids_still_fire_nothing ... ok
+test p3b_revolute_motor_still_uses_the_angular_axis ... ok
+test p32_removed_flag_tells_a_removal_from_a_separation ... ok
+test p30_reused_index_churn_of_200_frames ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 0.01s
+

@@ -1,0 +1,108 @@
+==================== R1 removed from event.started() (exit 101)
+failures:
+thread 'p32_removed_flag_tells_a_removal_from_a_separation' (1215472) panicked at crates/hyperion-core/tests/verify_physics.rs:1228:9:
+  left: [((0, 1), 1, 0, 0)]
+ right: [((0, 1), 1, 0, 1)]
+thread 'p33_removed_flag_on_a_sensor' (1215473) panicked at crates/hyperion-core/tests/verify_physics.rs:1267:5:
+  left: [((10, 11), 0, 1, 1)]
+ right: [((10, 11), 0, 1, 0)]
+failures:
+    p32_removed_flag_tells_a_removal_from_a_separation
+    p33_removed_flag_on_a_sensor
+test result: FAILED. 49 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+error: test failed, to rerun pass `-p hyperion-core --test verify_physics`
+==================== R2 removed always 0 (exit 101)
+failures:
+thread 'p33_removed_flag_on_a_sensor' (1215757) panicked at crates/hyperion-core/tests/verify_physics.rs:1268:5:
+  left: [((10, 11), 1, 1, 0)]
+ right: [((10, 11), 1, 1, 1)]
+thread 'p32_removed_flag_tells_a_removal_from_a_separation' (1215756) panicked at crates/hyperion-core/tests/verify_physics.rs:1228:9:
+  left: [((0, 1), 1, 0, 0)]
+ right: [((0, 1), 1, 0, 1)]
+failures:
+    p32_removed_flag_tells_a_removal_from_a_separation
+    p33_removed_flag_on_a_sensor
+test result: FAILED. 49 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+error: test failed, to rerun pass `-p hyperion-core --test verify_physics`
+==================== R3 _pad before removed (exit 101)
+failures:
+thread 'p32_removed_flag_tells_a_removal_from_a_separation' (1216070) panicked at crates/hyperion-core/tests/verify_physics.rs:1208:5:
+  left: 11
+ right: 10
+failures:
+    p32_removed_flag_tells_a_removal_from_a_separation
+test result: FAILED. 50 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+error: test failed, to rerun pass `-p hyperion-core --test verify_physics`
+==================== R4 removed from event.sensor() (exit 101)
+failures:
+thread 'p32_removed_flag_tells_a_removal_from_a_separation' (1216412) panicked at crates/hyperion-core/tests/verify_physics.rs:1228:9:
+  left: [((0, 1), 1, 0, 0)]
+ right: [((0, 1), 1, 0, 1)]
+thread 'p33_removed_flag_on_a_sensor' (1216413) panicked at crates/hyperion-core/tests/verify_physics.rs:1266:5:
+  left: [((10, 11), 1, 1, 1)]
+ right: [((10, 11), 1, 1, 0)]
+failures:
+    p32_removed_flag_tells_a_removal_from_a_separation
+    p33_removed_flag_on_a_sensor
+test result: FAILED. 49 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+error: test failed, to rerun pass `-p hyperion-core --test verify_physics`
+==================== R5 removed always 1 (exit 101)
+failures:
+thread 'p32_removed_flag_tells_a_removal_from_a_separation' (1216672) panicked at crates/hyperion-core/tests/verify_physics.rs:1217:5:
+  left: [((0, 1), 1, 0, 1)]
+ right: [((0, 1), 1, 0, 0)]
+thread 'p33_removed_flag_on_a_sensor' (1216673) panicked at crates/hyperion-core/tests/verify_physics.rs:1266:5:
+  left: [((10, 11), 1, 1, 1)]
+ right: [((10, 11), 1, 1, 0)]
+failures:
+    p32_removed_flag_tells_a_removal_from_a_separation
+    p33_removed_flag_on_a_sensor
+test result: FAILED. 49 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+error: test failed, to rerun pass `-p hyperion-core --test verify_physics`
+==================== T1 decode byte 11 (exit 1)
+      Tests  2 failed | 20 passed (22)
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+ FAIL  src/physics-api.test.ts > drainCollisionEvents > reads byte 10 as removed: any non-zero value, byte 11 ignored
+AssertionError: expected [ …(3) ] to deeply equal [ …(3) ]
+ FAIL  src/physics-api.test.ts > PhysicsAPI > passes removed last to the end and sensor-exit callbacks
+AssertionError: expected [ [ 3, 4, false, false ], …(2) ] to deeply equal [ [ 3, 4, false, true ], …(2) ]
+==================== T2 removed always false (exit 1)
+      Tests  2 failed | 20 passed (22)
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+ FAIL  src/physics-api.test.ts > drainCollisionEvents > reads byte 10 as removed: any non-zero value, byte 11 ignored
+AssertionError: expected [ …(3) ] to deeply equal [ …(3) ]
+ FAIL  src/physics-api.test.ts > PhysicsAPI > passes removed last to the end and sensor-exit callbacks
+AssertionError: expected [ [ 3, 4, false, false ], …(2) ] to deeply equal [ [ 3, 4, false, true ], …(2) ]
+==================== T3 === 1 instead of !== 0 (exit 1)
+      Tests  1 failed | 21 passed (22)
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+ FAIL  src/physics-api.test.ts > drainCollisionEvents > reads byte 10 as removed: any non-zero value, byte 11 ignored
+AssertionError: expected [ …(3) ] to deeply equal [ …(3) ]
+==================== T4 collision callbacks without removed (exit 1)
+      Tests  3 failed | 19 passed (22)
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 3 ⎯⎯⎯⎯⎯⎯⎯
+ FAIL  src/physics-api.test.ts > PhysicsAPI > onCollisionStart fires callback on dispatch
+AssertionError: expected "vi.fn()" to be called with arguments: [ 1, 2, false, false ]
+ FAIL  src/physics-api.test.ts > PhysicsAPI > onCollisionEnd fires callback on dispatch
+AssertionError: expected "vi.fn()" to be called with arguments: [ 3, 4, false, false ]
+ FAIL  src/physics-api.test.ts > PhysicsAPI > passes removed last to the end and sensor-exit callbacks
+AssertionError: expected [ [ 3, 4, false ], …(2) ] to deeply equal [ [ 3, 4, false, true ], …(2) ]
+==================== T5 collision callbacks get isSensor as removed (exit 1)
+      Tests  1 failed | 21 passed (22)
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+ FAIL  src/physics-api.test.ts > PhysicsAPI > passes removed last to the end and sensor-exit callbacks
+AssertionError: expected [ [ 3, 4, false, false ], …(2) ] to deeply equal [ [ 3, 4, false, true ], …(2) ]
+==================== T6 sensor callbacks without removed (exit 1)
+      Tests  3 failed | 19 passed (22)
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 3 ⎯⎯⎯⎯⎯⎯⎯
+ FAIL  src/physics-api.test.ts > PhysicsAPI > passes removed last to the end and sensor-exit callbacks
+AssertionError: expected [ [ 9 ], [ 8 ] ] to deeply equal [ [ 9, true ], [ 8, false ] ]
+ FAIL  src/physics-api.test.ts > PhysicsAPI > onSensorEnter filters by entity ID
+AssertionError: expected "vi.fn()" to be called with arguments: [ 5, false ]
+ FAIL  src/physics-api.test.ts > PhysicsAPI > onSensorEnter bidirectional check
+AssertionError: expected "vi.fn()" to be called with arguments: [ 1, false ]
+==================== T7 sensor callbacks get !started as removed (exit 1)
+      Tests  1 failed | 21 passed (22)
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+ FAIL  src/physics-api.test.ts > PhysicsAPI > passes removed last to the end and sensor-exit callbacks
+AssertionError: expected [ [ 9, true ], [ 8, true ] ] to deeply equal [ [ 9, true ], [ 8, false ] ]

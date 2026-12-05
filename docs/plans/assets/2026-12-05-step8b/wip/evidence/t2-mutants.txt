@@ -1,0 +1,12 @@
+R1 removed from event.started() exit 101 | test result: FAILED. 49 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+R2 removed always 0 exit 101 | test result: FAILED. 49 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+R3 _pad before removed exit 101 | test result: FAILED. 50 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+R4 removed from event.sensor() exit 101 | test result: FAILED. 49 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+R5 removed always 1 exit 101 | test result: FAILED. 49 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+T1 decode byte 11 exit 1 | Tests  2 failed | 20 passed (22) / ⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+T2 removed always false exit 1 | Tests  2 failed | 20 passed (22) / ⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+T3 === 1 instead of !== 0 exit 1 | Tests  1 failed | 21 passed (22) / ⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+T4 collision callbacks without removed exit 1 | Tests  3 failed | 19 passed (22) / ⎯⎯⎯⎯⎯⎯⎯ Failed Tests 3 ⎯⎯⎯⎯⎯⎯⎯
+T5 collision callbacks get isSensor as removed exit 1 | Tests  1 failed | 21 passed (22) / ⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+T6 sensor callbacks without removed exit 1 | Tests  3 failed | 19 passed (22) / ⎯⎯⎯⎯⎯⎯⎯ Failed Tests 3 ⎯⎯⎯⎯⎯⎯⎯
+T7 sensor callbacks get !started as removed exit 1 | Tests  1 failed | 21 passed (22) / ⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯

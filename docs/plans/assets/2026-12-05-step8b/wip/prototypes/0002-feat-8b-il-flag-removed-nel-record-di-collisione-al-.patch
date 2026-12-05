@@ -1,0 +1,378 @@
+From b465728abe6e94beb0ec1afabcf29844867e0bb9 Mon Sep 17 00:00:00 2001
+From: edocico <138378767+edocico@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 11:28:45 +0100
+Subject: [PATCH 2/3] feat(8b): il flag removed nel record di collisione, al
+ byte 10, e in coda alle callback
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/hyperion-core/src/physics.rs          | 16 +++-
+ crates/hyperion-core/tests/verify_physics.rs | 89 ++++++++++++++++++++
+ ts/src/physics-api.test.ts                   | 78 +++++++++++++++--
+ ts/src/physics-api.ts                        | 40 +++++++--
+ 4 files changed, 209 insertions(+), 14 deletions(-)
+
+diff --git a/crates/hyperion-core/src/physics.rs b/crates/hyperion-core/src/physics.rs
+index d6d3e00..865c912 100644
+--- a/crates/hyperion-core/src/physics.rs
++++ b/crates/hyperion-core/src/physics.rs
+@@ -185,6 +185,13 @@ mod world {
+     pub(crate) static mut OVERLAP_RESULTS: Vec<u32> = Vec::new();
+ 
+     /// Collision event translated to external entity IDs.
++    ///
++    /// `removed` is Rapier's REMOVED flag: 1 on the `Stopped` of a pair one of
++    /// whose colliders left the collider set (its entity despawned or spawned
++    /// again on a live id, its collider or body destroyed or replaced), 0 on a
++    /// separation and on every `Started`. It is pair-level: it does not say
++    /// which side left. Rapier also reports a disabled collider as removed;
++    /// Hyperion never disables one.
+     #[repr(C)]
+     #[derive(Debug, Clone, Copy, PartialEq)]
+     pub struct HyperionCollisionEvent {
+@@ -192,7 +199,8 @@ mod world {
+         pub entity_b: u32,       // 4B
+         pub event_type: u8,      // 1B (0=started, 1=stopped)
+         pub is_sensor: u8,       // 1B
+-        pub _pad: [u8; 2],       // 2B alignment
++        pub removed: u8,         // 1B, byte 10 (1 = a collider of the pair left the simulation)
++        pub _pad: u8,            // 1B alignment
+     }  // 12 bytes total, 4-byte aligned
+ 
+     /// Contact force event translated to external entity IDs.
+@@ -508,7 +516,8 @@ mod world {
+                     entity_b,
+                     event_type: if event.started() { 0 } else { 1 },
+                     is_sensor: if event.sensor() { 1 } else { 0 },
+-                    _pad: [0; 2],
++                    removed: if event.removed() { 1 } else { 0 },
++                    _pad: 0,
+                 });
+             }
+         }
+@@ -1918,7 +1927,8 @@ mod tests {
+             entity_b: 2,
+             event_type: 0,
+             is_sensor: 1,
+-            _pad: [0; 2],
++            removed: 0,
++            _pad: 0,
+         };
+         assert_eq!(evt.is_sensor, 1);
+         assert_eq!(evt.event_type, 0);
+diff --git a/crates/hyperion-core/tests/verify_physics.rs b/crates/hyperion-core/tests/verify_physics.rs
+index dc80d20..7e9724f 100644
+--- a/crates/hyperion-core/tests/verify_physics.rs
++++ b/crates/hyperion-core/tests/verify_physics.rs
+@@ -1179,3 +1179,92 @@ fn p31_reused_index_self_replacement_stops_then_starts() {
+     assert_eq!(all, vec![((0, 1), 1), ((0, 1), 0)], "the removal's Stopped, then the new Started");
+     assert_map_holds_the_live_colliders(&e, "self replacement");
+ }
++
++// ─────────────────────────────────────────────────────────────────
++// Step 8b: the REMOVED flag (decision 3, second commit).
++//
++// Rapier flags with REMOVED the Stopped of a pair one of whose colliders left
++// the collider set (`remove_collider` in its narrow phase: REMOVED on a
++// contact, REMOVED | SENSOR on an intersection), and no other event: a
++// separation's Stopped and every Started go without it. The record carries
++// the flag at byte 10, `_pad` at 11; it stays 12 bytes.
++// ─────────────────────────────────────────────────────────────────
++
++/// One event as (pair, event_type, is_sensor, removed).
++fn record(ev: &HyperionCollisionEvent) -> ((u32, u32), u8, u8, u8) {
++    (pair(ev), ev.event_type, ev.is_sensor, ev.removed)
++}
++fn records(evs: &[HyperionCollisionEvent]) -> Vec<((u32, u32), u8, u8, u8)> {
++    evs.iter().map(record).collect()
++}
++
++/// Between two contacts: a separation gives a Stopped with 0; each of the six
++/// ways a collider leaves (p20-p25) a Stopped with 1, in the first frame,
++/// whether the entity lives on or not; a collider replaced in place gives, in
++/// the same frame, the removal's Stopped with 1, then a fresh Started with 0.
++#[test]
++fn p32_removed_flag_tells_a_removal_from_a_separation() {
++    assert_eq!(std::mem::size_of::<HyperionCollisionEvent>(), 12);
++    assert_eq!(std::mem::offset_of!(HyperionCollisionEvent, removed), 10);
++
++    let run = |batch: &[Command], frames: usize| {
++        let mut e = overlapping_pair();
++        e.process_commands(batch);
++        records(&collect(&mut e, frames))
++    };
++    let separated = run(&[teleport(1, 5000.0, 5000.0, 0.0)], 3);
++    println!("P32 separated: {separated:?}");
++    assert_eq!(separated, vec![((0, 1), 1, 0, 0)], "a separation is not a removal");
++    for (name, batch) in [
++        ("despawn", vec![despawn(1)]),
++        ("spawn on a live id", vec![spawn2d(1)]),
++        ("CreateRigidBody on a live body", vec![body(1, 0)]),
++        ("CreateCollider on a live collider, shape rejected", vec![collider(1, 0, 0.0, 0.0)]),
++        ("DestroyRigidBody", vec![cmd(CommandType::DestroyRigidBody, 1, [0u8; 16])]),
++        ("DestroyCollider", vec![cmd(CommandType::DestroyCollider, 1, [0u8; 16])]),
++    ] {
++        let got = run(&batch, 1);
++        println!("P32 {name}: {got:?}");
++        assert_eq!(got, vec![((0, 1), 1, 0, 1)], "{name}: a removal");
++    }
++    let replaced = run(&[collider(1, 0, 20.0, 0.0), events(1, 0x01)], 1);
++    println!("P32 replaced: {replaced:?}");
++    assert_eq!(replaced, vec![((0, 1), 1, 0, 1), ((0, 1), 0, 0, 0)],
++        "a replaced collider: the removal's Stopped, then a Started without the flag");
++}
++
++/// The sensor path (intersection pairs, apart from p32's contacts): an exit by
++/// teleport carries 0, and so does the re-entry's Started; the exit of a
++/// removal carries 1 whichever side left, the collected coin or the player
++/// (the flag is pair-level). The harness's `sensorVerdict` reads these cases.
++#[test]
++fn p33_removed_flag_on_a_sensor() {
++    // A dynamic player (10) inside a fixed sensor coin (11), as in p27.
++    fn player_in_coin() -> Engine {
++        let mut e = weightless_world();
++        e.process_commands(&[
++            spawn2d(10), setpos(10, 0.0, 0.0), body(10, 0), collider(10, 0, 5.0, 0.0),
++            spawn2d(11), setpos(11, 0.0, 0.0), body(11, 1), collider(11, 1, 40.0, 40.0), sensor(11), events(11, 0x01),
++        ]);
++        let first = collect(&mut e, 3);
++        assert!(first.iter().any(|ev| ev.event_type == 0 && ev.is_sensor == 1 && pair(ev) == (10, 11)),
++            "premise: the player is inside the coin");
++        e
++    }
++    let mut e = player_in_coin();
++    e.process_commands(&[teleport(10, 5000.0, 5000.0, 0.0)]);
++    let out = records(&collect(&mut e, 3));
++    e.process_commands(&[teleport(10, 0.0, 0.0, 0.0)]);
++    let back = records(&collect(&mut e, 3));
++    let mut e = player_in_coin();
++    e.process_commands(&[despawn(11)]);
++    let collected = records(&collect(&mut e, 2));
++    let mut e = player_in_coin();
++    e.process_commands(&[despawn(10)]);
++    let player_gone = records(&collect(&mut e, 2));
++    println!("P33 out {out:?}, back {back:?}, coin collected {collected:?}, player destroyed {player_gone:?}");
++    assert_eq!(out, vec![((10, 11), 1, 1, 0)], "an exit by teleport is not a removal");
++    assert_eq!(back, vec![((10, 11), 0, 1, 0)], "the re-entry");
++    assert_eq!(collected, vec![((10, 11), 1, 1, 1)], "the collected coin's exit");
++    assert_eq!(player_gone, vec![((10, 11), 1, 1, 1)], "the destroyed player's exit");
++}
+diff --git a/ts/src/physics-api.test.ts b/ts/src/physics-api.test.ts
+index b32990a..dd9a603 100644
+--- a/ts/src/physics-api.test.ts
++++ b/ts/src/physics-api.test.ts
+@@ -27,8 +27,34 @@ describe('drainCollisionEvents', () => {
+ 
+     const events = drainCollisionEvents(buf, 0, 2);
+     expect(events).toHaveLength(2);
+-    expect(events[0]).toEqual({ entityA: 10, entityB: 20, started: true, isSensor: false });
+-    expect(events[1]).toEqual({ entityA: 30, entityB: 40, started: false, isSensor: true });
++    expect(events[0]).toEqual({ entityA: 10, entityB: 20, started: true, isSensor: false, removed: false });
++    expect(events[1]).toEqual({ entityA: 30, entityB: 40, started: false, isSensor: true, removed: false });
++  });
++
++  it('reads byte 10 as removed: any non-zero value, byte 11 ignored', () => {
++    const buf = new ArrayBuffer(36); // 3 events
++    const dv = new DataView(buf);
++    // [entityA, entityB, event_type, is_sensor, removed (byte 10), _pad (byte 11)]
++    const rows = [
++      [1, 2, 1, 0, 1, 0], // a removal
++      [3, 4, 1, 1, 0, 0xff], // a separation whose pad byte is set: ignored
++      [5, 6, 1, 1, 2, 0], // a per-side bit a later record may carry: still a removal
++    ];
++    rows.forEach(([a, b, type, sensor, removed, pad], i) => {
++      const off = i * 12;
++      dv.setUint32(off, a, true);
++      dv.setUint32(off + 4, b, true);
++      dv.setUint8(off + 8, type);
++      dv.setUint8(off + 9, sensor);
++      dv.setUint8(off + 10, removed);
++      dv.setUint8(off + 11, pad);
++    });
++
++    expect(drainCollisionEvents(buf, 0, 3)).toEqual([
++      { entityA: 1, entityB: 2, started: false, isSensor: false, removed: true },
++      { entityA: 3, entityB: 4, started: false, isSensor: true, removed: false },
++      { entityA: 5, entityB: 6, started: false, isSensor: true, removed: true },
++    ]);
+   });
+ });
+ 
+@@ -89,7 +115,7 @@ describe('PhysicsAPI', () => {
+     };
+ 
+     api._dispatch();
+-    expect(cb).toHaveBeenCalledWith(1, 2, false);
++    expect(cb).toHaveBeenCalledWith(1, 2, false, false);
+   });
+ 
+   it('onCollisionEnd fires callback on dispatch', () => {
+@@ -113,7 +139,47 @@ describe('PhysicsAPI', () => {
+     };
+ 
+     api._dispatch();
+-    expect(cb).toHaveBeenCalledWith(3, 4, false);
++    expect(cb).toHaveBeenCalledWith(3, 4, false, false);
++  });
++
++  it('passes removed last to the end and sensor-exit callbacks', () => {
++    const api = new PhysicsAPI();
++    const end = vi.fn();
++    const exit7 = vi.fn();
++    const exit9 = vi.fn();
++    api.onCollisionEnd(end);
++    api.onSensorExit(7, exit7);
++    api.onSensorExit(9, exit9);
++
++    const buf = new ArrayBuffer(36); // 3 stopped events
++    const dv = new DataView(buf);
++    // [entityA, entityB, is_sensor, removed]
++    const rows = [
++      [3, 4, 0, 1], // a contact whose collider left the simulation
++      [7, 9, 1, 1], // a sensor pair whose collider left (a collected pickup)
++      [7, 8, 1, 0], // a sensor pair that separated
++    ];
++    rows.forEach(([a, b, sensor, removed], i) => {
++      const off = i * 12;
++      dv.setUint32(off, a, true);
++      dv.setUint32(off + 4, b, true);
++      dv.setUint8(off + 8, 1); // stopped
++      dv.setUint8(off + 9, sensor);
++      dv.setUint8(off + 10, removed);
++    });
++
++    (api as any)._wasm = {
++      memory: { buffer: buf },
++      engine_collision_events_count: () => 3,
++      engine_collision_events_ptr: () => 0,
++      engine_contact_force_events_count: () => 0,
++      engine_contact_force_events_ptr: () => 0,
++    };
++
++    api._dispatch();
++    expect(end.mock.calls).toEqual([[3, 4, false, true], [7, 9, true, true], [7, 8, true, false]]);
++    expect(exit7.mock.calls).toEqual([[9, true], [8, false]]);
++    expect(exit9.mock.calls).toEqual([[7, true]]);
+   });
+ 
+   it('onContactForce fires callback with direction', () => {
+@@ -187,7 +253,7 @@ describe('PhysicsAPI', () => {
+     };
+ 
+     api._dispatch();
+-    expect(cb).toHaveBeenCalledWith(5); // other entity
++    expect(cb).toHaveBeenCalledWith(5, false); // other entity, then removed
+   });
+ 
+   it('onSensorEnter bidirectional check', () => {
+@@ -211,7 +277,7 @@ describe('PhysicsAPI', () => {
+     };
+ 
+     api._dispatch();
+-    expect(cb).toHaveBeenCalledWith(1); // other entity
++    expect(cb).toHaveBeenCalledWith(1, false); // other entity, then removed
+   });
+ 
+   it('destroy clears all callbacks', () => {
+diff --git a/ts/src/physics-api.ts b/ts/src/physics-api.ts
+index 866e8d4..79f2084 100644
+--- a/ts/src/physics-api.ts
++++ b/ts/src/physics-api.ts
+@@ -35,6 +35,14 @@ export interface CollisionEvent {
+   entityB: number;
+   started: boolean;
+   isSensor: boolean;
++  /**
++   * True on the end of a pair one of whose colliders left the simulation: its
++   * entity was destroyed (or spawned again on a live id), or its collider or
++   * body was destroyed or replaced. False when the colliders separated, and on
++   * every start. Pair-level: it does not say which side left. (Rapier also
++   * reports a disabled collider as removed; Hyperion never disables one.)
++   */
++  removed: boolean;
+ }
+ 
+ export interface ContactForceEvent {
+@@ -52,9 +60,11 @@ export interface RaycastHit {
+   normalY: number;
+ }
+ 
+-type CollisionCallback = (entityA: number, entityB: number, isSensor: boolean) => void;
++/** `removed`: see {@link CollisionEvent.removed}; always false on a start. */
++type CollisionCallback = (entityA: number, entityB: number, isSensor: boolean, removed: boolean) => void;
+ type ContactForceCallback = (entityA: number, entityB: number, force: number, dirX: number, dirY: number) => void;
+-type SensorCallback = (otherEntityId: number) => void;
++/** `removed`: see {@link CollisionEvent.removed}; always false on an enter. */
++type SensorCallback = (otherEntityId: number, removed: boolean) => void;
+ 
+ // ── WASM interface ─────────────────────────────────────────────
+ 
+@@ -78,6 +88,13 @@ interface PhysicsWasmExports {
+ const COLLISION_EVENT_SIZE = 12;
+ const CONTACT_FORCE_EVENT_SIZE = 20;
+ 
++/**
++ * Parses `count` collision records of 12 bytes at `ptr` (Rust's
++ * `HyperionCollisionEvent`, `#[repr(C)]`): entity_a u32 at 0, entity_b u32 at
++ * 4, event_type u8 at 8 (0 started, 1 stopped), is_sensor u8 at 9, removed u8
++ * at 10, a pad byte at 11. Any non-zero byte 10 reads as removed, so bits that
++ * name the side that left can be added later.
++ */
+ export function drainCollisionEvents(
+   memory: ArrayBuffer, ptr: number, count: number,
+ ): CollisionEvent[] {
+@@ -91,6 +108,7 @@ export function drainCollisionEvents(
+       entityB: dv.getUint32(off + 4, true),
+       started: dv.getUint8(off + 8) === 0,
+       isSensor: dv.getUint8(off + 9) !== 0,
++      removed: dv.getUint8(off + 10) !== 0,
+     };
+   }
+   return events;
+@@ -199,6 +217,12 @@ export class PhysicsAPI {
+     return () => { this._startCbs = this._startCbs.filter(c => c !== cb); };
+   }
+ 
++  /**
++   * Called when two colliders stop touching, with `removed` last: true when a
++   * collider of the pair left the simulation, false when they separated (see
++   * {@link CollisionEvent.removed}). A collider replaced in place gives this
++   * end, then a new start, in the same update.
++   */
+   onCollisionEnd(cb: CollisionCallback): () => void {
+     this._endCbs.push(cb);
+     return () => { this._endCbs = this._endCbs.filter(c => c !== cb); };
+@@ -223,6 +247,12 @@ export class PhysicsAPI {
+     };
+   }
+ 
++  /**
++   * Called when a collider stops touching the sensor `sensorEntityId`, with
++   * the other entity and `removed` last: true when a collider of the pair left
++   * the simulation (a collected pickup, or the visitor destroyed), false when
++   * it moved out (see {@link CollisionEvent.removed}).
++   */
+   onSensorExit(sensorEntityId: number, cb: SensorCallback): () => void {
+     const arr = this._sensorExit.get(sensorEntityId) ?? [];
+     arr.push(cb);
+@@ -258,14 +288,14 @@ export class PhysicsAPI {
+       const endCbs = [...this._endCbs];
+       for (const e of colEvents) {
+         const cbs = e.started ? startCbs : endCbs;
+-        for (const cb of cbs) cb(e.entityA, e.entityB, e.isSensor);
++        for (const cb of cbs) cb(e.entityA, e.entityB, e.isSensor, e.removed);
+ 
+         if (e.isSensor) {
+           const map = e.started ? this._sensorEnter : this._sensorExit;
+           const cbsA = map.get(e.entityA);
+-          if (cbsA) for (const cb of cbsA) cb(e.entityB);
++          if (cbsA) for (const cb of cbsA) cb(e.entityB, e.removed);
+           const cbsB = map.get(e.entityB);
+-          if (cbsB) for (const cb of cbsB) cb(e.entityA);
++          if (cbsB) for (const cb of cbsB) cb(e.entityA, e.removed);
+         }
+       }
+     }
+-- 
+2.56.1
+

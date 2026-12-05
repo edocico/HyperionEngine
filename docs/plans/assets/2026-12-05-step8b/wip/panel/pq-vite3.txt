@@ -1,0 +1,27 @@
+vite v6.4.3 building for production...
+transforming...
+✓ 130 modules transformed.
+rendering chunks...
+computing gzip size...
+../../pq-dist-glob/assets/engine-worker-wgh-XugM.js         3.53 kB
+../../pq-dist-glob/index.html                               4.83 kB │ gzip:   1.43 kB
+../../pq-dist-glob/assets/hyperion_core_bg-CbxQRse3.wasm  200.18 kB │ gzip:  70.77 kB
+../../pq-dist-glob/assets/render-worker-ClzYh5QD.js       250.27 kB
+../../pq-dist-glob/assets/hyperion_core_bg-B5iD4UbZ.wasm  871.63 kB │ gzip: 339.15 kB
+../../pq-dist-glob/assets/blend-expect-NEpnF6Cp.js          0.65 kB │ gzip:   0.37 kB
+../../pq-dist-glob/assets/audio-C3IoWm9x.js                 1.13 kB │ gzip:   0.51 kB
+../../pq-dist-glob/assets/input-CZWxwytq.js                 1.74 kB │ gzip:   0.80 kB
+../../pq-dist-glob/assets/particles-K9wrrnNR.js             1.90 kB │ gzip:   0.84 kB
+../../pq-dist-glob/assets/probe-checks-BV1mo-r8.js          2.03 kB │ gzip:   1.04 kB
+../../pq-dist-glob/assets/rendering-fx-CzL1EAWd.js          2.44 kB │ gzip:   1.17 kB
+../../pq-dist-glob/assets/scene-graph-B2nhtZ1W.js           2.65 kB │ gzip:   1.12 kB
+../../pq-dist-glob/assets/lifecycle-DgDOHnFf.js             2.87 kB │ gzip:   1.25 kB
+../../pq-dist-glob/assets/hyperion_core-82G1qN6n.js         5.83 kB │ gzip:   1.71 kB
+../../pq-dist-glob/assets/primitives-Dhc4aVDn.js            6.15 kB │ gzip:   2.62 kB
+../../pq-dist-glob/assets/hyperion_core-BaJCcs1_.js         7.07 kB │ gzip:   1.95 kB
+../../pq-dist-glob/assets/debug-tools-B55q2XUp.js           7.54 kB │ gzip:   2.93 kB
+../../pq-dist-glob/assets/twin-2d-Tn9Ip2VL.js              16.53 kB │ gzip:   7.24 kB
+../../pq-dist-glob/assets/basis_transcoder-CvRMHyfv.js     25.92 kB │ gzip:   9.78 kB
+../../pq-dist-glob/assets/lighting-C3gBQpvn.js             35.50 kB │ gzip:  14.34 kB
+../../pq-dist-glob/assets/index-D2PEmcmd.js               336.16 kB │ gzip:  96.68 kB
+✓ built in 853ms

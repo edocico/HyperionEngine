@@ -1,0 +1,173 @@
+==================== S1 the helper gives sensors the default (the fix undone) (exit 101)
+failures:
+thread 'p36_set_collider_sensor_gives_and_takes_back_the_kinematic_pairs' (1294877) panicked at crates/hyperion-core/tests/verify_physics.rs:1400:5:
+assertion `left == right` failed: made a sensor live, the kinematic body fires against the fixed wall
+  left: [[], []]
+ right: [[((0, 1), 0, 1, 0)], [((0, 1), 1, 1, 0)]]
+thread 'p34_a_kinematic_character_fires_a_sensor_zone' (1294875) panicked at crates/hyperion-core/tests/verify_physics.rs:1338:9:
+assertion `left == right` failed: fixed zone: going in fires a sensor Started
+  left: []
+ right: [((0, 1), 0, 1, 0)]
+thread 'p37_a_restored_sensor_keeps_the_kinematic_pairs' (1294878) panicked at crates/hyperion-core/tests/verify_physics.rs:1426:5:
+assertion `left == right` failed: a restored sensor fires as the character goes in
+  left: []
+ right: [((0, 1), 0, 1, 0)]
+failures:
+    p34_a_kinematic_character_fires_a_sensor_zone
+    p36_set_collider_sensor_gives_and_takes_back_the_kinematic_pairs
+    p37_a_restored_sensor_keeps_the_kinematic_pairs
+test result: FAILED. 54 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+error: test failed, to rerun pass `-p hyperion-core --test verify_physics`
+==================== S2 types only at the build site (exit 101)
+failures:
+thread 'p36_set_collider_sensor_gives_and_takes_back_the_kinematic_pairs' (1295278) panicked at crates/hyperion-core/tests/verify_physics.rs:1400:5:
+assertion `left == right` failed: made a sensor live, the kinematic body fires against the fixed wall
+  left: [[], []]
+ right: [[((0, 1), 0, 1, 0)], [((0, 1), 1, 1, 0)]]
+thread 'p37_a_restored_sensor_keeps_the_kinematic_pairs' (1295279) panicked at crates/hyperion-core/tests/verify_physics.rs:1426:5:
+assertion `left == right` failed: a restored sensor fires as the character goes in
+  left: []
+ right: [((0, 1), 0, 1, 0)]
+failures:
+    p36_set_collider_sensor_gives_and_takes_back_the_kinematic_pairs
+    p37_a_restored_sensor_keeps_the_kinematic_pairs
+test result: FAILED. 55 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+error: test failed, to rerun pass `-p hyperion-core --test verify_physics`
+==================== S3 not at the live SetColliderSensor (exit 101)
+failures:
+thread 'p36_set_collider_sensor_gives_and_takes_back_the_kinematic_pairs' (1295553) panicked at crates/hyperion-core/tests/verify_physics.rs:1400:5:
+assertion `left == right` failed: made a sensor live, the kinematic body fires against the fixed wall
+  left: [[], []]
+ right: [[((0, 1), 0, 1, 0)], [((0, 1), 1, 1, 0)]]
+failures:
+    p36_set_collider_sensor_gives_and_takes_back_the_kinematic_pairs
+test result: FAILED. 56 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+error: test failed, to rerun pass `-p hyperion-core --test verify_physics`
+==================== S4 not in the restore chain (exit 101)
+failures:
+thread 'p37_a_restored_sensor_keeps_the_kinematic_pairs' (1295920) panicked at crates/hyperion-core/tests/verify_physics.rs:1426:5:
+assertion `left == right` failed: a restored sensor fires as the character goes in
+  left: []
+ right: [((0, 1), 0, 1, 0)]
+failures:
+    p37_a_restored_sensor_keeps_the_kinematic_pairs
+test result: FAILED. 56 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+error: test failed, to rerun pass `-p hyperion-core --test verify_physics`
+==================== S5 types on every collider (exit 101)
+failures:
+thread 'p36_set_collider_sensor_gives_and_takes_back_the_kinematic_pairs' (1296235) panicked at crates/hyperion-core/tests/verify_physics.rs:1402:5:
+assertion `left == right` failed: made a solid again: Rapier's default types
+  left: ActiveCollisionTypes(DYNAMIC_DYNAMIC | DYNAMIC_KINEMATIC | DYNAMIC_FIXED | KINEMATIC_KINEMATIC | KINEMATIC_FIXED)
+ right: ActiveCollisionTypes(DYNAMIC_DYNAMIC | DYNAMIC_KINEMATIC | DYNAMIC_FIXED)
+thread 'p35_kinematic_solids_still_fire_nothing' (1296234) panicked at crates/hyperion-core/tests/verify_physics.rs:1370:5:
+assertion `left == right` failed: a kinematic solid through a fixed solid fires nothing
+  left: [((0, 1), 0, 0, 0), ((0, 1), 1, 0, 0)]
+ right: []
+failures:
+    p35_kinematic_solids_still_fire_nothing
+    p36_set_collider_sensor_gives_and_takes_back_the_kinematic_pairs
+test result: FAILED. 55 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+error: test failed, to rerun pass `-p hyperion-core --test verify_physics`
+==================== S6 the live arm always gives the sensor types (exit 101)
+failures:
+thread 'p36_set_collider_sensor_gives_and_takes_back_the_kinematic_pairs' (1296547) panicked at crates/hyperion-core/tests/verify_physics.rs:1402:5:
+assertion `left == right` failed: made a solid again: Rapier's default types
+  left: ActiveCollisionTypes(DYNAMIC_DYNAMIC | DYNAMIC_KINEMATIC | DYNAMIC_FIXED | KINEMATIC_KINEMATIC | KINEMATIC_FIXED)
+ right: ActiveCollisionTypes(DYNAMIC_DYNAMIC | DYNAMIC_KINEMATIC | DYNAMIC_FIXED)
+failures:
+    p36_set_collider_sensor_gives_and_takes_back_the_kinematic_pairs
+test result: FAILED. 56 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+error: test failed, to rerun pass `-p hyperion-core --test verify_physics`
+==================== S7 KINEMATIC_FIXED only (exit 101)
+failures:
+thread 'p34_a_kinematic_character_fires_a_sensor_zone' (1296950) panicked at crates/hyperion-core/tests/verify_physics.rs:1338:9:
+assertion `left == right` failed: kinematic zone: going in fires a sensor Started
+  left: []
+ right: [((0, 1), 0, 1, 0)]
+failures:
+    p34_a_kinematic_character_fires_a_sensor_zone
+test result: FAILED. 56 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+error: test failed, to rerun pass `-p hyperion-core --test verify_physics`
+==================== S8 KINEMATIC_KINEMATIC only (exit 101)
+failures:
+thread 'p34_a_kinematic_character_fires_a_sensor_zone' (1297302) panicked at crates/hyperion-core/tests/verify_physics.rs:1338:9:
+assertion `left == right` failed: fixed zone: going in fires a sensor Started
+  left: []
+ right: [((0, 1), 0, 1, 0)]
+thread 'p36_set_collider_sensor_gives_and_takes_back_the_kinematic_pairs' (1297304) panicked at crates/hyperion-core/tests/verify_physics.rs:1400:5:
+assertion `left == right` failed: made a sensor live, the kinematic body fires against the fixed wall
+  left: [[], []]
+ right: [[((0, 1), 0, 1, 0)], [((0, 1), 1, 1, 0)]]
+thread 'p37_a_restored_sensor_keeps_the_kinematic_pairs' (1297305) panicked at crates/hyperion-core/tests/verify_physics.rs:1426:5:
+assertion `left == right` failed: a restored sensor fires as the character goes in
+  left: []
+ right: [((0, 1), 0, 1, 0)]
+failures:
+    p34_a_kinematic_character_fires_a_sensor_zone
+    p36_set_collider_sensor_gives_and_takes_back_the_kinematic_pairs
+    p37_a_restored_sensor_keeps_the_kinematic_pairs
+test result: FAILED. 54 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+error: test failed, to rerun pass `-p hyperion-core --test verify_physics`
+==================== F1 threshold below 0 (-1, the same as >= at 0) (exit 101)
+failures:
+thread 'p39_a_pair_touching_without_pushing_reports_no_contact_force' (1298614) panicked at crates/hyperion-core/tests/verify_physics.rs:1509:5:
+assertion `left == right` failed: touching without pushing reports no contact force
+  left: 60
+ right: 0
+failures:
+    p39_a_pair_touching_without_pushing_reports_no_contact_force
+test result: FAILED. 56 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+error: test failed, to rerun pass `-p hyperion-core --test verify_physics`
+==================== F2 Rapier compares with >= (exit 101)
+failures:
+thread 'p39_a_pair_touching_without_pushing_reports_no_contact_force' (1299867) panicked at crates/hyperion-core/tests/verify_physics.rs:1509:5:
+assertion `left == right` failed: touching without pushing reports no contact force
+  left: 60
+ right: 0
+failures:
+    p39_a_pair_touching_without_pushing_reports_no_contact_force
+test result: FAILED. 56 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+error: test failed, to rerun pass `-p hyperion-core --test verify_physics`
+==================== F3 threshold above the force (1e9) (exit 101)
+failures:
+thread 'p38_a_pressed_pair_reports_one_contact_force_per_tick_until_it_sleeps' (1300220) panicked at crates/hyperion-core/tests/verify_physics.rs:1476:5:
+failures:
+    p38_a_pressed_pair_reports_one_contact_force_per_tick_until_it_sleeps
+test result: FAILED. 56 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+error: test failed, to rerun pass `-p hyperion-core --test verify_physics`
+==================== F4 contact-force events cleared at every tick (exit 101)
+failures:
+thread 'p38_a_pressed_pair_reports_one_contact_force_per_tick_until_it_sleeps' (1300509) panicked at crates/hyperion-core/tests/verify_physics.rs:1478:5:
+assertion `left == right` failed: an update of 10 ticks reports 10 events: [((0, 1), 1250.0001)]
+  left: 1
+ right: 10
+failures:
+    p38_a_pressed_pair_reports_one_contact_force_per_tick_until_it_sleeps
+test result: FAILED. 56 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+error: test failed, to rerun pass `-p hyperion-core --test verify_physics`
+==================== F5 one contact-force event per pair per frame (exit 101)
+failures:
+thread 'p38_a_pressed_pair_reports_one_contact_force_per_tick_until_it_sleeps' (1300806) panicked at crates/hyperion-core/tests/verify_physics.rs:1478:5:
+assertion `left == right` failed: an update of 10 ticks reports 10 events: [((0, 1), 1250.0001)]
+  left: 1
+ right: 10
+failures:
+    p38_a_pressed_pair_reports_one_contact_force_per_tick_until_it_sleeps
+test result: FAILED. 56 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+error: test failed, to rerun pass `-p hyperion-core --test verify_physics`
+==================== F6 every dynamic body woken at every tick (exit 101)
+failures:
+thread 'p18g_the_quaternion_form_rotates_a_sleeping_body_too' (1301896) panicked at crates/hyperion-core/tests/verify_physics.rs:569:5:
+thread 'p38_a_pressed_pair_reports_one_contact_force_per_tick_until_it_sleeps' (1301924) panicked at crates/hyperion-core/tests/verify_physics.rs:1480:5:
+failures:
+    p18g_the_quaternion_form_rotates_a_sleeping_body_too
+    p38_a_pressed_pair_reports_one_contact_force_per_tick_until_it_sleeps
+test result: FAILED. 55 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+error: test failed, to rerun pass `-p hyperion-core --test verify_physics`
+==================== F7 frame contact-force events never cleared (exit 101)
+failures:
+thread 'p38_a_pressed_pair_reports_one_contact_force_per_tick_until_it_sleeps' (1302313) panicked at crates/hyperion-core/tests/verify_physics.rs:1476:5:
+failures:
+    p38_a_pressed_pair_reports_one_contact_force_per_tick_until_it_sleeps
+test result: FAILED. 56 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+error: test failed, to rerun pass `-p hyperion-core --test verify_physics`

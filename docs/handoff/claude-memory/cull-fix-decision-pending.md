@@ -38,7 +38,7 @@ The whole series is 11 commits, `6331b5c`..`93f725b`, not pushed. preflight.sh i
 - The HDR baseline screenshots are in `docs/plans/assets/2026-09-26-hdr-baseline/`. All 8 tabs show 0 WebGPU messages.
 - `56f5cbb`: the harness exposes `window.__hyperion` in dev builds, for GPU sessions driven from devtools.
 
-**Still open (minor):**
+**Still open (minor)** at the time; the first three were fixed later by the 2026-09-27 round (steps 1, 3a/3b and 4, see [[open-items-round-2026-09-27]]):
 - The harness checks count spawns, not pixels.
 - The demos leak EntityHandles (LeakDetector warnings on tab switch).
 - The demo lines are huge because the demo passes width 2 and line.wgsl widens in world units, so six lines at 2-unit spacing merge into one block. That is a parameter mismatch in the demo. (They WERE black because of the BC7 untextured bug, fixed in `f8375ef`.)

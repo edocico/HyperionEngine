@@ -1,0 +1,4 @@
+build:wasm exit=0
+build:wasm:physics exit=0
+vite build exit=1
+tsc exit=0

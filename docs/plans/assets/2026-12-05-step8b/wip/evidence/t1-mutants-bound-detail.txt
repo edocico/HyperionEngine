@@ -1,0 +1,27 @@
+M2 p21_reused_index_spawn_on_a_live_id => assertion `left == right` failed: spawn on a live id: after the step the reverse map holds exactly the live colliders |   left: 3 |  right: 2
+M2 p22_reused_index_create_rigid_body_on_a_live_body => assertion `left == right` failed: CreateRigidBody on a live body: after the step the reverse map holds exactly the live colliders |   left: 3 |  right: 2
+M2 p27_reused_index_pickup_and_respawn_on_a_sensor => assertion `left == right` failed: pickup and respawn: after the step the reverse map holds exactly the live colliders |   left: 3 |  right: 2
+M2 p24_reused_index_destroy_rigid_body => assertion `left == right` failed: DestroyRigidBody: after the step the reverse map holds exactly the live colliders |   left: 3 |  right: 2
+M2 p28_reused_index_both_sides_removed => assertion `left == right` failed: both sides: after the step the reverse map holds exactly the live colliders |   left: 4 |  right: 2
+M2 p26_reused_index_after_a_frame_with_no_tick => assertion `left == right` failed: 0-tick: after the step the reverse map holds exactly the live colliders |   left: 3 |  right: 2
+M2 p20_reused_index_despawn => assertion `left == right` failed: despawn: after the step the reverse map holds exactly the live colliders |   left: 3 |  right: 2
+M2 p30_reused_index_churn_of_200_frames => assertion `left == right` failed: churn: after the step the reverse map holds exactly the live colliders |   left: 202 |  right: 2
+M2 ['test result: FAILED. 5 passed; 8 failed; 0 ignored; 0 measured; 36 filtered out; finished in 0.01s']
+M3 p23_reused_index_create_collider_on_a_live_collider => assertion `left == right` failed: CreateCollider on a live collider: after the step the reverse map holds exactly the live colliders |   left: 3 |  right: 2
+M3 p25_reused_index_destroy_collider => assertion `left == right` failed: DestroyCollider: after the step the reverse map holds exactly the live colliders |   left: 3 |  right: 2
+M3 p31_reused_index_self_replacement_stops_then_starts => assertion `left == right` failed: self replacement: after the step the reverse map holds exactly the live colliders |   left: 3 |  right: 2
+M3 p29_reused_index_two_sensors_replace_their_colliders => assertion `left == right` failed: two replacements: after the step the reverse map holds exactly the live colliders |   left: 6 |  right: 4
+M3 ['test result: FAILED. 9 passed; 4 failed; 0 ignored; 0 measured; 36 filtered out; finished in 0.01s']
+M4 p21_reused_index_spawn_on_a_live_id => assertion `left == right` failed: spawn on a live id: after the step the reverse map holds exactly the live colliders |   left: 3 |  right: 2
+M4 p24_reused_index_destroy_rigid_body => assertion `left == right` failed: DestroyRigidBody: after the step the reverse map holds exactly the live colliders |   left: 3 |  right: 2
+M4 p26_reused_index_after_a_frame_with_no_tick => assertion `left == right` failed: 0-tick: after the step the reverse map holds exactly the live colliders |   left: 3 |  right: 2
+M4 p28_reused_index_both_sides_removed => assertion `left == right` failed: both sides: after the step the reverse map holds exactly the live colliders |   left: 4 |  right: 2
+M4 p23_reused_index_create_collider_on_a_live_collider => assertion `left == right` failed: CreateCollider on a live collider: after the step the reverse map holds exactly the live colliders |   left: 3 |  right: 2
+M4 p22_reused_index_create_rigid_body_on_a_live_body => assertion `left == right` failed: CreateRigidBody on a live body: after the step the reverse map holds exactly the live colliders |   left: 3 |  right: 2
+M4 p20_reused_index_despawn => assertion `left == right` failed: despawn: after the step the reverse map holds exactly the live colliders |   left: 3 |  right: 2
+M4 p27_reused_index_pickup_and_respawn_on_a_sensor => assertion `left == right` failed: pickup and respawn: after the step the reverse map holds exactly the live colliders |   left: 3 |  right: 2
+M4 p25_reused_index_destroy_collider => assertion `left == right` failed: DestroyCollider: after the step the reverse map holds exactly the live colliders |   left: 3 |  right: 2
+M4 p29_reused_index_two_sensors_replace_their_colliders => assertion `left == right` failed: two replacements: after the step the reverse map holds exactly the live colliders |   left: 6 |  right: 4
+M4 p31_reused_index_self_replacement_stops_then_starts => assertion `left == right` failed: self replacement: after the step the reverse map holds exactly the live colliders |   left: 3 |  right: 2
+M4 p30_reused_index_churn_of_200_frames => assertion `left == right` failed: churn: after the step the reverse map holds exactly the live colliders |   left: 202 |  right: 2
+M4 ['test result: FAILED. 1 passed; 12 failed; 0 ignored; 0 measured; 36 filtered out; finished in 0.01s']

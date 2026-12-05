@@ -1,0 +1,30 @@
+test engine::tests::ball_falls_under_gravity ... FAILED
+test engine::tests::character_controller_grounded_on_floor ... FAILED
+test physics::tests::physics_sync_post_writes_back_transform2d ... FAILED
+test physics::tests::physics_world_default_gravity ... FAILED
+test physics::tests::physics_world_default_trait ... FAILED
+test physics::tests::physics_world_step_moves_dynamic_body ... FAILED
+    engine::tests::ball_falls_under_gravity
+    engine::tests::character_controller_grounded_on_floor
+    physics::tests::physics_sync_post_writes_back_transform2d
+    physics::tests::physics_world_default_gravity
+    physics::tests::physics_world_default_trait
+    physics::tests::physics_world_step_moves_dynamic_body
+test result: FAILED. 341 passed; 6 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test d2_ccd_prevents_tunneling_and_the_control_still_tunnels ... FAILED
+    d2_ccd_prevents_tunneling_and_the_control_still_tunnels
+test result: FAILED. 3 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test p13_character_up_follows_gravity ... FAILED
+test p18_rotation_angle_rotates_a_3d_body_and_keeps_its_momentum ... FAILED
+test p11b_teleport_body_clears_velocity ... FAILED
+    p11b_teleport_body_clears_velocity
+    p13_character_up_follows_gravity
+    p18_rotation_angle_rotates_a_3d_body_and_keeps_its_momentum
+test result: FAILED. 54 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

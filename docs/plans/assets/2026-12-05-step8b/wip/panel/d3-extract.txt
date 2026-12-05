@@ -1,0 +1,177 @@
+=== MAP physics-api
+-- fact {
+ "fact": "Callers. `PhysicsAPI._init`: none. tokensave lists three references, all resolved to `LightingAPI::_init` (hyperion.ts:126, lighting-api.test.ts:20 and :197). A literal search for `._init(` finds only those. `git log -S` finds no commit that ever added or removed `physicsApi._init(` or `physics._init(`; `_init` was added in b58cb4c. `drainCollisionEvents` and `drainContactForceEvents` are used only by `_dispatch`, the tests and the barrel export. `_dispatch`: hyperion.ts:876 plus 9 tests. `_forgetEntity`: hyperion.ts:510 and :881 plus tests. `engine.physics` is read only in hyperion.test.ts; no demo, plugin or debug module uses it.",
+ "evidence": "tokensave_callers PhysicsAPI._init / drainCollisionEvents / drainContactForceEvents / PhysicsAPI._dispatch / PhysicsAPI._forgetEntity; ts/src/physics-api.ts:248, 252; ts/src/index.ts:82-84; ts/src/physics-api.test.ts:11, 28, 45; ts/src/hyperion.test.ts:138-139, 1203, 1208"
+}
+-- fact {
+ "fact": "Decision 3 facts. `collider_handle_to_entity` uses `handle.0.into_raw_parts().0`, the index only, with no generation. The map has two writers: Pass 2 of `physics_sync_pre` and `restore_physics`. It is deliberately not cleared when a body is removed, so the next step's Stopped event can still resolve. The comment records that an index reused before that step sends the removed collider's Stopped to the new collider's entity ('despawn(1) + a collider for 3 in the same frame gave Stopped(3, 2)'), marked 'Known, not fixed'. Queries see only live colliders, whose entry was overwritten at creation. P15 checks that a Stopped event still arrives after a despawn; no test covers the misattribution. The id-reuse design lists it as a separate, pre-existing defect.",
+ "evidence": "crates/hyperion-core/src/physics.rs:471-474, 605-612, 1214, 1331-1335; crates/hyperion-core/src/command_processor.rs:1455-1492 (comment 1465-1482); crates/hyperion-core/tests/verify_physics.rs:770-799; docs/plans/2026-09-27-id-reuse-design.md:94"
+}
+-- risk "In Modes A and B, events are deltas, not snapshots. If they travel inside `renderState` they get lost three ways: `latestRenderState` is overwritten by every `tick-done` (worker-bridge.ts:141, 277); Mode A drops empty-world states (:272), which loses the last Stopped events after the final despawn; and Mode A transfers the buffers to the render worker (:303-310). Events must be queued per message, in the same handler that acknowledges `seq`, and drained in `_dispatch` before `ids.advance`. Otherwise sensor callbacks are forgotten before their last exit arrives, which breaks the invariant described in hyperion.ts:877."
+-- risk "The index-only collider map sends Stopped events with the wrong entity id to `onCollisionEnd` and `onSensorExit`, in the case where an index is reused before the next step (command_processor.rs:1473-1480). A plain generation check would instead drop that Stopped, regressing P1-14c, which verify_physics.rs:770-799 covers, unless removed handles keep their entity id until the next step has drained."
+-- option {
+ "decision": "(3) Whether the `collider_handle_to_entity` generation fix belongs to 8b",
+ "option": "(a) Include it in 8b",
+ "consequences": "Correct ids reach `onCollisionEnd` and `onSensorExit` from the first release that wires events. The map must hold (generation, entity id), and removed handles must stay resolvable until the next step has drained; otherwise P15/P1-14c regresses into a dropped Stopped. Both writers need the change (physics.rs:605-612 and 1331-1335, restore). It needs a new Rust test for the documented case: despawn(1) plus a collider for 3 in the same frame must give Stopped(1,2). Queries are unaffected."
+}
+-- option {
+ "decision": "(3) Whether the `collider_handle_to_entity` generation fix belongs to 8b",
+ "option": "(b) Defer it",
+ "consequences": "The 8b diff stays smaller. Wiring would expose a known wrong-id case to users (same-frame index reuse), so it has to be documented as a limitation. Any harness sensor check that despawns and creates colliders in the same frame could hit it."
+}
+-- unknown "That Rapier reuses collider arena indices LIFO comes from a code comment (command_processor.rs:1473-1474). I did not verify it against the Rapier source."
+=== MAP bridges
+-- fact {
+ "fact": "Decision 3 context (outside this map). collider_handle_to_entity looks up by arena index only. Reverse-map entries are written when a collider is inserted and deliberately NOT cleared on despawn, so the next step's Stopped event can still be translated. A code comment documents the known misattribution: despawn(1) plus a collider for 3 in the same frame gave Stopped(3, 2).",
+ "evidence": "physics.rs:471-474, 480-481, 494-497; physics.rs:604-612; command_processor.rs:1367-1389 (despawn_physics_cleanup), 1455-1491 (comment at 1465-1481)"
+}
+-- risk "Mode A drops an empty-world tick-done from latestRenderState and from the relay (worker-bridge.ts:272). The Stopped events of the step after the last despawn would be lost if captured there, and the id quarantine is built around those events reaching the old callbacks (entity-id-allocator.ts:27-28; hyperion.ts:877)."
+-- risk "The index-only collider lookup (physics.rs:471-474) misattributes Stopped events when an arena index is recycled within the step window (documented at command_processor.rs:1465-1481). It becomes app-visible in every mode the moment events are actually delivered."
+-- option {
+ "decision": "(3) Fix collider_handle_to_entity's missing generation in this step",
+ "option": "Include it in this step",
+ "consequences": "Event attribution changes in every mode at once, which is outside this map. The failure is documented in code (command_processor.rs:1465-1481), and a Rust test of despawn plus a new collider in the same frame would pin it before events become app-visible."
+}
+-- option {
+ "decision": "(3) Fix collider_handle_to_entity's missing generation in this step",
+ "option": "Defer it",
+ "consequences": "Wiring 8b would deliver the known misattribution (for example Stopped(3, 2) after despawning 1) to apps for the first time, in every mode, since events were never delivered before."
+}
+-- unknown "Rapier's arena-index recycling policy, and whether a removed collider's Stopped event is always produced at the very next step: taken from code comments (command_processor.rs:1465-1481; entity-id-allocator.ts:27-28), not verified in the Rapier source."
+=== MAP rust-physics
+-- fact {
+ "fact": "Other physics-related exports: engine_physics_debug_ptr() -> *const f32 and engine_physics_debug_f32_len() -> u32, only under the `physics-debug` feature. Under `dev-tools`: engine_reset, engine_snapshot_create, engine_snapshot_restore, engine_state_hash. state_hash covers bodies, joint_map and character_map, but not collider_to_entity or the frame events.",
+ "evidence": "lib.rs:848-872 (physics-debug), 806-846 and 874-885 (dev-tools); engine.rs:1064ff (state_hash physics part at relative lines 115-154: rigid_body_set, joint_map, character_map); collider_to_entity appears in engine.rs only in the test at 2843-2845"
+}
+-- fact {
+ "fact": "Collision event wire format: #[repr(C)] 12 bytes {entity_a u32, entity_b u32, event_type u8 (0=started, 1=stopped), is_sensor u8, _pad [u8;2]}. Rapier's REMOVED flag is not exported, and _pad is always zero. An event whose collider has no mapping is dropped silently.",
+ "evidence": "physics.rs:187-196, 476-491; unit tests physics.rs:1663-1699 (dropped without mapping), 1899-1903 (size 12)"
+}
+-- fact {
+ "fact": "Query freshness: Rapier 0.34 refreshes the BVH AABBs at the end of the last substep, and resolves each BVH leaf with colliders.get_unknown_gen(leaf), which gives the current occupant of that index and skips freed slots. Hyperion inserts colliders only in Pass 2 of physics_sync_pre and in restore_physics. A query after engine_update therefore sees the end of the last tick. Colliders removed by commands pushed since are already gone from the results; colliders created since appear only after the next tick.",
+ "evidence": "rapier physics_pipeline.rs:742-771; query_pipeline.rs:298, 386, 428, 547; broad_phase_bvh.rs:92-107; Hyperion physics.rs:592-596 (Pass 2 insert), 1324-1328 (restore insert)"
+}
+-- fact {
+ "fact": "collider_to_entity is a Vec<Option<u32>> indexed by the Rapier arena index. collider_handle_to_entity keeps only `handle.0.into_raw_parts().0`, the index, and drops the generation. Every write is by index as well: Pass 2 always writes the slot (ext_id.map(|e| e.0)), and so does the restore path. It is the only reverse map keyed by index. Bodies keep full handles (PhysicsBodyHandle in the ECS), and so do joints (JointEntry.handle).",
+ "evidence": "physics.rs:254-255, 471-474, 604-612, 1330-1335; physics.rs:96-100, 118-127; non-test into_raw_parts uses only at physics.rs:472, 605, 1331"
+}
+-- fact {
+ "fact": "The reverse-map entry is deliberately not cleared when a collider or body is removed. Rapier emits the removed collider's Stopped at the next step, and clearing the entry first dropped the notification the surviving entity needs (P1-14c). Test p15 covers that non-reuse case.",
+ "evidence": "command_processor.rs:1438-1449 (remove_live_collider), 1455-1491 (remove_body_and_colliders, comment 1463-1482); crates/hyperion-core/tests/verify_physics.rs:771-806 (p15_stopped_event_survives_a_despawn)"
+}
+-- fact {
+ "fact": "How Rapier reuses an index: Arena::remove frees the slot at once, pushes its index on the free-list head and bumps an arena-wide generation. The next insert pops that head, so reuse is LIFO and immediate. ColliderSet::remove takes the collider out of the arena at once and publishes the handle in removed_colliders. Removing a body cascades to ColliderSet::remove for each attached collider.",
+ "evidence": "rapier2d-0.34.0/src/data/arena.rs:259-273, 353-367; geometry/collider_set.rs:335-367; dynamics/rigid_body_set.rs:219-221"
+}
+-- fact {
+ "fact": "The next PhysicsPipeline::step takes removed_colliders and runs narrow_phase.handle_user_changes. For each pair of a removed collider that had emitted Started, it emits Stopped(a, b, REMOVED), or REMOVED|SENSOR for intersections, carrying the OLD handle. Rapier's own tables are generation-checked (Coarena::remove and get compare generations).",
+ "evidence": "rapier physics_pipeline.rs:526, 590-605; narrow_phase.rs:299-325, 349-399; coarena.rs:57-74"
+}
+-- fact {
+ "fact": "The defect: within one fixed tick, physics_sync_pre Pass 2 (new colliders) runs before step. A collider created in the tick whose step processes a removal reuses the freed index and overwrites collider_to_entity[idx]. The removed collider's Stopped is then reported against the new collider's entity. The new collider does not need events on, because the stale pair had emitted Started. If both sides of a stopped pair were removed and both indices reused, the Stopped names two new entities that never touched. Sensor exits are hit too, since REMOVED|SENSOR also goes through the lookup.",
+ "evidence": "engine.rs:340-347 (order); physics.rs:585-613 (Pass 2), 476-491 (translation, is_sensor from event.sensor()); command_processor.rs:1473-1480 ('despawn(1) + a collider for 3 in the same frame gave Stopped(3, 2)')"
+}
+-- fact {
+ "fact": "The external-id quarantine does not cover this defect. TS releases an id only after a later fixed tick, so that the Stopped naming the OLD external id lands before the id is reused. Collider-index reuse is independent of external ids: it can hand an old collider's Stopped to any fresh entity whose collider is created in the very tick that emits it.",
+ "evidence": "docs/plans/2026-09-27-id-reuse-design.md:59; engine.rs:340-347; ts/src/hyperion.ts:874-883 (dispatch before ids.advance/_forgetEntity)"
+}
+-- fact {
+ "fact": "Fix sketch: key the map by the full ColliderHandle, which derives Hash and Eq, so the old and new handles on one index coexist. After each step() has drained the events, purge the handles removed before that step. Either record them at the two removal sites (rigid_body_set[body].colliders() before the remove), or set a dirty flag and retain(|h,_| collider_set.contains(h)).",
+ "evidence": "rapier geometry/collider_handle.rs:1-5; collider_set.rs:159 (contains); rigid_body.rs:642 (colliders()); Hyperion touch points physics.rs:254-255, 342-372, 471-474, 604-612, 1330-1335; command_processor.rs:1438-1449, 1483-1490"
+}
+-- fact {
+ "fact": "Cost of that fix: Rust only. Nine test sites index the Vec directly and need updating. No WASM export, event layout, HSNP or state_hash changes: serialize_physics does not write the map, restore rebuilds it, and state_hash does not read it. Two new red tests are needed, in verify_physics.rs style (same-frame and 0-tick variants of Stopped(3,2) → expect Stopped(1,2)). Performance not measured.",
+ "evidence": "test sites physics.rs:1640-1645, 1735-1740, 1953-1958, 1988-1990, 2029-2033, 2063-2067, 2095-2097, 2121-2123; engine.rs:2843-2845; serialize_physics physics.rs:1013+; helpers verify_physics.rs:13-50"
+}
+-- fact {
+ "fact": "ts/wasm-physics/hyperion_core.d.ts has 60 exported functions against 47 in ts/wasm. The difference is exactly the 13 physics-2d exports; nothing is removed or re-signed. InitOutput and the raw `_bg.wasm.d.ts` add the same 13. Neither on-disk build has the dev-tools exports (engine_reset/state_hash) or the physics-debug ones.",
+ "evidence": "diff of `export function` lines and of `readonly` InitOutput lines between ts/wasm/hyperion_core.d.ts and ts/wasm-physics/hyperion_core.d.ts (additions only); grep -c engine_reset|engine_state_hash|engine_physics_debug = 0 in both"
+}
+-- risk "Once PhysicsAPI is wired, the collider-index defect reaches apps and harness checks. An 8b event check that despawns and creates a collider in the same frame, or across a 0-tick frame, would see Stopped(new, survivor) instead of Stopped(old, survivor). It could also bake that wrong behaviour into a fixture."
+-- option {
+ "decision": "(3) Fix of collider_handle_to_entity in this step",
+ "option": "Include it: key by the full ColliderHandle and purge removed handles after the next step",
+ "consequences": "Rust-only: physics.rs:254-255, 342-372, 471-474, 604-612, 1330-1335; command_processor.rs:1438-1449, 1483-1490; 9 test sites; 2 new red tests (the same-frame Stopped(3,2) case and its 0-tick variant). Stopped(REMOVED) goes to the right entity without regressing P1-14c (p15, verify_physics.rs:771-806). No change to the WASM exports, the 12-byte layout, HSNP or state_hash. Any 8b event check involving despawn and create becomes deterministic."
+}
+-- option {
+ "decision": "(3) Fix of collider_handle_to_entity in this step",
+ "option": "Defer it (keep the documented defect)",
+ "consequences": "No Rust change in 8b. Every 8b harness or vitest event scenario must avoid creating a collider between a removal and the first tick after it. Apps would get phantom or missing collision-end and sensor-exit events after a despawn plus a create in one frame, or across a 0-tick frame."
+}
+-- option {
+ "decision": "(3) Fix of collider_handle_to_entity in this step",
+ "option": "Clear the map entry on removal (cheap)",
+ "consequences": "Wrong. It drops the surviving entity's Stopped again: the P1-14c regression, and p15 at verify_physics.rs:771-806 fails. Not recommended."
+}
+-- option {
+ "decision": "(3) Fix of collider_handle_to_entity in this step",
+ "option": "Optional add-on: export Rapier's REMOVED flag in _pad[0]",
+ "consequences": "Keeps the 12-byte layout (physics.rs:195). TS could tell a removal Stop from a separation Stop. TS drain changes are needed (physics-api.ts:82-97), and it is not required for correctness."
+}
+-- unknown "The exact command sequence of the uncommitted probe behind 'Stopped(3, 2)'. The scenario is reconstructed from the 1ff75b5 commit message only."
+-- docclaim "The id-reuse design (docs/plans/2026-09-27-id-reuse-design.md:94) says the comment at command_processor.rs ':1447-1449' is wrong. Commit 1ff75b5 rewrote it, and the comment now at command_processor.rs:1473-1482 describes the misattribution correctly. The design row is historical, and its line numbers are stale."
+-- docclaim "command_processor.rs:1479 states 'despawn(1) + a collider for 3 in the same frame gave Stopped(3, 2)' as an observed result. Its only evidence is an uncommitted probe (commit 1ff75b5 message); no committed test reproduces it."
+-- docclaim "The round plan's row 8b cites physics.rs:471-474 for collider_handle_to_entity. That is accurate at HEAD 179f8c6."
+=== MAP harness
+-- fact {
+ "fact": "`collider_handle_to_entity` maps a collider by its arena index only (`into_raw_parts().0`) and ignores the generation. The slot is written in two places:\n- on insert, always overwritten (comment: 'Rapier recycles arena indices ... audit 2026-07, P3-5');\n- on snapshot restore.\nNo code clears it on removal. Event translation (both handles must map) and all three scene queries use this mapping.",
+ "evidence": "`~/Desktop/Code/HyperionEngine/crates/hyperion-core/src/physics.rs`:\n- 471-474: the function;\n- 604-612: write on insert;\n- 1330-1335: write on restore;\n- 476-491: `translate_collision`;\n- 408, 436, 460: raycast, AABB and circle queries.\ngrep `collider_to_entity`: besides the field (255) and its init (325), the only writers are 606-612, 1332-1335 and tests."
+}
+-- fact {
+ "fact": "Rust coverage of events and queries:\n- `verify_physics.rs` (physics-2d only): p2 events fire once enabled, p2b events off by default, p13 the up direction follows gravity / grounded, p13b, p14 sensors do not block the character, p15 a Stopped event survives a despawn.\n- Inline `physics.rs` tests: events 1600-1720, struct sizes 1899-1925, raycast 1974-2013, AABB 2015-2080, circle 2082-2120.\n- `verify_determinism.rs` d4: zero-direction raycast (needs physics-2d + dev-tools).\n- `verify_reuse.rs`: physics module from line 55, sensor helpers 106-114, tests 291-313.\nNo test produces a contact-force event: 1603-1604 only assert the list is empty.",
+ "evidence": "`~/Desktop/Code/HyperionEngine/crates/hyperion-core/tests/verify_physics.rs`: 5, 129, 152, 694, 714, 751, 773.\n`~/Desktop/Code/HyperionEngine/crates/hyperion-core/src/physics.rs`: the ranges listed.\n`~/Desktop/Code/HyperionEngine/crates/hyperion-core/tests/verify_determinism.rs:216-236`.\n`~/Desktop/Code/HyperionEngine/crates/hyperion-core/tests/verify_reuse.rs`: 55, 106-114, 291-313."
+}
+-- risk "**Mode A's empty-world filter drops events at the worst moment.** The filter at `worker-bridge.ts:272`, and the empty-world early return in `captureRenderState` (`worker-render-state.ts:121-123`), drop events carried inside `renderState`. That happens exactly on the tick after the last despawn, which is when the Stopped/sensor-exit events arrive (p15). Step 10 will rework the same filter right after 8b, so the two must not conflict."
+-- risk "**Once events reach callbacks, a Stopped can name the wrong entity.** `collider_handle_to_entity` ignores the generation and the slot is overwritten on insert (`physics.rs:471-474, 612`). A removed collider's Stopped event can then be attributed to a live, unrelated entity whose collider took the same arena index in the same step. TS id quarantine cannot catch it, because that id is live."
+-- option {
+ "decision": "3. Whether the `collider_handle_to_entity` generation fix goes into this step",
+ "option": "(a) Include it in 8b. Key the reverse map by the full handle (index and generation), or store the generation and compare it. Keep a removed collider's entry until the step that emits its last events has been translated, then drop it.",
+ "consequences": "Pros:\n- Rust only. Queries are unaffected, since live colliders always hold their slot.\nCosts:\n- Needs a new test where Rapier reuses an arena index in the same step that emits a removed collider's Stopped: despawn A and spawn B in one batch, both overlapping a sensor. Assert that Stopped names A and Started names B, in the style of `verify_physics.rs` or `verify_reuse.rs`.\n- p15 (`verify_physics.rs:773`) must stay green.\n- The restore path (`physics.rs:1330-1335`) must follow."
+}
+-- option {
+ "decision": "3. Whether the `collider_handle_to_entity` generation fix goes into this step",
+ "option": "(b) Defer it and document it as a known limitation.",
+ "consequences": "Cheaper now. But once 8b makes events reach callbacks, a mis-attributed Stopped or sensor exit fires `onSensorExit`/`onCollisionEnd` for a live, unrelated entity, and TS quarantine cannot catch it. The defect becomes user-visible in exactly the step that exposes events."
+}
+-- unknown "Whether Rapier's arena actually reuses a freed collider index within the same step that emits the removed collider's Stopped event. The comment at `physics.rs:609-611` says indices are recycled, but no test pins that timing, so the generation bug's trigger is inferred from the code."
+=== MAP docs-history
+-- fact {
+ "fact": "The collider-to-entity lookup ignores the generation: `collider_handle_to_entity` indexes `collider_to_entity` by arena index only. Unchanged since 224672f (2026-03-07).",
+ "evidence": "~/Desktop/Code/HyperionEngine/crates/hyperion-core/src/physics.rs:250-255, :471-474"
+}
+-- fact {
+ "fact": "The despawn path deliberately keeps the stale map entry so that the next step's Stopped event is still delivered (audit P1-14c). Its comment records the misattribution 'despawn(1) + a collider for 3 in the same frame gave Stopped(3, 2)' as 'Known, not fixed (id-reuse design §3): the map needs the generation.'",
+ "evidence": "~/Desktop/Code/HyperionEngine/crates/hyperion-core/src/command_processor.rs:1465-1482"
+}
+-- fact {
+ "fact": "15b design:\n- 'TypeScript calls `engine_physics_configure(gx, gy, ppm)` after `engine_init()`'.\n- 'Explicit cleanup over lazy — ColliderHandle uses a generational arena ... Explicit None on despawn prevents this.'\n\nThe audit (d80620c, P1-14c) later removed that explicit cleanup.",
+ "evidence": "~/Desktop/Code/HyperionEngine/docs/plans/2026-03-07-phase15b-core-simulation-design.md:73-77, :613; ~/Desktop/Code/HyperionEngine/crates/hyperion-core/src/command_processor.rs:1465-1471"
+}
+-- fact {
+ "fact": "Round plan 8b row:\n- Found 2026-09-27; 'messo nel giro dall'utente'.\n- `_init` has no callers.\n- 'In Mode C basta collegarla; in Mode A/B ... serve un protocollo nel bridge per eventi e query'.\n- 'Da decidere all'inizio del passo (trovato il 2026-09-30)': (1) query shape in A/B: async, sync on a one-tick-old snapshot, or Mode C only; (2) config option, build alias, or the harness on the physics build; (3) whether the `collider_handle_to_entity` fix (`physics.rs:471-474`) enters the step.\n- Exit criterion: 'Test sul collegamento in ogni modo; un check nell'harness con la build fisica'.",
+ "evidence": "~/Desktop/Code/HyperionEngine/docs/plans/2026-09-27-open-items-round-plan.md:106"
+}
+-- fact {
+ "fact": "Other round-plan entries that touch physics:\n- Step 1b's exit criterion includes 'eventi fisici' among the state that must not pass to a new entity.\n- The 1b mapping recorded the `collider_to_entity` index-only defect as out of scope.\n- §4 lists the CLAUDE.md drift on joint method names and on `total_force_magnitude`.",
+ "evidence": "~/Desktop/Code/HyperionEngine/docs/plans/2026-09-27-open-items-round-plan.md:97, :120-121, :172, :201"
+}
+-- fact {
+ "fact": "Id-reuse design (§0 decisions 'sono dell'utente'):\n- The unwired PhysicsAPI becomes 'un passo nuovo del giro'.\n- No generation bits in ids. They would break the i32 raycast, since a generation of 2048 or more reads as negative, i.e. 'no hit'; the u32 wire format leaves room to add them later.\n- Ids from picking or physics events are valid only until the entity is destroyed.\n- Release waits one extra tick, because Rapier emits Stopped at the next step.\n- Sensor maps are cleared at release.\n- `collider_to_entity` is 'Separato, da registrare'.",
+ "evidence": "~/Desktop/Code/HyperionEngine/docs/plans/2026-09-27-id-reuse-design.md:3, :12, :18-27, :39, :56-59, :76, :94"
+}
+-- risk "**Event loss in Mode B (inferred, not measured).** Mode B keeps only the latest 'tick-done' (worker-bridge.ts:139-165). If two arrive between main-thread frames and events ride in renderState with no accumulation, the first batch's events are lost while `processed` jumps to the second seq. An id freed in the first tick could then be released before its last Stopped or sensor-exit event fires. This breaks the release-after-dispatch rule (id-reuse design:56-59, :76; hyperion.ts:875-883)."
+-- risk "**Event loss in Mode A's empty world.** Mode A drops 'tick-done' whose `entityCount` is 0 (worker-bridge.ts:272) but acknowledges the seq first (:258-259). The Stopped and sensor-exit events of the tick that despawns the last entity would be dropped while their ids still advance toward release. Step 10, which fixes that filter, is ordered after 8b (round plan:89, :108)."
+-- risk "**Collider misattribution becomes visible.** Once events reach TS, the documented misattribution (despawn(1) plus a new collider before the next step gives Stopped(3, 2), command_processor.rs:1479) becomes user-visible as a wrong-entity end or sensor-exit callback. That runs against step 1b's exit criterion that physics events do not pass to another entity (round plan:97)."
+-- risk "**i32 raycast return limits generation bits.** The i32 return (lib.rs:650; `entityId < 0` means no hit at physics-api.ts:284) constrains any future generation bits in ids (id-reuse design:18-27)."
+-- option {
+ "decision": "(3) The `collider_handle_to_entity` generation fix (round plan:106, fork 3)",
+ "option": "Include it in 8b, keyed by the full collider handle so a stale entry never answers for a newer collider.",
+ "consequences": "Closes a misattribution that becomes user-visible the moment events reach TS (command_processor.rs:1479), and honours 15b's original intent (15b design:613) and step 1b's event criterion (round plan:97). It must keep the audit's P1-14c behaviour (the dead body's Stopped still delivered). Rust-only and testable headlessly in verify_physics.rs. I did not check whether the map feeds snapshots or state_hash."
+}
+-- option {
+ "decision": "(3) The `collider_handle_to_entity` generation fix",
+ "option": "Defer it, per id-reuse design:94 ('Separato, da registrare'), and document it as a known limitation.",
+ "consequences": "A smaller 8b, but 8b would ship events with a known wrong-entity case in the window between a despawn and the next step, against the round's goal that physics events never pass to another entity."
+}
+-- unknown "Whether `collider_to_entity` is serialized in the snapshot physics section or covered by state_hash, which matters for fork 3. Not checked."
+-- docclaim "15b design:613 says explicit None on despawn prevents generation mix-ups in the collider map. The audit removed that cleanup (P1-14c): the map is kept stale on purpose and indexed without generation (command_processor.rs:1465-1482; physics.rs:471-474). Unlike the comment the id-reuse design (:94) called wrong, the current comment states the defect correctly."

@@ -1,0 +1,43 @@
+    Finished `test` profile [optimized + debuginfo] target(s) in 0.05s
+     Running tests/verify_collider_reuse.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b-panel/panel-target/debug/deps/verify_collider_reuse-2f6eb6779de8411b)
+
+running 5 tests
+test c1_same_frame_reuse_keeps_the_stopped_on_the_removed_entity ... C1 stopped = [(0, 3)]
+
+thread 'c1_same_frame_reuse_keeps_the_stopped_on_the_removed_entity' (749341) panicked at crates/hyperion-core/tests/verify_collider_reuse.rs:100:5:
+no event may name 3, which never touched anything: [(0, 3)]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+test c2_zero_tick_frame_then_reuse ... C2 stopped = [(0, 3)]
+
+thread 'c2_zero_tick_frame_then_reuse' (749342) panicked at crates/hyperion-core/tests/verify_collider_reuse.rs:122:5:
+[(0, 3)]
+FAILED
+test c3_sensor_exit_names_the_removed_entity ... C3 stopped = [((0, 3), 1)]
+
+thread 'c3_sensor_exit_names_the_removed_entity' (749343) panicked at crates/hyperion-core/tests/verify_collider_reuse.rs:149:5:
+assertion `left == right` failed
+  left: [((0, 3), 1)]
+ right: [((0, 1), 1)]
+FAILED
+test c4_both_removed_same_frame_names_no_new_entity ... C4 events = [((3, 4), 1)]
+
+thread 'c4_both_removed_same_frame_names_no_new_entity' (749344) panicked at crates/hyperion-core/tests/verify_collider_reuse.rs:166:5:
+assertion `left == right` failed
+  left: [((3, 4), 1)]
+ right: [((0, 1), 1)]
+FAILED
+test c5_replacing_a_collider_keeps_its_own_id ... C5 events = [((0, 1), 1), ((0, 1), 0)]
+ok
+
+failures:
+
+failures:
+    c1_same_frame_reuse_keeps_the_stopped_on_the_removed_entity
+    c2_zero_tick_frame_then_reuse
+    c3_sensor_exit_names_the_removed_entity
+    c4_both_removed_same_frame_names_no_new_entity
+
+test result: FAILED. 1 passed; 4 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p hyperion-core --test verify_collider_reuse`

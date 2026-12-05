@@ -1,0 +1,180 @@
+//! Step 8b panel experiment (decision 3): a removed collider's last `Stopped`
+//! must name the REMOVED collider's entity, even when Rapier hands its arena
+//! index to a collider created before the step that reports the removal.
+#![cfg(feature = "physics-2d")]
+
+use hyperion_core::engine::{Engine, FIXED_DT};
+use hyperion_core::physics::{HyperionCollisionEvent, PhysicsColliderHandle};
+use hyperion_core::rapier2d;
+use hyperion_core::ring_buffer::{Command, CommandType};
+
+fn cmd(t: CommandType, id: u32, payload: [u8; 16]) -> Command {
+    Command { cmd_type: t, entity_id: id, payload }
+}
+fn spawn2d(id: u32) -> Command {
+    let mut p = [0u8; 16];
+    p[0] = 1;
+    cmd(CommandType::SpawnEntity, id, p)
+}
+fn despawn(id: u32) -> Command {
+    cmd(CommandType::DespawnEntity, id, [0u8; 16])
+}
+fn body(id: u32, kind: u8) -> Command {
+    let mut p = [0u8; 16];
+    p[0] = kind;
+    cmd(CommandType::CreateRigidBody, id, p)
+}
+fn collider(id: u32, shape: u8, a: f32, b: f32) -> Command {
+    let mut p = [0u8; 16];
+    p[0] = shape;
+    p[1..5].copy_from_slice(&a.to_le_bytes());
+    p[5..9].copy_from_slice(&b.to_le_bytes());
+    cmd(CommandType::CreateCollider, id, p)
+}
+fn setpos(id: u32, x: f32, y: f32) -> Command {
+    let mut p = [0u8; 16];
+    p[0..4].copy_from_slice(&x.to_le_bytes());
+    p[4..8].copy_from_slice(&y.to_le_bytes());
+    cmd(CommandType::SetPosition, id, p)
+}
+fn events(id: u32, mask: u8) -> Command {
+    let mut p = [0u8; 16];
+    p[0] = mask;
+    cmd(CommandType::SetColliderEvents, id, p)
+}
+fn sensor(id: u32) -> Command {
+    let mut p = [0u8; 16];
+    p[0] = 1;
+    cmd(CommandType::SetColliderSensor, id, p)
+}
+fn col_index(e: &Engine, id: u32) -> u32 {
+    let ent = e.entity_map.get(id).unwrap();
+    e.world.get::<&PhysicsColliderHandle>(ent).unwrap().0 .0.into_raw_parts().0
+}
+fn pair(ev: &HyperionCollisionEvent) -> (u32, u32) {
+    (ev.entity_a.min(ev.entity_b), ev.entity_a.max(ev.entity_b))
+}
+
+/// Two overlapping dynamic bodies (0 and 1), events on, gravity off; run until
+/// their pair has emitted Started.
+fn overlapping_pair() -> Engine {
+    let mut e = Engine::new();
+    e.physics.gravity = rapier2d::math::Vector::new(0.0, 0.0);
+    e.process_commands(&[
+        spawn2d(0), setpos(0, 0.0, 0.0), body(0, 0), collider(0, 0, 20.0, 0.0), events(0, 0x01),
+        spawn2d(1), setpos(1, 5.0, 0.0), body(1, 0), collider(1, 0, 20.0, 0.0), events(1, 0x01),
+    ]);
+    let mut started = 0;
+    for _ in 0..4 {
+        e.update(FIXED_DT);
+        started += e.physics.frame_collision_events.iter().filter(|ev| ev.event_type == 0).count();
+    }
+    assert!(started > 0, "precondition: the pair must have started");
+    e
+}
+
+fn collect(e: &mut Engine, frames: usize) -> Vec<HyperionCollisionEvent> {
+    let mut out = Vec::new();
+    for _ in 0..frames {
+        e.update(FIXED_DT);
+        out.extend(e.physics.frame_collision_events.iter().copied());
+    }
+    out
+}
+
+// Same frame: despawn 1 and create a collider for 3 in ONE batch. Rapier frees
+// 1's index (LIFO), Pass 2 of the next tick gives it to 3 before step() reports
+// 1's removal Stopped.
+#[test]
+fn c1_same_frame_reuse_keeps_the_stopped_on_the_removed_entity() {
+    let mut e = overlapping_pair();
+    let idx1 = col_index(&e, 1);
+    e.process_commands(&[
+        despawn(1),
+        spawn2d(3), setpos(3, 1000.0, 1000.0), body(3, 0), collider(3, 0, 5.0, 0.0),
+    ]);
+    let evs = collect(&mut e, 2);
+    assert_eq!(col_index(&e, 3), idx1, "precondition: 3 took 1's arena index (LIFO)");
+    let stopped: Vec<_> = evs.iter().filter(|ev| ev.event_type == 1).map(pair).collect();
+    println!("C1 stopped = {stopped:?}");
+    assert!(evs.iter().all(|ev| ev.entity_a != 3 && ev.entity_b != 3),
+        "no event may name 3, which never touched anything: {stopped:?}");
+    assert_eq!(stopped, vec![(0, 1)], "the removal Stopped must name 0 and the removed 1");
+}
+
+// 0-tick variant: the removal lands in a frame that runs no step (common above
+// 60 Hz), the new collider in the next frame, whose first tick runs Pass 2
+// before the step that reports the removal.
+#[test]
+fn c2_zero_tick_frame_then_reuse() {
+    let mut e = overlapping_pair();
+    let idx1 = col_index(&e, 1);
+    e.process_commands(&[despawn(1)]);
+    e.update(0.0); // 0 ticks: Rapier has not reported the removal yet
+    assert!(e.physics.frame_collision_events.is_empty());
+    e.process_commands(&[
+        spawn2d(3), setpos(3, 1000.0, 1000.0), body(3, 0), collider(3, 0, 5.0, 0.0),
+    ]);
+    let evs = collect(&mut e, 2);
+    assert_eq!(col_index(&e, 3), idx1, "precondition: 3 took 1's arena index (LIFO)");
+    let stopped: Vec<_> = evs.iter().filter(|ev| ev.event_type == 1).map(pair).collect();
+    println!("C2 stopped = {stopped:?}");
+    assert!(evs.iter().all(|ev| ev.entity_a != 3 && ev.entity_b != 3), "{stopped:?}");
+    assert_eq!(stopped, vec![(0, 1)]);
+}
+
+// Sensor variant: a fixed sensor (0) and a dynamic body inside it (1). The
+// sensor's last exit must name 1, so the TS sensor-exit callbacks of the old id
+// (kept until release, step 1b) receive it.
+#[test]
+fn c3_sensor_exit_names_the_removed_entity() {
+    let mut e = Engine::new();
+    e.physics.gravity = rapier2d::math::Vector::new(0.0, 0.0);
+    e.process_commands(&[
+        spawn2d(0), setpos(0, 0.0, 0.0), body(0, 1), collider(0, 1, 100.0, 100.0), sensor(0), events(0, 0x01),
+        spawn2d(1), setpos(1, 0.0, 0.0), body(1, 0), collider(1, 0, 5.0, 0.0),
+    ]);
+    let first = collect(&mut e, 3);
+    assert!(first.iter().any(|ev| ev.event_type == 0 && ev.is_sensor == 1 && pair(ev) == (0, 1)),
+        "precondition: sensor enter");
+    let idx1 = col_index(&e, 1);
+    e.process_commands(&[
+        despawn(1),
+        spawn2d(3), setpos(3, 1000.0, 1000.0), body(3, 0), collider(3, 0, 5.0, 0.0),
+    ]);
+    let evs = collect(&mut e, 2);
+    assert_eq!(col_index(&e, 3), idx1, "precondition: LIFO reuse");
+    let stopped: Vec<_> = evs.iter().filter(|ev| ev.event_type == 1).map(|ev| (pair(ev), ev.is_sensor)).collect();
+    println!("C3 stopped = {stopped:?}");
+    assert_eq!(stopped, vec![((0, 1), 1)]);
+}
+
+// Both sides removed in one batch while two new colliders are created: before
+// the fix the one removal Stopped names the two NEW entities, a pair that never
+// touched.
+#[test]
+fn c4_both_removed_same_frame_names_no_new_entity() {
+    let mut e = overlapping_pair();
+    e.process_commands(&[
+        despawn(0), despawn(1),
+        spawn2d(3), setpos(3, 1000.0, 1000.0), body(3, 0), collider(3, 0, 5.0, 0.0),
+        spawn2d(4), setpos(4, -1000.0, 1000.0), body(4, 0), collider(4, 0, 5.0, 0.0),
+    ]);
+    let evs = collect(&mut e, 2);
+    let all: Vec<_> = evs.iter().map(|ev| (pair(ev), ev.event_type)).collect();
+    println!("C4 events = {all:?}");
+    assert_eq!(all, vec![((0, 1), 1)]);
+}
+
+// Not red before the fix (guard): an entity replacing its own collider gets
+// the removal Stopped under its own id, then a fresh Started.
+#[test]
+fn c5_replacing_a_collider_keeps_its_own_id() {
+    let mut e = overlapping_pair();
+    e.process_commands(&[collider(1, 0, 20.0, 0.0), events(1, 0x01)]);
+    let evs = collect(&mut e, 2);
+    let all: Vec<_> = evs.iter().map(|ev| (pair(ev), ev.event_type)).collect();
+    println!("C5 events = {all:?}");
+    assert!(all.contains(&((0, 1), 1)) && all.contains(&((0, 1), 0)));
+}
+

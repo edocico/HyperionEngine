@@ -1,0 +1,662 @@
+From f223efb06640e4fd649bdf66e834e1e856d6b445 Mon Sep 17 00:00:00 2001
+From: edocico <138378767+edocico@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 11:01:34 +0100
+Subject: [PATCH 1/3] fix(8b): la mappa dei collider sulla handle intera e la
+ lista dei rimossi, svuotata in step()
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/hyperion-core/src/command_processor.rs |  53 +--
+ crates/hyperion-core/src/engine.rs            |   3 +-
+ crates/hyperion-core/src/physics.rs           | 103 +++---
+ crates/hyperion-core/tests/verify_physics.rs  | 304 +++++++++++++++++-
+ 4 files changed, 378 insertions(+), 85 deletions(-)
+
+diff --git a/crates/hyperion-core/src/command_processor.rs b/crates/hyperion-core/src/command_processor.rs
+index 2f0b68d..88d0c6a 100644
+--- a/crates/hyperion-core/src/command_processor.rs
++++ b/crates/hyperion-core/src/command_processor.rs
+@@ -1361,8 +1361,9 @@ fn joint_command_rejected(
+ ///
+ /// Drops every registration keyed by its external id (joints, pending joints,
+ /// character controller, pending moves and teleports), then removes the body,
+-/// which cascades collider and joint removal in Rapier. The collider reverse
+-/// map is left as it is: see `remove_body_and_colliders`.
++/// which cascades collider and joint removal in Rapier. The colliders' entries
++/// in the reverse map stay until the next step has reported their removal:
++/// see `remove_body_and_colliders`.
+ #[cfg(feature = "physics-2d")]
+ pub fn despawn_physics_cleanup(
+     world: &hecs::World,
+@@ -1425,7 +1426,9 @@ fn read_entity_pose(world: &World, entity: hecs::Entity) -> (f32, f32, Option<f3
+     (0.0, 0.0, None)
+ }
+ 
+-/// Drop the entity's live collider (if any) without touching its body.
++/// Drop the entity's live collider (if any) without touching its body. Its
++/// reverse-map entry stays until the next step has reported the removal: the
++/// handle goes to `removed_colliders`, which that step drains.
+ #[cfg(feature = "physics-2d")]
+ fn remove_live_collider(
+     world: &mut World,
+@@ -1437,20 +1440,22 @@ fn remove_live_collider(
+         .ok()
+         .map(|c| c.0);
+     if let Some(h) = col_h {
+-        // Reverse-map entry intentionally left in place — see
+-        // `remove_body_and_colliders` for why (P1-14c).
+-        physics.collider_set.remove(
+-            h,
+-            &mut physics.island_manager,
+-            &mut physics.rigid_body_set,
+-            true,
+-        );
++        // The reverse-map entry stays until the next step — see
++        // `remove_body_and_colliders` for why (P1-14c, step 8b).
++        if physics
++            .collider_set
++            .remove(h, &mut physics.island_manager, &mut physics.rigid_body_set, true)
++            .is_some()
++        {
++            physics.removed_colliders.push(h);
++        }
+         let _ = world.remove_one::<crate::physics::PhysicsColliderHandle>(entity);
+     }
+ }
+ 
+ /// Shared body teardown: removes the body, which cascades collider and joint
+-/// removal inside Rapier. The collider reverse map is left as it is (see below).
++/// removal inside Rapier. The colliders' reverse-map entries stay until the
++/// next step (see below).
+ #[cfg(feature = "physics-2d")]
+ fn remove_body_and_colliders(
+     world: &hecs::World,
+@@ -1470,16 +1475,20 @@ fn remove_body_and_colliders(
+     // which left client-side "who am I overlapping" state leaking forever
+     // (audit 2026-07, P1-14c).
+     //
+-    // The stale entry is NOT always harmless. Rapier frees the arena index at
+-    // once and reuses it (LIFO), and `collider_handle_to_entity` looks up by
+-    // index alone, ignoring the generation. A collider created before that next
+-    // step (Pass 2 of `physics_sync_pre`: in this frame, or in a later one if
+-    // this one runs no tick) overwrites the entry, and the removed collider's
+-    // Stopped event is then reported against the NEW collider's entity:
+-    // despawn(1) + a collider for 3 in the same frame gave Stopped(3, 2).
+-    // Known, not fixed (id-reuse design §3): the map needs the generation.
+-    // Once that step has run, the entry is read again only for a collider
+-    // that recycles the index, and Pass 2 overwrites it when that one is made.
++    // The rule (step 8b): the map is keyed by the FULL handle, and each removal
++    // records its colliders in `removed_colliders`, whose entries
++    // `HyperionPhysicsWorld::step` drops once it has translated that step's
++    // events. Rapier frees the arena index at once and reuses it (LIFO): a
++    // collider created before that step (Pass 2 of `physics_sync_pre`, in this
++    // frame or in a later one if this one runs no tick) takes the index with a
++    // new generation, hence its own entry, and the removed collider's Stopped
++    // still names this entity. Looked up by index alone it named the newcomer:
++    // despawn(1) plus a collider for 3 in one batch gave Stopped(0, 3)
++    // (verify_physics p20-p31). The colliders are read before the remove,
++    // which cascades them.
++    if let Some(rb) = physics.rigid_body_set.get(body_handle) {
++        physics.removed_colliders.extend_from_slice(rb.colliders());
++    }
+     physics.rigid_body_set.remove(
+         body_handle,
+         &mut physics.island_manager,
+diff --git a/crates/hyperion-core/src/engine.rs b/crates/hyperion-core/src/engine.rs
+index 93e5295..61e1d9f 100644
+--- a/crates/hyperion-core/src/engine.rs
++++ b/crates/hyperion-core/src/engine.rs
+@@ -2841,8 +2841,7 @@ mod tests {
+             other => panic!("expected ball, got {other:?}"),
+         }
+         // collider_to_entity reverse map rebuilt for event translation
+-        let idx = col_handle.0.into_raw_parts().0 as usize;
+-        assert_eq!(engine.physics.collider_to_entity[idx], Some(0));
++        assert_eq!(engine.physics.collider_to_entity.get(&col_handle), Some(&0));
+     }
+ 
+     #[cfg(all(feature = "physics-2d", feature = "dev-tools"))]
+diff --git a/crates/hyperion-core/src/physics.rs b/crates/hyperion-core/src/physics.rs
+index 1704318..d6d3e00 100644
+--- a/crates/hyperion-core/src/physics.rs
++++ b/crates/hyperion-core/src/physics.rs
+@@ -251,8 +251,19 @@ mod world {
+         pub frame_collision_events: Vec<HyperionCollisionEvent>,
+         pub frame_contact_force_events: Vec<HyperionContactForceEvent>,
+ 
+-        // Reverse map: ColliderHandle index -> external entity ID (for event translation)
+-        pub collider_to_entity: Vec<Option<u32>>,
++        /// Reverse map: collider -> external entity ID, for event translation
++        /// and the scene queries. Keyed by the WHOLE handle (index and
++        /// generation): Rapier hands a removed collider's arena index to the
++        /// next insert at once (LIFO), while the removal's `Stopped` arrives
++        /// at the next step under the OLD handle, so an index-only key named
++        /// whichever entity had taken the index (step 8b). Never iterate it
++        /// unsorted (Invariant I-2): only `get`, `insert` and `remove` touch it.
++        pub collider_to_entity: std::collections::HashMap<ColliderHandle, u32>,
++        /// Colliders removed since the last step. Filled only by the two
++        /// removal helpers of `command_processor.rs` (`remove_live_collider`,
++        /// `remove_body_and_colliders`); `step` drains it, and drops their
++        /// map entries, once it has translated that step's events.
++        pub removed_colliders: Vec<ColliderHandle>,
+ 
+         // Joint tracking
+         pub joint_map: std::collections::HashMap<u32, super::types::JointEntry>,
+@@ -322,7 +333,8 @@ mod world {
+                 force_recv,
+                 frame_collision_events: Vec::new(),
+                 frame_contact_force_events: Vec::new(),
+-                collider_to_entity: Vec::new(),
++                collider_to_entity: std::collections::HashMap::new(),
++                removed_colliders: Vec::new(),
+                 joint_map: std::collections::HashMap::new(),
+                 pending_joints: Vec::new(),
+                 #[cfg(feature = "physics-debug")]
+@@ -339,6 +351,12 @@ mod world {
+         /// into external entity IDs via `collider_to_entity`. Events are
+         /// **accumulated** into `frame_collision_events` /
+         /// `frame_contact_force_events` (caller clears per frame).
++        ///
++        /// Then drops the map entries of `removed_colliders`: Rapier takes
++        /// every removal queued before the step at its start and reports it
++        /// within the step, so their last `Stopped` has just been translated.
++        /// Here and nowhere else: an `update` can run no tick, and a purge at
++        /// the end of a frame would drop the Stopped of that frame's removals.
+         pub fn step(&mut self) {
+             let event_handler = ChannelEventCollector::new(
+                 self.collision_send.clone(),
+@@ -369,6 +387,12 @@ mod world {
+             while let Ok(event) = self.force_recv.try_recv() {
+                 self.translate_contact_force(event);
+             }
++
++            // Every removal queued before this step was reported in it (Rapier
++            // takes them at the step's start): their entries can go.
++            for handle in self.removed_colliders.drain(..) {
++                self.collider_to_entity.remove(&handle);
++            }
+         }
+ 
+         /// Number of rigid bodies currently in the simulation.
+@@ -469,8 +493,7 @@ mod world {
+         // --- Private event translation helpers ---
+ 
+         fn collider_handle_to_entity(&self, handle: ColliderHandle) -> Option<u32> {
+-            let idx = handle.0.into_raw_parts().0 as usize;
+-            self.collider_to_entity.get(idx).copied().flatten()
++            self.collider_to_entity.get(&handle).copied()
+         }
+ 
+         fn translate_collision(&mut self, event: CollisionEvent) {
+@@ -601,15 +624,15 @@ pub fn physics_sync_pre(
+                 &mut physics.rigid_body_set,
+             );
+ 
+-            // Reverse map for event translation
+-            let idx = col_handle.0.into_raw_parts().0 as usize;
+-            if idx >= physics.collider_to_entity.len() {
+-                physics.collider_to_entity.resize(idx + 1, None);
++            // Reverse map for event translation, keyed by the full handle. A
++            // recycled arena index comes back with a new generation, so the
++            // previous owner's entry (kept until the step that reports its
++            // removal) stays apart, and no stale entry can ever match this
++            // handle: an entity without an ExternalId needs no entry (the
++            // index-keyed slot had to be overwritten with None, P3-5).
++            if let Some(e) = ext_id {
++                physics.collider_to_entity.insert(col_handle, e.0);
+             }
+-            // Always write the slot: Rapier recycles arena indices, so leaving a
+-            // stale entry behind mis-attributed the previous owner's collisions
+-            // (audit 2026-07, P3-5).
+-            physics.collider_to_entity[idx] = ext_id.map(|e| e.0);
+ 
+             cmd2.insert_one(entity, PhysicsColliderHandle(col_handle));
+         }
+@@ -1328,11 +1351,7 @@ pub mod snapshot {
+             );
+ 
+             // Reverse map for event translation (mirrors physics_sync_pre).
+-            let idx = col_handle.0.into_raw_parts().0 as usize;
+-            if idx >= physics.collider_to_entity.len() {
+-                physics.collider_to_entity.resize(idx + 1, None);
+-            }
+-            physics.collider_to_entity[idx] = Some(ext_id);
++            physics.collider_to_entity.insert(col_handle, ext_id);
+ 
+             let _ = world.insert_one(entity, PhysicsColliderHandle(col_handle));
+         }
+@@ -1637,12 +1656,8 @@ mod tests {
+         );
+ 
+         // Register reverse mapping
+-        let idx_a = col_handle_a.0.into_raw_parts().0 as usize;
+-        let idx_b = col_handle_b.0.into_raw_parts().0 as usize;
+-        let max_idx = idx_a.max(idx_b);
+-        pw.collider_to_entity.resize(max_idx + 1, None);
+-        pw.collider_to_entity[idx_a] = Some(100); // external entity id
+-        pw.collider_to_entity[idx_b] = Some(200);
++        pw.collider_to_entity.insert(col_handle_a, 100); // external entity id
++        pw.collider_to_entity.insert(col_handle_b, 200);
+ 
+         // Step should generate a collision Started event
+         pw.step();
+@@ -1732,12 +1747,8 @@ mod tests {
+         );
+ 
+         // Register mapping
+-        let idx_a = col_handle_a.0.into_raw_parts().0 as usize;
+-        let idx_b = col_handle_b.0.into_raw_parts().0 as usize;
+-        let max_idx = idx_a.max(idx_b);
+-        pw.collider_to_entity.resize(max_idx + 1, None);
+-        pw.collider_to_entity[idx_a] = Some(10);
+-        pw.collider_to_entity[idx_b] = Some(20);
++        pw.collider_to_entity.insert(col_handle_a, 10);
++        pw.collider_to_entity.insert(col_handle_b, 20);
+ 
+         // Step twice — events should accumulate
+         pw.step();
+@@ -1950,12 +1961,8 @@ mod tests {
+         );
+ 
+         // Register reverse mapping
+-        let idx_a = col_handle_a.0.into_raw_parts().0 as usize;
+-        let idx_b = col_handle_b.0.into_raw_parts().0 as usize;
+-        let max_idx = idx_a.max(idx_b);
+-        pw.collider_to_entity.resize(max_idx + 1, None);
+-        pw.collider_to_entity[idx_a] = Some(10);
+-        pw.collider_to_entity[idx_b] = Some(20);
++        pw.collider_to_entity.insert(col_handle_a, 10);
++        pw.collider_to_entity.insert(col_handle_b, 20);
+ 
+         pw.step();
+ 
+@@ -1985,9 +1992,7 @@ mod tests {
+         let col_handle = pw.collider_set.insert_with_parent(
+             col, handle, &mut pw.rigid_body_set,
+         );
+-        let idx = col_handle.0.into_raw_parts().0 as usize;
+-        pw.collider_to_entity.resize(idx + 1, None);
+-        pw.collider_to_entity[idx] = Some(42);
++        pw.collider_to_entity.insert(col_handle, 42);
+ 
+         // Step once so BVH is built
+         pw.step();
+@@ -2026,11 +2031,7 @@ mod tests {
+             let col_handle = pw.collider_set.insert_with_parent(
+                 col, handle, &mut pw.rigid_body_set,
+             );
+-            let idx = col_handle.0.into_raw_parts().0 as usize;
+-            if idx >= pw.collider_to_entity.len() {
+-                pw.collider_to_entity.resize(idx + 1, None);
+-            }
+-            pw.collider_to_entity[idx] = Some(ext_id);
++            pw.collider_to_entity.insert(col_handle, ext_id);
+         }
+ 
+         pw.step();
+@@ -2060,11 +2061,7 @@ mod tests {
+         let ch2 = pw.collider_set.insert_with_parent(col2, handle, &mut pw.rigid_body_set);
+ 
+         for ch in [ch1, ch2] {
+-            let idx = ch.0.into_raw_parts().0 as usize;
+-            if idx >= pw.collider_to_entity.len() {
+-                pw.collider_to_entity.resize(idx + 1, None);
+-            }
+-            pw.collider_to_entity[idx] = Some(99);
++            pw.collider_to_entity.insert(ch, 99);
+         }
+ 
+         pw.step();
+@@ -2092,9 +2089,7 @@ mod tests {
+         let col_handle = pw.collider_set.insert_with_parent(
+             col, handle, &mut pw.rigid_body_set,
+         );
+-        let idx = col_handle.0.into_raw_parts().0 as usize;
+-        pw.collider_to_entity.resize(idx + 1, None);
+-        pw.collider_to_entity[idx] = Some(77);
++        pw.collider_to_entity.insert(col_handle, 77);
+ 
+         pw.step();
+ 
+@@ -2118,9 +2113,7 @@ mod tests {
+         let col_handle = pw.collider_set.insert_with_parent(
+             col, handle, &mut pw.rigid_body_set,
+         );
+-        let idx = col_handle.0.into_raw_parts().0 as usize;
+-        pw.collider_to_entity.resize(idx + 1, None);
+-        pw.collider_to_entity[idx] = Some(88);
++        pw.collider_to_entity.insert(col_handle, 88);
+ 
+         pw.step();
+ 
+diff --git a/crates/hyperion-core/tests/verify_physics.rs b/crates/hyperion-core/tests/verify_physics.rs
+index 7910b74..dc80d20 100644
+--- a/crates/hyperion-core/tests/verify_physics.rs
++++ b/crates/hyperion-core/tests/verify_physics.rs
+@@ -5,8 +5,8 @@
+ #![cfg(feature = "physics-2d")]
+ 
+ use hyperion_core::components::*;
+-use hyperion_core::engine::Engine;
+-use hyperion_core::physics::{PhysicsBodyHandle, PhysicsColliderHandle};
++use hyperion_core::engine::{Engine, FIXED_DT};
++use hyperion_core::physics::{HyperionCollisionEvent, PhysicsBodyHandle, PhysicsColliderHandle};
+ use hyperion_core::rapier2d;
+ use hyperion_core::ring_buffer::{Command, CommandType};
+ 
+@@ -791,12 +791,14 @@ fn p15_stopped_event_survives_a_despawn() {
+         e.update(1.0 / 60.0);
+         stopped.extend(e.physics.frame_collision_events.iter()
+             .filter(|ev| ev.event_type == 1)
+-            .map(|ev| (ev.entity_a, ev.entity_b)));
++            .map(pair));
+     }
+     println!("P15 stopped events after despawning one side = {stopped:?}");
+-    assert!(!stopped.is_empty(),
+-        "the surviving entity must still be told the overlap ended");
+-    assert!(stopped.iter().any(|&(a, b)| a == 0 || b == 0));
++    // Exactly one Stopped, naming both sides (order-normalized): the old
++    // `any(a == 0 || b == 0)` also accepted a Stopped that named whichever
++    // entity took the removed collider's arena index (step 8b, p20-p31).
++    assert_eq!(stopped, vec![(0, 1)],
++        "the surviving entity must be told, once, that its overlap with 1 ended");
+ }
+ 
+ // ─────────────────────────────────────────────────────────────────
+@@ -887,3 +889,293 @@ fn p17_a_parented_physics_body_is_drawn_on_its_collider() {
+         }
+     }
+ }
++
++// ─────────────────────────────────────────────────────────────────
++// Step 8b: collider index reuse (decision 3).
++//
++// Rapier frees a removed collider's arena index at once and hands it to the
++// next insert (LIFO), while the removal's `Stopped` arrives at the next step
++// under the OLD handle. Looked up by index alone, that Stopped named whichever
++// entity had taken the index in between: a collider made in the same batch,
++// or in a frame that ran no tick. Each test below makes a collider take the
++// freed index before that step, checks that it did (the LIFO premise), and
++// asserts that the Stopped names the removed entity and no other. Gravity 0,
++// and a dynamic body in every firing pair: Rapier's default collision types
++// drop kinematic-fixed pairs.
++// ─────────────────────────────────────────────────────────────────
++
++/// The world of every step-8b test (rule P2: a new test names its world, so a
++/// change of the default cannot change the regime it tests): no gravity, so
++/// the bodies stay where they are put, and length_unit 100, the scale these
++/// tests were measured at.
++fn weightless_world() -> Engine {
++    let mut e = Engine::new();
++    e.physics.gravity = rapier2d::math::Vector::new(0.0, 0.0);
++    e.physics.integration_parameters.length_unit = 100.0;
++    e
++}
++fn despawn(id: u32) -> Command {
++    cmd(CommandType::DespawnEntity, id, [0u8; 16])
++}
++fn sensor(id: u32) -> Command {
++    let mut p = [0u8; 16];
++    p[0] = 1;
++    cmd(CommandType::SetColliderSensor, id, p)
++}
++/// The arena index of an entity's live collider.
++fn col_index(e: &Engine, id: u32) -> u32 {
++    let ent = e.entity_map.get(id).unwrap();
++    e.world.get::<&PhysicsColliderHandle>(ent).unwrap().0 .0.into_raw_parts().0
++}
++/// The pair an event names, smaller id first.
++fn pair(ev: &HyperionCollisionEvent) -> (u32, u32) {
++    (ev.entity_a.min(ev.entity_b), ev.entity_a.max(ev.entity_b))
++}
++/// A dynamic ball far from everything else, touching nothing.
++fn far(id: u32, x: f32) -> Vec<Command> {
++    vec![spawn2d(id), setpos(id, x, 1000.0), body(id, 0), collider(id, 0, 5.0, 0.0)]
++}
++/// Two overlapping dynamic balls, 0 and 1, with events on, once Rapier has
++/// reported their Started.
++fn overlapping_pair() -> Engine {
++    let mut e = weightless_world();
++    e.process_commands(&[
++        spawn2d(0), setpos(0, 0.0, 0.0), body(0, 0), collider(0, 0, 20.0, 0.0), events(0, 0x01),
++        spawn2d(1), setpos(1, 5.0, 0.0), body(1, 0), collider(1, 0, 20.0, 0.0), events(1, 0x01),
++    ]);
++    let mut started = 0;
++    for _ in 0..4 {
++        e.update(FIXED_DT);
++        started += e.physics.frame_collision_events.iter().filter(|ev| ev.event_type == 0).count();
++    }
++    assert!(started > 0, "premise: the pair has started");
++    e
++}
++/// Every collision event of the next `frames` frames, one tick each.
++fn collect(e: &mut Engine, frames: usize) -> Vec<HyperionCollisionEvent> {
++    let mut out = Vec::new();
++    for _ in 0..frames {
++        e.update(FIXED_DT);
++        out.extend(e.physics.frame_collision_events.iter().copied());
++    }
++    out
++}
++/// After a step the reverse map holds exactly the live colliders: a removed
++/// collider's entry goes once the step has reported its removal.
++fn assert_map_holds_the_live_colliders(e: &Engine, what: &str) {
++    assert_eq!(e.physics.collider_to_entity.len(), e.physics.collider_set.len(),
++        "{what}: after the step the reverse map holds exactly the live colliders");
++}
++
++/// Entity 1 leaves Rapier through `removal`; in the SAME batch entity 3 gets a
++/// collider far away, which takes 1's freed arena index.
++fn removal_path(name: &str, removal: Vec<Command>) {
++    let mut e = overlapping_pair();
++    let idx1 = col_index(&e, 1);
++    let mut batch = removal;
++    batch.extend(far(3, 1000.0));
++    e.process_commands(&batch);
++    let evs = collect(&mut e, 2);
++    assert_eq!(col_index(&e, 3), idx1, "{name}: premise, 3 took 1's arena index (LIFO)");
++    let stopped: Vec<_> = evs.iter().filter(|ev| ev.event_type == 1).map(pair).collect();
++    println!("{name}: stopped = {stopped:?}");
++    assert!(evs.iter().all(|ev| ev.entity_a != 3 && ev.entity_b != 3),
++        "{name}: no event may name 3, which never touched anything: {stopped:?}");
++    assert_eq!(stopped, vec![(0, 1)], "{name}: the removal's Stopped names 0 and 1");
++    assert_map_holds_the_live_colliders(&e, name);
++}
++
++#[test]
++fn p20_reused_index_despawn() {
++    removal_path("despawn", vec![despawn(1)]);
++}
++#[test]
++fn p21_reused_index_spawn_on_a_live_id() {
++    removal_path("spawn on a live id", vec![spawn2d(1)]);
++}
++#[test]
++fn p22_reused_index_create_rigid_body_on_a_live_body() {
++    removal_path("CreateRigidBody on a live body", vec![body(1, 0)]);
++}
++#[test]
++fn p23_reused_index_create_collider_on_a_live_collider() {
++    // A rejected shape (a ball of radius 0) removes the live collider and makes
++    // none, so only 3's collider competes for the freed index.
++    removal_path("CreateCollider on a live collider", vec![collider(1, 0, 0.0, 0.0)]);
++}
++#[test]
++fn p24_reused_index_destroy_rigid_body() {
++    removal_path("DestroyRigidBody", vec![cmd(CommandType::DestroyRigidBody, 1, [0u8; 16])]);
++}
++#[test]
++fn p25_reused_index_destroy_collider() {
++    removal_path("DestroyCollider", vec![cmd(CommandType::DestroyCollider, 1, [0u8; 16])]);
++}
++
++/// The removal lands in a frame that runs no tick, and the collider that takes
++/// the index comes a frame later: the entry must outlive the 0-tick frame (a
++/// purge at the end of `update` would drop the Stopped).
++#[test]
++fn p26_reused_index_after_a_frame_with_no_tick() {
++    let mut e = overlapping_pair();
++    let idx1 = col_index(&e, 1);
++    e.process_commands(&[despawn(1)]);
++    let before = e.tick_count();
++    e.update(FIXED_DT * 0.25);
++    assert_eq!(e.tick_count(), before, "premise: a frame with no tick");
++    assert!(e.physics.frame_collision_events.is_empty());
++    assert_eq!(e.physics.collider_to_entity.len(), e.physics.collider_set.len() + 1,
++        "the removed collider's entry survives a frame that ran no step");
++    e.process_commands(&far(3, 1000.0));
++    let evs = collect(&mut e, 2);
++    assert_eq!(col_index(&e, 3), idx1, "premise: 3 took 1's arena index (LIFO)");
++    let stopped: Vec<_> = evs.iter().filter(|ev| ev.event_type == 1).map(pair).collect();
++    println!("P26 stopped = {stopped:?}");
++    assert!(evs.iter().all(|ev| ev.entity_a != 3 && ev.entity_b != 3),
++        "no event may name 3, which never touched anything: {stopped:?}");
++    assert_eq!(stopped, vec![(0, 1)]);
++    assert_map_holds_the_live_colliders(&e, "0-tick");
++}
++
++/// Pickup and respawn: a dynamic player (10) inside a fixed sensor coin (11);
++/// the game collects 11 and spawns coin 12 elsewhere in one batch. The exit
++/// names the collected coin, and nothing names the new one.
++#[test]
++fn p27_reused_index_pickup_and_respawn_on_a_sensor() {
++    let mut e = weightless_world();
++    e.process_commands(&[
++        spawn2d(10), setpos(10, 0.0, 0.0), body(10, 0), collider(10, 0, 5.0, 0.0),
++        spawn2d(11), setpos(11, 0.0, 0.0), body(11, 1), collider(11, 1, 40.0, 40.0), sensor(11), events(11, 0x01),
++    ]);
++    let first = collect(&mut e, 3);
++    assert!(first.iter().any(|ev| ev.event_type == 0 && ev.is_sensor == 1 && pair(ev) == (10, 11)),
++        "premise: the player is inside the coin");
++    let idx11 = col_index(&e, 11);
++    e.process_commands(&[
++        despawn(11),
++        spawn2d(12), setpos(12, 500.0, 500.0), body(12, 1), collider(12, 1, 40.0, 40.0), sensor(12), events(12, 0x01),
++    ]);
++    let evs = collect(&mut e, 2);
++    assert_eq!(col_index(&e, 12), idx11, "premise: 12 took 11's arena index (LIFO)");
++    let all: Vec<_> = evs.iter().map(|ev| (pair(ev), ev.event_type, ev.is_sensor)).collect();
++    println!("P27 events = {all:?}");
++    assert_eq!(all, vec![((10, 11), 1, 1)], "one sensor exit, naming the collected coin");
++    assert_map_holds_the_live_colliders(&e, "pickup and respawn");
++}
++
++/// Both sides of a started pair are removed while two new colliders take
++/// their indices.
++#[test]
++fn p28_reused_index_both_sides_removed() {
++    let mut e = overlapping_pair();
++    let mut freed = vec![col_index(&e, 0), col_index(&e, 1)];
++    let mut batch = vec![despawn(0), despawn(1)];
++    batch.extend(far(3, 1000.0));
++    batch.extend(far(4, -1000.0));
++    e.process_commands(&batch);
++    let evs = collect(&mut e, 2);
++    let mut taken = vec![col_index(&e, 3), col_index(&e, 4)];
++    freed.sort_unstable();
++    taken.sort_unstable();
++    assert_eq!(taken, freed, "premise: 3 and 4 took the two freed indices");
++    let all: Vec<_> = evs.iter().map(|ev| (pair(ev), ev.event_type)).collect();
++    println!("P28 events = {all:?}");
++    assert_eq!(all, vec![((0, 1), 1)]);
++    assert_map_holds_the_live_colliders(&e, "both sides");
++}
++
++/// No despawn at all: two fixed sensors (30, 31) each replace their collider
++/// in one batch while a dynamic body sits inside each (20 in 30, 21 in 31).
++/// The two new colliders take each other's freed index (LIFO).
++#[test]
++fn p29_reused_index_two_sensors_replace_their_colliders() {
++    let mut e = weightless_world();
++    e.process_commands(&[
++        spawn2d(30), setpos(30, 0.0, 0.0), body(30, 1), collider(30, 1, 40.0, 40.0), sensor(30), events(30, 0x01),
++        spawn2d(31), setpos(31, 500.0, 0.0), body(31, 1), collider(31, 1, 40.0, 40.0), sensor(31), events(31, 0x01),
++        spawn2d(20), setpos(20, 0.0, 0.0), body(20, 0), collider(20, 0, 5.0, 0.0),
++        spawn2d(21), setpos(21, 500.0, 0.0), body(21, 0), collider(21, 0, 5.0, 0.0),
++    ]);
++    let first = collect(&mut e, 3);
++    let starts: Vec<_> = first.iter().filter(|ev| ev.event_type == 0).map(pair).collect();
++    assert!(starts.contains(&(20, 30)) && starts.contains(&(21, 31)), "premise: {starts:?}");
++    let (idx30, idx31) = (col_index(&e, 30), col_index(&e, 31));
++    e.process_commands(&[
++        collider(30, 1, 50.0, 50.0), sensor(30), events(30, 0x01),
++        collider(31, 1, 50.0, 50.0), sensor(31), events(31, 0x01),
++    ]);
++    let evs = collect(&mut e, 2);
++    assert_eq!((col_index(&e, 30), col_index(&e, 31)), (idx31, idx30),
++        "premise: each new collider took the other's freed index (LIFO)");
++    let mut stopped: Vec<_> = evs.iter().filter(|ev| ev.event_type == 1).map(pair).collect();
++    stopped.sort_unstable();
++    println!("P29 stopped = {stopped:?}");
++    assert_eq!(stopped, vec![(20, 30), (21, 31)], "each removal's Stopped names its own sensor");
++    assert_map_holds_the_live_colliders(&e, "two replacements");
++}
++
++/// Churn: 200 frames, each collecting the coin inside a fixed sensor zone and
++/// spawning the next coin at the same place in one batch. Every Stopped names
++/// the coin collected, every Started the new one, and the reverse map does not
++/// grow.
++#[test]
++fn p30_reused_index_churn_of_200_frames() {
++    let mut e = weightless_world();
++    e.process_commands(&[
++        spawn2d(0), setpos(0, 0.0, 0.0), body(0, 1), collider(0, 1, 100.0, 100.0), sensor(0), events(0, 0x01),
++        spawn2d(1), setpos(1, 0.0, 0.0), body(1, 0), collider(1, 0, 5.0, 0.0),
++    ]);
++    collect(&mut e, 2);
++    let mut live = 1u32;
++    let mut bad = Vec::new();
++    let (mut stops, mut starts) = (0, 0);
++    for next in 2u32..202 {
++        let idx = col_index(&e, live);
++        e.process_commands(&[
++            despawn(live),
++            spawn2d(next), setpos(next, 0.0, 0.0), body(next, 0), collider(next, 0, 5.0, 0.0),
++        ]);
++        e.update(FIXED_DT);
++        assert_eq!(col_index(&e, next), idx, "premise: coin {next} took coin {live}'s index (LIFO)");
++        for ev in e.physics.frame_collision_events.iter() {
++            let p = pair(ev);
++            if ev.event_type == 1 {
++                stops += 1;
++                if p != (0, live) {
++                    bad.push(("stop", p, live));
++                }
++            } else {
++                starts += 1;
++                if p != (0, next) {
++                    bad.push(("start", p, next));
++                }
++            }
++        }
++        live = next;
++    }
++    println!("P30 churn: {stops} Stopped, {starts} Started, {} misattributed, first {:?}; map len {} colliders {}",
++        bad.len(), bad.first(), e.physics.collider_to_entity.len(), e.physics.collider_set.len());
++    assert!(bad.is_empty(), "misattributed: {} (first {:?})", bad.len(), bad.first());
++    assert_eq!(stops, 200);
++    assert_eq!(starts, 200);
++    assert_map_holds_the_live_colliders(&e, "churn");
++}
++
++/// Guard, green before and after the fix: an entity that replaces its own
++/// collider gets the removal's Stopped under its own id, then a fresh Started.
++/// It passes on the index-only map, where the index comes back to the same
++/// entity, and fails a per-index slot that checks the generation: the new
++/// collider overwrites the slot before the step reports the old one's Stopped,
++/// which is then dropped.
++#[test]
++fn p31_reused_index_self_replacement_stops_then_starts() {
++    let mut e = overlapping_pair();
++    let idx1 = col_index(&e, 1);
++    e.process_commands(&[collider(1, 0, 20.0, 0.0), events(1, 0x01)]);
++    let evs = collect(&mut e, 2);
++    assert_eq!(col_index(&e, 1), idx1, "premise: the new collider took the old one's index (LIFO)");
++    let all: Vec<_> = evs.iter().map(|ev| (pair(ev), ev.event_type)).collect();
++    println!("P31 events = {all:?}");
++    assert_eq!(all, vec![((0, 1), 1), ((0, 1), 0)], "the removal's Stopped, then the new Started");
++    assert_map_holds_the_live_colliders(&e, "self replacement");
++}
+-- 
+2.56.1
+

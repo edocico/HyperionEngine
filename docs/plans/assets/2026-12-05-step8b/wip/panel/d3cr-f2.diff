@@ -1,0 +1,78 @@
+diff --git a/crates/hyperion-core/src/command_processor.rs b/crates/hyperion-core/src/command_processor.rs
+index 2f0b68d..432ab74 100644
+--- a/crates/hyperion-core/src/command_processor.rs
++++ b/crates/hyperion-core/src/command_processor.rs
+@@ -1439,6 +1439,7 @@ fn remove_live_collider(
+     if let Some(h) = col_h {
+         // Reverse-map entry intentionally left in place — see
+         // `remove_body_and_colliders` for why (P1-14c).
++        physics.note_removed_collider(h);
+         physics.collider_set.remove(
+             h,
+             &mut physics.island_manager,
+@@ -1480,6 +1481,14 @@ fn remove_body_and_colliders(
+     // Known, not fixed (id-reuse design §3): the map needs the generation.
+     // Once that step has run, the entry is read again only for a collider
+     // that recycles the index, and Pass 2 overwrites it when that one is made.
++    let attached: Vec<_> = physics
++        .rigid_body_set
++        .get(body_handle)
++        .map(|b| b.colliders().to_vec())
++        .unwrap_or_default();
++    for h in attached {
++        physics.note_removed_collider(h);
++    }
+     physics.rigid_body_set.remove(
+         body_handle,
+         &mut physics.island_manager,
+diff --git a/crates/hyperion-core/src/physics.rs b/crates/hyperion-core/src/physics.rs
+index 1704318..e820675 100644
+--- a/crates/hyperion-core/src/physics.rs
++++ b/crates/hyperion-core/src/physics.rs
+@@ -253,6 +253,10 @@ mod world {
+ 
+         // Reverse map: ColliderHandle index -> external entity ID (for event translation)
+         pub collider_to_entity: Vec<Option<u32>>,
++        /// Colliders removed since the last step, with their entity, looked up
++        /// by FULL handle before the index: Pass 2 may hand a removed index to a
++        /// new collider before the step that reports the removal (P1-14c).
++        pub removed_colliders: Vec<(ColliderHandle, Option<u32>)>,
+ 
+         // Joint tracking
+         pub joint_map: std::collections::HashMap<u32, super::types::JointEntry>,
+@@ -323,6 +327,7 @@ mod world {
+                 frame_collision_events: Vec::new(),
+                 frame_contact_force_events: Vec::new(),
+                 collider_to_entity: Vec::new(),
++                removed_colliders: Vec::new(),
+                 joint_map: std::collections::HashMap::new(),
+                 pending_joints: Vec::new(),
+                 #[cfg(feature = "physics-debug")]
+@@ -369,6 +374,17 @@ mod world {
+             while let Ok(event) = self.force_recv.try_recv() {
+                 self.translate_contact_force(event);
+             }
++
++            // Every removal queued before this step has been reported.
++            self.removed_colliders.clear();
++        }
++
++        /// Record a collider about to be removed, with its entity, so the Stopped
++        /// that reports its removal at the next step still names it.
++        pub fn note_removed_collider(&mut self, handle: ColliderHandle) {
++            let idx = handle.0.into_raw_parts().0 as usize;
++            let ext = self.collider_to_entity.get(idx).copied().flatten();
++            self.removed_colliders.push((handle, ext));
+         }
+ 
+         /// Number of rigid bodies currently in the simulation.
+@@ -469,6 +485,9 @@ mod world {
+         // --- Private event translation helpers ---
+ 
+         fn collider_handle_to_entity(&self, handle: ColliderHandle) -> Option<u32> {
++            if let Some(&(_, ext)) = self.removed_colliders.iter().find(|(h, _)| *h == handle) {
++                return ext;
++            }
+             let idx = handle.0.into_raw_parts().0 as usize;
+             self.collider_to_entity.get(idx).copied().flatten()
+         }

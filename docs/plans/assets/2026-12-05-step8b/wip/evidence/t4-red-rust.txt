@@ -1,0 +1,219 @@
+   Compiling hyperion-core v0.1.0 (/private/tmp/claude-501/s/071674104610/scratchpad/step8b/plan-8b/mirror/crates/hyperion-core)
+error[E0422]: cannot find struct, variant or union type `PhysicsConfig` in module `crate::physics`
+    --> crates/hyperion-core/src/engine.rs:2295:58
+     |
+2295 |         assert!(engine.configure_physics(crate::physics::PhysicsConfig {
+     |                                                          ^^^^^^^^^^^^^ not found in `crate::physics`
+
+error[E0422]: cannot find struct, variant or union type `PhysicsConfig` in this scope
+    --> crates/hyperion-core/src/physics.rs:1606:18
+     |
+1606 |         let ok = PhysicsConfig { units_per_meter: 100.0, gravity: Vector::new(0.0, 980.0) };
+     |                  ^^^^^^^^^^^^^ not found in this scope
+
+error[E0422]: cannot find struct, variant or union type `PhysicsConfig` in this scope
+    --> crates/hyperion-core/src/physics.rs:1608:17
+     |
+1608 |         assert!(PhysicsConfig { gravity: Vector::new(0.0, 0.0), ..ok }.is_valid(), "zero gravity is a world");
+     |                 ^^^^^^^^^^^^^ not found in this scope
+
+error[E0422]: cannot find struct, variant or union type `PhysicsConfig` in this scope
+    --> crates/hyperion-core/src/physics.rs:1610:31
+     |
+1610 |             ("NaN gravity x", PhysicsConfig { gravity: Vector::new(f32::NAN, 0.0), ..ok }),
+     |                               ^^^^^^^^^^^^^ not found in this scope
+
+error[E0422]: cannot find struct, variant or union type `PhysicsConfig` in this scope
+    --> crates/hyperion-core/src/physics.rs:1611:36
+     |
+1611 |             ("infinite gravity y", PhysicsConfig { gravity: Vector::new(0.0, f32::INFINITY), ..ok }),
+     |                                    ^^^^^^^^^^^^^ not found in this scope
+
+error[E0422]: cannot find struct, variant or union type `PhysicsConfig` in this scope
+    --> crates/hyperion-core/src/physics.rs:1612:37
+     |
+1612 |             ("NaN units_per_meter", PhysicsConfig { units_per_meter: f32::NAN, ..ok }),
+     |                                     ^^^^^^^^^^^^^ not found in this scope
+
+error[E0422]: cannot find struct, variant or union type `PhysicsConfig` in this scope
+    --> crates/hyperion-core/src/physics.rs:1613:42
+     |
+1613 |             ("infinite units_per_meter", PhysicsConfig { units_per_meter: f32::INFINITY, ..ok }),
+     |                                          ^^^^^^^^^^^^^ not found in this scope
+
+error[E0422]: cannot find struct, variant or union type `PhysicsConfig` in this scope
+    --> crates/hyperion-core/src/physics.rs:1614:35
+     |
+1614 |             ("units_per_meter 0", PhysicsConfig { units_per_meter: 0.0, ..ok }),
+     |                                   ^^^^^^^^^^^^^ not found in this scope
+
+error[E0422]: cannot find struct, variant or union type `PhysicsConfig` in this scope
+    --> crates/hyperion-core/src/physics.rs:1615:36
+     |
+1615 |             ("units_per_meter -0", PhysicsConfig { units_per_meter: -0.0, ..ok }),
+     |                                    ^^^^^^^^^^^^^ not found in this scope
+
+error[E0422]: cannot find struct, variant or union type `PhysicsConfig` in this scope
+    --> crates/hyperion-core/src/physics.rs:1616:36
+     |
+1616 |             ("units_per_meter -1", PhysicsConfig { units_per_meter: -1.0, ..ok }),
+     |                                    ^^^^^^^^^^^^^ not found in this scope
+
+error[E0422]: cannot find struct, variant or union type `PhysicsConfig` in this scope
+    --> crates/hyperion-core/src/physics.rs:1638:52
+     |
+1638 |         let pw = HyperionPhysicsWorld::with_config(PhysicsConfig {
+     |                                                    ^^^^^^^^^^^^^ not found in this scope
+
+error[E0422]: cannot find struct, variant or union type `PhysicsConfig` in this scope
+    --> crates/hyperion-core/src/physics.rs:1952:43
+     |
+1952 |         HyperionPhysicsWorld::with_config(PhysicsConfig {
+     |                                           ^^^^^^^^^^^^^ not found in this scope
+
+error[E0599]: no method named `configure_physics` found for struct `engine::Engine` in the current scope
+    --> crates/hyperion-core/src/engine.rs:2295:24
+     |
+  27 | pub struct Engine {
+     | ----------------- method `configure_physics` not found for this struct
+...
+2295 |         assert!(engine.configure_physics(crate::physics::PhysicsConfig {
+     |                 -------^^^^^^^^^^^^^^^^^ method not found in `engine::Engine`
+
+error[E0433]: cannot find type `PhysicsConfig` in this scope
+    --> crates/hyperion-core/src/physics.rs:1595:19
+     |
+1595 |         let cfg = PhysicsConfig::default();
+     |                   ^^^^^^^^^^^^^ use of undeclared type `PhysicsConfig`
+
+error[E0599]: no associated function or constant named `with_config` found for struct `world::HyperionPhysicsWorld` in the current scope
+    --> crates/hyperion-core/src/physics.rs:1638:40
+     |
+ 248 |     pub struct HyperionPhysicsWorld {
+     |     ------------------------------- associated function or constant `with_config` not found for this struct
+...
+1638 |         let pw = HyperionPhysicsWorld::with_config(PhysicsConfig {
+     |                                        ^^^^^^^^^^^ associated function or constant not found in `world::HyperionPhysicsWorld`
+     |
+note: if you're trying to build a new `world::HyperionPhysicsWorld`, consider using `world::HyperionPhysicsWorld::new` which returns `world::HyperionPhysicsWorld`
+    --> crates/hyperion-core/src/physics.rs:329:9
+     |
+ 329 |         pub fn new() -> Self {
+     |         ^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: no associated function or constant named `with_config` found for struct `world::HyperionPhysicsWorld` in the current scope
+    --> crates/hyperion-core/src/physics.rs:1643:82
+     |
+ 248 |     pub struct HyperionPhysicsWorld {
+     |     ------------------------------- associated function or constant `with_config` not found for this struct
+...
+1643 |         let (new, default) = (HyperionPhysicsWorld::new(), HyperionPhysicsWorld::with_config(PhysicsConfig::default()));
+     |                                                                                  ^^^^^^^^^^^ associated function or constant not found in `world::HyperionPhysicsWorld`
+     |
+note: if you're trying to build a new `world::HyperionPhysicsWorld`, consider using `world::HyperionPhysicsWorld::new` which returns `world::HyperionPhysicsWorld`
+    --> crates/hyperion-core/src/physics.rs:329:9
+     |
+ 329 |         pub fn new() -> Self {
+     |         ^^^^^^^^^^^^^^^^^^^^
+
+error[E0433]: cannot find type `PhysicsConfig` in this scope
+    --> crates/hyperion-core/src/physics.rs:1643:94
+     |
+1643 |         let (new, default) = (HyperionPhysicsWorld::new(), HyperionPhysicsWorld::with_config(PhysicsConfig::default()));
+     |                                                                                              ^^^^^^^^^^^^^ use of undeclared type `PhysicsConfig`
+
+error[E0599]: no associated function or constant named `with_config` found for struct `world::HyperionPhysicsWorld` in the current scope
+    --> crates/hyperion-core/src/physics.rs:1952:31
+     |
+ 248 |     pub struct HyperionPhysicsWorld {
+     |     ------------------------------- associated function or constant `with_config` not found for this struct
+...
+1952 |         HyperionPhysicsWorld::with_config(PhysicsConfig {
+     |                               ^^^^^^^^^^^ associated function or constant not found in `world::HyperionPhysicsWorld`
+     |
+note: if you're trying to build a new `world::HyperionPhysicsWorld`, consider using `world::HyperionPhysicsWorld::new` which returns `world::HyperionPhysicsWorld`
+    --> crates/hyperion-core/src/physics.rs:329:9
+     |
+ 329 |         pub fn new() -> Self {
+     |         ^^^^^^^^^^^^^^^^^^^^
+
+Some errors have detailed explanations: E0422, E0433, E0599.
+For more information about an error, try `rustc --explain E0422`.
+error: could not compile `hyperion-core` (lib test) due to 18 previous errors
+warning: build failed, waiting for other jobs to finish...
+error[E0432]: unresolved import `hyperion_core::physics::PhysicsConfig`
+  --> crates/hyperion-core/tests/verify_determinism.rs:27:5
+   |
+27 | use hyperion_core::physics::PhysicsConfig;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no `PhysicsConfig` in `physics`
+
+error[E0599]: no method named `configure_physics` found for struct `Engine` in the current scope
+  --> crates/hyperion-core/tests/verify_determinism.rs:39:15
+   |
+39 |     assert!(e.configure_physics(PhysicsConfig {
+   |             --^^^^^^^^^^^^^^^^^ method not found in `Engine`
+
+error[E0432]: unresolved import `hyperion_core::physics::PhysicsConfig`
+ --> crates/hyperion-core/tests/verify_physics.rs:9:96
+  |
+9 | use hyperion_core::physics::{HyperionCollisionEvent, PhysicsBodyHandle, PhysicsColliderHandle, PhysicsConfig};
+  |                                                                                                ^^^^^^^^^^^^^ no `PhysicsConfig` in `physics`
+
+Some errors have detailed explanations: E0432, E0599.
+For more information about an error, try `rustc --explain E0432`.
+error: could not compile `hyperion-core` (test "verify_determinism") due to 2 previous errors
+error[E0599]: no method named `configure_physics` found for struct `Engine` in the current scope
+    --> crates/hyperion-core/tests/verify_physics.rs:1531:15
+     |
+1531 |     assert!(e.configure_physics(config(gx, gy, units_per_meter)), "premise: a valid world");
+     |               ^^^^^^^^^^^^^^^^^ method not found in `Engine`
+
+error[E0599]: no method named `physics_base` found for struct `Engine` in the current scope
+    --> crates/hyperion-core/tests/verify_physics.rs:1552:18
+     |
+1552 |     assert_eq!(e.physics_base(), PhysicsConfig::default(), "the engine starts on the default base");
+     |                  ^^^^^^^^^^^^ method not found in `Engine`
+
+error[E0599]: no method named `physics_base` found for struct `Engine` in the current scope
+    --> crates/hyperion-core/tests/verify_physics.rs:1563:32
+     |
+1563 |         let (base, world) = (e.physics_base(), live(&e));
+     |                                ^^^^^^^^^^^^ method not found in `Engine`
+
+error[E0599]: no method named `configure_physics` found for struct `Engine` in the current scope
+    --> crates/hyperion-core/tests/verify_physics.rs:1565:24
+     |
+1565 |             assert!(!e.configure_physics(cfg), "{start}: {name} is refused");
+     |                        ^^^^^^^^^^^^^^^^^ method not found in `Engine`
+
+error[E0599]: no method named `physics_base` found for struct `Engine` in the current scope
+    --> crates/hyperion-core/tests/verify_physics.rs:1566:26
+     |
+1566 |             assert_eq!(e.physics_base(), base, "{start}: {name} leaves the base");
+     |                          ^^^^^^^^^^^^ method not found in `Engine`
+
+error[E0599]: no method named `configure_physics` found for struct `Engine` in the current scope
+    --> crates/hyperion-core/tests/verify_physics.rs:1579:19
+     |
+1579 |         assert!(e.configure_physics(cfg), "{cfg:?} is a world");
+     |                   ^^^^^^^^^^^^^^^^^ method not found in `Engine`
+
+error[E0599]: no method named `physics_base` found for struct `Engine` in the current scope
+    --> crates/hyperion-core/tests/verify_physics.rs:1580:22
+     |
+1580 |         assert_eq!(e.physics_base(), cfg, "{cfg:?} is the base");
+     |                      ^^^^^^^^^^^^ method not found in `Engine`
+
+error[E0599]: no method named `physics_base` found for struct `Engine` in the current scope
+    --> crates/hyperion-core/tests/verify_physics.rs:1597:18
+     |
+1597 |     assert_eq!(e.physics_base(), config(1.0, -20.0, 2.0), "and keeps the base");
+     |                  ^^^^^^^^^^^^ method not found in `Engine`
+
+error[E0599]: no method named `physics_base` found for struct `Engine` in the current scope
+    --> crates/hyperion-core/tests/verify_physics.rs:1617:18
+     |
+1617 |     assert_eq!(e.physics_base(), config(0.0, -5.0, 3.0), "the base stays the restoring engine's");
+     |                  ^^^^^^^^^^^^ method not found in `Engine`
+
+error: could not compile `hyperion-core` (test "verify_physics") due to 10 previous errors

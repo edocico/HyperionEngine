@@ -75,6 +75,167 @@ Decisioni rimandate, da prendere **prima del passo indicato**:
     - **4, il layer 0 e i layer che il renderer non ha: (a) + (c) + (d), estensione del passo nel solo verso che spegne.** Sulla GPU, come nel piano: `vs_main` scarta `layer == 0u` (l'indice 0 è un caso: la regola dell'indice 0 si estende alla lettera al layer 0 di ogni array, che non contiene mai una texture) e `fs_main` un layer oltre il suo array (`cookieLayers`). (c) Lato CPU, un solo predicato (`untexturedPredicate` di `light-groups.ts`) per il gate SDF, il flag e l'avviso conta come senza texture anche un layer pari o oltre i layer IN USO del suo array (`textureLayersUsed`, dal `TextureManager`, col ramo di default dei tier come `sampleTier`): una handle di un'altra sessione, di un tape, di uno snapshot o della Mode A avvisa e non apre un set, e nessuna handle legittima può cadere oltre (ogni caricamento prende `nextFreeLayer` e lo incrementa prima di risolvere). (d) Un testimone di cinque letture nel cancello GPU del Task 3 prova le due guardie sul device. Un fatto corretto: il layer 0 è bianco se rgba8, nero trasparente se BC7, ma il colore d'errore se ASTC (magenta opaco, o quattro NaN in una decodifica lineare: un blocco tutto zero ha una modalità di blocco riservata; dalla specifica, non misurato: l'M2 usa BC7). Scartata (b), l'indice 0 alla lettera: quadrati bianchi o magenta a seconda del device, e in Mode A ogni indice non nullo accenderebbe un quadrato, senza avviso.
     - **D3, la sede dei check: (a), tenuta.** Una sotto-scena del tab Lighting in (200, 0), come ai passi 6 e 7: gira in ogni corsa di `/gpu-check`, nel cancello M4, nella gamba Safari del passo 9 e nella sessione Fedora; +4 id ai tab dopo Lighting (base M4 ricatturata).
     - **D4, l'avviso: (d').** Dal flag di `deriveLightGroups`, una volta per renderer, solo in dev, dopo `UNTEXTURED_SPRITE_MS` (1000 ms) di frame illuminati (`performance.now()`, al più 100 ms per frame), in pausa finché il `TextureManager` ha caricamenti in corso (`pendingLoads`); nomina fino a tre id esterni. Su un modello di 84 scenari (21 casi a 60, 120, 165 e 240 Hz): 4 falsi positivi e 4 falsi negativi, contro i 36 e 0 della regola dei 60 frame (a 120 Hz, quelli dell'M2, 60 frame sono mezzo secondo: avviserebbe su un caricamento corretto); una pausa e non un reset, perché un caricamento altrove non deve nascondere una luce senza texture. *Raffinata dalla review del Task 8 (AR6, `d6c0ff0`), che rende vero ciò che il JSDoc, il messaggio e il rischio 13 del piano promettevano: il secondo si conta per luce, per id esterno; tratti brevi senza texture di luci diverse non si sommano più (prima un OR su tutte le luci in lista poteva avvisare per una luce rimasta senza texture mezzo secondo). E i frame senza il grafo illuminato sospendono il conto come un caricamento in corso (`857e62b`).*
+- **Passo 8b — deciso (2026-12-05, dal controller su delega del proprietario):** la riga 8b del §3 pone tre domande, e il pannello ne aggiunge due: cosa consegna la fisica collegata, e come la si verifica. Le ha decise il controller con la delega del proprietario («le decisioni prendile tu dopo un'accurata analisi dei pro e contro; dobbiamo puntare al miglior prodotto possibile, con la qualità migliore che riusciamo ad ottenere»). L'analisi ha avuto due parti:
+  - le mappe del codice, `wf_6a205f95-6cd`: sei mappe e un critico di completezza;
+  - il pannello `wf_8a4584d0-dca`: tre lenti per forca (la qualità per chi usa l'API; la correttezza e il determinismo; il costo e il rischio) e un giudice per forca, poi un critico di coerenza sulle cinque scelte. Il controller ha deciso uno per uno i suoi 17 problemi e 5 punti aperti.
+
+  Opzioni, pro e contro e ragioni sono, per esteso, in `assets/2026-12-05-step8b/wip/decisions/`: `rulings.md`, vincolante, e `decisions.md`, i verdetti del pannello. Il proprietario può ribaltarle. Il piano che le applica era in stesura quando la sessione di Claude Code si è fermata (2026-12-05, handoff ad Antigravity); il suo stato è nel §4, alla voce del passo 8b. **Due scelte si discostano dal masterplan, e il rapporto finale le nomina per prime:** le unità del mondo fisico di default (la 4) e lo schizzo di API del §16.7 (la 1).
+  - **1, la forma delle query e dello stato per entità in Mode A e B: H1-Q, ibrida, uguale nei tre modi.**
+    - **Il frame fisico.** Ogni `engine_update` produce un frame fisico: i record di collisione e di forza di contatto, più la tabella dello stato dei character controller, ordinata per id e presa da un export Rust nuovo. Il frame viaggia su `tick-done` come campo `physics`, accanto a `renderState`, accodato nell'istruzione che conferma il tick, così il filtro del mondo vuoto della Mode A non lo vede mai. Il facade svuota la coda prima e dopo `bridge.tick`, sempre prima di `ids.advance`.
+    - **Lo stato dei controller.** `isGrounded` e `isSlidingDownSlope` restano sincroni e leggono l'ultima tabella.
+    - **Le query.** `raycast`, `queryAABB` e `queryCircle` restituiscono una Promise in ogni modo e accettano filtri: `includeSensors` (default false), `groups`, `exclude`. In C la risposta arriva alla chiamata. In A e B un lotto parte per il worker davanti al messaggio di tick e la risposta torna in ordine FIFO, anche a motore in pausa. Ogni tick porta la testa di scrittura del suo flush: una query risponde sul motore dopo ogni update chiesto prima di lei, con esattamente i comandi passati dal flush prima di lei.
+    - **Le callback.** Ognuna gira nel suo try/catch.
+
+    Pro:
+    - un solo contratto nei tre modi (Chrome sceglie da solo la A);
+    - `isGrounded` non è mai più vecchio dell'update che il giocatore vede: è il ritardo zero voluto dal design 15e;
+    - nessun secondo motore di query.
+
+    Contro:
+    - una query costa un microtask in C e un giro di messaggi in A e B;
+    - i test di oggi, che si aspettano `null` e `[]`, vanno riscritti.
+
+    Scartate:
+    - tutto asincrono: il design 15e lo aveva già escluso, perché un frame di ritardo uccide il salto di un platform;
+    - query sincrone su uno snapshot di un tick prima: servirebbe un secondo motore di query, contro il §16 del masterplan («tutte tramite `QueryPipeline` di Rapier»);
+    - solo Mode C: manca il criterio d'uscita;
+    - un tipo di ritorno che dipende dal modo.
+
+    **Deviazione dal masterplan:** lo schizzo del §16.7 (`createRigidBody`, `createCollider`, `onCollision`, il raycast a callback) non corrisponde all'API che esiste dalla Phase 15b. Il passo lo segna come superato, con un rimando a questa voce, invece di riscriverne una riga.
+  - **2, come un'app e l'harness ottengono la build fisica: (a), un'opzione di config.**
+    - **L'opzione.** È `Hyperion.create({ physics: '2d' })`, con default `false`: la forma del masterplan (§16.7) e del design 15 (§3.1).
+    - **Il caricamento.** Lo risolve a runtime `wasm-loader.ts`, che contiene gli unici due `import()` di glue: due moduli di una riga, quello fisico sotto `// @ts-ignore`. Così `tsc` e il dev server non hanno bisogno di `ts/wasm-physics`; `npm run build` invece sì, e va scritto.
+    - **Le feature.** Il nome della build viaggia nel messaggio di init del worker. `ready` riporta `features: { physics2d, devTools, physicsDebug }`, che si legge in `engine.wasmFeatures`. `physics2d` vale solo se ci sono tutti gli export che il collegamento chiama, così una build vecchia fa fallire `create()` invece di girare a metà.
+    - **Gli errori.** Se la build manca o non ha la fisica, `create()` rifiuta con un `WasmBuildError` (la build, il motivo, lo script npm che la costruisce) e non prova un altro modo. Un worker che non parte (`onerror`, `onmessageerror`) fa invece passare la catena A→B→C al modo seguente.
+    - **Il resto.** `worker.format 'es'` in Vite, perché oggi `vite build` fallisce, e una soglia di 400 KiB gz sulla dimensione della build fisica.
+
+    Pro:
+    - la scelta avviene per motore, a runtime, in ogni modo, da un solo bundle;
+    - nessuna API di Vite nel sorgente del motore.
+
+    Contro:
+    - ogni bundle ha bisogno di entrambe le build WASM;
+    - il `@ts-ignore` nasconde a `tsc` uno specificatore sbagliato, che però `vite build` e i test sulla WASM vera colgono.
+
+    Scartate:
+    - `import.meta.glob`: è solo di Vite, e un bundle a cui manca la build fisica si costruisce lo stesso, in silenzio;
+    - un import tipizzato: `tsc` fallirebbe su ogni checkout senza la build fisica;
+    - il glue del core col binario fisico: è fuori dal contratto di wasm-bindgen;
+    - un loader iniettato dall'app;
+    - due worker;
+    - un alias di build;
+    - la fisica sempre: circa +267 KB gz per ogni app;
+    - la build fisica scritta in `ts/wasm` per l'harness.
+  - **3, la correzione di `collider_handle_to_entity`: dentro il passo, come primo task, (a).**
+    - **Il difetto.** È reale e raggiungibile di default. Rapier riusa subito, in ordine LIFO, l'indice di un collider rimosso, e una rimozione arriva per sei vie: despawn, spawn su un id vivo, `CreateRigidBody` su un corpo vivo, `CreateCollider` su un collider vivo, `DestroyRigidBody`, `DestroyCollider`. L'ultimo `Stopped` del collider rimosso arriva allora all'entità che ha preso il suo indice, e la fine di contatto dell'entità rimossa si perde. Il ciclo più comune di un gioco, distruggi al contatto e rigenera, consegnerebbe fini di contatto e uscite dai sensori a un'entità sbagliata e viva, e TS non può accorgersene.
+    - **La correzione.** La mappa diventa `HashMap<ColliderHandle, u32>`, sulla handle intera, con una lista dei collider rimossi che `step()` svuota dopo aver tradotto gli eventi. Né HSNP né `state_hash` cambiano. Nel secondo commit il record degli eventi porta il flag REMOVED di Rapier (`removed`, al byte 10; il record resta di 12 byte).
+    - **I test.** Vengono prima, rossi: undici dei dodici test del giudice falliscono a `b60ba08`.
+
+    Pro: ogni ricerca è esatta, e le due omissioni possibili falliscono dal lato sicuro.
+
+    Contro:
+    - nove siti di test cambiano, in modo meccanico;
+    - una ricerca con SipHash costa 6,6-22,7 ns contro 0,75-1,65 ns del Vec, trascurabile in un frame.
+
+    Scartate:
+    - uno slot per indice con la handle, più una lista a parte: un'omissione perde dati;
+    - la sola lista dei rimossi: la ricerca di un collider vivo resta solo per indice;
+    - lo `user_data` di Rapier: 0 è un id valido;
+    - la sola generazione nello slot: misurata sbagliata;
+    - il ritorno al vecchio azzeramento: perde ogni `Stopped` di rimozione;
+    - la creazione dei collider dopo lo step: cambia la simulazione;
+    - gli stop sintetizzati;
+    - il rinvio.
+  - **4, cosa consegna la fisica collegata: O3, «corretta di default».**
+    - **(i) I sensori.** Solo i sensori prendono anche le coppie cinematico-fisso e cinematico-cinematico, che i tipi di collisione di default di Rapier scartano: oggi un personaggio cinematico che entra in una zona trigger non fa scattare nulla. Il tipo si assegna nei tre punti dove un collider lo riceve: la costruzione, `SetColliderSensor` e il restore. I collider solidi restano come sono.
+    - **(ii) Le forze di contatto.** La soglia resta 0, confrontata con `>`. È documentata, un evento per tick per ogni coppia sveglia che si tocca, e un test Rust la fissa.
+    - **(iii) La configurazione.**
+      - Alla creazione, `physicsConfig { unitsPerMeter, gravity }`, che `reset()` e `snapshot_restore` tengono come base del motore.
+      - A runtime, `engine.physics.setGravity(x, y)`: un comando di motore nuovo, 57, `SetGravity`, per cui `MAX_COMMAND_TYPE` passa a 58. Sveglia i corpi e ricava di nuovo l'`up` dei controller che non l'hanno esplicito.
+      - `configure`, `SetGravity` e il restore validano l'input.
+      - `state_hash` copre la gravità, `length_unit` e l'`up` di ogni controller.
+    - **(iv) La robustezza.**
+      - le callback sono isolate;
+      - le risposte in sospeso si chiudono a `destroy()` e al fallimento del worker;
+      - un avviso dev segnala la fisica usata senza la build fisica;
+      - `ready` rifiuta anche in Mode B.
+
+    **Deviazione dal masterplan, la prima del rapporto.**
+    - **Il default.** Diventa y-up, con `unitsPerMeter` 1 e gravità (0, −9,81 × `unitsPerMeter`). Il §16.6 (riga 825) e la tabella dei rischi (riga 1007) rendono invece obbligatorio `length_unit = 100` «per pixel space», con un assert in debug.
+    - **Perché.** La regola del masterplan presuppone uno spazio in pixel, e il mondo di default del motore non lo è: la camera di default è alta 20 unità e gli sprite della demo misurano circa 1.
+      - In Rapier 0.34 la distanza di predizione vale 0,002 × `length_unit`, e la soglia di sonno 0,4 × `length_unit` unità al secondo, tenuta per 2 s.
+      - A 100 si addormenta un corpo che attraversa la vista due volte al secondo, la distanza di predizione è un quinto di uno sprite, e con −981 un corpo attraversa tutta la vista in 0,2 s.
+      - Il default di oggi, (0, +980), cade verso l'alto.
+    - **Il mondo in pixel resta a un'opzione di distanza.** `physicsConfig: { unitsPerMeter: 100 }` dà proprio i numeri del masterplan e del design 15: `length_unit` 100, gravità (0, −981).
+    - **Nello stesso commit.**
+      - L'assert in debug diventa una validazione in ogni build: una gravità non finita e un `unitsPerMeter` ≤ 0 sono rifiutati.
+      - Il §16.6 e la riga 1007 ricevono una nota.
+      - In CLAUDE.md cambia la voce sulla gravità di default.
+    - **Le conseguenze.** Cambia il comportamento delle scene e dei command tape che contano sul mondo fisico di default: i corpi cadono verso il basso, e con un'altra scala. Gli snapshot portano gravità e `length_unit` propri.
+    - **Revocabile.** Si torna indietro cambiando insieme `PhysicsConfig::default()` e il default TS, legati da un test di testo.
+
+    Pro di O3:
+    - ogni caso comune dei sensori scatta;
+    - nella vista di default un corpo cade verso il basso, senza addormentarsi presto e senza attraversare i muri;
+    - si mantiene la promessa del design 15: configurazione alla creazione più gravità a runtime.
+
+    Contro:
+    - un opcode nuovo, sotto la guardia di deriva: una `ts/wasm` vecchia scarta il resto del lotto quando lo incontra, solo dopo un `setGravity`;
+    - 13 test Rust che contano sul vecchio default passano a un mondo in pixel esplicito, o si adattano.
+
+    Scartate:
+    - O1, il solo collegamento: i sensori cinematici restano muti e il mondo cade verso l'alto;
+    - O2, O3 senza configurazione;
+    - O5, O3 senza `setGravity`;
+    - O6, O3 coi numeri del 15b: ogni utente dovrebbe riconfigurare prima che un corpo cada verso il basso;
+    - O4, il massimo: HSNP v4 e due flussi di eventi nuovi dentro un passo di collegamento.
+
+    Fuori dal passo, nel §4: gli eventi d'urto del personaggio da `move_shape`, e l'isolamento di `EventBus.emit` e di tutto `tickFn`.
+  - **5, la verifica: D, con la regola del bench.**
+    - **La pagina.** `?physics` (nudo o `=2d`) crea il motore sulla build fisica, con la stessa API di un'app, e aggiunge in fondo un tab 'Physics' (`ts/src/demo/physics.ts`, 10 check), che non compare mai su una pagina `?bench`. Con ogni altro valore, come con un `create()` che rifiuta, la pagina mostra l'errore nell'overlay e non parte: nessun ripiego silenzioso su un'altra build.
+    - **La base M4.** La pagina di default resta a 10 tab e 68 check, quindi restano validi `capture.js` e `compare.mjs`, fissati per SHA, e la base M4 del passo 8. `?physics&bench` confronta con quella base i dieci tab sulla build fisica.
+    - **I 10 check del tab:**
+      1. la build caricata;
+      2. i sensori: conteggi esatti in entrata e in uscita; il flag `removed`, falso su un'uscita per teletrasporto e vero su una distruzione; un corpo cinematico che attraversa un sensore;
+      3. l'uscita prima del rilascio dell'id, anche con una moneta raccolta e rigenerata nello stesso turno: l'uscita nomina l'id raccolto;
+      4. le forze di contatto;
+      5. il raycast;
+      6. le query di regione: sensori esclusi di default e inclusi con `includeSensors`, più `exclude` e `groups`;
+      7. il character controller;
+      8. il mondo vuoto;
+      9. le linee di debug, sulla variante con `physics-debug`;
+      10. 'Gravity and units': una gravità non di default passata alla creazione e poi cambiata a runtime, misurate dall'accelerazione di una caduta. È la sola prova nel browser che la configurazione arriva al worker in A e in B.
+
+      I verdetti sono puri e testati con fixture.
+    - **I test.**
+      - L1, con finti, gira sempre: la Mode C su un modulo finto, le Mode B e A su un FakeWorker con structured clone.
+      - L2 gira sulla WASM fisica vera in C, B e A, attraverso il nucleo del worker estratto. Parte quando la build è fresca, altrimenti salta stampando il motivo. Diventa obbligatorio sotto una variabile che `preflight --full` imposta dopo aver costruito le due build.
+      - L3, in Rust, sono test di contratto, ciascuno con un argomento di mutazione.
+    - **Le gambe GPU, sul Mac in Chrome:**
+      - la pagina di default in B, C e A, coi totali del passo 8 e il confronto M4;
+      - le pagine `?physics` in B, C e A sulla build `:release`, con gli SHA;
+      - la variante `:dev`, per le linee di debug;
+      - `?physics&bench` contro la base del passo 8;
+      - il bundle di produzione (`npm run build`, poi `vite preview`): `/` scarica solo il binario del core, `/?physics` solo quello fisico;
+      - la gamba negativa: senza `ts/wasm-physics`, `?physics` mostra il `WasmBuildError` in B, senza blocchi.
+
+      Le pagine `?physics` vanno poi nella gamba Safari del passo 9 e nella prossima sessione Fedora.
+
+    Scartate:
+    - un tab in ogni pagina: salterebbe per sempre sulla pagina di default, e `capture.js` si rompe con 11 tab;
+    - una corsa senza tab;
+    - i check in Debug Tools: spostano gli id dei tab che vengono dopo;
+    - la build fisica come default dell'harness: uscirebbe dalla copertura di default la build che spediscono le app senza fisica, l'unica con la soglia di dimensione;
+    - una pagina HTML a parte;
+    - i soli test headless: manca il criterio d'uscita.
+  - **I ruling del controller sul critico di coerenza.** Qui le correzioni che contano per chi legge; tutte sono in `assets/2026-12-05-step8b/wip/decisions/rulings.md`.
+    - **Gli export.** Un solo elenco degli export che il collegamento chiama guida tre controlli: il rilevamento della build, quello degli export, e quello che il core non li abbia.
+    - **Le richieste in sospeso a `destroy()`.** Le query rifiutano con `AbortError`; `getStateHash` risolve `null`, come dice il suo contratto documentato.
+    - **Gli opcode solo-fisica.** Un solo insieme: 17-46, 48, 49, 51, 52 e 57. Il 47 resta fuori, perché è di motore e il plugin di debug lo manda anche sul core. L'insieme si controlla in un solo punto, `BackpressuredProducer.writeCommand`, e una sola tabella dice cosa fa ogni API senza fisica.
+    - **Il protocollo.** Una sola tabella dei messaggi del worker, e un oggetto di opzioni `{ build, physicsConfig }` per le tre factory, portato lungo tutta la catena dei modi.
+    - **Il bug del ripiego della Mode A** dopo `transferControlToOffscreen` va nel §4, come trovato nell'8b e proposto per il passo 10; si decide quando il passo 10 comincia.
+    - **Il test di compatibilità col passo 10.** Un test dell'8b fissa solo l'invariante che il passo 10 deve tenere: nessun campo `physics` e nessun buffer del frame in un messaggio al render worker, né nella sua transfer list.
+    - **I tape.** Il timbro delle feature sul `CommandTape`, al passo 9, coprirà anche `physicsConfig`. Fino ad allora un tape registrato con un'altra base si rigioca sulla base del motore che lo rigioca (§4).
 - **Passo 9 — deciso (2026-09-30):** la review avversariale copre i passi 6-10, da `185358e`; il `claude-md-auditor` copre tutto il giro.
 - **Passo 10 — deciso (2026-09-30):**
   - **10(b), `powerPreference`: esce dal giro.** Su Chrome per Windows (e quindi in Electron e WebView2) l'hint non ha effetto, su Apple Silicon c'è una sola GPU, e la Mode A si verifica già sul Mac (M6, M12). Resta in backlog come parità con PixiJS e three.js. Sulla macchina Fedora si prova il flag di Chrome `--use-webgpu-power-preference=default-low-power` nel server MCP locale.
@@ -232,6 +393,26 @@ Dentro L l'ordine è directional → mix → sprite: prima il raggio d'azione pi
   - deriva preesistente, non causata dal passo 8, trovata dal `claude-md-auditor` a fine passo (2026-12-05, `wf_079050a1-8ad`; oltre a quella dei passi 6 e 7, di cui ritrova ancora aperta la voce sui nomi dei metodi dei joint; le due voci dei joint toccano testo che il passo 8b riscrive, e le chiude il suo task dei documenti):
     - il gotcha "`JointHandle` is opaque branded type" dice `number & { __brand: 'JointHandle' }`, con il valore numerico come contatore dei joint, ma dalla Phase 15d (`5c61b8e`) `JointHandle` è l'interfaccia `{ __brand, _jointId, _entityA }` (`ts/src/physics-api.ts:4-8`; il testo viene da `6bc25de`; trovato dallo scettico dell'auditor) (`CLAUDE.md`);
     - il wasm-opt di Homebrew sul Mac è binaryen 134, installato da un `brew upgrade` il 2026-12-05, non 133: la riga dei tool richiesti non porta data, quella del blocco macOS sta sotto «checked 2026-09-30» (`CLAUDE.md`, Dependencies);
+- **Passo 8b (la `PhysicsAPI` collegata alla WASM): deciso, piano in stesura, fermato il 2026-12-05.** Le decisioni sono nel §2. La stesura del piano (workflow `wf_fc19ff7d-4b3`) si è fermata quando il proprietario ha fermato la sessione di Claude Code e ha chiesto un handoff ad Antigravity (`docs/handoff/2026-12-05-antigravity-handoff.md`). A quel punto:
+  - erano scritti l'intestazione del piano, con l'elenco dei Task 0-18, e i Task 1-3, ognuno col suo prototipo;
+  - il Task 4 era a metà;
+  - i Task 0 e 5-18 non erano scritti: l'autore dei task di processo (0 e 14-18) era al lavoro, e ha lasciato solo i prototipi degli strumenti GPU del Task 17;
+  - la critica non era cominciata.
+
+  Tutto il materiale è in `assets/2026-12-05-step8b/wip/`, con un README che dice da dove riprendere. Trovato o rimisurato durante le decisioni; il task dei documenti dell'8b aggiorna queste voci quando il codice esiste:
+  - **`vite build` fallisce già a `b60ba08`.** Il comando è `npm --prefix ts run build`. Il worker del motore, in formato IIFE, non può dividere un `import()` dinamico: `[vite:worker-import-meta-url] Invalid value "iife" for option "worker.format"` (`assets/2026-12-05-step8b/wip/evidence/base-vite-build.log`). È un problema preesistente, già nell'analisi di prontezza (`2026-10-16-engine-readiness-assessment.md`, riga 102), e `preflight --full` non lancia `vite build`. Lo corregge la decisione 2, con `worker: { format: 'es' }`.
+  - **`create()` può restare appeso in Mode B.** Succede quando il caricamento della WASM fallisce nel worker. La Promise di `ready` ha solo il resolve (`worker-bridge.ts:117-120`), un messaggio `error` finisce solo nel log (`:131-132`), e `create()` aspetta `ready` senza timeout (`hyperion.ts:193`). L'ha trovato il critico di coerenza. Il ricontrollo chiesto dal ruling P3 l'ha confermato leggendo il codice a `b60ba08`, senza provarlo dal vivo. L'8b collega `onerror` e `onmessageerror` su ogni worker, più un `readyReject` in Mode B. Dopo, resta appeso solo un worker che non manda né messaggi né errori, perché l'8b non aggiunge un timeout su `ready`.
+  - **Il ripiego di `create()` dopo `transferControlToOffscreen` lascia una pagina senza renderer o un canvas vuoto,** per gli errori che non sono di caricamento (`hyperion.ts:199-205`, `worker-bridge.ts:223`, a `b60ba08`). Era già noto come bug latente senza un passo (`docs/handoff/claude-memory/round-pending-decisions.md`, §D). L'8b lo propone per il passo 10, che lo decide quando comincia (ruling P16; la riga 10 del §3 non cambia).
+  - **I command tape e la `physicsConfig`.** Dopo l'8b, un tape registrato con un'altra `physicsConfig` si rigioca sulla base del motore che lo rigioca. Resta così finché il timbro delle feature del `CommandTape`, al passo 9, non copre anche `physicsConfig` (ruling U4).
+  - **Registrati per il passo 9** (decisione 2):
+    - il timbro delle feature sul `CommandTape`, che coprirà anche `physicsConfig` (U4);
+    - il check 'Physics debug render' di Debug Tools, che passa ogni volta che il plugin si installa, con qualunque build: l'8b ne cambia solo il dettaglio.
+  - **Fuori dal passo** (decisione 4; altri esclusi sono nella bozza del piano, `assets/2026-12-05-step8b/wip/plan-draft/00-header.md`, «Fuori dal passo»):
+    - gli eventi d'urto del personaggio da `move_shape`;
+    - l'isolamento di `EventBus.emit` e di tutto `tickFn`;
+    - una soglia per collider delle forze di contatto, che chiede un opcode nuovo e HSNP v4;
+    - l'`up` esplicito di un controller, che un restore perde fino a HSNP v4;
+    - un getter della gravità, che chiederebbe una rilettura dalla WASM.
 - **Trovato al passo 8 (2026-10-14)**, per il passo 9 (righe di `443dc7f`): (1) i quad, le linee e le bezier con texture mostravano l'immagine specchiata dall'alto in basso: corretto al passo 8 (sotto-decisione 2 (e)), con un giro di v in `sampleTierOrWhite` che il cookie copia; restano `KTXorientation`, che non si legge (un KTX2 scritto 'ru' si mostra capovolto), e il quad specchiato, che sparisce invece di specchiarsi (punto (1b)); (1b) una trasformazione che specchia (scala x o y negativa, l'idioma 2D `scale(-1, 1)`; un'inclinazione 3D oltre 90°) avvolge in senso orario ogni primitiva di `unitQuadVertex` (quad, gradient, box shadow, bezier, testo MSDF) e le linee in unità locali, e `cullMode: 'back'` (`forward-pass.ts:271`, `:285`, `occluder-seed-stage.ts:96`, `selection-seed-pass.ts:107`) la scarta: niente disegno, niente ombra, niente contorno, mentre il cull la conta (`systems.rs:312-322`) e il picking la colpisce (`hit-tester.ts:83-85`); le linee in pixel restano (`line.wgsl:64-72`); dal passo 8 il cookie di una luce sprite si specchia (sotto-decisione 1 (a)). Correzione candidata, da decidere col proprietario: `cullMode: 'none'` in quelle quattro famiglie (nessun pixel cambia senza una trasformazione che specchia; l'harness non ne ha), con check GPU suoi e una regola per le facce posteriori 3D; (2) un KTX2 BC7/ASTC passa `formatMatchesTier` su un tier rgba8 (`texture-manager.ts:802-805`), l'upload fallisce senza che il motore lo dica e la handle nomina un layer vuoto; (3) a 256 layer un caricamento rialloca, copia e distrugge l'array e scambia le viste prima di lanciare "is full" (`:349-433`, `:442-534`; circa 341 MiB sul tier 3): la correzione (uscire prima di allocare quando `allocated >= MAX_LAYERS_PER_TIER`, con un test che conta `createTexture`) tocca `TextureManager`, fuori dal passo; (4) un blocco ASTC tutto zero ha una modalità di blocco riservata, quindi è illegale (KHR_texture_compression_astc_hdr, tabella C.2.8, C.2.24) e si decodifica nel colore d'errore, magenta opaco o quattro NaN in una decodifica lineare come `astc-4x4-unorm` (C.2.5): il layer 0 mai riempito di un tier ASTC lo mostra ai glifi MSDF all'indice 0 (che campionano grezzo; quad, linee e bezier all'indice 0 rispondono bianco, e lo mostrano solo al layer 0 dei tier 1-3: punto (5)), un NaN avvelenerebbe il light buffer (solo specifica, non misurato: l'M2 usa BC7; il commento di `forward-pass.test.ts:404-405`, che diceva "BC7/ASTC transparent black", è corretto al passo 8, Task 3 Step 0); correzione candidata: un blocco void-extent bianco scritto nel layer 0 alla prima allocazione; (5) le primitive rispondono bianco solo all'indice 0: il layer 0 di un altro array (i tier 1-3, gli overflow) campiona la riserva; correzione candidata: `sampleTierOrWhite` su `in.texLayer == 0u`; (6) una handle stantia (un'altra sessione, un tape, uno snapshot) che nomina un layer caricato con un'altra texture la mostra senza avviso, sui quad come sulle sprite: un controllo dev al punto di chiamata (`.texture()`, `raw.setTexture()`) per ogni primitiva, in un passo suo; (7) `TextureHandle` è un `number` senza marca (`types.ts:4`): ogni numero passa per una handle.
 - **Bug preesistente (review del passo 1, `wf_fc1e6644-ae6`):** `SelectionManager.uploadMask` scrive la maschera per id esterno, mentre `selection-seed.wgsl` la legge per slot SoA (`visibleIndices`). Quando id e slot divergono, le outline evidenziano l'entità sbagliata. Va affrontato nel passo 3, quando i check a pixel coprono le outline.
 - **Preparazione della ripresa (2026-09-30):** il workflow `wf_c4b94385-585` (7 ricercatori, 7 verificatori scettici, un critico di copertura) e una seconda ricerca indipendente su `sdfOversize`. Trovato, oltre alle decisioni del §2:

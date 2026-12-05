@@ -1,0 +1,10 @@
+    Checking slab v0.4.12
+    Checking serde v1.0.229
+    Checking num-traits v0.2.19
+    Checking glam v0.33.2
+    Checking futures-util v0.3.33
+    Checking js-sys v0.3.103
+    Checking hyperion-core v0.1.0 (/private/tmp/claude-501/s/071674104610/scratchpad/step8b/plan-8b/mirror/crates/hyperion-core)
+    Checking wasm-bindgen-futures v0.4.76
+    Checking wasm-bindgen-test v0.3.76
+    Finished `dev` profile [optimized + debuginfo] target(s) in 4.64s

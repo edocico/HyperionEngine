@@ -1,0 +1,8 @@
+Judge d3: fix (full-handle HashMap + removed list purged in step) applied at b60ba08, plus 12 judge tests (13 with the removed-flag test).
+--all-features: 459 passed (447 + 12), 460 with the flag test; 0 failed
+--features physics-2d: 404 passed (392 + 12); 0 failed
+--features dev-tools: 304 passed; 0 failed
+default: 268 passed; 0 failed
+cargo clippy -p hyperion-core --all-features --all-targets -- -D warnings: clean
+cargo build -p hyperion-core --target wasm32-unknown-unknown --features physics-2d: OK
+(The first loop in this session passed "--features physics-2d" as one argument and printed empty totals; the totals above come from the rerun.)

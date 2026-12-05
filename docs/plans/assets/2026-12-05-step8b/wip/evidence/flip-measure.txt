@@ -1,0 +1,32 @@
+     Running unittests src/lib.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b/plan-8b/target/debug/deps/hyperion_core-3f26f100ead0ecba)
+test engine::tests::ball_falls_under_gravity ... FAILED
+test engine::tests::character_controller_grounded_on_floor ... FAILED
+test physics::tests::physics_sync_post_writes_back_transform2d ... FAILED
+test physics::tests::physics_world_default_gravity ... FAILED
+test physics::tests::physics_world_default_length_unit ... FAILED
+test physics::tests::physics_world_default_trait ... FAILED
+test physics::tests::physics_world_step_moves_dynamic_body ... FAILED
+test result: FAILED. 340 passed; 7 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+     Running tests/verify_2d.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b/plan-8b/target/debug/deps/verify_2d-005afcc32784fc5a)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/verify_determinism.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b/plan-8b/target/debug/deps/verify_determinism-cb025fc2e8ee46f9)
+test d2_ccd_prevents_tunneling_and_the_control_still_tunnels ... FAILED
+test result: FAILED. 3 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+     Running tests/verify_findings.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b/plan-8b/target/debug/deps/verify_findings-ed062036e02d0fb0)
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/verify_hier.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b/plan-8b/target/debug/deps/verify_hier-d0691c8a71c80d37)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/verify_physics.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b/plan-8b/target/debug/deps/verify_physics-3a8d785e3730b39f)
+test p13_character_up_follows_gravity ... FAILED
+test p11b_teleport_body_clears_velocity ... FAILED
+test p16_child_of_a_physics_body_follows_it_on_the_gpu ... FAILED
+test p17_a_parented_physics_body_is_drawn_on_its_collider ... FAILED
+test p18_rotation_angle_rotates_a_3d_body_and_keeps_its_momentum ... FAILED
+test result: FAILED. 32 passed; 5 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/verify_reuse.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b/plan-8b/target/debug/deps/verify_reuse-9d9c9bc550407026)
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/verify_ring.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b/plan-8b/target/debug/deps/verify_ring-4a3493e6c9d0ea89)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/verify_snapshot.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b/plan-8b/target/debug/deps/verify_snapshot-8f20310f3481f158)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

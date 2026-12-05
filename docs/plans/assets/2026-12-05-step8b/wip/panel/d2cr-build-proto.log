@@ -1,0 +1,27 @@
+vite v6.4.3 building for production...
+transforming...
+✓ 131 modules transformed.
+rendering chunks...
+computing gzip size...
+../../d2cr-dist-proto/assets/engine-worker-BqCtMNuV.js         3.39 kB
+../../d2cr-dist-proto/index.html                               4.83 kB │ gzip:   1.43 kB
+../../d2cr-dist-proto/assets/hyperion_core_bg-CbxQRse3.wasm  200.18 kB │ gzip:  70.77 kB
+../../d2cr-dist-proto/assets/render-worker-ClzYh5QD.js       250.27 kB
+../../d2cr-dist-proto/assets/hyperion_core_bg-B5iD4UbZ.wasm  871.63 kB │ gzip: 339.15 kB
+../../d2cr-dist-proto/assets/blend-expect-NEpnF6Cp.js          0.65 kB │ gzip:   0.37 kB
+../../d2cr-dist-proto/assets/audio-C3IoWm9x.js                 1.13 kB │ gzip:   0.51 kB
+../../d2cr-dist-proto/assets/wasm-glue-physics-BEjO1s8c.js     1.66 kB │ gzip:   0.81 kB
+../../d2cr-dist-proto/assets/input-CZWxwytq.js                 1.74 kB │ gzip:   0.80 kB
+../../d2cr-dist-proto/assets/particles-K9wrrnNR.js             1.90 kB │ gzip:   0.84 kB
+../../d2cr-dist-proto/assets/probe-checks-BV1mo-r8.js          2.03 kB │ gzip:   1.04 kB
+../../d2cr-dist-proto/assets/rendering-fx-CzL1EAWd.js          2.44 kB │ gzip:   1.17 kB
+../../d2cr-dist-proto/assets/scene-graph-B2nhtZ1W.js           2.65 kB │ gzip:   1.12 kB
+../../d2cr-dist-proto/assets/lifecycle-DgDOHnFf.js             2.87 kB │ gzip:   1.25 kB
+../../d2cr-dist-proto/assets/hyperion_core-82G1qN6n.js         5.83 kB │ gzip:   1.71 kB
+../../d2cr-dist-proto/assets/primitives-Dhc4aVDn.js            6.15 kB │ gzip:   2.62 kB
+../../d2cr-dist-proto/assets/debug-tools-CDasOv3C.js           7.54 kB │ gzip:   2.93 kB
+../../d2cr-dist-proto/assets/twin-2d-2StHynLT.js              16.53 kB │ gzip:   7.24 kB
+../../d2cr-dist-proto/assets/basis_transcoder-CvRMHyfv.js     25.92 kB │ gzip:   9.78 kB
+../../d2cr-dist-proto/assets/lighting-EL-jP0qA.js             35.50 kB │ gzip:  14.34 kB
+../../d2cr-dist-proto/assets/index-BJDASrfH.js               336.05 kB │ gzip:  96.66 kB
+✓ built in 723ms

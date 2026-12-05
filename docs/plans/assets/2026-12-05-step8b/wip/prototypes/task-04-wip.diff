@@ -1,0 +1,911 @@
+diff --git a/crates/hyperion-core/src/engine.rs b/crates/hyperion-core/src/engine.rs
+index 61e1d9f..48911a5 100644
+--- a/crates/hyperion-core/src/engine.rs
++++ b/crates/hyperion-core/src/engine.rs
+@@ -30,6 +30,13 @@ pub struct Engine {
+     pub render_state: RenderState,
+     #[cfg(feature = "physics-2d")]
+     pub physics: crate::physics::HyperionPhysicsWorld,
++    /// The physics world's base (step 8b, decision 4 (iii-c)): the last
++    /// config `configure_physics` accepted, `PhysicsConfig::default()` until
++    /// then. `reset` rebuilds the world from it, and `snapshot_restore`
++    /// starts from it before the snapshot's own gravity and length unit
++    /// replace it.
++    #[cfg(feature = "physics-2d")]
++    physics_base: crate::physics::PhysicsConfig,
+     /// Physics debug rendering toggle (CommandType 47, Phase 16 Track A).
+     #[cfg(feature = "physics-debug")]
+     pub debug_render_enabled: bool,
+@@ -81,6 +88,8 @@ impl Engine {
+             render_state: RenderState::new(),
+             #[cfg(feature = "physics-2d")]
+             physics: crate::physics::HyperionPhysicsWorld::new(),
++            #[cfg(feature = "physics-2d")]
++            physics_base: crate::physics::PhysicsConfig::default(),
+             #[cfg(feature = "physics-debug")]
+             debug_render_enabled: false,
+             #[cfg(feature = "physics-debug")]
+@@ -444,18 +453,46 @@ impl Engine {
+     }
+ }
+ 
++// ── Physics world config (step 8b) ───────────────────────────────
++#[cfg(feature = "physics-2d")]
++impl Engine {
++    /// Validate `config`, apply it to the live world and keep it as the
++    /// engine's base, which `reset` and `snapshot_restore` rebuild from.
++    /// Returns `false`, and changes nothing, on a config that is not valid
++    /// (`PhysicsConfig::is_valid`: a non-finite gravity, a `units_per_meter`
++    /// that is not a finite number above 0). Bodies keep their state: only
++    /// the gravity and Rapier's length unit change.
++    pub fn configure_physics(&mut self, config: crate::physics::PhysicsConfig) -> bool {
++        if !config.is_valid() {
++            return false;
++        }
++        self.physics_base = config;
++        self.physics.gravity = config.gravity;
++        self.physics.integration_parameters.length_unit = config.units_per_meter;
++        true
++    }
++
++    /// The physics world's base: the last config `configure_physics`
++    /// accepted, `PhysicsConfig::default()` before any.
++    pub fn physics_base(&self) -> crate::physics::PhysicsConfig {
++        self.physics_base
++    }
++}
++
+ // ── Dev-tools debug methods ──────────────────────────────────────
+ #[cfg(feature = "dev-tools")]
+ impl Engine {
+     /// Reset the engine to its initial state, clearing all entities,
+-    /// mappings, render state, and counters.
++    /// mappings, render state, and counters. The physics world is rebuilt
++    /// empty from the engine's base (`configure_physics`), which a reset
++    /// keeps.
+     pub fn reset(&mut self) {
+         self.world = World::new();
+         self.entity_map = EntityMap::new();
+         self.render_state = RenderState::new();
+         #[cfg(feature = "physics-2d")]
+         {
+-            self.physics = crate::physics::HyperionPhysicsWorld::new();
++            self.physics = crate::physics::HyperionPhysicsWorld::with_config(self.physics_base);
+         }
+         #[cfg(feature = "physics-debug")]
+         {
+@@ -991,10 +1028,11 @@ impl Engine {
+         }
+         // Rebuild the physics world. Always replaced wholesale — restoring
+         // any snapshot on a physics build must not leak old Rapier bodies
+-        // (the pre-Phase-16 orphan-body bug).
++        // (the pre-Phase-16 orphan-body bug). It starts from the engine's
++        // base; a physics section's gravity and length unit replace it.
+         #[cfg(feature = "physics-2d")]
+         let new_physics = {
+-            let mut new_physics = crate::physics::HyperionPhysicsWorld::new();
++            let mut new_physics = crate::physics::HyperionPhysicsWorld::with_config(self.physics_base);
+             if let Some((start, len)) = physics_section
+                 && !crate::physics::snapshot::restore_physics(
+                     &data[start..start + len],
+@@ -2286,6 +2324,19 @@ mod tests {
+         }
+     }
+ 
++    /// The world the physics tests below were written for, the engine's
++    /// default until step 8b: gravity (0, +980), down in a y-down pixel
++    /// space, at length_unit 100 (rule P2).
++    #[cfg(feature = "physics-2d")]
++    fn pixel_world() -> Engine {
++        let mut engine = Engine::new();
++        assert!(engine.configure_physics(crate::physics::PhysicsConfig {
++            units_per_meter: 100.0,
++            gravity: rapier2d::math::Vector::new(0.0, 980.0),
++        }));
++        engine
++    }
++
+     #[cfg(feature = "physics-2d")]
+     #[test]
+     fn ball_falls_under_gravity() {
+@@ -2301,10 +2352,10 @@ mod tests {
+             engine.update(FIXED_DT);
+         }
+ 
+-        // Ball should have fallen (gravity.y = 980)
++        // The default world is y-up: gravity (0, -9.81), the ball falls toward -y.
+         let entity = engine.entity_map.get(0).unwrap();
+         let t = engine.world.get::<&crate::components::Transform2D>(entity).unwrap();
+-        assert!(t.y > 1.0, "ball should have fallen: y={}", t.y);
++        assert!((-0.2..-0.1).contains(&t.y), "10 ticks at 9.81 units/s^2 toward -y: y={}", t.y);
+     }
+ 
+     #[cfg(feature = "physics-2d")]
+@@ -2412,10 +2463,10 @@ mod tests {
+     #[cfg(feature = "physics-2d")]
+     #[test]
+     fn character_controller_grounded_on_floor() {
+-        let mut engine = Engine::new();
++        let mut engine = pixel_world();
+ 
+-        // Pixel-space convention (the one HyperionPhysicsWorld::new documents): gravity
+-        // is (0, +980), so "down" is +Y and the floor sits BELOW the character
++        // The pixel world of `pixel_world()`: gravity is (0, +980), so
++        // "down" is +Y and the floor sits BELOW the character
+         // at y=+50. The character controller derives its `up` from gravity
+         // (audit 2026-07, P1-11), so this is now the coherent layout — before
+         // the fix `up` was hardcoded to +Y, i.e. the direction gravity pulls,
+diff --git a/crates/hyperion-core/src/lib.rs b/crates/hyperion-core/src/lib.rs
+index 6f9ab01..e6d920f 100644
+--- a/crates/hyperion-core/src/lib.rs
++++ b/crates/hyperion-core/src/lib.rs
+@@ -562,16 +562,23 @@ pub fn add(a: i32, b: i32) -> i32 {
+ 
+ // ── Physics WASM exports ────────────────────────────────────────
+ 
+-/// Configure physics gravity and scale.
+-/// Call after engine_init(), before the first engine_update().
++/// Configure the physics world's gravity and scale (`Engine::configure_physics`):
++/// validated, applied, and kept as the base that a reset or a snapshot restore
++/// rebuilds from. Returns false, and changes nothing, on a non-finite gravity,
++/// on a `units_per_meter` that is not a finite number above 0, and before
++/// `engine_init()`.
+ #[cfg(feature = "physics-2d")]
+ #[wasm_bindgen]
+-pub fn engine_physics_configure(gravity_x: f32, gravity_y: f32, pixels_per_meter: f32) {
++pub fn engine_physics_configure(gravity_x: f32, gravity_y: f32, units_per_meter: f32) -> bool {
+     // SAFETY: wasm32 is single-threaded; no concurrent access.
+     unsafe {
+         if let Some(ref mut engine) = *addr_of_mut!(ENGINE) {
+-            engine.physics.gravity = rapier2d::math::Vector::new(gravity_x, gravity_y);
+-            engine.physics.integration_parameters.length_unit = pixels_per_meter;
++            engine.configure_physics(physics::PhysicsConfig {
++                units_per_meter,
++                gravity: rapier2d::math::Vector::new(gravity_x, gravity_y),
++            })
++        } else {
++            false
+         }
+     }
+ }
+diff --git a/crates/hyperion-core/src/physics.rs b/crates/hyperion-core/src/physics.rs
+index c505de7..f4d9e18 100644
+--- a/crates/hyperion-core/src/physics.rs
++++ b/crates/hyperion-core/src/physics.rs
+@@ -224,6 +224,42 @@ mod world {
+         pub max_force_direction_y: f32,     // 4B
+     }  // 20 bytes total, naturally aligned
+ 
++    /// The physics world's scale and gravity (step 8b, decision 4 (iii)).
++    ///
++    /// `Engine::configure_physics` validates one, applies it and keeps it as
++    /// the engine's base: `reset` rebuilds the world from the base, and so
++    /// does `snapshot_restore`, before the snapshot's own gravity and length
++    /// unit replace it.
++    #[derive(Clone, Copy, Debug, PartialEq)]
++    pub struct PhysicsConfig {
++        /// World units per meter: Rapier's `length_unit`. Rapier scales its
++        /// tolerances with it (a prediction distance of 0.002 × it) and its
++        /// sleep threshold (0.4 × it units/s, held for 2 s).
++        pub units_per_meter: f32,
++        /// Gravity, in world units per second squared.
++        pub gravity: Vector,
++    }
++
++    impl Default for PhysicsConfig {
++        /// y-up at one world unit per meter, under standard gravity: the unit
++        /// world of the default camera, 20 units tall. A pixel world passes
++        /// `units_per_meter` 100 and gravity (0, -981). `validateConfig`
++        /// (`ts/src/types.ts`) resolves the same defaults, and `types.test.ts`
++        /// reads this literal to pin them.
++        fn default() -> Self {
++            Self { units_per_meter: 1.0, gravity: Vector::new(0.0, -9.81) }
++        }
++    }
++
++    impl PhysicsConfig {
++        /// A finite gravity, and a `units_per_meter` that is a finite number
++        /// above 0: what `Engine::configure_physics` accepts, and what the
++        /// snapshot restore accepts from a snapshot.
++        pub fn is_valid(&self) -> bool {
++            self.gravity.is_finite() && self.units_per_meter.is_finite() && self.units_per_meter > 0.0
++        }
++    }
++
+     /// Wraps the complete Rapier2D simulation state.
+     ///
+     /// All fields are public so that `physics_sync_pre` / `physics_sync_post`
+@@ -306,10 +342,11 @@ mod world {
+         /// The "up" axis a character controller should use, derived from gravity.
+         ///
+         /// `KinematicCharacterController::default()` hardcodes +Y, which points
+-        /// the same way as this engine's default gravity (0, +980 = down in
+-        /// pixel coordinates). With up == gravity direction every floor normal
+-        /// reads as a ceiling, so `grounded` was permanently false and
+-        /// `is_sliding_down_slope` permanently true (audit 2026-07, P1-11).
++        /// the same way as a gravity pulling toward +Y (the engine's default
++        /// until step 8b: (0, +980), down in pixel coordinates). With up ==
++        /// gravity direction every floor normal reads as a ceiling, so
++        /// `grounded` was permanently false and `is_sliding_down_slope`
++        /// permanently true (audit 2026-07, P1-11).
+         ///
+         /// Falls back to +Y for zero (top-down) gravity, matching the previous
+         /// behaviour for scenes that never relied on ground detection.
+@@ -322,18 +359,24 @@ mod world {
+             Vector::new(-g.x / len, -g.y / len)
+         }
+ 
+-        /// Create a new physics world with pixel-space defaults.
+-        ///
+-        /// - `gravity`: (0, 980) — down in pixel coordinates
+-        /// - `length_unit`: 100.0 — 100 pixels per physics meter
++        /// Create a physics world with the default config
++        /// (`PhysicsConfig::default()`): y-up, one world unit per meter,
++        /// gravity (0, -9.81).
+         pub fn new() -> Self {
++            Self::with_config(PhysicsConfig::default())
++        }
++
++        /// Create a physics world with `config`'s gravity and length unit.
++        /// `config` must be valid (`PhysicsConfig::is_valid`): the engine
++        /// builds worlds only from its validated base.
++        pub fn with_config(config: PhysicsConfig) -> Self {
+             let (collision_send, collision_recv) = std::sync::mpsc::channel();
+             let (force_send, force_recv) = std::sync::mpsc::channel();
+ 
+             Self {
+-                gravity: Vector::new(0.0, 980.0),
++                gravity: config.gravity,
+                 integration_parameters: IntegrationParameters {
+-                    length_unit: 100.0,
++                    length_unit: config.units_per_meter,
+                     ..Default::default()
+                 },
+                 physics_pipeline: PhysicsPipeline::new(),
+@@ -1278,9 +1321,13 @@ pub mod snapshot {
+     /// Rebuild a fresh `HyperionPhysicsWorld` from a serialized physics section and
+     /// re-insert handle components on the restored entities.
+     ///
+-    /// Returns `false` on malformed data. `physics` must be a fresh
+-    /// `HyperionPhysicsWorld::new()` (the caller replaces the old one wholesale —
+-    /// this is what fixes the pre-Phase-16 orphan-body bug).
++    /// Returns `false` on malformed data, and on a world that is not valid
++    /// (`PhysicsConfig::is_valid`: a non-finite gravity, a length unit that
++    /// is not a finite number above 0). `physics` must be a fresh world built
++    /// from the engine's base (`HyperionPhysicsWorld::with_config`), whose
++    /// gravity and length unit the section's replace (the caller replaces the
++    /// old world wholesale — this is what fixes the pre-Phase-16 orphan-body
++    /// bug).
+     pub fn restore_physics(
+         section: &[u8],
+         world: &mut World,
+@@ -1301,8 +1348,12 @@ pub mod snapshot {
+         let gx = read!(f32);
+         let gy = read!(f32);
+         let length_unit = read!(f32);
+-        physics.gravity = Vector::new(gx, gy);
+-        physics.integration_parameters.length_unit = length_unit;
++        let config = PhysicsConfig { units_per_meter: length_unit, gravity: Vector::new(gx, gy) };
++        if !config.is_valid() {
++            return false;
++        }
++        physics.gravity = config.gravity;
++        physics.integration_parameters.length_unit = config.units_per_meter;
+ 
+         // ── Bodies ──
+         let body_count = read!(u32);
+@@ -1588,17 +1639,64 @@ mod tests {
+ 
+     // --- HyperionPhysicsWorld tests ---
+ 
++    /// Step 8b (decision 4 (iii-b), P1): the default world is y-up at one
++    /// world unit per meter, under standard gravity.
++    #[test]
++    fn physics_config_default_is_a_y_up_unit_world() {
++        let cfg = PhysicsConfig::default();
++        assert_eq!(cfg.units_per_meter, 1.0, "one world unit per meter");
++        assert_eq!((cfg.gravity.x, cfg.gravity.y), (0.0, -9.81), "y-up: gravity pulls toward -y");
++        assert!(cfg.is_valid());
++    }
++
++    /// A world is valid with a finite gravity (zero included) and a
++    /// units_per_meter that is a finite number above 0.
++    #[test]
++    fn physics_config_validity() {
++        use rapier2d::prelude::Vector;
++        let ok = PhysicsConfig { units_per_meter: 100.0, gravity: Vector::new(0.0, 980.0) };
++        assert!(ok.is_valid());
++        assert!(PhysicsConfig { gravity: Vector::new(0.0, 0.0), ..ok }.is_valid(), "zero gravity is a world");
++        for (name, bad) in [
++            ("NaN gravity x", PhysicsConfig { gravity: Vector::new(f32::NAN, 0.0), ..ok }),
++            ("infinite gravity y", PhysicsConfig { gravity: Vector::new(0.0, f32::INFINITY), ..ok }),
++            ("NaN units_per_meter", PhysicsConfig { units_per_meter: f32::NAN, ..ok }),
++            ("infinite units_per_meter", PhysicsConfig { units_per_meter: f32::INFINITY, ..ok }),
++            ("units_per_meter 0", PhysicsConfig { units_per_meter: 0.0, ..ok }),
++            ("units_per_meter -0", PhysicsConfig { units_per_meter: -0.0, ..ok }),
++            ("units_per_meter -1", PhysicsConfig { units_per_meter: -1.0, ..ok }),
++        ] {
++            assert!(!bad.is_valid(), "{name} is not a world");
++        }
++    }
++
+     #[test]
+     fn physics_world_default_gravity() {
+         let pw = HyperionPhysicsWorld::new();
+-        assert!((pw.gravity.x - 0.0).abs() < f32::EPSILON);
+-        assert!((pw.gravity.y - 980.0).abs() < f32::EPSILON);
++        assert_eq!((pw.gravity.x, pw.gravity.y), (0.0, -9.81), "y-up: the default world pulls toward -y");
+     }
+ 
+     #[test]
+     fn physics_world_default_length_unit() {
+         let pw = HyperionPhysicsWorld::new();
+-        assert!((pw.integration_parameters.length_unit - 100.0).abs() < f32::EPSILON);
++        assert_eq!(pw.integration_parameters.length_unit, 1.0, "one world unit per meter");
++    }
++
++    /// with_config builds the world it is given; new() is with_config of the default.
++    #[test]
++    fn physics_world_with_config() {
++        use rapier2d::prelude::Vector;
++        let pw = HyperionPhysicsWorld::with_config(PhysicsConfig {
++            units_per_meter: 100.0,
++            gravity: Vector::new(3.0, 980.0),
++        });
++        assert_eq!((pw.gravity.x, pw.gravity.y, pw.integration_parameters.length_unit), (3.0, 980.0, 100.0));
++        let (new, default) = (HyperionPhysicsWorld::new(), HyperionPhysicsWorld::with_config(PhysicsConfig::default()));
++        assert_eq!(
++            (new.gravity, new.integration_parameters.length_unit),
++            (default.gravity, default.integration_parameters.length_unit),
++            "new() is with_config(PhysicsConfig::default())"
++        );
+     }
+ 
+     #[test]
+@@ -1635,7 +1733,7 @@ mod tests {
+     #[test]
+     fn physics_world_default_trait() {
+         let pw = HyperionPhysicsWorld::default();
+-        assert!((pw.gravity.y - 980.0).abs() < f32::EPSILON);
++        assert_eq!((pw.gravity.x, pw.gravity.y), (0.0, -9.81));
+         assert_eq!(pw.body_count(), 0);
+     }
+ 
+@@ -1643,7 +1741,7 @@ mod tests {
+     fn physics_world_step_moves_dynamic_body() {
+         use rapier2d::prelude::*;
+         let mut pw = HyperionPhysicsWorld::new();
+-        // Gravity is (0, 980) — body should fall (y increases)
++        // The default world: gravity (0, -9.81), the body falls toward -y.
+         let rb = RigidBodyBuilder::dynamic()
+             .translation(Vector::new(0.0, 0.0))
+             .build();
+@@ -1657,8 +1755,8 @@ mod tests {
+         }
+         let body = &pw.rigid_body_set[handle];
+         assert!(
+-            body.translation().y > 0.0,
+-            "body should have moved under gravity; y = {}",
++            (-0.2..-0.1).contains(&body.translation().y),
++            "10 steps at 9.81 units/s^2 toward -y: y = {}",
+             body.translation().y
+         );
+     }
+@@ -1898,12 +1996,22 @@ mod tests {
+ 
+     // --- physics_sync_post tests ---
+ 
++    /// The world the test below was written for, the default until step 8b:
++    /// gravity (0, +980), down in a y-down pixel space, at length_unit 100
++    /// (rule P2).
++    fn pixel_world() -> HyperionPhysicsWorld {
++        HyperionPhysicsWorld::with_config(PhysicsConfig {
++            units_per_meter: 100.0,
++            gravity: rapier2d::prelude::Vector::new(0.0, 980.0),
++        })
++    }
++
+     #[test]
+     fn physics_sync_post_writes_back_transform2d() {
+         use hecs::World;
+         use crate::components::*;
+         let mut world = World::new();
+-        let mut physics = HyperionPhysicsWorld::new();
++        let mut physics = pixel_world();
+         let entity_map = crate::command_processor::EntityMap::new();
+ 
+         // Create entity with pending body + collider (collider gives mass)
+diff --git a/crates/hyperion-core/src/physics_commands.rs b/crates/hyperion-core/src/physics_commands.rs
+index 0ab34b4..836ab12 100644
+--- a/crates/hyperion-core/src/physics_commands.rs
++++ b/crates/hyperion-core/src/physics_commands.rs
+@@ -212,10 +212,11 @@ pub fn process_physics_commands(
+                     state: CharacterState::default(),
+                 });
+                 // `KinematicCharacterController::default()` uses up = +Y, which
+-                // with the engine's documented default gravity (0, +980 = down
+-                // in pixel coordinates) points the same way gravity pulls: every
+-                // floor normal then reads as a ceiling and `grounded` was never
+-                // true (audit 2026-07, P1-11). Derive it from gravity instead.
++                // with a gravity pulling toward +Y (the engine's default until
++                // step 8b: (0, +980), down in pixel coordinates) points the way
++                // gravity pulls: every floor normal then reads as a ceiling and
++                // `grounded` was never true (audit 2026-07, P1-11). Derive it
++                // from gravity instead.
+                 entry.controller.up = up;
+                 continue;
+             }
+diff --git a/crates/hyperion-core/tests/verify_determinism.rs b/crates/hyperion-core/tests/verify_determinism.rs
+index f720300..4eddf2d 100644
+--- a/crates/hyperion-core/tests/verify_determinism.rs
++++ b/crates/hyperion-core/tests/verify_determinism.rs
+@@ -24,10 +24,25 @@
+ 
+ use hyperion_core::components::Transform2D;
+ use hyperion_core::engine::Engine;
++use hyperion_core::physics::PhysicsConfig;
++use hyperion_core::rapier2d;
+ use hyperion_core::ring_buffer::{Command, CommandType};
+ 
+ const DT: f32 = 1.0 / 60.0;
+ 
++/// The world these scenes were built for, the engine's default until step
++/// 8b: gravity (0, +980), down in a y-down pixel space, at length_unit 100
++/// (rule P2). In the y-up default world the stack below falls away from its
++/// platform and the ball of d2 away from its floor.
++fn pixel_world() -> Engine {
++    let mut e = Engine::new();
++    assert!(e.configure_physics(PhysicsConfig {
++        units_per_meter: 100.0,
++        gravity: rapier2d::math::Vector::new(0.0, 980.0),
++    }));
++    e
++}
++
+ fn cmd(t: CommandType, id: u32, payload: [u8; 16]) -> Command {
+     Command { cmd_type: t, entity_id: id, payload }
+ }
+@@ -105,8 +120,8 @@ fn build_stack(e: &mut Engine, origin_x: f32) {
+ /// so it is architecture-independent and safe on any CI.
+ #[test]
+ fn d1_identical_runs_produce_identical_state() {
+-    let mut a = Engine::new();
+-    let mut b = Engine::new();
++    let mut a = pixel_world();
++    let mut b = pixel_world();
+     build_stack(&mut a, 0.0);
+     build_stack(&mut b, 0.0);
+     for _ in 0..400 {
+@@ -133,7 +148,7 @@ fn d1_identical_runs_produce_identical_state() {
+ #[test]
+ fn d2_ccd_prevents_tunneling_and_the_control_still_tunnels() {
+     fn run(ccd_on: bool) -> f32 {
+-        let mut e = Engine::new();
++        let mut e = pixel_world();
+         let mut impulse = [0u8; 16];
+         impulse[0..4].copy_from_slice(&0.0f32.to_le_bytes());
+         impulse[4..8].copy_from_slice(&60000.0f32.to_le_bytes());
+@@ -182,11 +197,16 @@ fn d2_ccd_prevents_tunneling_and_the_control_still_tunnels() {
+ #[test]
+ fn d3_deep_contacts_resolve_at_large_coordinates() {
+     for origin_x in [0.0f32, 10_000.0] {
+-        let mut e = Engine::new();
++        let mut e = pixel_world();
+         build_stack(&mut e, origin_x);
+         for _ in 0..400 {
+             e.update(DT);
+         }
++        // Premise: the stack rests on the platform, so the contacts carry its
++        // weight. Fallen away from it, every assertion below would hold with
++        // no contact left.
++        let lowest = pos_of(&e, 10).1;
++        assert!(lowest > 540.0, "premise: the stack rests on the platform at origin {origin_x}, lowest box at y={lowest}");
+         for i in 0..8u32 {
+             let (x, y) = pos_of(&e, 10 + i);
+             assert!(
+diff --git a/crates/hyperion-core/tests/verify_physics.rs b/crates/hyperion-core/tests/verify_physics.rs
+index 3f45e4e..022e670 100644
+--- a/crates/hyperion-core/tests/verify_physics.rs
++++ b/crates/hyperion-core/tests/verify_physics.rs
+@@ -6,7 +6,7 @@
+ 
+ use hyperion_core::components::*;
+ use hyperion_core::engine::{Engine, FIXED_DT};
+-use hyperion_core::physics::{HyperionCollisionEvent, PhysicsBodyHandle, PhysicsColliderHandle};
++use hyperion_core::physics::{HyperionCollisionEvent, PhysicsBodyHandle, PhysicsColliderHandle, PhysicsConfig};
+ use hyperion_core::rapier2d;
+ use hyperion_core::ring_buffer::{Command, CommandType};
+ 
+@@ -426,7 +426,7 @@ fn p11_setposition_repositions_a_dynamic_body() {
+ 
+ #[test]
+ fn p11b_teleport_body_clears_velocity() {
+-    let mut e = Engine::new();
++    let mut e = pixel_world();
+     e.process_commands(&[spawn2d(0), body(0, 0), collider(0, 0, 10.0, 0.0)]);
+     for _ in 0..10 { e.update(1.0 / 60.0); }
+     let ent = e.entity_map.get(0).unwrap();
+@@ -459,7 +459,7 @@ fn spawn3d(id: u32) -> Command {
+ 
+ #[test]
+ fn p18_rotation_angle_rotates_a_3d_body_and_keeps_its_momentum() {
+-    let mut e = Engine::new();
++    let mut e = pixel_world();
+     e.process_commands(&[spawn3d(0), body(0, 0), collider(0, 0, 10.0, 0.0)]);
+     for _ in 0..10 { e.update(1.0 / 60.0); }
+     let h = e.world.get::<&PhysicsBodyHandle>(e.entity_map.get(0).unwrap()).unwrap().0;
+@@ -604,10 +604,11 @@ fn body_state(e: &Engine, id: u32) -> (f32, f32, f32, f32) {
+ 
+ #[test]
+ fn p19_a_position_after_a_teleport_wins_and_keeps_the_zeroed_velocity() {
+-    let mut e = Engine::new();
++    let mut e = pixel_world();
+     e.process_commands(&[spawn2d(0), body(0, 0), collider(0, 0, 10.0, 0.0)]);
+     for _ in 0..10 { e.update(1.0 / 60.0); }
+-    assert!(body_state(&e, 0).3 > 1.0, "the body should be falling");
++    assert!(body_state(&e, 0).3 > 20.0,
++        "premise: the body falls faster than the bound below, which a velocity not zeroed would break");
+     e.process_commands(&[teleport(0, 0.0, 0.0, 0.0), setpos(0, 100.0, 50.0)]);
+     e.update(1.0 / 60.0);
+     let (x, y, _, v) = body_state(&e, 0);
+@@ -692,8 +693,10 @@ fn p12_joint_id_reuse_is_rejected() {
+ // engine's documented default gravity, so `grounded` was never true.
+ #[test]
+ fn p13_character_up_follows_gravity() {
+-    let mut e = Engine::new();
+-    assert_eq!(e.physics.gravity.y, 980.0, "default gravity is +Y = down in pixel space");
++    // The pixel world, where gravity pulls toward +Y: Rapier's hardcoded up
++    // (+Y) is wrong only there, so only there can this test see it come back.
++    let mut e = pixel_world();
++    assert_eq!(e.physics.gravity.y, 980.0, "premise: gravity is +Y = down in pixel space");
+     e.process_commands(&[
+         spawn2d(1), setpos(1, 0.0, 50.0), body(1, 1), collider(1, 1, 1000.0, 20.0),
+         spawn2d(0), setpos(0, 0.0, 0.0), body(0, 2), collider(0, 0, 10.0, 0.0),
+@@ -814,7 +817,7 @@ fn p15_stopped_event_survives_a_despawn() {
+ // ─────────────────────────────────────────────────────────────────
+ #[test]
+ fn p16_child_of_a_physics_body_follows_it_on_the_gpu() {
+-    let mut e = Engine::new();
++    let mut e = pixel_world();
+     let mut parent = [0u8; 16];
+     parent[0..4].copy_from_slice(&0u32.to_le_bytes());
+     e.process_commands(&[
+@@ -854,7 +857,7 @@ fn p16_child_of_a_physics_body_follows_it_on_the_gpu() {
+ // ─────────────────────────────────────────────────────────────────
+ #[test]
+ fn p17_a_parented_physics_body_is_drawn_on_its_collider() {
+-    let mut e = Engine::new();
++    let mut e = pixel_world();
+     let mut to0 = [0u8; 16];
+     to0[0..4].copy_from_slice(&0u32.to_le_bytes());
+     let mut to1 = [0u8; 16];
+@@ -909,10 +912,7 @@ fn p17_a_parented_physics_body_is_drawn_on_its_collider() {
+ /// the bodies stay where they are put, and length_unit 100, the scale these
+ /// tests were measured at.
+ fn weightless_world() -> Engine {
+-    let mut e = Engine::new();
+-    e.physics.gravity = rapier2d::math::Vector::new(0.0, 0.0);
+-    e.physics.integration_parameters.length_unit = 100.0;
+-    e
++    world_of(0.0, 0.0, 100.0)
+ }
+ fn despawn(id: u32) -> Command {
+     cmd(CommandType::DespawnEntity, id, [0u8; 16])
+@@ -1508,3 +1508,162 @@ fn p39_a_pair_touching_without_pushing_reports_no_contact_force() {
+     assert!(awake, "premise: the ball is awake (a sleeping pair reports nothing anyway)");
+     assert_eq!(forces, 0, "touching without pushing reports no contact force");
+ }
++
++// ─────────────────────────────────────────────────────────────────
++// Step 8b: the physics world's base (decision 4 (iii-b, iii-c), P1).
++//
++// The default world is y-up at one world unit per meter: gravity (0, -9.81)
++// at length_unit 1. `Engine::configure_physics` takes a world only if its
++// gravity is finite and its units_per_meter a finite number above 0; it then
++// applies it and keeps it as the base that `reset` and `snapshot_restore`
++// rebuild the world from, and an invalid one changes nothing. A snapshot
++// carries its own gravity and length unit: they win over the restoring
++// engine's base, and the restore validates them the same way.
++// ─────────────────────────────────────────────────────────────────
++
++fn config(gx: f32, gy: f32, units_per_meter: f32) -> PhysicsConfig {
++    PhysicsConfig { units_per_meter, gravity: rapier2d::math::Vector::new(gx, gy) }
++}
++/// A world named by its gravity and scale (rule P2), set through
++/// `configure_physics`: it is also the engine's base.
++fn world_of(gx: f32, gy: f32, units_per_meter: f32) -> Engine {
++    let mut e = Engine::new();
++    assert!(e.configure_physics(config(gx, gy, units_per_meter)), "premise: a valid world");
++    e
++}
++/// The world the older tests above were written for, the engine's default
++/// until step 8b: gravity (0, +980), down in a y-down pixel space, at
++/// length_unit 100.
++fn pixel_world() -> Engine {
++    world_of(0.0, 980.0, 100.0)
++}
++/// The live world's gravity and length unit.
++fn live(e: &Engine) -> (f32, f32, f32) {
++    (e.physics.gravity.x, e.physics.gravity.y, e.physics.integration_parameters.length_unit)
++}
++
++/// The engine starts on the default world, its base and its live world; and
++/// `configure_physics` refuses a non-finite gravity, or a units_per_meter
++/// that is not a finite number above 0, changing neither, from the default
++/// world or from a configured one.
++#[test]
++fn p40_configure_physics_refuses_an_invalid_world_and_changes_nothing() {
++    let e = Engine::new();
++    assert_eq!(e.physics_base(), PhysicsConfig::default(), "the engine starts on the default base");
++    assert_eq!(live(&e), (0.0, -9.81, 1.0), "the default world is y-up at one unit per meter");
++    let invalid = [
++        ("NaN gravity x", config(f32::NAN, -9.81, 1.0)),
++        ("infinite gravity y", config(0.0, f32::INFINITY, 1.0)),
++        ("NaN units_per_meter", config(0.0, -9.81, f32::NAN)),
++        ("infinite units_per_meter", config(0.0, -9.81, f32::INFINITY)),
++        ("units_per_meter 0", config(0.0, -9.81, 0.0)),
++        ("units_per_meter -1", config(0.0, -9.81, -1.0)),
++    ];
++    for (start, mut e) in [("the default world", Engine::new()), ("a configured world", world_of(1.0, -20.0, 2.0))] {
++        let (base, world) = (e.physics_base(), live(&e));
++        for (name, cfg) in invalid {
++            assert!(!e.configure_physics(cfg), "{start}: {name} is refused");
++            assert_eq!(e.physics_base(), base, "{start}: {name} leaves the base");
++            assert_eq!(live(&e), world, "{start}: {name} leaves the live world");
++        }
++    }
++}
++
++/// A valid world is taken: `configure_physics` returns true, the live world
++/// takes its gravity and length unit, and it becomes the base; a second call
++/// replaces the first. Zero gravity is a world.
++#[test]
++fn p41_configure_physics_applies_a_valid_world_and_keeps_it_as_the_base() {
++    let mut e = Engine::new();
++    for cfg in [config(1.0, -20.0, 2.0), config(0.0, 0.0, 100.0)] {
++        assert!(e.configure_physics(cfg), "{cfg:?} is a world");
++        assert_eq!(e.physics_base(), cfg, "{cfg:?} is the base");
++        assert_eq!(live(&e), (cfg.gravity.x, cfg.gravity.y, cfg.units_per_meter), "{cfg:?} is the live world");
++    }
++}
++
++/// `reset` rebuilds the configured world, not the default one: it returns the
++/// engine to its base, as it returns the lighting to its defaults.
++#[cfg(feature = "dev-tools")]
++#[test]
++fn p42_reset_rebuilds_the_configured_world() {
++    let mut e = world_of(1.0, -20.0, 2.0);
++    e.process_commands(&[spawn2d(0), body(0, 0), collider(0, 0, 1.0, 0.0)]);
++    e.update(FIXED_DT);
++    assert_eq!(e.physics.body_count(), 1, "premise: a body to clear");
++    e.reset();
++    assert_eq!(e.physics.body_count(), 0, "reset clears the bodies");
++    assert_eq!(live(&e), (1.0, -20.0, 2.0), "reset rebuilds the configured world");
++    assert_eq!(e.physics_base(), config(1.0, -20.0, 2.0), "and keeps the base");
++}
++
++/// `snapshot_restore` rebuilds from the restoring engine's base, then the
++/// snapshot's own gravity and length unit win; the base stays the restoring
++/// engine's, so a reset afterwards returns to it. A snapshot without a
++/// physics section (one a build without physics-2d writes) restores onto the
++/// base.
++#[cfg(feature = "dev-tools")]
++#[test]
++fn p43_a_restore_takes_the_snapshots_world_over_the_base() {
++    let mut src = world_of(1.0, -20.0, 2.0);
++    src.process_commands(&[spawn2d(0), body(0, 0), collider(0, 0, 1.0, 0.0)]);
++    src.update(FIXED_DT);
++    let snapshot = src.snapshot_create();
++
++    let mut e = world_of(0.0, -5.0, 3.0);
++    assert!(e.snapshot_restore(&snapshot));
++    assert_eq!(e.physics.body_count(), 1, "premise: the snapshot's body is back");
++    assert_eq!(live(&e), (1.0, -20.0, 2.0), "the snapshot's world wins over the base");
++    assert_eq!(e.physics_base(), config(0.0, -5.0, 3.0), "the base stays the restoring engine's");
++    e.reset();
++    assert_eq!(live(&e), (0.0, -5.0, 3.0), "a reset after the restore returns to the base");
++
++    // HSNP v3 without a physics section: the header, an empty entity map, physics_present 0.
++    let mut bare = Vec::new();
++    bare.extend_from_slice(b"HSNP");
++    bare.extend_from_slice(&hyperion_core::engine::SNAPSHOT_VERSION.to_le_bytes());
++    bare.extend_from_slice(&0u64.to_le_bytes()); // tick
++    bare.extend_from_slice(&0u32.to_le_bytes()); // entity_count
++    bare.extend_from_slice(&0u32.to_le_bytes()); // map_len
++    bare.push(0); // physics_present
++    let mut e = world_of(0.0, -5.0, 3.0);
++    e.process_commands(&[spawn2d(0), body(0, 0), collider(0, 0, 1.0, 0.0)]);
++    e.update(FIXED_DT);
++    assert!(e.snapshot_restore(&bare), "premise: a snapshot without physics restores");
++    assert_eq!(e.physics.body_count(), 0, "the restored world is empty");
++    assert_eq!(live(&e), (0.0, -5.0, 3.0), "and it is the base");
++}
++
++/// The restore validates the snapshot's world as `configure_physics`
++/// validates its input: a non-finite gravity, or a length unit that is not a
++/// finite number above 0, fails the restore and leaves the engine as it was.
++#[cfg(feature = "dev-tools")]
++#[test]
++fn p44_a_snapshot_with_an_invalid_world_fails_to_restore() {
++    let snapshot = world_of(0.0, -20.0, 2.0).snapshot_create();
++    // The physics section opens with the world: gravity x, gravity y, length unit.
++    let world: Vec<u8> = [0.0f32, -20.0, 2.0].iter().flat_map(|v| v.to_le_bytes()).collect();
++    let at: Vec<usize> = (0..=snapshot.len() - 12).filter(|&i| snapshot[i..i + 12] == world[..]).collect();
++    assert_eq!(at.len(), 1, "premise: the snapshot holds its world once");
++    for (name, bad) in [
++        ("NaN gravity x", [f32::NAN, -20.0, 2.0]),
++        ("infinite gravity y", [0.0, f32::INFINITY, 2.0]),
++        ("NaN length unit", [0.0, -20.0, f32::NAN]),
++        ("infinite length unit", [0.0, -20.0, f32::INFINITY]),
++        ("length unit 0", [0.0, -20.0, 0.0]),
++        ("length unit -2", [0.0, -20.0, -2.0]),
++    ] {
++        let mut data = snapshot.clone();
++        for (k, v) in bad.iter().enumerate() {
++            data[at[0] + 4 * k..at[0] + 4 * k + 4].copy_from_slice(&v.to_le_bytes());
++        }
++        let mut e = world_of(0.0, -5.0, 3.0);
++        e.process_commands(&[spawn2d(7)]);
++        assert!(!e.snapshot_restore(&data), "{name}: the restore fails");
++        assert_eq!(live(&e), (0.0, -5.0, 3.0), "{name}: the world is untouched");
++        assert!(e.entity_map.get(7).is_some(), "{name}: the entities are untouched");
++    }
++    let mut e = world_of(0.0, -5.0, 3.0);
++    assert!(e.snapshot_restore(&snapshot), "premise: the snapshot as written restores");
++    assert_eq!(live(&e), (0.0, -20.0, 2.0), "premise: with its world");
++}
+diff --git a/ts/src/hyperion.test.ts b/ts/src/hyperion.test.ts
+index faf503d..30e9fe8 100644
+--- a/ts/src/hyperion.test.ts
++++ b/ts/src/hyperion.test.ts
+@@ -102,6 +102,7 @@ function defaultConfig(): ResolvedConfig {
+     scatterThreshold: 0.3,
+     textureStreaming: false,
+     streamingBudgetBytesPerFrame: 256 * 1024,
++    physicsConfig: { unitsPerMeter: 1, gravity: { x: 0, y: -9.81 } },
+   };
+ }
+ 
+diff --git a/ts/src/prefab/integration.test.ts b/ts/src/prefab/integration.test.ts
+index 3b91e8a..7c3d31f 100644
+--- a/ts/src/prefab/integration.test.ts
++++ b/ts/src/prefab/integration.test.ts
+@@ -89,6 +89,7 @@ function defaultConfig(): ResolvedConfig {
+     scatterThreshold: 0.3,
+     textureStreaming: false,
+     streamingBudgetBytesPerFrame: 256 * 1024,
++    physicsConfig: { unitsPerMeter: 1, gravity: { x: 0, y: -9.81 } },
+   };
+ }
+ 
+diff --git a/ts/src/types.test.ts b/ts/src/types.test.ts
+index fe96fb5..8f30c50 100644
+--- a/ts/src/types.test.ts
++++ b/ts/src/types.test.ts
+@@ -59,3 +59,53 @@ describe('MAX_GPU_ENTITIES', () => {
+     expect(literals(read('./render/passes/cull-pass.ts')), 'cull-pass.ts').toBe(0);
+   });
+ });
++
++describe('physicsConfig (step 8b, decision 4 (iii-b), U2)', () => {
++  const canvas = {} as HTMLCanvasElement;
++  const resolve = (physicsConfig?: HyperionConfig['physicsConfig']) =>
++    validateConfig({ canvas, physicsConfig }).physicsConfig;
++
++  it('resolves the y-up unit world by default', () => {
++    expect(resolve()).toEqual({ unitsPerMeter: 1, gravity: { x: 0, y: -9.81 } });
++    expect(resolve({})).toEqual({ unitsPerMeter: 1, gravity: { x: 0, y: -9.81 } });
++  });
++
++  it('scales the default gravity with unitsPerMeter', () => {
++    expect(resolve({ unitsPerMeter: 100 })).toEqual({ unitsPerMeter: 100, gravity: { x: 0, y: -981 } });
++    expect(resolve({ unitsPerMeter: 2 }).gravity).toEqual({ x: 0, y: -9.81 * 2 });
++  });
++
++  it('keeps a gravity given explicitly, as a copy', () => {
++    const gravity = { x: 1, y: 2 };
++    const resolved = resolve({ unitsPerMeter: 100, gravity });
++    expect(resolved).toEqual({ unitsPerMeter: 100, gravity: { x: 1, y: 2 } });
++    expect(resolved.gravity).not.toBe(gravity);
++    expect(resolve({ gravity: { x: 0, y: 0 } })).toEqual({ unitsPerMeter: 1, gravity: { x: 0, y: 0 } });
++  });
++
++  it('throws on a unitsPerMeter that is not a finite number above 0', () => {
++    for (const unitsPerMeter of [Number.NaN, Infinity, -Infinity, 0, -1]) {
++      expect(() => resolve({ unitsPerMeter }), String(unitsPerMeter))
++        .toThrow(`physicsConfig.unitsPerMeter must be a finite number above 0, got ${unitsPerMeter}`);
++    }
++  });
++
++  it('throws on a gravity that is not finite', () => {
++    for (const gravity of [{ x: Number.NaN, y: 0 }, { x: 0, y: Infinity }, { x: 0, y: -Infinity }]) {
++      expect(() => resolve({ gravity }), `(${gravity.x}, ${gravity.y})`)
++        .toThrow(`physicsConfig.gravity must have a finite x and y, got (${gravity.x}, ${gravity.y})`);
++    }
++  });
++
++  it('matches PhysicsConfig::default() in physics.rs', () => {
++    const rust = readFileSync(new URL('../../crates/hyperion-core/src/physics.rs', import.meta.url), 'utf8');
++    const m = /impl Default for PhysicsConfig \{[\s\S]*?Self \{ units_per_meter: (-?[0-9.]+), gravity: Vector::new\((-?[0-9.]+), (-?[0-9.]+)\) \}/
++      .exec(rust);
++    expect(m, 'the literal of PhysicsConfig::default()').not.toBeNull();
++    const [unitsPerMeter, gx, gy] = [Number(m![1]), Number(m![2]), Number(m![3])];
++    expect(resolve()).toEqual({ unitsPerMeter, gravity: { x: gx, y: gy } });
++    // The default gravity scales with unitsPerMeter from the same per-unit value.
++    expect(resolve({ unitsPerMeter: 100 }).gravity)
++      .toEqual({ x: (gx / unitsPerMeter) * 100, y: (gy / unitsPerMeter) * 100 });
++  });
++});
+diff --git a/ts/src/types.ts b/ts/src/types.ts
+index 6bf9382..75b43ee 100644
+--- a/ts/src/types.ts
++++ b/ts/src/types.ts
+@@ -20,6 +20,34 @@ export interface HyperionConfig {
+   textureStreaming?: boolean;
+   /** Max bytes fetched per frame for texture streaming. Default: 256KB. */
+   streamingBudgetBytesPerFrame?: number;
++  /**
++   * The physics world's scale and gravity. Default: y-up at one world unit
++   * per meter, gravity (0, -9.81). `validateConfig` fills the defaults and
++   * validates it, in every build.
++   */
++  physicsConfig?: PhysicsConfigOptions;
++}
++
++/** The physics world's scale and gravity, both optional (`physicsConfig`). */
++export interface PhysicsConfigOptions {
++  /**
++   * World units per meter: Rapier's `length_unit`, which scales its
++   * tolerances and its sleep threshold. Default 1, the unit world of the
++   * default camera (20 units tall); a pixel world passes 100. A finite number
++   * above 0.
++   */
++  unitsPerMeter?: number;
++  /**
++   * Gravity in world units per second squared. Default (0, -9.81 ×
++   * unitsPerMeter): y-up, standard gravity at the world's scale. Finite.
++   */
++  gravity?: { x: number; y: number };
++}
++
++/** `physicsConfig` with its defaults filled in. */
++export interface ResolvedPhysicsConfig {
++  unitsPerMeter: number;
++  gravity: { x: number; y: number };
+ }
+ 
+ /** Resolved config with all defaults applied. */
+@@ -36,6 +64,7 @@ export interface ResolvedConfig {
+   scatterThreshold: number;
+   textureStreaming: boolean;
+   streamingBudgetBytesPerFrame: number;
++  physicsConfig: ResolvedPhysicsConfig;
+ }
+ 
+ /** Live engine statistics. */
+@@ -132,5 +161,25 @@ export function validateConfig(config: HyperionConfig): ResolvedConfig {
+     scatterThreshold: config.scatterThreshold ?? 0.3,
+     textureStreaming: config.textureStreaming ?? false,
+     streamingBudgetBytesPerFrame: config.streamingBudgetBytesPerFrame ?? 256 * 1024,
++    physicsConfig: resolvePhysicsConfig(config.physicsConfig),
+   };
+ }
++
++/**
++ * `physicsConfig` with its defaults: one world unit per meter and a gravity
++ * of (0, -9.81 × unitsPerMeter), the defaults of `PhysicsConfig::default()` in
++ * `physics.rs` (`types.test.ts` reads them there). Throws on a unitsPerMeter
++ * that is not a finite number above 0 and on a non-finite gravity, the rule
++ * of `PhysicsConfig::is_valid`. The gravity is copied.
++ */
++function resolvePhysicsConfig(options: PhysicsConfigOptions = {}): ResolvedPhysicsConfig {
++  const unitsPerMeter = options.unitsPerMeter ?? 1;
++  if (!Number.isFinite(unitsPerMeter) || unitsPerMeter <= 0) {
++    throw new Error(`physicsConfig.unitsPerMeter must be a finite number above 0, got ${String(unitsPerMeter)}`);
++  }
++  const gravity = options.gravity ?? { x: 0, y: -9.81 * unitsPerMeter };
++  if (!Number.isFinite(gravity.x) || !Number.isFinite(gravity.y)) {
++    throw new Error(`physicsConfig.gravity must have a finite x and y, got (${String(gravity.x)}, ${String(gravity.y)})`);
++  }
++  return { unitsPerMeter, gravity: { x: gravity.x, y: gravity.y } };
++}

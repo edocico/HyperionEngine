@@ -1,0 +1,31 @@
+    Finished `test` profile [optimized + debuginfo] target(s) in 2.38s
+     Running tests/verify_judge_d3.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b-panel/panel-target/debug/deps/verify_judge_d3-a127ae46065f0295)
+
+running 12 tests
+test j10_two_replacements_no_despawn ... two replacements: stopped = [(20, 30), (21, 31)], started = [(20, 30), (21, 31)]
+ok
+test j11_self_replacement_guard ... self replacement: events = [((0, 1), 1), ((0, 1), 0)]
+ok
+test j12_churn_attribution_and_bound ... churn: 200 Stopped, 200 Started, 0 misattributed, first None; map len 2 colliders 2
+ok
+test j1_despawn ... despawn: stopped = [(0, 1)]
+ok
+test j2_spawn_on_live_id ... spawn on live id: stopped = [(0, 1)]
+ok
+test j3_create_rigid_body_replace ... CreateRigidBody replace: stopped = [(0, 1)]
+ok
+test j4_create_collider_replace_rejected_shape ... CreateCollider replace (rejected shape): stopped = [(0, 1)]
+ok
+test j5_destroy_rigid_body ... DestroyRigidBody: stopped = [(0, 1)]
+ok
+test j6_destroy_collider ... DestroyCollider: stopped = [(0, 1)]
+ok
+test j7_zero_tick_frame_then_reuse ... 0-tick: stopped = [(0, 1)]
+ok
+test j8_pickup_respawn_sensor ... pickup-respawn: events = [((10, 11), 1, 1)]
+ok
+test j9_both_sides_removed ... both sides: events = [((0, 1), 1)]
+ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+

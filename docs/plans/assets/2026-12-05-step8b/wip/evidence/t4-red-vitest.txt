@@ -1,0 +1,144 @@
+
+ RUN  v4.1.10 /private/tmp/claude-501/s/071674104610/scratchpad/step8b/plan-8b/mirror/ts
+
+ ❯ src/types.test.ts (13 tests | 6 failed) 9ms
+     × resolves the y-up unit world by default 3ms
+     × scales the default gravity with unitsPerMeter 0ms
+     × keeps a gravity given explicitly, as a copy 0ms
+     × throws on a unitsPerMeter that is not a finite number above 0 1ms
+     × throws on a gravity that is not finite 0ms
+     × matches PhysicsConfig::default() in physics.rs 1ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 6 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/types.test.ts > physicsConfig (step 8b, decision 4 (iii-b), U2) > resolves the y-up unit world by default
+AssertionError: expected undefined to deeply equal { unitsPerMeter: 1, gravity: { …(2) } }
+
+- Expected:
+{
+  "gravity": {
+    "x": 0,
+    "y": -9.81,
+  },
+  "unitsPerMeter": 1,
+}
+
++ Received:
+undefined
+
+ ❯ src/types.test.ts:69:23
+     67|
+     68|   it('resolves the y-up unit world by default', () => {
+     69|     expect(resolve()).toEqual({ unitsPerMeter: 1, gravity: { x: 0, y: …
+       |                       ^
+     70|     expect(resolve({})).toEqual({ unitsPerMeter: 1, gravity: { x: 0, y…
+     71|   });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/6]⎯
+
+ FAIL  src/types.test.ts > physicsConfig (step 8b, decision 4 (iii-b), U2) > scales the default gravity with unitsPerMeter
+AssertionError: expected undefined to deeply equal { unitsPerMeter: 100, …(1) }
+
+- Expected:
+{
+  "gravity": {
+    "x": 0,
+    "y": -981,
+  },
+  "unitsPerMeter": 100,
+}
+
++ Received:
+undefined
+
+ ❯ src/types.test.ts:74:45
+     72|
+     73|   it('scales the default gravity with unitsPerMeter', () => {
+     74|     expect(resolve({ unitsPerMeter: 100 })).toEqual({ unitsPerMeter: 1…
+       |                                             ^
+     75|     expect(resolve({ unitsPerMeter: 2 }).gravity).toEqual({ x: 0, y: -…
+     76|   });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/6]⎯
+
+ FAIL  src/types.test.ts > physicsConfig (step 8b, decision 4 (iii-b), U2) > keeps a gravity given explicitly, as a copy
+AssertionError: expected undefined to deeply equal { unitsPerMeter: 100, …(1) }
+
+- Expected:
+{
+  "gravity": {
+    "x": 1,
+    "y": 2,
+  },
+  "unitsPerMeter": 100,
+}
+
++ Received:
+undefined
+
+ ❯ src/types.test.ts:81:22
+     79|     const gravity = { x: 1, y: 2 };
+     80|     const resolved = resolve({ unitsPerMeter: 100, gravity });
+     81|     expect(resolved).toEqual({ unitsPerMeter: 100, gravity: { x: 1, y:…
+       |                      ^
+     82|     expect(resolved.gravity).not.toBe(gravity);
+     83|     expect(resolve({ gravity: { x: 0, y: 0 } })).toEqual({ unitsPerMet…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/6]⎯
+
+ FAIL  src/types.test.ts > physicsConfig (step 8b, decision 4 (iii-b), U2) > throws on a unitsPerMeter that is not a finite number above 0
+AssertionError: NaN: expected [Function] to throw an error
+
+- Expected:
+null
+
++ Received:
+undefined
+
+ ❯ src/types.test.ts:89:10
+     87|     for (const unitsPerMeter of [Number.NaN, Infinity, -Infinity, 0, -…
+     88|       expect(() => resolve({ unitsPerMeter }), String(unitsPerMeter))
+     89|         .toThrow(`physicsConfig.unitsPerMeter must be a finite number …
+       |          ^
+     90|     }
+     91|   });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/6]⎯
+
+ FAIL  src/types.test.ts > physicsConfig (step 8b, decision 4 (iii-b), U2) > throws on a gravity that is not finite
+AssertionError: (NaN, 0): expected [Function] to throw an error
+
+- Expected:
+null
+
++ Received:
+undefined
+
+ ❯ src/types.test.ts:96:10
+     94|     for (const gravity of [{ x: Number.NaN, y: 0 }, { x: 0, y: Infinit…
+     95|       expect(() => resolve({ gravity }), `(${gravity.x}, ${gravity.y})…
+     96|         .toThrow(`physicsConfig.gravity must have a finite x and y, go…
+       |          ^
+     97|     }
+     98|   });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[5/6]⎯
+
+ FAIL  src/types.test.ts > physicsConfig (step 8b, decision 4 (iii-b), U2) > matches PhysicsConfig::default() in physics.rs
+AssertionError: the literal of PhysicsConfig::default(): expected null not to be null
+ ❯ src/types.test.ts:104:62
+    102|     const m = /impl Default for PhysicsConfig \{[\s\S]*?Self \{ units_…
+    103|       .exec(rust);
+    104|     expect(m, 'the literal of PhysicsConfig::default()').not.toBeNull(…
+       |                                                              ^
+    105|     const [unitsPerMeter, gx, gy] = [Number(m![1]), Number(m![2]), Num…
+    106|     expect(resolve()).toEqual({ unitsPerMeter, gravity: { x: gx, y: gy…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[6/6]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  6 failed | 7 passed (13)
+   Start at  12:40:56
+   Duration  127ms (transform 22ms, setup 0ms, import 29ms, tests 9ms, environment 0ms)
+

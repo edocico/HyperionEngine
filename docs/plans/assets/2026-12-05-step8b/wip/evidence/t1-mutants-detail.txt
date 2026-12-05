@@ -1,0 +1,13 @@
+== t1_m15_detail.py (M1, M5, M2, M3)
+M1 p15_stopped_event_survives_a_despawn => assertion `left == right` failed: the surviving entity must be told, once, that its overlap with 1 ended |   left: [] |  right: [(0, 1)]
+M1 p31_reused_index_self_replacement_stops_then_starts => assertion `left == right` failed: the removal's Stopped, then the new Started |   left: [((0, 1), 0)] |  right: [((0, 1), 1), ((0, 1), 0)]
+M5 p26_reused_index_after_a_frame_with_no_tick => assertion `left == right` failed: the removed collider's entry survives a frame that ran no step |   left: 1 |  right: 2
+M2 p20_reused_index_despawn => assertion `left == right` failed: despawn: after the step the reverse map holds exactly the live colliders |   left: 3 |  right: 2
+M3 p31_reused_index_self_replacement_stops_then_starts => assertion `left == right` failed: self replacement: after the step the reverse map holds exactly the live colliders |   left: 3 |  right: 2
+== t1_m6_detail.py (M6)
+p20_reused_index_despawn => assertion `left == right` failed: despawn: the removal's Stopped names 0 and 1 |   left: [] |  right: [(0, 1)]
+p31_reused_index_self_replacement_stops_then_starts => assertion `left == right` failed: the removal's Stopped, then the new Started |   left: [((0, 1), 0)] |  right: [((0, 1), 1), ((0, 1), 0)]
+['test result: FAILED. 1 passed; 2 failed; 0 ignored; 0 measured; 46 filtered out; finished in 0.00s']
+== t1_m5b.py (M5 without the map assertion)
+M5b p26_reused_index_after_a_frame_with_no_tick => assertion `left == right` failed |   left: [] |  right: [(0, 1)]
+['test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 48 filtered out; finished in 0.00s']

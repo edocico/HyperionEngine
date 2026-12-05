@@ -1,0 +1,9 @@
+Variant G (one slot per arena index holding (generation, entity), lookup compares generation; d3cr-apply-genslot.py), cargo test --features physics-2d:
+P15 stopped events after despawning one side = [(0, 1)]
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 36 filtered out
+C1 stopped = []
+C2 stopped = []
+C3 stopped = []
+C4 events = []
+C5 events = [((0, 1), 0)]
+test result: FAILED. 0 passed; 5 failed

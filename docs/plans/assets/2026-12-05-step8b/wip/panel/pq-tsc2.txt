@@ -1,0 +1,1 @@
+src/wasm-loader.ts(7,14): error TS2307: Cannot find module '../wasm-physics/hyperion_core.js' or its corresponding type declarations.

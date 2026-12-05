@@ -1,0 +1,415 @@
+### map physics-api: undefined
+Map of PhysicsAPI (ts/src/physics-api.ts) and everything that touches it, at HEAD 179f8c6. All paths are relative to the repo root ~/Desktop/Code/HyperionEngine. The key files are ~/Desktop/Code/HyperionEngine/ts/src/physics-api.ts, ~/Desktop/Code/HyperionEngine/ts/src/hyperion.ts, ~/Desktop/Code/HyperionEngine/ts/src/worker-bridge.ts, ~/Desktop/Code/HyperionEngine/ts/src/engine-worker.ts, ~/Desktop/Code/HyperionEngine/ts/src/worker-render-state.ts and ~/Desktop/Code/HyperionEngine/crates/hyperion-core/src/lib.rs.
+
+What the code does today:
+- The facade creates PhysicsAPI in its constructor, connects only the command producer (`_initProducer`), exposes it as `engine.physics`, calls `_dispatch()` every frame right after `bridge.tick`, calls `_forgetEntity` when an id is released and when a reused id is handed out, and destroys it in `destroy()`.
+- `_init(wasm)` has never had a caller. tokensave resolves all three `_init` references to LightingAPI, a literal search agrees, and `git log -S` finds no commit that ever added one.
+- In Mode C the WASM namespace stays local to `createDirectBridge`, and EngineBridge has no member that carries it.
+- In Modes A and B the WASM lives in the engine worker. The worker reads no events and serves no queries. Its messages carry only `physicsDebugLines`.
+- No TS path ever loads `ts/wasm-physics`. Both loaders import `ts/wasm`, which is built without physics-2d.
+
+Without `_init`:
+- Callback registration works, but `_dispatch` returns at once.
+- `raycast` returns null, `queryAABB` and `queryCircle` return [], and `isGrounded` and `isSlidingDownSlope` return false. Nothing throws.
+- The six joint methods and `enableEvents` already write ring-buffer commands in every mode, because the producer is connected. The plain build parses those opcodes and ignores them.
+
+The WASM surface: the TS interface expects `memory` plus 11 functions. All 11 function names match lib.rs one for one, and all are gated by `#[cfg(feature = "physics-2d")]`. The exception is `memory`. The wasm-bindgen `--target web` namespace has no `memory` export. It is available only through `engine_memory()` or the `InitOutput` that `default()` returns, and both loaders discard that return value. So passing the namespace to `_init` would make `_dispatch` throw on every frame inside GameLoop's tickFn, which has no try/catch.
+
+Facts for the three decisions:
+- Decision 1: the main thread cannot block on a worker (MDN: `Atomics.wait` throws there). `getStateHash` is an existing async request/response protocol in Modes A and B.
+- Decision 2: `HyperionConfig` has no physics option. The masterplan sketches `physics: '2d'` to choose the WASM. `ts/wasm-physics` is stale: built on 2026-10-10 with physics-2d only, before the Rust change 28d4160.
+- Decision 3: `collider_handle_to_entity` (physics.rs:471-474) looks up by index only, ignoring the generation. Its comment in command_processor.rs:1465-1482 documents that the map is deliberately not cleared. The cost is one known misattribution, Stopped(3,2) for a despawned 1. Queries are not affected.
+(25 facts, 12 risks, 9 unknowns, 9 options)
+
+### map bridges: undefined
+Read-only map at 179f8c6 of the three bridges, the two workers and the facade tick, for wiring PhysicsAPI (step 8b). I ran no build, test or browser command.
+
+TODAY: the read side of PhysicsAPI does nothing in every mode. `_init` has no caller: the facade only calls `_initProducer` (hyperion.ts:123-124). `EngineBridge` exposes no WASM handle and no physics data (worker-bridge.ts:54-89). Both WASM import sites load `ts/wasm`, which is built without physics-2d (worker-bridge.ts:384, engine-worker.ts:41, package.json:9). `PhysicsWasmExports.memory` (physics-api.ts:62) does not exist on the wasm-bindgen module namespace, which has only `engine_memory()`. The `memory` export is on the InitOutput, which createDirectBridge discards (worker-bridge.ts:391). The write side (bodies, joints, enableEvents) already works in every mode through the ring buffer, and joint ids are allocated in TS, so writes never need a reply.
+
+WHERE PhysicsAPI COULD GET ITS DATA:
+- Mode C (the WASM is on the main thread, as the closure-local `engine` in createDirectBridge).
+  - (a) Events: read straight from WASM memory in `_dispatch()`, which already runs right after `bridge.tick()` (hyperion.ts:875-876). The buffers are cleared at the start of each engine_update and stay valid until the next one (engine.rs:199-204, lib.rs:591-593). Cost: 0 frames of latency, no message, one parse.
+  - (b) Queries: synchronous WASM calls with 0 latency, against the world after the last engine_update.
+  - Needs: the bridge has to hand over the module with a memory adapter, and has to load the physics build. The `loadWasm` seam exists (worker-bridge.ts:382-384), but `create()` passes no loader.
+- Mode B (the WASM exists only in the engine worker; WASM memory is not shared).
+  - (a) Events: after engine_update the worker must copy the two event arrays (12-byte and 20-byte records) and send them on `tick-done` with the transfer list. That is exactly how physicsDebugLines travels today (worker-render-state.ts:157-164, 181). The main thread must APPEND them to a queue rather than overwrite them the way latestRenderState is overwritten (worker-bridge.ts:139-166). The reason: `tick()` posts without waiting (174-177), so several tick-done messages can land between two frames. `_dispatch()` then drains the queue before `ids.advance` (hyperion.ts:876-884), so a sensor's last exit reaches its callbacks before `_forgetEntity`. Cost: one copy in the worker, one transfer, one parse on main. No new message type is needed if tick-done is extended. Latency is at least 1 frame, the same as latestRenderState, which in frame N holds tick N-1 at best.
+  - (b) Queries: there is no synchronous path. The choices are:
+    - an async request/response modeled on state-hash (a new message pair, served FIFO behind any queued ticks, usable at the earliest in the next frame, with a Promise API);
+    - a per-tick snapshot on tick-done, which is cheap for isGrounded/isSlidingDownSlope with a new export of the character states, but impossible for raycast/AABB/circle without exporting collider geometry;
+    - Mode C only.
+- Mode A: the ECS side is the same engine-worker.ts, and the main thread receives the same tick-done (worker-bridge.ts:256-312).
+  - Event capture must sit before the `entityCount > 0` filter (272), next to the ack (258-259). Otherwise the last Stopped event after the final despawn is lost.
+  - Events must not ride inside `renderState`. The main thread relays that object to the render worker with a transfer list, and any field not in the list is structure-cloned (303-310).
+  - The render worker has no WASM and needs nothing.
+
+The only request/response that crosses the worker boundary today is getStateHash (worker 55-66; Mode B 133-138 and 194-200; Mode A 266-271 and 352-358). Its pending requests never settle on destroy, and there is no Worker onerror handler anywhere.
+
+Docs promise more than the code does: the 15c and 15e designs promise a worker-side drain-and-transfer and a 'zero delay' synchronous isGrounded that were never built, and PROJECT_ARCHITECTURE §8 lists a stale message protocol.
+(30 facts, 14 risks, 8 unknowns, 16 options)
+
+### map rust-physics: undefined
+Rust side of round step 8b, mapped read-only at 179f8c6.
+
+**Exports.** lib.rs has 13 exports behind `physics-2d` (lib.rs:567-735). Two more sit behind `physics-debug`: `engine_physics_debug_ptr` and `engine_physics_debug_f32_len` (lib.rs:848-872). The on-disk ts/wasm-physics .d.ts adds exactly those 13 functions to ts/wasm's 47, and removes or changes nothing: the physics surface is a strict superset (60 functions). The default build parses every physics opcode and does nothing with it (command_processor.rs:966-1005).
+
+**Events.** Engine::update clears the two event Vecs when it starts (engine.rs:199-204). Each fixed tick then adds to them, in the order physics_sync_pre, step, physics_sync_post (engine.rs:340-359). One update runs 0 to 10 ticks. Whoever reads the events must therefore copy them after every engine_update.
+
+**Queries.** raycast, overlap_aabb and overlap_circle are synchronous and write into shared statics (`RAYCAST_RESULT`, `OVERLAP_RESULTS`). They see the state at the end of the last tick that ran. A collider removed since then is already absent from the results; a collider created since then is not yet in them. grounded and sliding change only when a MoveCharacter is applied (Pass 5).
+
+**collider_to_entity.** It is a `Vec<Option<u32>>` indexed by the arena index alone; the lookup throws the generation away (physics.rs:471-474). Rapier frees a collider's index at once and hands it out again LIFO. It emits `Stopped(REMOVED)` for the removed collider at the next step, using the old handle. Pass 2 of that same tick can create a new collider on the same index and overwrite the entry first. The old collider's Stopped is then reported under the new collider's entity. Only those removal Stopped events are hit: Started events, contact-force events and queries are not. The id quarantine does not cover it: it protects external ids, not collider indices. The code comment documents the defect (command_processor.rs:1473-1480). It was seen only by an uncommitted probe (commit 1ff75b5); no committed test reproduces it.
+
+**Fix (if it goes into this step).** Key the map by the full ColliderHandle, keep a removed collider's entry until the next step has run, then purge it. That is Rust-only:
+- about 5 production sites plus 2 removal sites;
+- 9 test sites that write the Vec directly;
+- 2 new red tests.
+
+It changes no WASM export, no 12-byte event layout, no HSNP format and no state_hash.
+
+**Other findings.**
+- CLAUDE.md calls the contact-force field `max_force_magnitude`; the code sends `total_force_magnitude`.
+- A field doc in physics.rs (264-267) is stale about where pending moves are drained.
+- ts/wasm-physics on disk was built 2026-10-10 and predates 3 Rust commits. It also lacks the dev-tools and physics-debug exports.
+- Gzipped, the physics build is 337.5 KB against 70.7 KB for the default build. The 200 KB size check runs only on wasm/.
+(27 facts, 11 risks, 6 unknowns, 10 options)
+
+### map builds: undefined
+Today the engine and the harness do not choose between the two builds. Two literal dynamic imports load the WASM, and both point at the default build: ts/src/engine-worker.ts:41 (Modes A and B) and the default `loadWasm` of createDirectBridge at ts/src/worker-bridge.ts:384 (Mode C). Nothing in ts/src imports ts/wasm-physics. HyperionConfig has no physics or WASM option (types.ts:7-23). Hyperion.create passes no build choice to any bridge (hyperion.ts:184/187/190/205). vite.config.ts has no alias and no worker.format; tsconfig has no paths. Mode A's render worker loads no engine WASM (render-worker.ts:13-16), so only the ECS worker cares which build is used.
+
+The physics build is still produced: ts/package.json:12-14, and preflight --full (preflight.sh:73-75, which measures it but has no gate). Its only consumer is scripts/determinism-cross-version.mjs (handoff :412). The one size gate covers only ts/wasm: check:wasm-size, gz > 200*1024 fails (ts/package.json:15). There is no .github, so there is no CI either. Measured on disk: ts/wasm is 70,875 B gz and ts/wasm-physics is 338,090 B gz. The physics build would fail the gate.
+
+What each option costs:
+- **Mode C runtime choice.** Cheap: the loadWasm seam already exists.
+- **Modes A/B runtime choice.** The choice must travel as cloneable data in the engine worker's init message, which today carries only commandBuffer (worker-bridge.ts:169/337, engine-worker.ts:16-19). The worker then needs two literal imports, or `import.meta.glob`, or a URL.
+- **A second literal import.** Both dirs become mandatory. Vite's dev import analysis resolves literal dynamic imports and fails the whole module when the file is missing (vite dep-Dm0c1Wj2.js:40726-40753 and 40621-40639). tsc gives TS2307, and preflight stops on it.
+- **A build-time alias.** Cheap in code. It gives one build per dev server or bundle and no switch per page.
+- **Always physics.** No selection code at all, but every app ships about 330 KiB gz and the 200 KB gate must change.
+- **Harness only on the physics build.** Impossible without an engine-level mechanism, because the harness never imports the WASM itself (main.ts:74). Writing the physics build into ts/wasm makes which build the harness gets depend on whichever script ran last.
+
+The production bundle cannot check any of these today. `npm run build` is recorded as failing because Vite bundles workers as IIFE and the workers contain dynamic imports (transparent-sort plan :9340). Separately, PhysicsAPI._init expects a `memory` property. The module namespace both loaders keep has none (only engine_memory()); InitOutput has one.
+(25 facts, 12 risks, 7 unknowns, 12 options)
+
+### map harness: undefined
+Step 8b map, read-only at 179f8c6.
+
+**PhysicsAPI is dead code in every mode.**
+- `PhysicsAPI._init` has no caller anywhere. In the real facade, collision, contact-force and sensor callbacks never fire.
+- `raycast`, `queryAABB`, `queryCircle`, `isGrounded` and `isSlidingDownSlope` always return their no-WASM defaults (null, [] or false).
+- Only the command half works: joint methods and `enableEvents`, through `_initProducer`.
+
+**How the WASM is loaded today.**
+- There are exactly two load sites, both with the fixed specifier `../wasm/hyperion_core.js`: the Mode C bridge's default loader and the engine worker.
+- Both discard the InitOutput of `default()`. That is the only place wasm-bindgen exposes `memory`, and `PhysicsWasmExports` requires `memory`. `engine_memory()` exists in both builds.
+- Nothing in `ts/src` references `ts/wasm-physics`. `HyperionConfig` has no physics field, Vite has no alias, and `main.ts` always creates the engine on the no-feature build.
+- `ts/wasm-physics` is gitignored. On this Mac it was built on Oct 10, before three Rust commits; one of them is step 8's sprite-light radius (28d4160). It is the plain `build:wasm:physics` output, with no `engine_state_hash` and no physics debug exports.
+
+**Modes A and B.**
+- The WASM lives in the ECS worker. The only request/response precedent is the state-hash protocol, which no test covers and which `destroy()` leaves pending.
+- Mode B keeps only the latest render state per message.
+- Mode A drops `tick-done` messages for an empty world. The ack happens before that filter, and step 10 will rework the filter right after 8b.
+- Rust clears frame events at the start of every `engine_update`, so in A/B events must be queued, not latest-wins. They must be dispatched no later than the `ids.advance` that the same message's ack enables (`Hyperion.tick` order: `bridge.tick`, then `_dispatch`, then `advance`).
+- Neither `tickFn` nor physics callbacks are isolated. A throw in `_dispatch`, for example a missing `memory`, stops the engine for good.
+
+**Harness.**
+- Physics today is one non-check and one build-dependent skip:
+  - 'Physics debug render' passes whenever the plugin installs, on any build and in any mode, Mode A included.
+  - 'Determinism hash' skips on non-dev-tools builds.
+- Conventions a new check must follow:
+  - `pixelCheck` skip and timeout rules.
+  - Decide a mode skip before spawning.
+  - Destroy every entity in teardown.
+  - State-based checks read `SystemViews` in postTick hooks; this works in Mode A because the main thread copies the arrays.
+
+**The M4 gate.**
+- `capture.js` and `compare.mjs` are SHA-pinned.
+- It fixes the page at 10 tabs.
+- It flags any status change and any new check that does not pass, unless the new check is named with `--allow-new-skip`.
+- Ids are allocated fresh-first, so every entity spawned in Debug Tools (tab 8 of 10, before Lifecycle and 2D Twins) shifts 2D Twins' mover ids.
+- The step-8 baseline directory that CLAUDE.md names does not exist yet; it is Task 9d's job.
+
+**TS test seams.**
+- Mode C: `createDirectBridge(loadWasm)` with a fake module over a real `WebAssembly.Memory`.
+- Mode B: a `FakeWorker` stub. Mode A: `FakeWorker` plus a `FakeChannel` stub. Neither records or structured-clones what the main thread posts.
+- Facade: `Hyperion.fromParts` with `mockBridge`, or a `fakeEngineBridge` with a real SharedArrayBuffer, producer and `TickSequencer`.
+- No test loads a real WASM. There is no `engine-worker` test. PhysicsAPI tests inject `_wasm` directly.
+
+**Rust coverage.**
+- Covered at the `HyperionPhysicsWorld` level: events (p2, p2b, p15 Stopped-after-despawn), the grounded state (p13) and queries (inline `physics.rs` tests, d4).
+- No test ever produces a contact-force event.
+- The `lib.rs` export layer (pointers, counts, the -1 and 255 sentinels) has no tests.
+- `collider_handle_to_entity` indexes by arena index only. The slot is overwritten on insert and never cleared on removal; keeping it is what lets p15 resolve the old entity.
+- So once events are live, a removed collider's last Stopped event can be attributed to whichever entity's collider took the same index in that step. Queries are unaffected, because live colliders always own their slot.
+(43 facts, 20 risks, 10 unknowns, 15 options)
+
+### map docs-history: undefined
+No mode connects PhysicsAPI to the WASM at HEAD 179f8c6.
+
+What the code does today:
+- The facade builds PhysicsAPI and calls only `_initProducer`. `PhysicsAPI._init(wasm)` has had no caller in any commit since the class was added (b58cb4c, 2026-03-07).
+- `_wasm` therefore stays null. Collision, contact-force and sensor events, `raycast`, `queryAABB`/`queryCircle` and `isGrounded`/`isSlidingDownSlope` are silent no-ops in Modes A, B and C.
+- Joints and `enableEvents` already work, because they go through the ring buffer.
+- No code path loads the physics build. Both loaders hard-code `../wasm/hyperion_core.js`, `HyperionConfig` has no `physics` field, and there is no `wasm-loader.ts` and no Vite alias. The only JS consumer of the physics exports is the determinism script.
+
+What the designs promised for Modes A and B:
+- **Events:** the engine worker copies the event buffer and posts it with a Transferable (Phase 15 design §8.4; 15c §5.3, 'In future Mode B/A').
+- **Scope:** 15c (Approved) covered Mode C only and put Mode B/A dispatch explicitly out of scope. The A/B transport was never built; Phase 15 plan Task 23 was never done.
+- **Queries:** every design makes them synchronous, written for direct WASM access, which only exists in Mode C. No document designs queries for Mode A/B.
+- **15e:** async delivery was rejected for `isGrounded` ('1-frame delay kills platformer jump'). The chosen design is a synchronous read after `engine_update`.
+
+The masterplan does not promise synchronous queries anywhere:
+- its raycast sketch takes a callback;
+- events go to a 'callback TS';
+- `physics: '2d'` selects which WASM to load.
+
+It predates Phase 15 and still marks physics as not started.
+
+Two precedents already in the code bear on the A/B forks:
+- Per-frame worker physics data travels inside renderState (Phase 16 debug lines; the 5b rule that new per-frame fields go inside renderState, never on the message).
+- An async engine query uses a requestId Promise (`getStateHash`/`stateHash`).
+
+Decisions the owner already took (not to be re-decided):
+- 8b is in the round; the user put it there.
+- The order is 6→7→8→8b→8c→10→9, the user's choice of 2026-09-30. Step 10's Mode A empty-world filter therefore lands after 8b.
+- The step 1b quarantine rules are the user's:
+  - ids are released after `_dispatch`, plus one later tick;
+  - sensor callbacks are forgotten at release;
+  - no generation bits in ids for now.
+
+Still open: the three forks at the start of 8b:
+1. the query shape in Modes A/B;
+2. how apps and the harness get the physics build;
+3. the `collider_handle_to_entity` generation fix.
+
+The repo records the owner's delegation only for step 8's sub-decisions (round plan:71). The extension to 8b's forks lives in the memory note feedback-autonomous-round.md:17.
+
+The exit criterion is wiring tests in every mode plus a harness check on the physics build. The 8b row does not carry the 'approvato' tag that rows 6-9 have.
+(51 facts, 16 risks, 11 unknowns, 16 options)
+
+### completeness critic: corrections to the maps (these OVERRIDE the maps where they disagree)
+1. [docs-history] WRONG: facts#5: '`PhysicsWasmExports` requires `memory: WebAssembly.Memory` plus 12 functions'.
+   TRUTH: It is `memory` plus 11 functions, and the list in facts#5 itself names 11:
+- the collision and contact-force ptr/count pairs (4);
+- engine_physics_raycast and engine_physics_raycast_result_ptr (2);
+- engine_physics_overlap_aabb, engine_physics_overlap_circle and engine_physics_overlap_results_ptr (3);
+- engine_character_grounded and engine_character_sliding (2).
+
+Two of lib.rs's 13 physics exports have no TS consumer: engine_physics_configure and engine_physics_body_count. rust-physics.facts#23 and harness.facts#1 already give 11.
+   EVIDENCE: ~/Desktop/Code/HyperionEngine/ts/src/physics-api.ts:61-74; ~/Desktop/Code/HyperionEngine/crates/hyperion-core/src/lib.rs:567-735
+
+2. [docs-history] WRONG: risks#2: 'Carrying events inside the same renderState, per the 5b rule (5b design:265), keeps them with the ack.' optionsForDecisions#4: copying the event buffers into the renderState of the tick-done that carries seq 'Matches Phase 15 §8.4 and the 5b rule'.
+   TRUTH: What keeps events with the ack is the tick-done MESSAGE, not renderState: both worker bridges read seq off the message itself, and Mode A does so before its entityCount filter.
+
+Neither cited source asks for renderState:
+- Phase 15 §8.4 says only that the worker copies the event buffer and posts it with a Transferable. It names no container.
+- The 5b rule exists because Mode A's render worker receives only {renderState}, so a field on the message reads 0 there. Physics events are read only on the main thread, so that reason does not apply.
+
+Inside renderState, events are lost exactly when the last Stopped and sensor-exit events arrive:
+- For an empty world, captureRenderState returns {entityCount: 0, ...scalars} with no arrays. The cited precedent, physicsDebugLines, is captured only after that return.
+- Mode A skips the whole renderState when entityCount is 0, but its ack still fires, so the id quarantine keeps advancing.
+
+RenderState has two more costs:
+- Mode A re-posts {renderState} to the render worker with only the SoA arrays in the transfer list, so event arrays would be structure-cloned to a worker that never reads them.
+- Mode B overwrites latestRenderState on every message.
+
+A sibling field on tick-done, queued in the same handler that acks (bridges.optionsForDecisions#5, harness.optionsForDecisions#5), keeps the ordering without these losses. It conflicts with CLAUDE.md's 5b wording ('travel INSIDE renderState in all three modes, never on the message'), which would need a recorded exception for main-thread-only data.
+   EVIDENCE: ~/Desktop/Code/HyperionEngine/docs/plans/2026-09-27-transparent-sort-uber-design.md:263-265; ~/Desktop/Code/HyperionEngine/docs/plans/2026-03-07-phase15-physics-rapier2d-design.md:552-556; ~/Desktop/Code/HyperionEngine/ts/src/worker-render-state.ts:121-123, 158-163; ~/Desktop/Code/HyperionEngine/ts/src/worker-bridge.ts:128, 141, 259, 272, 303-310; ~/Desktop/Code/HyperionEngine/ts/src/engine-worker.ts:85-88; ~/Desktop/Code/HyperionEngine/CLAUDE.md:239
+
+3. [docs-history] WRONG: optionsForDecisions#5: a separate message type for physics events 'breaks the 5b rule and the ordering against `processed`: ids could be released before their events fire'.
+   TRUTH: Not inherently.
+- The 5b rule covers render-state fields that Mode A's render worker reads, not main-thread-only data.
+- Ids are released only inside Hyperion.tick, after _dispatch, from the acked `processed`.
+- The worker posts its tick-done once, at the end of its tick handler.
+
+An events message posted by that handler BEFORE its tick-done reaches the main thread first, because one worker's messages are delivered in order (a platform rule). It is therefore queued before the ack that could release its ids. Only an events message posted after the tick-done, or sent on another channel, can be overtaken by a frame that releases the id.
+
+Compared with a sibling field on tick-done, a separate message costs one extra message per tick and gives no ordering benefit.
+   EVIDENCE: ~/Desktop/Code/HyperionEngine/ts/src/engine-worker.ts:68-90 (one tick-done per tick handler, 85-88); ~/Desktop/Code/HyperionEngine/ts/src/hyperion.ts:876-881; ~/Desktop/Code/HyperionEngine/ts/src/entity-id-allocator.ts:109-115; ~/Desktop/Code/HyperionEngine/ts/src/worker-bridge.ts:128, 259
+
+4. [harness] WRONG: risks#11: 'A check scene must use kinematic or teleported bodies, `gravityScale` or sensors'. optionsForDecisions#12 (a): 'a scene of sensors or kinematic bodies'. optionsForDecisions#14 (a): 'kinematic or teleported bodies, `gravityScale(0)`, sensors'.
+   TRUTH: Rapier's default ActiveCollisionTypes is DYNAMIC_DYNAMIC | DYNAMIC_KINEMATIC | DYNAMIC_FIXED, and Hyperion never changes it. Under that default, a kinematic-fixed or kinematic-kinematic pair is dropped before any intersection or contact is computed. This applies to sensors and solid colliders alike; a pair is dropped only when both colliders reject it.
+
+A scene of kinematic bodies plus fixed or kinematic sensors therefore fires no collision, sensor or contact-force event. Every pair the check expects to fire needs a dynamic body. One option: a dynamic body with gravityScale(0), moved into a fixed sensor by teleport or impulse (SetVelocity does not move bodies).
+
+The existing test p14 (a fixed sensor and a kinematic character) asserts movement only, never events.
+   EVIDENCE: ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/rapier2d-0.34.0/src/geometry/collider_components.rs:339-345; ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/rapier2d-0.34.0/src/geometry/narrow_phase.rs:753-758 (intersections), 893-898 (contacts); no active_collision_types / ActiveCollisionTypes anywhere in ~/Desktop/Code/HyperionEngine/crates/hyperion-core/src (grep); ~/Desktop/Code/HyperionEngine/crates/hyperion-core/tests/verify_physics.rs:748-766
+
+5. [harness] WRONG: unknowns#7: '...no test pins that timing, so the generation bug's trigger is inferred from the code'. physics-api.unknowns#4 and bridges.unknowns#2 likewise take LIFO reuse and the next-step Stopped from code comments, unverified in Rapier.
+   TRUTH: Confirmed in the Rapier 0.34 source (rust-physics.facts#13 cites part of it).
+- Arena::remove bumps the arena-wide generation and pushes the index onto the free-list head. The next allocation pops that head, so reuse is LIFO and immediate.
+- At the next step the pipeline takes the removed colliders (take_removed). NarrowPhase::remove_collider then emits Stopped(REMOVED), or REMOVED|SENSOR for sensor pairs, with the OLD handle. It does so only for pairs whose start event was emitted.
+- In Hyperion's fixed_tick, physics_sync_pre runs before step. Its Pass 2 calls insert_with_parent and writes the reverse map.
+
+So a collider created in the first tick after a removal takes the freed index. It overwrites the map entry before that Stopped is translated, and the Stopped is reported against the new entity. The code order establishes the trigger; only an executed test is missing.
+   EVIDENCE: ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/rapier2d-0.34.0/src/data/arena.rs:259-273, 353-367; ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/rapier2d-0.34.0/src/pipeline/physics_pipeline.rs:526; ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/rapier2d-0.34.0/src/geometry/narrow_phase.rs:338, 360-364, 372-376, 388-395; ~/Desktop/Code/HyperionEngine/crates/hyperion-core/src/engine.rs:340-347; ~/Desktop/Code/HyperionEngine/crates/hyperion-core/src/physics.rs:471-474, 598-612
+
+6. [harness] WRONG: optionsForDecisions#10: 'Key the reverse map by the full handle (index and generation), or store the generation and compare it'. physics-api.optionsForDecisions#7 similarly says 'The map must hold (generation, entity id)'.
+   TRUTH: A single slot per arena index holding (generation, id) cannot keep a removed handle resolvable.
+- Pass 2 rewrites the slot for the new collider in physics_sync_pre, before step translates the removed collider's Stopped.
+- The old handle then fails the generation compare, and its Stopped is DROPPED.
+- That is the P1-14c regression (test p15), in exactly the index-reuse case.
+
+The structure must hold the removed handle and the new one for the same index at the same time. Either:
+- key a map by the full ColliderHandle (it derives Hash and Eq), or
+- keep a side list of removed handles that the translation consults.
+
+Purge removed entries right after the first step that follows the removal, not at the end of the frame, because an update may run 0 steps.
+
+Queries keep working with a full-handle key, because the query pipeline returns handles carrying the live generation (get_unknown_gen). rust-physics.optionsForDecisions#6 already states the workable variant.
+   EVIDENCE: ~/Desktop/Code/HyperionEngine/crates/hyperion-core/src/engine.rs:207-218, 340-347; ~/Desktop/Code/HyperionEngine/crates/hyperion-core/src/physics.rs:476-507, 598-612; ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/rapier2d-0.34.0/src/geometry/collider_handle.rs:2-5; ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/rapier2d-0.34.0/src/pipeline/query_pipeline.rs:170-171; ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/rapier2d-0.34.0/src/data/arena.rs:757-768; ~/Desktop/Code/HyperionEngine/crates/hyperion-core/tests/verify_physics.rs:773
+
+7. [physics-api] WRONG: unknowns#5: whether `QueryFilter::default()` includes sensors in raycasts and overlaps is 'inferred ... not checked against Rapier'.
+   TRUTH: Checked in the Rapier source:
+- QueryFilter derives Default.
+- Its QueryFilterFlags (bitflags, also deriving Default) start empty, and QueryFilterFlags::test returns true when empty.
+- groups is None, so the group test falls through unwrap_or(true).
+
+Consequences:
+- raycast, queryAABB and queryCircle hit sensors (trigger zones) and ignore collision groups.
+- Only the character controller's filter adds exclude_sensors().
+- raycast passes solid=true, so a ray that starts inside a collider hits it at toi 0.
+
+rust-physics.facts#8 says the same. It bears on the API shape decided now: a filter argument would have to go into the new signature.
+   EVIDENCE: ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/rapier2d-0.34.0/src/pipeline/query_pipeline.rs:560-561, 599-603, 660-673, 679-689; ~/Desktop/Code/HyperionEngine/crates/hyperion-core/src/physics.rs:386, 398, 423, 452, 766-767
+
+8. [harness] WRONG: unknowns#4: 'Whether contact-force events fire under the default contact-force threshold. No test produces one.'
+   TRUTH: They do (rust-physics.facts#6).
+- Rapier's builder default threshold is 0.0, and Hyperion never sets one.
+- A collider's threshold counts only when CONTACT_FORCE_EVENTS is active.
+- An event fires when the pair's total force is STRICTLY greater than the lower of the two thresholds.
+
+With contactForce on, any pair the solver pushes with non-zero force emits one event per step, up to 10 per update. A pair touching with zero force emits none. A check therefore needs a pair pressed together, for example by gravity or an applied force.
+   EVIDENCE: ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/rapier2d-0.34.0/src/geometry/collider.rs:71-80, 705; ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/rapier2d-0.34.0/src/pipeline/physics_pipeline.rs:344-353; no contact_force_event_threshold in ~/Desktop/Code/HyperionEngine/crates/hyperion-core/src (grep)
+
+9. [harness] WRONG: unknowns#0: 'Whether vitest under Node can instantiate the real `ts/wasm-physics` ... No test loads real WASM today.'
+   TRUTH: A Node precedent exists. scripts/determinism-cross-version.mjs:
+- imports the glue by file URL;
+- instantiates it with default({ module_or_path: bytes }), falling back to default(bytes);
+- then calls the physics exports.
+
+A vitest test can do the same through createDirectBridge's loadWasm seam. It should use a computed path: a literal import of a missing file trips Vite's import analysis (builds.risks#0).
+
+Two obstacles remain:
+- ts/wasm and ts/wasm-physics are both gitignored.
+- preflight runs vitest before building any WASM; only --full builds it, and after the tests.
+
+Such a test must skip when the build is absent, or preflight must change order. Either way, the exit criterion's 'tests in every mode' cannot rest on it alone.
+   EVIDENCE: ~/Desktop/Code/HyperionEngine/scripts/determinism-cross-version.mjs:57-64; ~/Desktop/Code/HyperionEngine/ts/src/worker-bridge.ts:383-384; ~/Desktop/Code/HyperionEngine/.gitignore:3-4; ~/Desktop/Code/HyperionEngine/scripts/preflight.sh:66-75
+
+10. [docs-history] WRONG: unknowns#6: 'Whether `collider_to_entity` is serialized in the snapshot physics section or covered by state_hash ... Not checked.'
+   TRUTH: Neither.
+- Its only writers are Pass 2 and the restore path, which rebuilds it from the restored colliders.
+- No serializer and no state_hash code reads it.
+
+A key change therefore touches neither HSNP nor the hash (rust-physics.optionsForDecisions#6 agrees). Beyond the field, the lookup and the two writers, 9 test sites index it by raw arena index and must follow a key change.
+   EVIDENCE: ~/Desktop/Code/HyperionEngine/crates/hyperion-core/src/physics.rs:255, 325, 473, 604-612, 1330-1335; test sites at physics.rs:1643-1645, 1738-1740, 1956-1958, 1989-1990, 2030-2033, 2064-2067, 2096-2097, 2122-2123 and ~/Desktop/Code/HyperionEngine/crates/hyperion-core/src/engine.rs:2843-2845 (grep of collider_to_entity in crates/hyperion-core/src)
+
+11. [docs-history] WRONG: unknowns#10: 'Whether CommandType 47 (physics debug toggle) is ignored or rejected on the standard ts/wasm build ... Not checked.'
+   TRUTH: It is silently ignored on every build without the physics-debug feature. That covers the standard build and also the plain build:wasm:physics (physics-2d only).
+- process_commands has an empty arm for it.
+- Its only handler sits behind the physics-debug cfg gate.
+
+So 'Physics debug render' passing on ts/wasm proves nothing, and it would prove nothing on build:wasm:physics either. Only build:wasm:physics:dev draws the lines.
+   EVIDENCE: ~/Desktop/Code/HyperionEngine/crates/hyperion-core/src/command_processor.rs:1007-1008; ~/Desktop/Code/HyperionEngine/crates/hyperion-core/src/engine.rs:104-112; ~/Desktop/Code/HyperionEngine/ts/package.json:12-13
+
+12. [bridges] WRONG: unknowns#3: 'Whether a SharedArrayBuffer-based synchronous query is viable: it would need the main thread to block (Atomics.wait or a spin) ... not checked here.'
+   TRUTH: physics-api.facts#15 answers it, from MDN via Context7: Atomics.wait throws on the browser main thread, and the facade runs there in every mode.
+
+A fresh synchronous main-thread-to-worker query would therefore need a busy-wait on the main thread. The realistic synchronous A/B options remain a snapshot shipped on tick-done, or queries registered in advance.
+   EVIDENCE: physics-api.facts#15 (Context7 /mdn/content, Atomics.wait reference); ~/Desktop/Code/HyperionEngine/ts/src/hyperion.ts:148-221
+
+### completeness critic: gaps no map covered
+1. No map treats Rapier's default ActiveCollisionTypes as a product limitation that wiring events will expose. The default drops kinematic-fixed and kinematic-kinematic pairs.
+
+The character controller works only on kinematic bodies: Pass 5 skips every other body type. Its move_shape filter also excludes sensors. So a player moved by moveCharacter:
+- never triggers a fixed sensor (coins, checkpoints, doors);
+- never produces a collision event against fixed ground, kinematic platforms or another character.
+
+Only isGrounded works there, because it comes from the controller's own query (test p13). collider({ sensor: true }) opts into events but cannot change any of this.
+
+The fix is a Rust choice at collider build time with no wire-format change: setting KINEMATIC_FIXED | KINEMATIC_KINEMATIC on the sensor alone is enough, because a pair is dropped only when both colliders reject it. The alternative is a documented limitation.
+   EVIDENCE: ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/rapier2d-0.34.0/src/geometry/collider_components.rs:339-345; ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/rapier2d-0.34.0/src/geometry/narrow_phase.rs:753-758, 893-898; ~/Desktop/Code/HyperionEngine/crates/hyperion-core/src/physics.rs:749, 766-767; ~/Desktop/Code/HyperionEngine/crates/hyperion-core/tests/verify_physics.rs:694-711 (p13), 748-766 (p14); ~/Desktop/Code/HyperionEngine/ts/src/entity-handle.ts:628-636
+
+2. No map notes that length_unit 100 also scales Rapier's contact tolerances:
+- prediction_distance = 0.002 x 100 = 0.2 world units;
+- allowed_linear_error = 0.001 x 100 = 0.1 world units.
+
+A contact pair keeps solver contacts, and so emits collision Started, as soon as the gap falls below the prediction distance. That is up to 0.2 units before the shapes touch: 1% of the default 20-unit view, about 11 px at 1080p. Resting bodies may also interpenetrate by up to 0.1 unit. Sensor pairs use an exact intersection test instead, so sensor events mark the real overlap.
+
+A harness check that ties a contact event or a resting pixel to geometry must use sensors or allow these margins. Whatever 8b decides about engine_physics_configure and the scale changes all of them.
+   EVIDENCE: ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/rapier2d-0.34.0/src/dynamics/integration_parameters.rs:280-282, 298-300, 319-323; ~/Desktop/Code/HyperionEngine/crates/hyperion-core/src/physics.rs:305-307; ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/rapier2d-0.34.0/src/geometry/narrow_phase.rs:788 (exact intersection_test), 966-969, 1035, 1111-1114; ~/Desktop/Code/HyperionEngine/ts/src/hyperion.ts:626
+
+3. No map states, for any mode, when a query or isGrounded can see a change.
+
+Commands reach Rapier only inside a fixed tick (physics_sync_pre Passes 1-5, then step), and Engine::update runs 0 to 10 ticks per frame. Consequences:
+- A body or collider created this frame, or a body teleported this frame, is invisible to raycast, queryAABB and queryCircle until a tick has run. This holds in Mode C too, including in postTick of a 0-tick frame.
+- 0-tick frames are common above 60 Hz: at 144 Hz fewer than half the frames run a tick.
+- isGrounded changes only when a tick consumes a MoveCharacter.
+- In A/B, an async answer reflects the ticks the worker handled before the query message. A lagging worker's tick also reads up to the ring buffer's write head, so the answer can include commands written after the tick it follows. Answers are not pinned to a frame.
+
+The plan needs a stated rule, for example 'a query sees the state after the last executed fixed step'. Wiring tests must advance at least FIXED_DT before asserting.
+   EVIDENCE: ~/Desktop/Code/HyperionEngine/crates/hyperion-core/src/engine.rs:198-218, 340-359; ~/Desktop/Code/HyperionEngine/crates/hyperion-core/src/lib.rs:58-70; ~/Desktop/Code/HyperionEngine/ts/src/worker-bridge.ts:463-473; ~/Desktop/Code/HyperionEngine/ts/src/tick-sequencer.ts:8-13; ~/Desktop/Code/HyperionEngine/ts/src/engine-worker.ts:68-75
+
+4. No map weighs decision (2) against the owner's stated scope. The owner 'wants all three markets served equally: game engine, canvas apps, desktop embedding'. The masterplan, which the owner treats as the authority, puts the choice in Hyperion.create: `physics: '2d', // false | '2d' | '3d' — determina quale WASM caricare`.
+
+How the candidate mechanisms fit that scope:
+- A Vite resolve.alias or import.meta.glob is bundler-specific.
+- Literal dynamic imports work in any bundler, but both builds must then exist at build time.
+- An injected loader or URL works without a bundler, but moves packaging to the app.
+
+Today exactly two sites under ts/src import the glue, and both hard-code ts/wasm. docs-history.optionsForDecisions#7 and builds.optionsForDecisions#2 touch on bundler independence, but neither ties it to this constraint.
+   EVIDENCE: ~/.claude/projects/-Users-edoardocicognani-Desktop-Code-HyperionEngine/memory/user-preferences.md:17; ~/Desktop/Code/HyperionEngine/hyperion-masterplan.md:833, 839; ~/Desktop/Code/HyperionEngine/ts/src/worker-bridge.ts:384; ~/Desktop/Code/HyperionEngine/ts/src/engine-worker.ts:41 (the only glue imports under ts/src, grep)
+
+### completeness critic: questions for the decision panel
+1. Decision 1, query shape. The masterplan (the owner's authority) writes raycast with a callback, while today's raycast, queryAABB and queryCircle return synchronously (Phase 15 §9.2). Which does 8b adopt?
+- One async shape (Promise or callback) in every mode, with Mode C resolving at once.
+- Sync in Mode C and async in A/B.
+- Mode C only, with a dev warning in A/B. That leaves Mode A (Chrome's auto pick) and Mode B (the harness default) without queries.
+
+2. isGrounded and isSlidingDownSlope in A/B: a per-tick snapshot shipped on tick-done, which needs a bulk export or a TS-side list of controller ids, or an async call? How does the choice square with the 15e design's rejection of a one-frame delay for platformer jumps?
+
+3. Event transport in A/B. Is it a sibling field on tick-done with these properties?
+- captured in the handler that acks, before Mode A's entityCount filter;
+- queued in order, not latest-wins;
+- fully drained by _dispatch before ids.advance.
+Does the plan record this as an explicit exception to CLAUDE.md's 5b 'inside renderState' rule for main-thread-only data? How does it stay compatible with step 10's rework of that filter?
+
+4. What time does an async answer describe: the state after the last fixed step the worker ran before the query (including commands a lagging worker read ahead), or the frame last drawn? What rule do the plan and the tests state for queries made in preTick, in postTick and on 0-tick frames, in Mode C too?
+
+5. Decision 2, build selection. Which mechanism serves all three markets (game engine, canvas apps, desktop embedding)?
+- A `physics: '2d'` config option with literal imports. Both builds must then exist for dev, tsc and preflight.
+- import.meta.glob or a Vite alias, which are bundler-specific.
+- An injected loader or URL.
+How does the choice reach the engine worker's init message? Does the worker report physics presence in 'ready'?
+
+6. Which physics variant does the harness load: build:wasm:physics, :release, or :dev with dev-tools and physics-debug? All three write ts/wasm-physics. How does the harness select it: a URL flag, or a separate dev-server run? Does 8b also:
+- add a size gate for the physics build;
+- extend the stale-WASM checks to ts/wasm-physics;
+- rebuild ts/wasm-physics at HEAD before any GPU leg?
+
+7. Decision 3: does the collider_handle_to_entity generation fix enter 8b? If yes, does the plan require all of these?
+- a map keyed by the full handle, or a side list of removed handles, never a per-index generation slot;
+- a purge right after the first step that follows a removal;
+- red tests for the same-frame and 0-tick variants, with dynamic bodies so that the events actually fire;
+- updates to the 9 test sites.
+If it is deferred, how is the wrong-entity Stopped documented, now that events reach apps for the first time?
+
+8. Does 8b make kinematic-fixed and kinematic-kinematic pairs report events (ActiveCollisionTypes on sensors, or on every collider), so a character controller can trigger fixed sensors? Or does it document the limitation?
+
+9. Scene queries include sensors and ignore collision groups today. Does the new signature, possibly async, take a filter (exclude sensors, groups) now, while it is being redefined anyway?
+
+10. The harness check:
+- Where does it live: a new last section, a URL-gated run, or inside Debug Tools? Debug Tools shifts later tabs' ids and forces a re-capture of the Mac baseline.
+- What is its scene? It needs a dynamic body in every firing pair, gravityScale(0) plus teleport or impulse, and sensors for exact timing, since contacts fire up to 0.2 units early.
+- What does it assert in Modes B, C and A?
+- What does it report on a build without physics, so that it cannot pass vacuously like 'Physics debug render'?
+
+11. Does engine_physics_configure (gravity, length_unit) get a TS path in 8b? Or does it stay for road phase 6, with the pixel-space defaults (y-down gravity 980, length_unit 100) documented against the 20-unit default view?
+
+12. Which of these robustness items are in scope?
+- try/catch around user callbacks in _dispatch. A throw inside tickFn stops the RAF loop for good.
+- Settling pending async queries on destroy and on worker failure.
+- A reject in Mode B's ready plus a worker onerror, so a missing physics build falls back instead of hanging Hyperion.create.
+- A dev warning when physics APIs or commands meet a build without physics.
+
+13. The exit criterion asks for tests of the wiring in every mode. What must they assert in A/B with the existing fakes (FakeWorker, loadWasm)? Is a real-WASM vitest added as well? Both WASM directories are gitignored and preflight runs vitest before building any WASM, so it would have to skip when the build is absent, or preflight would have to change order.
+
+14. Contact-force volume: does 8b set a default threshold above 0? Today any non-zero force emits one event per step, and the A/B transport would copy every one of them.

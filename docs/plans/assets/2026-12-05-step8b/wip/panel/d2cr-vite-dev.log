@@ -1,0 +1,19 @@
+
+  VITE v6.4.3  ready in 184 ms
+
+  ➜  Local:   http://127.0.0.1:5199/
+8:09:19 AM [vite] Internal server error: Failed to resolve import "../wasm-physics/hyperion_core.js" from "src/wasm-glue-physics.ts". Does the file exist?
+  Plugin: vite:import-analysis
+  File: /private/tmp/claude-501/s/071674104610/scratchpad/step8b-panel/tmp-d2-cost-risk/ts/src/wasm-glue-physics.ts:4:24
+  1  |  export { default } from "../wasm-physics/hyperion_core.js";
+     |                           ^
+  2  |  
+      at TransformPluginContext._formatLog (file://~/Desktop/Code/HyperionEngine/ts/node_modules/vite/dist/node/chunks/dep-Dm0c1Wj2.js:42658:41)
+      at TransformPluginContext.error (file://~/Desktop/Code/HyperionEngine/ts/node_modules/vite/dist/node/chunks/dep-Dm0c1Wj2.js:42655:16)
+      at normalizeUrl (file://~/Desktop/Code/HyperionEngine/ts/node_modules/vite/dist/node/chunks/dep-Dm0c1Wj2.js:40634:23)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async file://~/Desktop/Code/HyperionEngine/ts/node_modules/vite/dist/node/chunks/dep-Dm0c1Wj2.js:40753:37
+      at async Promise.all (index 0)
+      at async TransformPluginContext.transform (file://~/Desktop/Code/HyperionEngine/ts/node_modules/vite/dist/node/chunks/dep-Dm0c1Wj2.js:40680:7)
+      at async EnvironmentPluginContainer.transform (file://~/Desktop/Code/HyperionEngine/ts/node_modules/vite/dist/node/chunks/dep-Dm0c1Wj2.js:42453:18)
+      at async loadAndTransform (file://~/Desktop/Code/HyperionEngine/ts/node_modules/vite/dist/node/chunks/dep-Dm0c1Wj2.js:35845:27)

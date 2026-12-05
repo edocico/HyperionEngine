@@ -1,0 +1,68 @@
+     Running unittests src/lib.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b/plan-8b/target/debug/deps/hyperion_core-3f26f100ead0ecba)
+test engine::tests::ball_falls_under_gravity ... REGIME-DYN engine::tests::ball_falls_under_gravity
+test engine::tests::character_controller_grounded_on_floor ... REGIME-CC engine::tests::character_controller_grounded_on_floor
+test engine::tests::despawn_removes_rapier_body ... REGIME-DYN engine::tests::despawn_removes_rapier_body
+test engine::tests::destroy_rigid_body_removes_from_rapier ... REGIME-DYN engine::tests::destroy_rigid_body_removes_from_rapier
+test engine::tests::physics_debug_disabled_clears_lines ... REGIME-DYN engine::tests::physics_debug_disabled_clears_lines
+test engine::tests::physics_debug_line_colors_are_rgba_in_unit_range ... REGIME-DYN engine::tests::physics_debug_line_colors_are_rgba_in_unit_range
+test engine::tests::physics_debug_lines_cover_joints ... REGIME-DYN engine::tests::physics_debug_lines_cover_joints
+test engine::tests::physics_debug_lines_generated_when_enabled ... REGIME-DYN engine::tests::physics_debug_lines_generated_when_enabled
+test engine::tests::physics_debug_reset_clears_state ... REGIME-DYN engine::tests::physics_debug_reset_clears_state
+test engine::tests::physics_reset_clears_rapier_state ... REGIME-DYN engine::tests::physics_reset_clears_rapier_state
+test engine::tests::snapshot_physics_character_controller_roundtrip ... REGIME-CC engine::tests::snapshot_physics_character_controller_roundtrip
+test engine::tests::snapshot_physics_joint_roundtrip ... REGIME-DYN engine::tests::snapshot_physics_joint_roundtrip
+test engine::tests::snapshot_restore_clears_orphan_bodies ... REGIME-DYN engine::tests::snapshot_restore_clears_orphan_bodies
+test physics::tests::physics_sync_post_writes_back_transform2d ... REGIME-DYN physics::tests::physics_sync_post_writes_back_transform2d
+test physics::tests::physics_world_collision_event_translation ... REGIME-DYN physics::tests::physics_world_collision_event_translation
+test physics::tests::physics_world_events_accumulate_across_steps ... REGIME-DYN physics::tests::physics_world_events_accumulate_across_steps
+test physics::tests::physics_world_events_skipped_without_mapping ... REGIME-DYN physics::tests::physics_world_events_skipped_without_mapping
+test physics::tests::physics_world_step_moves_dynamic_body ... REGIME-DYN physics::tests::physics_world_step_moves_dynamic_body
+test physics_commands::tests::apply_force_on_live_body ... REGIME-DYN physics_commands::tests::apply_force_on_live_body
+test physics_commands::tests::set_gravity_scale_on_live_body ... REGIME-DYN physics_commands::tests::set_gravity_scale_on_live_body
+test result: ok. 347 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+     Running tests/verify_2d.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b/plan-8b/target/debug/deps/verify_2d-005afcc32784fc5a)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/verify_determinism.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b/plan-8b/target/debug/deps/verify_determinism-cb025fc2e8ee46f9)
+test d1_identical_runs_produce_identical_state ... REGIME-DYN d1_identical_runs_produce_identical_state
+test d2_ccd_prevents_tunneling_and_the_control_still_tunnels ... REGIME-DYN d2_ccd_prevents_tunneling_and_the_control_still_tunnels
+test d3_deep_contacts_resolve_at_large_coordinates ... REGIME-DYN d3_deep_contacts_resolve_at_large_coordinates
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/verify_findings.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b/plan-8b/target/debug/deps/verify_findings-ed062036e02d0fb0)
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/verify_hier.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b/plan-8b/target/debug/deps/verify_hier-d0691c8a71c80d37)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/verify_physics.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b/plan-8b/target/debug/deps/verify_physics-3a8d785e3730b39f)
+test p10_degenerate_collider_dimensions_are_rejected ... REGIME-DYN p10_degenerate_collider_dimensions_are_rejected
+test p11b_teleport_body_clears_velocity ... REGIME-DYN p11b_teleport_body_clears_velocity
+test p12_joint_id_reuse_is_rejected ... REGIME-DYN p12_joint_id_reuse_is_rejected
+test p13_character_up_follows_gravity ... REGIME-CC p13_character_up_follows_gravity
+test p13b_explicit_character_up_overrides_gravity ... REGIME-CC p13b_explicit_character_up_overrides_gravity
+test p16_child_of_a_physics_body_follows_it_on_the_gpu ... REGIME-DYN p16_child_of_a_physics_body_follows_it_on_the_gpu
+test p17_a_parented_physics_body_is_drawn_on_its_collider ... REGIME-DYN p17_a_parented_physics_body_is_drawn_on_its_collider
+test p18_rotation_angle_rotates_a_3d_body_and_keeps_its_momentum ... REGIME-DYN p18_rotation_angle_rotates_a_3d_body_and_keeps_its_momentum
+test p18b_setposition_on_a_3d_body_still_keeps_its_rotation ... REGIME-DYN p18b_setposition_on_a_3d_body_still_keeps_its_rotation
+test p18c_rotation_then_position_in_one_batch_keeps_the_angle ... REGIME-DYN p18c_rotation_then_position_in_one_batch_keeps_the_angle
+test p18e_a_rotation_in_the_creation_batch_reaches_rapier ... REGIME-DYN p18e_a_rotation_in_the_creation_batch_reaches_rapier
+test p19_a_position_after_a_teleport_wins_and_keeps_the_zeroed_velocity ... REGIME-DYN p19_a_position_after_a_teleport_wins_and_keeps_the_zeroed_velocity
+test p1_collider_overrides_apply_to_a_live_collider ... REGIME-DYN p1_collider_overrides_apply_to_a_live_collider
+test p1b_collider_and_body_overrides_survive_the_creation_batch ... REGIME-DYN p1b_collider_and_body_overrides_survive_the_creation_batch
+test p2_collision_events_fire_once_enabled ... REGIME-DYN p2_collision_events_fire_once_enabled
+test p2b_events_stay_off_by_default ... REGIME-DYN p2b_events_stay_off_by_default
+test p3_joint_motor_targets_the_free_axis ... REGIME-DYN p3_joint_motor_targets_the_free_axis
+test p3b_revolute_motor_still_uses_the_angular_axis ... REGIME-DYN p3b_revolute_motor_still_uses_the_angular_axis
+test p4_set_spring_params_configures_the_spring ... REGIME-DYN p4_set_spring_params_configures_the_spring
+test p5_recreating_a_body_replaces_it ... REGIME-DYN p5_recreating_a_body_replaces_it
+test p5b_recreating_a_collider_replaces_it ... REGIME-DYN p5b_recreating_a_collider_replaces_it
+test p6b_destroy_rigid_body_keeps_the_character_controller ... REGIME-CC p6b_destroy_rigid_body_keeps_the_character_controller
+test p9_shape_param_conventions ... REGIME-DYN p9_shape_param_conventions
+test result: ok. 57 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+     Running tests/verify_reuse.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b/plan-8b/target/debug/deps/verify_reuse-9d9c9bc550407026)
+test physics::r5_same_batch_body_option_for_the_old_id_does_not_reach_the_new_one ... REGIME-DYN physics::r5_same_batch_body_option_for_the_old_id_does_not_reach_the_new_one
+test physics::r5c_commands_after_the_respawn_still_apply ... REGIME-CC physics::r5c_commands_after_the_respawn_still_apply
+test physics::r6_body_option_before_a_despawn_in_an_earlier_push_does_not_leak ... REGIME-DYN physics::r6_body_option_before_a_despawn_in_an_earlier_push_does_not_leak
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/verify_ring.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b/plan-8b/target/debug/deps/verify_ring-4a3493e6c9d0ea89)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/verify_snapshot.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b/plan-8b/target/debug/deps/verify_snapshot-8f20310f3481f158)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

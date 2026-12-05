@@ -1,0 +1,87 @@
+    Finished `test` profile [optimized + debuginfo] target(s) in 3.10s
+     Running tests/verify_judge_d3.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b-panel/panel-target/debug/deps/verify_judge_d3-a127ae46065f0295)
+
+running 12 tests
+test j10_two_replacements_no_despawn ... two replacements: stopped = [(20, 31), (21, 30)], started = [(20, 30), (21, 31)]
+
+thread 'j10_two_replacements_no_despawn' (882253) panicked at crates/hyperion-core/tests/verify_judge_d3.rs:210:5:
+assertion `left == right` failed: each removal Stop names its own sensor
+  left: [(20, 31), (21, 30)]
+ right: [(20, 30), (21, 31)]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+test j11_self_replacement_guard ... self replacement: events = [((0, 1), 1), ((0, 1), 0)]
+ok
+test j12_churn_attribution_and_bound ... churn: 200 Stopped, 200 Started, 200 misattributed, first Some(("stop", (0, 2), 1)); map len 2 colliders 2
+
+thread 'j12_churn_attribution_and_bound' (882255) panicked at crates/hyperion-core/tests/verify_judge_d3.rs:261:5:
+misattributed: 200 (first Some(("stop", (0, 2), 1)))
+FAILED
+test j1_despawn ... despawn: stopped = [(0, 3)]
+
+thread 'j1_despawn' (882256) panicked at crates/hyperion-core/tests/verify_judge_d3.rs:101:5:
+despawn: no event may name 3, which never touched anything: [(0, 3)]
+FAILED
+test j2_spawn_on_live_id ... spawn on live id: stopped = [(0, 3)]
+
+thread 'j2_spawn_on_live_id' (882257) panicked at crates/hyperion-core/tests/verify_judge_d3.rs:101:5:
+spawn on live id: no event may name 3, which never touched anything: [(0, 3)]
+FAILED
+test j3_create_rigid_body_replace ... CreateRigidBody replace: stopped = [(0, 3)]
+
+thread 'j3_create_rigid_body_replace' (882258) panicked at crates/hyperion-core/tests/verify_judge_d3.rs:101:5:
+CreateRigidBody replace: no event may name 3, which never touched anything: [(0, 3)]
+FAILED
+test j4_create_collider_replace_rejected_shape ... CreateCollider replace (rejected shape): stopped = [(0, 3)]
+
+thread 'j4_create_collider_replace_rejected_shape' (882259) panicked at crates/hyperion-core/tests/verify_judge_d3.rs:101:5:
+CreateCollider replace (rejected shape): no event may name 3, which never touched anything: [(0, 3)]
+FAILED
+test j5_destroy_rigid_body ... DestroyRigidBody: stopped = [(0, 3)]
+
+thread 'j5_destroy_rigid_body' (882260) panicked at crates/hyperion-core/tests/verify_judge_d3.rs:101:5:
+DestroyRigidBody: no event may name 3, which never touched anything: [(0, 3)]
+FAILED
+test j6_destroy_collider ... DestroyCollider: stopped = [(0, 3)]
+
+thread 'j6_destroy_collider' (882261) panicked at crates/hyperion-core/tests/verify_judge_d3.rs:101:5:
+DestroyCollider: no event may name 3, which never touched anything: [(0, 3)]
+FAILED
+test j7_zero_tick_frame_then_reuse ... 0-tick: stopped = [(0, 3)]
+
+thread 'j7_zero_tick_frame_then_reuse' (882262) panicked at crates/hyperion-core/tests/verify_judge_d3.rs:142:5:
+[(0, 3)]
+FAILED
+test j8_pickup_respawn_sensor ... pickup-respawn: events = [((10, 12), 1, 1)]
+
+thread 'j8_pickup_respawn_sensor' (882263) panicked at crates/hyperion-core/tests/verify_judge_d3.rs:168:5:
+assertion `left == right` failed
+  left: [((10, 12), 1, 1)]
+ right: [((10, 11), 1, 1)]
+FAILED
+test j9_both_sides_removed ... both sides: events = [((3, 4), 1)]
+
+thread 'j9_both_sides_removed' (882264) panicked at crates/hyperion-core/tests/verify_judge_d3.rs:182:5:
+assertion `left == right` failed
+  left: [((3, 4), 1)]
+ right: [((0, 1), 1)]
+FAILED
+
+failures:
+
+failures:
+    j10_two_replacements_no_despawn
+    j12_churn_attribution_and_bound
+    j1_despawn
+    j2_spawn_on_live_id
+    j3_create_rigid_body_replace
+    j4_create_collider_replace_rejected_shape
+    j5_destroy_rigid_body
+    j6_destroy_collider
+    j7_zero_tick_frame_then_reuse
+    j8_pickup_respawn_sensor
+    j9_both_sides_removed
+
+test result: FAILED. 1 passed; 11 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p hyperion-core --test verify_judge_d3`

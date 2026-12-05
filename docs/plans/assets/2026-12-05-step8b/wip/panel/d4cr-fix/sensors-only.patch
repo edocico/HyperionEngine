@@ -1,0 +1,58 @@
+diff --git a/crates/hyperion-core/src/physics.rs b/crates/hyperion-core/src/physics.rs
+index 1704318..376c94f 100644
+--- a/crates/hyperion-core/src/physics.rs
++++ b/crates/hyperion-core/src/physics.rs
+@@ -787,6 +787,20 @@ pub fn physics_sync_pre(
+     }
+ }
+ 
++/// The pairs a collider takes part in. Rapier's default drops kinematic-fixed
++/// and kinematic-kinematic pairs; a sensor adds them, so a character moved by
++/// moveCharacter (kinematic) triggers fixed and kinematic sensors. A pair is
++/// dropped only when BOTH colliders reject it, so the sensor alone suffices.
++#[cfg(feature = "physics-2d")]
++pub(crate) fn collision_types_for(is_sensor: bool) -> rapier2d::prelude::ActiveCollisionTypes {
++    use rapier2d::prelude::ActiveCollisionTypes as T;
++    if is_sensor {
++        T::default() | T::KINEMATIC_FIXED | T::KINEMATIC_KINEMATIC
++    } else {
++        T::default()
++    }
++}
++
+ #[cfg(feature = "physics-2d")]
+ fn build_collider_shape(pending: &PendingCollider) -> Option<rapier2d::prelude::ColliderBuilder> {
+     use rapier2d::prelude::*;
+@@ -832,6 +846,7 @@ fn build_collider_shape(pending: &PendingCollider) -> Option<rapier2d::prelude::
+         .restitution(pending.restitution)
+         .friction(pending.friction)
+         .sensor(pending.is_sensor)
++        .active_collision_types(collision_types_for(pending.is_sensor))
+         .collision_groups(InteractionGroups::new(
+             Group::from_bits_truncate(pending.groups & 0xFFFF),
+             Group::from_bits_truncate(pending.groups >> 16),
+@@ -1310,6 +1325,7 @@ pub mod snapshot {
+             };
+             let collider = builder
+                 .sensor(is_sensor != 0)
++                .active_collision_types(super::collision_types_for(is_sensor != 0))
+                 .density(density)
+                 .friction(friction)
+                 .restitution(restitution)
+diff --git a/crates/hyperion-core/src/physics_commands.rs b/crates/hyperion-core/src/physics_commands.rs
+index 89344c2..4121419 100644
+--- a/crates/hyperion-core/src/physics_commands.rs
++++ b/crates/hyperion-core/src/physics_commands.rs
+@@ -424,7 +424,11 @@ fn apply_collider_override(
+ 
+     match live {
+         Some(collider) => match cmd.cmd_type {
+-            CommandType::SetColliderSensor => collider.set_sensor(cmd.payload[0] != 0),
++            CommandType::SetColliderSensor => {
++                let on = cmd.payload[0] != 0;
++                collider.set_sensor(on);
++                collider.set_active_collision_types(crate::physics::collision_types_for(on));
++            }
+             CommandType::SetColliderDensity => {
+                 let v = f32::from_le_bytes(cmd.payload[0..4].try_into().unwrap());
+                 if v.is_finite() && v >= 0.0 {

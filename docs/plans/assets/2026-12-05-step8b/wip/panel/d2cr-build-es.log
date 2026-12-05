@@ -1,0 +1,25 @@
+vite v6.4.3 building for production...
+transforming...
+✓ 128 modules transformed.
+rendering chunks...
+computing gzip size...
+../../d2cr-dist-es/assets/engine-worker-B8ebWBBE.js         3.16 kB
+../../d2cr-dist-es/index.html                               4.83 kB │ gzip:  1.43 kB
+../../d2cr-dist-es/assets/hyperion_core_bg-CbxQRse3.wasm  200.18 kB │ gzip: 70.77 kB
+../../d2cr-dist-es/assets/render-worker-ClzYh5QD.js       250.27 kB
+../../d2cr-dist-es/assets/blend-expect-NEpnF6Cp.js          0.65 kB │ gzip:  0.37 kB
+../../d2cr-dist-es/assets/audio-C3IoWm9x.js                 1.13 kB │ gzip:  0.51 kB
+../../d2cr-dist-es/assets/input-CZWxwytq.js                 1.74 kB │ gzip:  0.80 kB
+../../d2cr-dist-es/assets/particles-K9wrrnNR.js             1.90 kB │ gzip:  0.84 kB
+../../d2cr-dist-es/assets/probe-checks-BV1mo-r8.js          2.03 kB │ gzip:  1.04 kB
+../../d2cr-dist-es/assets/rendering-fx-CzL1EAWd.js          2.44 kB │ gzip:  1.17 kB
+../../d2cr-dist-es/assets/scene-graph-B2nhtZ1W.js           2.65 kB │ gzip:  1.12 kB
+../../d2cr-dist-es/assets/lifecycle-DgDOHnFf.js             2.87 kB │ gzip:  1.25 kB
+../../d2cr-dist-es/assets/hyperion_core-82G1qN6n.js         5.83 kB │ gzip:  1.71 kB
+../../d2cr-dist-es/assets/primitives-Dhc4aVDn.js            6.15 kB │ gzip:  2.62 kB
+../../d2cr-dist-es/assets/debug-tools-BXI-RJck.js           7.54 kB │ gzip:  2.93 kB
+../../d2cr-dist-es/assets/twin-2d-C8mW50Q7.js              16.53 kB │ gzip:  7.24 kB
+../../d2cr-dist-es/assets/basis_transcoder-CvRMHyfv.js     25.92 kB │ gzip:  9.78 kB
+../../d2cr-dist-es/assets/lighting-BV19IoR_.js             35.50 kB │ gzip: 14.34 kB
+../../d2cr-dist-es/assets/index-CwLhdnBA.js               335.78 kB │ gzip: 96.54 kB
+✓ built in 659ms

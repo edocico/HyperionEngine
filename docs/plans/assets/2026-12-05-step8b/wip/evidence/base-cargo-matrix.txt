@@ -1,0 +1,30 @@
+== cfg: [] lib
+test result: ok. 223 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+== cfg: [] all binaries
+  10 0 failed
+   4 ok. 0 passed
+   1 ok. 1 passed
+   1 ok. 19 passed
+   1 ok. 223 passed
+   2 ok. 8 passed
+   1 ok. 9 passed
+total passed: 268
+== cfg: [--features dev-tools] lib
+== cfg: [--features dev-tools] all binaries
+total passed: 
+== cfg: [--all-features] lib
+test result: ok. 347 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+== cfg: [--all-features] all binaries
+  10 0 failed
+   1 ok. 0 passed
+   1 ok. 10 passed
+   1 ok. 19 passed
+   1 ok. 347 passed
+   1 ok. 37 passed
+   1 ok. 4 passed
+   1 ok. 5 passed
+   2 ok. 8 passed
+   1 ok. 9 passed
+total passed: 447
+== physics-2d all binaries
+total passed: 392

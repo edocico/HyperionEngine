@@ -1,0 +1,9 @@
+
+ RUN  v4.1.10 /private/tmp/claude-501/s/071674104610/scratchpad/step8b-panel/tmp-d4-cost-risk/ts
+
+
+ Test Files  1 passed (1)
+      Tests  21 passed (21)
+   Start at  08:36:40
+   Duration  152ms (transform 41ms, setup 0ms, import 53ms, tests 9ms, environment 0ms)
+

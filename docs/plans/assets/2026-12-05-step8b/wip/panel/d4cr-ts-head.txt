@@ -1,0 +1,33 @@
+
+ RUN  v4.1.10 /private/tmp/claude-501/s/071674104610/scratchpad/step8b-panel/tmp-d4-cost-risk/ts
+
+ ❯ src/physics-api.test.ts (21 tests | 1 failed) 9ms
+       × a throwing callback does not skip the others, and is reported once 3ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/physics-api.test.ts > PhysicsAPI entity forgetting > panel d4: callback isolation > a throwing callback does not skip the others, and is reported once
+AssertionError: expected [Function] to not throw an error but 'Error: game bug' was thrown
+
+- Expected:
+undefined
+
++ Received:
+"Error: game bug"
+
+ ❯ src/physics-api.test.ts:374:41
+    372|       api.onSensorEnter(4, enter);
+    373|       twoStarts(api);
+    374|       expect(() => api._dispatch()).not.toThrow();
+       |                                         ^
+    375|       expect(good).toHaveBeenCalledTimes(2);
+    376|       expect(enter).toHaveBeenCalledWith(3);
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 20 passed (21)
+   Start at  08:36:41
+   Duration  149ms (transform 35ms, setup 0ms, import 43ms, tests 9ms, environment 0ms)
+

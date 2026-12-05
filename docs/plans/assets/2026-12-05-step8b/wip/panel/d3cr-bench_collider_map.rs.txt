@@ -1,0 +1,105 @@
+//! Step 8b panel experiment (decision 3): cost of the reverse-map variants.
+//! Run with: cargo test --release --features physics-2d --test bench_collider_map -- --ignored --nocapture
+#![cfg(feature = "physics-2d")]
+
+use hyperion_core::engine::{Engine, FIXED_DT};
+use hyperion_core::rapier2d;
+use hyperion_core::ring_buffer::{Command, CommandType};
+use std::time::{Duration, Instant};
+
+fn cmd(t: CommandType, id: u32, payload: [u8; 16]) -> Command {
+    Command { cmd_type: t, entity_id: id, payload }
+}
+fn spawn2d(id: u32) -> Command {
+    let mut p = [0u8; 16];
+    p[0] = 1;
+    cmd(CommandType::SpawnEntity, id, p)
+}
+fn despawn(id: u32) -> Command {
+    cmd(CommandType::DespawnEntity, id, [0u8; 16])
+}
+fn body(id: u32, kind: u8) -> Command {
+    let mut p = [0u8; 16];
+    p[0] = kind;
+    cmd(CommandType::CreateRigidBody, id, p)
+}
+fn collider(id: u32, shape: u8, a: f32, b: f32) -> Command {
+    let mut p = [0u8; 16];
+    p[0] = shape;
+    p[1..5].copy_from_slice(&a.to_le_bytes());
+    p[5..9].copy_from_slice(&b.to_le_bytes());
+    cmd(CommandType::CreateCollider, id, p)
+}
+fn setpos(id: u32, x: f32, y: f32) -> Command {
+    let mut p = [0u8; 16];
+    p[0..4].copy_from_slice(&x.to_le_bytes());
+    p[4..8].copy_from_slice(&y.to_le_bytes());
+    cmd(CommandType::SetPosition, id, p)
+}
+fn events(id: u32, mask: u8) -> Command {
+    let mut p = [0u8; 16];
+    p[0] = mask;
+    cmd(CommandType::SetColliderEvents, id, p)
+}
+
+/// N overlapping pairs; then ONE batch despawns one side of every pair and
+/// creates N new colliders (index reuse). Times the update that reports the
+/// N removal Stopped events.
+#[test]
+#[ignore]
+fn bench_mass_despawn_with_reuse() {
+    for &n in &[500u32, 2000] {
+        let mut best = Duration::MAX;
+        let mut stops = 0;
+        for _ in 0..7 {
+            let mut e = Engine::new();
+            e.physics.gravity = rapier2d::math::Vector::new(0.0, 0.0);
+            let mut c = Vec::new();
+            for i in 0..n {
+                let (x, y) = ((i % 100) as f32 * 100.0, (i / 100) as f32 * 100.0);
+                let (a, b) = (2 * i, 2 * i + 1);
+                c.extend([spawn2d(a), setpos(a, x, y), body(a, 0), collider(a, 0, 10.0, 0.0), events(a, 1)]);
+                c.extend([spawn2d(b), setpos(b, x + 5.0, y), body(b, 0), collider(b, 0, 10.0, 0.0), events(b, 1)]);
+            }
+            e.process_commands(&c);
+            for _ in 0..3 { e.update(FIXED_DT); }
+            let mut c = Vec::new();
+            for i in 0..n { c.push(despawn(2 * i + 1)); }
+            for i in 0..n {
+                let id = 100_000 + i;
+                c.extend([spawn2d(id), setpos(id, -5000.0 - (i % 100) as f32 * 30.0, -5000.0 - (i / 100) as f32 * 30.0), body(id, 0), collider(id, 0, 5.0, 0.0)]);
+            }
+            e.process_commands(&c);
+            let t = Instant::now();
+            e.update(FIXED_DT);
+            best = best.min(t.elapsed());
+            stops = e.physics.frame_collision_events.iter().filter(|ev| ev.event_type == 1).count();
+        }
+        println!("BENCH mass-despawn n={n}: best update {:?}, stops {stops}", best);
+    }
+}
+
+/// N fixed balls; queries whose AABB covers them all (N hits each).
+#[test]
+#[ignore]
+fn bench_wide_aabb_queries() {
+    let n = 2000u32;
+    let mut e = Engine::new();
+    e.physics.gravity = rapier2d::math::Vector::new(0.0, 0.0);
+    let mut c = Vec::new();
+    for i in 0..n {
+        let (x, y) = ((i % 50) as f32 * 30.0, (i / 50) as f32 * 30.0);
+        c.extend([spawn2d(i), setpos(i, x, y), body(i, 1), collider(i, 0, 5.0, 0.0)]);
+    }
+    e.process_commands(&c);
+    e.update(FIXED_DT);
+    let mut best = Duration::MAX;
+    let mut hits = 0;
+    for _ in 0..7 {
+        let t = Instant::now();
+        hits = 0;
+        for _ in 0..200 { hits += e.physics.overlap_aabb(-1.0e5, -1.0e5, 1.0e5, 1.0e5); }
+        best = best.min(t.elapsed());
+    }
+    println!("BENCH wide-aabb: best {:?} for 200 queries, {hits} hits ({:?} per query)", best, best / 200);
+}

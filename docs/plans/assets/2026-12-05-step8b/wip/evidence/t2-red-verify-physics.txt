@@ -1,0 +1,19 @@
+   Compiling hyperion-core v0.1.0 (/private/tmp/claude-501/s/071674104610/scratchpad/step8b/plan-8b/tmp-task2/crates/hyperion-core)
+error[E0609]: no field `removed` on type `&HyperionCollisionEvent`
+    --> crates/hyperion-core/tests/verify_physics.rs:1195:48
+     |
+1195 |     (pair(ev), ev.event_type, ev.is_sensor, ev.removed)
+     |                                                ^^^^^^^ unknown field
+     |
+     = note: available fields are: `entity_a`, `entity_b`, `event_type`, `is_sensor`, `_pad`
+
+error[E0609]: no field `removed` on type `HyperionCollisionEvent`
+    --> crates/hyperion-core/tests/verify_physics.rs:1208:61
+     |
+1208 |     assert_eq!(std::mem::offset_of!(HyperionCollisionEvent, removed), 10);
+     |                                                             ^^^^^^^
+     |
+     = note: available fields are: `entity_a`, `entity_b`, `event_type`, `is_sensor`, `_pad`
+
+For more information about this error, try `rustc --explain E0609`.
+error: could not compile `hyperion-core` (test "verify_physics") due to 2 previous errors

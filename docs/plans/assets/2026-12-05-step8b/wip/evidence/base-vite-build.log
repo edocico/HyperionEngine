@@ -1,0 +1,17 @@
+vite v6.4.3 building for production...
+transforming...
+✓ 121 modules transformed.
+✗ Build failed in 214ms
+error during build:
+[vite:worker-import-meta-url] Invalid value "iife" for option "worker.format" - UMD and IIFE output formats are not supported for code-splitting builds.
+file: /private/tmp/claude-501/s/071674104610/scratchpad/step8b/plan-8b/mirror/ts/src/worker-bridge.ts
+    at getRollupError (file://~/Desktop/Code/HyperionEngine/ts/node_modules/rollup/dist/es/shared/parseAst.js:317:41)
+    at error (file://~/Desktop/Code/HyperionEngine/ts/node_modules/rollup/dist/es/shared/parseAst.js:313:42)
+    at validateOptionsForMultiChunkOutput (file://~/Desktop/Code/HyperionEngine/ts/node_modules/rollup/dist/es/shared/node-entry.js:20973:16)
+    at Bundle.generate (file://~/Desktop/Code/HyperionEngine/ts/node_modules/rollup/dist/es/shared/node-entry.js:20828:17)
+    at async file://~/Desktop/Code/HyperionEngine/ts/node_modules/rollup/dist/es/shared/node-entry.js:23776:27
+    at async catchUnfinishedHookActions (file://~/Desktop/Code/HyperionEngine/ts/node_modules/rollup/dist/es/shared/node-entry.js:23141:16)
+    at async bundleWorkerEntry (file://~/Desktop/Code/HyperionEngine/ts/node_modules/vite/dist/node/chunks/dep-Dm0c1Wj2.js:40074:9)
+    at async workerFileToUrl (file://~/Desktop/Code/HyperionEngine/ts/node_modules/vite/dist/node/chunks/dep-Dm0c1Wj2.js:40143:25)
+    at async Object.handler (file://~/Desktop/Code/HyperionEngine/ts/node_modules/vite/dist/node/chunks/dep-Dm0c1Wj2.js:41451:28)
+    at async transform (file://~/Desktop/Code/HyperionEngine/ts/node_modules/rollup/dist/es/shared/node-entry.js:21488:16)

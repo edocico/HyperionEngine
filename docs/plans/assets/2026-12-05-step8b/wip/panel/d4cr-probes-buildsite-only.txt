@@ -1,0 +1,32 @@
+
+running 12 tests
+iC1 total=121 last_tick_with_event=129 sleeping=true y=80.12764 samples=[(0, 0), (1, 0), (2, 0), (3, 0), (4, 0), (60, 1), (120, 1), (180, 0), (240, 0), (300, 0), (360, 0), (420, 0), (480, 0), (540, 0), (600, 0), (660, 0), (720, 0), (780, 0), (840, 0)]
+.C2 events in one 10-tick update = 10
+.K1 x=120 events=[(0, 1, 0), (0, 1, 1)]
+.iK2b events=[(0, 1, 0)] pos=(50.0, 0.0)
+.iK3b events=[(0, 1, 0)] pos=(50.0, 0.0)
+.K4 events=[]
+K4 solid char-vs-wall reported: false
+.K5 events=[]
+
+thread 'k5_live_toggle_to_sensor' (830410) panicked at crates/hyperion-core/tests/panel_d4.rs:166:5:
+a live-toggled sensor must detect the character
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+ 9/12
+k5_live_toggle_to_sensor --- FAILED
+K6 events=[]
+
+thread 'k6_restored_sensor_still_detects_the_character' (830411) panicked at crates/hyperion-core/tests/panel_d4.rs:190:5:
+restored sensor must detect the character
+k6_restored_sensor_still_detects_the_character --- FAILED
+K7 two kinematic solids events=[]
+.
+failures:
+
+failures:
+    k5_live_toggle_to_sensor
+    k6_restored_sensor_still_detects_the_character
+
+test result: FAILED. 7 passed; 2 failed; 3 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p hyperion-core --test panel_d4`

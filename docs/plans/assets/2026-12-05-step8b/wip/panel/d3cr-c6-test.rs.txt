@@ -1,0 +1,20 @@
+// REMOVED flag: the removal Stopped carries bit 0, a separation Stopped does not.
+#[test]
+fn c6_removed_flag_tells_a_removal_from_a_separation() {
+    let mut e = overlapping_pair();
+    let mut tp = [0u8; 16];
+    tp[0..4].copy_from_slice(&500.0f32.to_le_bytes());
+    tp[4..8].copy_from_slice(&0.0f32.to_le_bytes());
+    e.process_commands(&[cmd(CommandType::TeleportBody, 1, tp)]);
+    let sep = collect(&mut e, 2);
+    let sep_stops: Vec<_> = sep.iter().filter(|ev| ev.event_type == 1).map(|ev| ev.flags).collect();
+    println!("C6 separation stop flags = {sep_stops:?}");
+    assert_eq!(sep_stops, vec![0]);
+
+    let mut e = overlapping_pair();
+    e.process_commands(&[despawn(1)]);
+    let rem = collect(&mut e, 2);
+    let rem_stops: Vec<_> = rem.iter().filter(|ev| ev.event_type == 1).map(|ev| ev.flags).collect();
+    println!("C6 removal stop flags = {rem_stops:?}");
+    assert_eq!(rem_stops, vec![1]);
+}

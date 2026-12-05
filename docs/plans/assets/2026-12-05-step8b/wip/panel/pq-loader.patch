@@ -1,0 +1,60 @@
+diff --git a/ts/src/engine-worker.ts b/ts/src/engine-worker.ts
+index 6fb3c90..9d231ff 100644
+--- a/ts/src/engine-worker.ts
++++ b/ts/src/engine-worker.ts
+@@ -9,6 +9,7 @@
+ 
+ import { extractUnread, HEARTBEAT_W1_OFFSET } from "./ring-buffer";
+ import { captureRenderState, type WasmEngine } from "./worker-render-state";
++import { importEngineGlue, type EngineBuild } from "./wasm-loader";
+ 
+ let wasm: WasmEngine | null = null;
+ let commandBuffer: SharedArrayBuffer | null = null;
+@@ -16,6 +17,7 @@ let commandBuffer: SharedArrayBuffer | null = null;
+ interface InitMessage {
+   type: "init";
+   commandBuffer: SharedArrayBuffer;
++  build?: EngineBuild;
+ }
+ 
+ interface StateHashMessage {
+@@ -38,7 +40,7 @@ self.onmessage = async (event: MessageEvent<WorkerMessage>) => {
+   switch (msg.type) {
+     case "init": {
+       try {
+-        const wasmModule = await import("../wasm/hyperion_core.js");
++        const wasmModule = (await importEngineGlue(msg.build ?? "core")) as { default(): Promise<unknown> };
+         await wasmModule.default();
+         wasm = wasmModule as unknown as WasmEngine;
+         commandBuffer = msg.commandBuffer;
+diff --git a/ts/src/worker-bridge.ts b/ts/src/worker-bridge.ts
+index 02d545a..5d04d40 100644
+--- a/ts/src/worker-bridge.ts
++++ b/ts/src/worker-bridge.ts
+@@ -8,6 +8,7 @@ import {
+ import { BackpressuredProducer } from "./backpressure";
+ import { WorkerSupervisor } from "./supervisor";
+ import { TickSequencer } from "./tick-sequencer";
++import { importEngineGlue } from "./wasm-loader";
+ 
+ const RING_BUFFER_CAPACITY = 64 * 1024; // 64KB command buffer
+ 
+@@ -381,7 +382,7 @@ export function createFullIsolationBridge(
+  */
+ export async function createDirectBridge(
+   /** Loads the WASM module. A seam for tests, which cannot import the real one. */
+-  loadWasm: () => Promise<unknown> = () => import("../wasm/hyperion_core.js"),
++  loadWasm: () => Promise<unknown> = () => importEngineGlue("core"),
+ ): Promise<EngineBridge> {
+   const buffer = createRingBuffer(RING_BUFFER_CAPACITY);
+   const producer = new RingBufferProducer(buffer as SharedArrayBuffer);
+diff --git a/ts/vite.config.ts b/ts/vite.config.ts
+index 0afec6f..a680889 100644
+--- a/ts/vite.config.ts
++++ b/ts/vite.config.ts
+@@ -19,4 +19,5 @@ export default defineConfig({
+   build: {
+     target: "esnext",
+   },
++  worker: { format: "es" },
+ });

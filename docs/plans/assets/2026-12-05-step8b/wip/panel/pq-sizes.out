@@ -1,0 +1,13 @@
+build pq-phys features=[physics-2d] rc=0 secs=36
+  wasm-pack-release raw=870813 gz6=338527
+  +wasm-opt -O3 raw=871633 gz6=337867
+build pq-physdbg features=[physics-2d physics-debug] rc=0 secs=20
+  wasm-pack-release raw=893520 gz6=346763
+  +wasm-opt -O3 raw=894366 gz6=345841
+build pq-physall features=[physics-2d physics-debug dev-tools] rc=0 secs=11
+  wasm-pack-release raw=989725 gz6=379122
+  +wasm-opt -O3 raw=990569 gz6=378392
+build pq-core features=[] rc=0 secs=11
+  wasm-pack-release raw=199978 gz6=70813
+  +wasm-opt -O3 raw=200178 gz6=70517
+DONE

@@ -1,0 +1,54 @@
+//! Step 8b panel experiment (decision 3): pure lookup cost of the reverse-map
+//! structures, measured interleaved in ONE process (best of many rounds), so a
+//! performance/efficiency core switch hits both alike.
+#![cfg(feature = "physics-2d")]
+
+use hyperion_core::rapier2d::prelude::ColliderHandle;
+use std::collections::HashMap;
+use std::hint::black_box;
+use std::time::{Duration, Instant};
+
+#[test]
+#[ignore]
+fn bench_reverse_map_lookup() {
+    let n = 2000u32;
+    // Handles as Rapier hands them out after some churn: index i, generation 3.
+    let handles: Vec<ColliderHandle> = (0..n).map(|i| ColliderHandle::from_raw_parts(i, 3)).collect();
+    // A fixed pseudo-random lookup order (xorshift), like a BVH traversal order.
+    let mut order: Vec<usize> = (0..n as usize).collect();
+    let mut s = 0x2545_f491u32;
+    for i in (1..order.len()).rev() {
+        s ^= s << 13; s ^= s >> 17; s ^= s << 5;
+        order.swap(i, (s as usize) % (i + 1));
+    }
+    let vec_map: Vec<Option<u32>> = (0..n).map(Some).collect();
+    let hash_map: HashMap<ColliderHandle, u32> = handles.iter().enumerate().map(|(i, h)| (*h, i as u32)).collect();
+
+    let reps = 200; // 200 queries x 2000 hits, as in bench_wide_aabb_queries
+    let (mut best_vec, mut best_hash) = (Duration::MAX, Duration::MAX);
+    for _ in 0..41 {
+        let t = Instant::now();
+        let mut acc = 0u64;
+        for _ in 0..reps {
+            for &j in &order {
+                let idx = black_box(handles[j]).0.into_raw_parts().0 as usize;
+                acc += vec_map.get(idx).copied().flatten().unwrap_or(0) as u64;
+            }
+        }
+        black_box(acc);
+        best_vec = best_vec.min(t.elapsed());
+
+        let t = Instant::now();
+        let mut acc = 0u64;
+        for _ in 0..reps {
+            for &j in &order {
+                acc += hash_map.get(&black_box(handles[j])).copied().unwrap_or(0) as u64;
+            }
+        }
+        black_box(acc);
+        best_hash = best_hash.min(t.elapsed());
+    }
+    let lookups = (reps * n as usize) as f64;
+    println!("BENCH lookup: Vec {:?} ({:.2} ns/lookup), HashMap(SipHash) {:?} ({:.2} ns/lookup), {} lookups",
+        best_vec, best_vec.as_nanos() as f64 / lookups, best_hash, best_hash.as_nanos() as f64 / lookups, lookups);
+}

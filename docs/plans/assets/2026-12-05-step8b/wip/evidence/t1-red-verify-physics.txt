@@ -1,0 +1,147 @@
+   Compiling hyperion-core v0.1.0 (/private/tmp/claude-501/s/071674104610/scratchpad/step8b/plan-8b/mirror/crates/hyperion-core)
+    Finished `test` profile [optimized + debuginfo] target(s) in 1.62s
+     Running tests/verify_physics.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b/plan-8b/target/debug/deps/verify_physics-214002c556798412)
+
+running 49 tests
+test p13b_explicit_character_up_overrides_gravity ... ok
+test p14_sensors_do_not_block_the_character ... ok
+test p16_child_of_a_physics_body_follows_it_on_the_gpu ... ok
+test p15_stopped_event_survives_a_despawn ... ok
+test p10_degenerate_collider_dimensions_are_rejected ... ok
+test p11_setposition_repositions_a_dynamic_body ... ok
+test p11b_teleport_body_clears_velocity ... ok
+test p13_character_up_follows_gravity ... ok
+test p12_joint_id_reuse_is_rejected ... ok
+test p17_a_parented_physics_body_is_drawn_on_its_collider ... ok
+test p18_rotation_angle_rotates_a_3d_body_and_keeps_its_momentum ... ok
+test p18b_setposition_on_a_3d_body_still_keeps_its_rotation ... ok
+test p18c_rotation_then_position_in_one_batch_keeps_the_angle ... ok
+test p18d_a_kinematic_body_driven_every_frame_neither_loses_nor_flickers_its_angle ... ok
+test p18e_a_rotation_in_the_creation_batch_reaches_rapier ... ok
+test p18h_a_rotation_alone_sticks_on_a_kinematic_body ... ok
+test p19b_a_rotation_after_a_teleport_wins_and_keeps_its_position ... ok
+test p18f_a_non_finite_angle_cancels_nothing ... ok
+test p19_a_position_after_a_teleport_wins_and_keeps_the_zeroed_velocity ... ok
+test p19d_a_teleport_after_a_position_wins ... ok
+test p1_collider_overrides_apply_to_a_live_collider ... ok
+test p19c_the_same_holds_in_the_creation_batch ... ok
+test p1b_collider_and_body_overrides_survive_the_creation_batch ... ok
+test p20_reused_index_despawn ... FAILED
+test p23_reused_index_create_collider_on_a_live_collider ... FAILED
+test p22_reused_index_create_rigid_body_on_a_live_body ... FAILED
+test p25_reused_index_destroy_collider ... FAILED
+test p21_reused_index_spawn_on_a_live_id ... FAILED
+test p27_reused_index_pickup_and_respawn_on_a_sensor ... FAILED
+test p26_reused_index_after_a_frame_with_no_tick ... FAILED
+test p28_reused_index_both_sides_removed ... FAILED
+test p24_reused_index_destroy_rigid_body ... FAILED
+test p2_collision_events_fire_once_enabled ... ok
+test p2b_events_stay_off_by_default ... ok
+test p31_reused_index_self_replacement_stops_then_starts ... ok
+test p29_reused_index_two_sensors_replace_their_colliders ... FAILED
+test p3_joint_motor_targets_the_free_axis ... ok
+test p3b_revolute_motor_still_uses_the_angular_axis ... ok
+test p6_character_controller_does_not_leak_on_same_batch_despawn ... ok
+test p5b_recreating_a_collider_replaces_it ... ok
+test p4_set_spring_params_configures_the_spring ... ok
+test p5_recreating_a_body_replaces_it ... ok
+test p7b_move_character_survives_a_multi_tick_frame ... ok
+test p6b_destroy_rigid_body_keeps_the_character_controller ... ok
+test p7c_two_moves_in_one_frame_compose ... ok
+test p9_shape_param_conventions ... ok
+test p7_move_character_preserves_displacement_at_high_refresh ... ok
+test p18g_the_quaternion_form_rotates_a_sleeping_body_too ... ok
+test p30_reused_index_churn_of_200_frames ... FAILED
+
+failures:
+
+---- p20_reused_index_despawn stdout ----
+despawn: stopped = [(0, 3)]
+
+thread 'p20_reused_index_despawn' (1110940) panicked at crates/hyperion-core/tests/verify_physics.rs:982:5:
+despawn: no event may name 3, which never touched anything: [(0, 3)]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- p23_reused_index_create_collider_on_a_live_collider stdout ----
+CreateCollider on a live collider: stopped = [(0, 3)]
+
+thread 'p23_reused_index_create_collider_on_a_live_collider' (1110943) panicked at crates/hyperion-core/tests/verify_physics.rs:982:5:
+CreateCollider on a live collider: no event may name 3, which never touched anything: [(0, 3)]
+
+---- p22_reused_index_create_rigid_body_on_a_live_body stdout ----
+CreateRigidBody on a live body: stopped = [(0, 3)]
+
+thread 'p22_reused_index_create_rigid_body_on_a_live_body' (1110942) panicked at crates/hyperion-core/tests/verify_physics.rs:982:5:
+CreateRigidBody on a live body: no event may name 3, which never touched anything: [(0, 3)]
+
+---- p25_reused_index_destroy_collider stdout ----
+DestroyCollider: stopped = [(0, 3)]
+
+thread 'p25_reused_index_destroy_collider' (1110945) panicked at crates/hyperion-core/tests/verify_physics.rs:982:5:
+DestroyCollider: no event may name 3, which never touched anything: [(0, 3)]
+
+---- p21_reused_index_spawn_on_a_live_id stdout ----
+spawn on a live id: stopped = [(0, 3)]
+
+thread 'p21_reused_index_spawn_on_a_live_id' (1110941) panicked at crates/hyperion-core/tests/verify_physics.rs:982:5:
+spawn on a live id: no event may name 3, which never touched anything: [(0, 3)]
+
+---- p27_reused_index_pickup_and_respawn_on_a_sensor stdout ----
+P27 events = [((10, 12), 1, 1)]
+
+thread 'p27_reused_index_pickup_and_respawn_on_a_sensor' (1110947) panicked at crates/hyperion-core/tests/verify_physics.rs:1062:5:
+assertion `left == right` failed: one sensor exit, naming the collected coin
+  left: [((10, 12), 1, 1)]
+ right: [((10, 11), 1, 1)]
+
+---- p26_reused_index_after_a_frame_with_no_tick stdout ----
+P26 stopped = [(0, 3)]
+
+thread 'p26_reused_index_after_a_frame_with_no_tick' (1110946) panicked at crates/hyperion-core/tests/verify_physics.rs:1034:5:
+no event may name 3, which never touched anything: [(0, 3)]
+
+---- p28_reused_index_both_sides_removed stdout ----
+P28 events = [((3, 4), 1)]
+
+thread 'p28_reused_index_both_sides_removed' (1110948) panicked at crates/hyperion-core/tests/verify_physics.rs:1083:5:
+assertion `left == right` failed
+  left: [((3, 4), 1)]
+ right: [((0, 1), 1)]
+
+---- p24_reused_index_destroy_rigid_body stdout ----
+DestroyRigidBody: stopped = [(0, 3)]
+
+thread 'p24_reused_index_destroy_rigid_body' (1110944) panicked at crates/hyperion-core/tests/verify_physics.rs:982:5:
+DestroyRigidBody: no event may name 3, which never touched anything: [(0, 3)]
+
+---- p29_reused_index_two_sensors_replace_their_colliders stdout ----
+P29 stopped = [(20, 31), (21, 30)]
+
+thread 'p29_reused_index_two_sensors_replace_their_colliders' (1110949) panicked at crates/hyperion-core/tests/verify_physics.rs:1113:5:
+assertion `left == right` failed: each removal's Stopped names its own sensor
+  left: [(20, 31), (21, 30)]
+ right: [(20, 30), (21, 31)]
+
+---- p30_reused_index_churn_of_200_frames stdout ----
+P30 churn: 200 Stopped, 200 Started, 200 misattributed, first Some(("stop", (0, 2), 1)); map len 2 colliders 2
+
+thread 'p30_reused_index_churn_of_200_frames' (1110952) panicked at crates/hyperion-core/tests/verify_physics.rs:1158:5:
+misattributed: 200 (first Some(("stop", (0, 2), 1)))
+
+
+failures:
+    p20_reused_index_despawn
+    p21_reused_index_spawn_on_a_live_id
+    p22_reused_index_create_rigid_body_on_a_live_body
+    p23_reused_index_create_collider_on_a_live_collider
+    p24_reused_index_destroy_rigid_body
+    p25_reused_index_destroy_collider
+    p26_reused_index_after_a_frame_with_no_tick
+    p27_reused_index_pickup_and_respawn_on_a_sensor
+    p28_reused_index_both_sides_removed
+    p29_reused_index_two_sensors_replace_their_colliders
+    p30_reused_index_churn_of_200_frames
+
+test result: FAILED. 38 passed; 11 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p hyperion-core --test verify_physics`

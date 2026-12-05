@@ -1,0 +1,18 @@
+   Compiling hyperion-core v0.1.0 (/private/tmp/claude-501/s/071674104610/scratchpad/step8b-panel/tmp-d3-cost-risk/crates/hyperion-core)
+    Finished `test` profile [optimized + debuginfo] target(s) in 2.23s
+     Running tests/verify_collider_reuse.rs (/private/tmp/claude-501/s/071674104610/scratchpad/step8b-panel/panel-target/debug/deps/verify_collider_reuse-2f6eb6779de8411b)
+
+running 5 tests
+test c1_same_frame_reuse_keeps_the_stopped_on_the_removed_entity ... C1 stopped = [(0, 1)]
+ok
+test c2_zero_tick_frame_then_reuse ... C2 stopped = [(0, 1)]
+ok
+test c3_sensor_exit_names_the_removed_entity ... C3 stopped = [((0, 1), 1)]
+ok
+test c4_both_removed_same_frame_names_no_new_entity ... C4 events = [((0, 1), 1)]
+ok
+test c5_replacing_a_collider_keeps_its_own_id ... C5 events = [((0, 1), 1), ((0, 1), 0)]
+ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

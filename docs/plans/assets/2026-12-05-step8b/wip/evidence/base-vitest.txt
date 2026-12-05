@@ -1,0 +1,10 @@
+
+ RUN  v4.1.10 /private/tmp/claude-501/s/071674104610/scratchpad/step8b/plan-8b/mirror/ts
+
+
+ Test Files  116 passed (116)
+      Tests  2249 passed | 7 skipped (2256)
+   Start at  10:05:34
+   Duration  10.38s (transform 8.33s, setup 0ms, import 13.11s, tests 26.50s, environment 13ms)
+
+exit=

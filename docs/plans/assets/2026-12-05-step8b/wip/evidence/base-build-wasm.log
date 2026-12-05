@@ -1,0 +1,34 @@
+
+> hyperion-engine@0.1.0 build:wasm
+> wasm-pack build ../crates/hyperion-core --target web --out-dir ../../ts/wasm
+
+[INFO]: 🎯  Checking for the Wasm target...
+[INFO]: 🌀  Compiling to Wasm...
+   Compiling unicode-ident v1.0.24
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling wasm-bindgen-shared v0.2.126
+   Compiling rustversion v1.0.23
+   Compiling bumpalo v3.20.3
+   Compiling foldhash v0.2.0
+   Compiling cfg-if v1.0.4
+   Compiling once_cell v1.21.4
+   Compiling spin v0.12.2
+   Compiling hashbrown v0.17.1
+   Compiling hecs v0.11.1
+   Compiling wasm-bindgen v0.2.126
+   Compiling syn v2.0.119
+   Compiling wasm-bindgen-macro-support v0.2.126
+   Compiling bytemuck_derive v1.11.0
+   Compiling bytemuck v1.25.2
+   Compiling glam v0.33.2
+   Compiling wasm-bindgen-macro v0.2.126
+   Compiling hyperion-core v0.1.0 (/private/tmp/claude-501/s/071674104610/scratchpad/step8b/plan-8b/mirror/crates/hyperion-core)
+    Finished `release` profile [optimized] target(s) in 9.50s
+[INFO]: ⬇️  Installing wasm-bindgen...
+[INFO]: found wasm-opt at "/opt/homebrew/bin/wasm-opt"
+[INFO]: Optimizing wasm binaries with `wasm-opt`...
+[INFO]: Optional fields missing from Cargo.toml: 'description', 'repository', and 'license'. These are not necessary, but recommended
+[INFO]: ✨   Done in 10.24s
+[INFO]: 📦   Your wasm pkg is ready to publish at ../ts/wasm.
+[WARN]: ⚠️   There's a newer version of wasm-pack available, the new version is: 0.15.1, you are using: 0.14.0. To update, navigate to: https://drager.github.io/wasm-pack/installer/
