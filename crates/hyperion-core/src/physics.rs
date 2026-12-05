@@ -185,6 +185,13 @@ mod world {
     pub(crate) static mut OVERLAP_RESULTS: Vec<u32> = Vec::new();
 
     /// Collision event translated to external entity IDs.
+    ///
+    /// `removed` is Rapier's REMOVED flag: 1 on the `Stopped` of a pair one of
+    /// whose colliders left the collider set (its entity despawned or spawned
+    /// again on a live id, its collider or body destroyed or replaced), 0 on a
+    /// separation and on every `Started`. It is pair-level: it does not say
+    /// which side left. Rapier also reports a disabled collider as removed;
+    /// Hyperion never disables one.
     #[repr(C)]
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub struct HyperionCollisionEvent {
@@ -192,7 +199,8 @@ mod world {
         pub entity_b: u32,       // 4B
         pub event_type: u8,      // 1B (0=started, 1=stopped)
         pub is_sensor: u8,       // 1B
-        pub _pad: [u8; 2],       // 2B alignment
+        pub removed: u8,         // 1B, byte 10 (1 = a collider of the pair left the simulation)
+        pub _pad: u8,            // 1B alignment
     }  // 12 bytes total, 4-byte aligned
 
     /// Contact force event translated to external entity IDs.
@@ -508,7 +516,8 @@ mod world {
                     entity_b,
                     event_type: if event.started() { 0 } else { 1 },
                     is_sensor: if event.sensor() { 1 } else { 0 },
-                    _pad: [0; 2],
+                    removed: if event.removed() { 1 } else { 0 },
+                    _pad: 0,
                 });
             }
         }
@@ -1918,7 +1927,8 @@ mod tests {
             entity_b: 2,
             event_type: 0,
             is_sensor: 1,
-            _pad: [0; 2],
+            removed: 0,
+            _pad: 0,
         };
         assert_eq!(evt.is_sensor, 1);
         assert_eq!(evt.event_type, 0);
