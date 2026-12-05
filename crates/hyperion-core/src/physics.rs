@@ -251,8 +251,19 @@ mod world {
         pub frame_collision_events: Vec<HyperionCollisionEvent>,
         pub frame_contact_force_events: Vec<HyperionContactForceEvent>,
 
-        // Reverse map: ColliderHandle index -> external entity ID (for event translation)
-        pub collider_to_entity: Vec<Option<u32>>,
+        /// Reverse map: collider -> external entity ID, for event translation
+        /// and the scene queries. Keyed by the WHOLE handle (index and
+        /// generation): Rapier hands a removed collider's arena index to the
+        /// next insert at once (LIFO), while the removal's `Stopped` arrives
+        /// at the next step under the OLD handle, so an index-only key named
+        /// whichever entity had taken the index (step 8b). Never iterate it
+        /// unsorted (Invariant I-2): only `get`, `insert` and `remove` touch it.
+        pub collider_to_entity: std::collections::HashMap<ColliderHandle, u32>,
+        /// Colliders removed since the last step. Filled only by the two
+        /// removal helpers of `command_processor.rs` (`remove_live_collider`,
+        /// `remove_body_and_colliders`); `step` drains it, and drops their
+        /// map entries, once it has translated that step's events.
+        pub removed_colliders: Vec<ColliderHandle>,
 
         // Joint tracking
         pub joint_map: std::collections::HashMap<u32, super::types::JointEntry>,
@@ -322,7 +333,8 @@ mod world {
                 force_recv,
                 frame_collision_events: Vec::new(),
                 frame_contact_force_events: Vec::new(),
-                collider_to_entity: Vec::new(),
+                collider_to_entity: std::collections::HashMap::new(),
+                removed_colliders: Vec::new(),
                 joint_map: std::collections::HashMap::new(),
                 pending_joints: Vec::new(),
                 #[cfg(feature = "physics-debug")]
@@ -339,6 +351,12 @@ mod world {
         /// into external entity IDs via `collider_to_entity`. Events are
         /// **accumulated** into `frame_collision_events` /
         /// `frame_contact_force_events` (caller clears per frame).
+        ///
+        /// Then drops the map entries of `removed_colliders`: Rapier takes
+        /// every removal queued before the step at its start and reports it
+        /// within the step, so their last `Stopped` has just been translated.
+        /// Here and nowhere else: an `update` can run no tick, and a purge at
+        /// the end of a frame would drop the Stopped of that frame's removals.
         pub fn step(&mut self) {
             let event_handler = ChannelEventCollector::new(
                 self.collision_send.clone(),
@@ -368,6 +386,12 @@ mod world {
             // Drain contact force events
             while let Ok(event) = self.force_recv.try_recv() {
                 self.translate_contact_force(event);
+            }
+
+            // Every removal queued before this step was reported in it (Rapier
+            // takes them at the step's start): their entries can go.
+            for handle in self.removed_colliders.drain(..) {
+                self.collider_to_entity.remove(&handle);
             }
         }
 
@@ -469,8 +493,7 @@ mod world {
         // --- Private event translation helpers ---
 
         fn collider_handle_to_entity(&self, handle: ColliderHandle) -> Option<u32> {
-            let idx = handle.0.into_raw_parts().0 as usize;
-            self.collider_to_entity.get(idx).copied().flatten()
+            self.collider_to_entity.get(&handle).copied()
         }
 
         fn translate_collision(&mut self, event: CollisionEvent) {
@@ -601,15 +624,15 @@ pub fn physics_sync_pre(
                 &mut physics.rigid_body_set,
             );
 
-            // Reverse map for event translation
-            let idx = col_handle.0.into_raw_parts().0 as usize;
-            if idx >= physics.collider_to_entity.len() {
-                physics.collider_to_entity.resize(idx + 1, None);
+            // Reverse map for event translation, keyed by the full handle. A
+            // recycled arena index comes back with a new generation, so the
+            // previous owner's entry (kept until the step that reports its
+            // removal) stays apart, and no stale entry can ever match this
+            // handle: an entity without an ExternalId needs no entry (the
+            // index-keyed slot had to be overwritten with None, P3-5).
+            if let Some(e) = ext_id {
+                physics.collider_to_entity.insert(col_handle, e.0);
             }
-            // Always write the slot: Rapier recycles arena indices, so leaving a
-            // stale entry behind mis-attributed the previous owner's collisions
-            // (audit 2026-07, P3-5).
-            physics.collider_to_entity[idx] = ext_id.map(|e| e.0);
 
             cmd2.insert_one(entity, PhysicsColliderHandle(col_handle));
         }
@@ -1328,11 +1351,7 @@ pub mod snapshot {
             );
 
             // Reverse map for event translation (mirrors physics_sync_pre).
-            let idx = col_handle.0.into_raw_parts().0 as usize;
-            if idx >= physics.collider_to_entity.len() {
-                physics.collider_to_entity.resize(idx + 1, None);
-            }
-            physics.collider_to_entity[idx] = Some(ext_id);
+            physics.collider_to_entity.insert(col_handle, ext_id);
 
             let _ = world.insert_one(entity, PhysicsColliderHandle(col_handle));
         }
@@ -1637,12 +1656,8 @@ mod tests {
         );
 
         // Register reverse mapping
-        let idx_a = col_handle_a.0.into_raw_parts().0 as usize;
-        let idx_b = col_handle_b.0.into_raw_parts().0 as usize;
-        let max_idx = idx_a.max(idx_b);
-        pw.collider_to_entity.resize(max_idx + 1, None);
-        pw.collider_to_entity[idx_a] = Some(100); // external entity id
-        pw.collider_to_entity[idx_b] = Some(200);
+        pw.collider_to_entity.insert(col_handle_a, 100); // external entity id
+        pw.collider_to_entity.insert(col_handle_b, 200);
 
         // Step should generate a collision Started event
         pw.step();
@@ -1732,12 +1747,8 @@ mod tests {
         );
 
         // Register mapping
-        let idx_a = col_handle_a.0.into_raw_parts().0 as usize;
-        let idx_b = col_handle_b.0.into_raw_parts().0 as usize;
-        let max_idx = idx_a.max(idx_b);
-        pw.collider_to_entity.resize(max_idx + 1, None);
-        pw.collider_to_entity[idx_a] = Some(10);
-        pw.collider_to_entity[idx_b] = Some(20);
+        pw.collider_to_entity.insert(col_handle_a, 10);
+        pw.collider_to_entity.insert(col_handle_b, 20);
 
         // Step twice — events should accumulate
         pw.step();
@@ -1950,12 +1961,8 @@ mod tests {
         );
 
         // Register reverse mapping
-        let idx_a = col_handle_a.0.into_raw_parts().0 as usize;
-        let idx_b = col_handle_b.0.into_raw_parts().0 as usize;
-        let max_idx = idx_a.max(idx_b);
-        pw.collider_to_entity.resize(max_idx + 1, None);
-        pw.collider_to_entity[idx_a] = Some(10);
-        pw.collider_to_entity[idx_b] = Some(20);
+        pw.collider_to_entity.insert(col_handle_a, 10);
+        pw.collider_to_entity.insert(col_handle_b, 20);
 
         pw.step();
 
@@ -1985,9 +1992,7 @@ mod tests {
         let col_handle = pw.collider_set.insert_with_parent(
             col, handle, &mut pw.rigid_body_set,
         );
-        let idx = col_handle.0.into_raw_parts().0 as usize;
-        pw.collider_to_entity.resize(idx + 1, None);
-        pw.collider_to_entity[idx] = Some(42);
+        pw.collider_to_entity.insert(col_handle, 42);
 
         // Step once so BVH is built
         pw.step();
@@ -2026,11 +2031,7 @@ mod tests {
             let col_handle = pw.collider_set.insert_with_parent(
                 col, handle, &mut pw.rigid_body_set,
             );
-            let idx = col_handle.0.into_raw_parts().0 as usize;
-            if idx >= pw.collider_to_entity.len() {
-                pw.collider_to_entity.resize(idx + 1, None);
-            }
-            pw.collider_to_entity[idx] = Some(ext_id);
+            pw.collider_to_entity.insert(col_handle, ext_id);
         }
 
         pw.step();
@@ -2060,11 +2061,7 @@ mod tests {
         let ch2 = pw.collider_set.insert_with_parent(col2, handle, &mut pw.rigid_body_set);
 
         for ch in [ch1, ch2] {
-            let idx = ch.0.into_raw_parts().0 as usize;
-            if idx >= pw.collider_to_entity.len() {
-                pw.collider_to_entity.resize(idx + 1, None);
-            }
-            pw.collider_to_entity[idx] = Some(99);
+            pw.collider_to_entity.insert(ch, 99);
         }
 
         pw.step();
@@ -2092,9 +2089,7 @@ mod tests {
         let col_handle = pw.collider_set.insert_with_parent(
             col, handle, &mut pw.rigid_body_set,
         );
-        let idx = col_handle.0.into_raw_parts().0 as usize;
-        pw.collider_to_entity.resize(idx + 1, None);
-        pw.collider_to_entity[idx] = Some(77);
+        pw.collider_to_entity.insert(col_handle, 77);
 
         pw.step();
 
@@ -2118,9 +2113,7 @@ mod tests {
         let col_handle = pw.collider_set.insert_with_parent(
             col, handle, &mut pw.rigid_body_set,
         );
-        let idx = col_handle.0.into_raw_parts().0 as usize;
-        pw.collider_to_entity.resize(idx + 1, None);
-        pw.collider_to_entity[idx] = Some(88);
+        pw.collider_to_entity.insert(col_handle, 88);
 
         pw.step();
 

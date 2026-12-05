@@ -1361,8 +1361,9 @@ fn joint_command_rejected(
 ///
 /// Drops every registration keyed by its external id (joints, pending joints,
 /// character controller, pending moves and teleports), then removes the body,
-/// which cascades collider and joint removal in Rapier. The collider reverse
-/// map is left as it is: see `remove_body_and_colliders`.
+/// which cascades collider and joint removal in Rapier. The colliders' entries
+/// in the reverse map stay until the next step has reported their removal:
+/// see `remove_body_and_colliders`.
 #[cfg(feature = "physics-2d")]
 pub fn despawn_physics_cleanup(
     world: &hecs::World,
@@ -1425,7 +1426,9 @@ fn read_entity_pose(world: &World, entity: hecs::Entity) -> (f32, f32, Option<f3
     (0.0, 0.0, None)
 }
 
-/// Drop the entity's live collider (if any) without touching its body.
+/// Drop the entity's live collider (if any) without touching its body. Its
+/// reverse-map entry stays until the next step has reported the removal: the
+/// handle goes to `removed_colliders`, which that step drains.
 #[cfg(feature = "physics-2d")]
 fn remove_live_collider(
     world: &mut World,
@@ -1437,20 +1440,22 @@ fn remove_live_collider(
         .ok()
         .map(|c| c.0);
     if let Some(h) = col_h {
-        // Reverse-map entry intentionally left in place — see
-        // `remove_body_and_colliders` for why (P1-14c).
-        physics.collider_set.remove(
-            h,
-            &mut physics.island_manager,
-            &mut physics.rigid_body_set,
-            true,
-        );
+        // The reverse-map entry stays until the next step — see
+        // `remove_body_and_colliders` for why (P1-14c, step 8b).
+        if physics
+            .collider_set
+            .remove(h, &mut physics.island_manager, &mut physics.rigid_body_set, true)
+            .is_some()
+        {
+            physics.removed_colliders.push(h);
+        }
         let _ = world.remove_one::<crate::physics::PhysicsColliderHandle>(entity);
     }
 }
 
 /// Shared body teardown: removes the body, which cascades collider and joint
-/// removal inside Rapier. The collider reverse map is left as it is (see below).
+/// removal inside Rapier. The colliders' reverse-map entries stay until the
+/// next step (see below).
 #[cfg(feature = "physics-2d")]
 fn remove_body_and_colliders(
     world: &hecs::World,
@@ -1470,16 +1475,20 @@ fn remove_body_and_colliders(
     // which left client-side "who am I overlapping" state leaking forever
     // (audit 2026-07, P1-14c).
     //
-    // The stale entry is NOT always harmless. Rapier frees the arena index at
-    // once and reuses it (LIFO), and `collider_handle_to_entity` looks up by
-    // index alone, ignoring the generation. A collider created before that next
-    // step (Pass 2 of `physics_sync_pre`: in this frame, or in a later one if
-    // this one runs no tick) overwrites the entry, and the removed collider's
-    // Stopped event is then reported against the NEW collider's entity:
-    // despawn(1) + a collider for 3 in the same frame gave Stopped(3, 2).
-    // Known, not fixed (id-reuse design §3): the map needs the generation.
-    // Once that step has run, the entry is read again only for a collider
-    // that recycles the index, and Pass 2 overwrites it when that one is made.
+    // The rule (step 8b): the map is keyed by the FULL handle, and each removal
+    // records its colliders in `removed_colliders`, whose entries
+    // `HyperionPhysicsWorld::step` drops once it has translated that step's
+    // events. Rapier frees the arena index at once and reuses it (LIFO): a
+    // collider created before that step (Pass 2 of `physics_sync_pre`, in this
+    // frame or in a later one if this one runs no tick) takes the index with a
+    // new generation, hence its own entry, and the removed collider's Stopped
+    // still names this entity. Looked up by index alone it named the newcomer:
+    // despawn(1) plus a collider for 3 in one batch gave Stopped(0, 3)
+    // (verify_physics p20-p31). The colliders are read before the remove,
+    // which cascades them.
+    if let Some(rb) = physics.rigid_body_set.get(body_handle) {
+        physics.removed_colliders.extend_from_slice(rb.colliders());
+    }
     physics.rigid_body_set.remove(
         body_handle,
         &mut physics.island_manager,
