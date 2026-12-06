@@ -14,7 +14,10 @@
     },
     "chrome-devtools-gpu": {
       "command": "sh",
-      "args": ["scripts/mcp-chrome-gpu.sh"]
+      "args": [
+        "-c",
+        "case \"$(uname -s)\" in Darwin) P=\"${HOME}/.cache/chrome-devtools-mcp/chrome-profile-webgpu\"; mkdir -p \"$P\"; exec npx -y chrome-devtools-mcp@latest \"--userDataDir=$P\" --chromeArg=--enable-webgpu-developer-features ;; Linux) C=\"${XDG_CACHE_HOME:-${HOME}/.cache}\"; P=\"${C%/}/chrome-devtools-mcp/chrome-profile-webgpu\"; mkdir -p \"$P\"; exec npx -y chrome-devtools-mcp@latest \"--userDataDir=$P\" --chromeArg=--enable-unsafe-webgpu --chromeArg=--enable-features=Vulkan --chromeArg=--use-angle=vulkan --chromeArg=--use-webgpu-power-preference=default-low-power ;; *) printf 'chrome-devtools-gpu: unsupported OS: %s\\n' \"$(uname -s)\" >&2; exit 2 ;; esac"
+      ]
     }
   }
 }
