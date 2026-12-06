@@ -735,11 +735,12 @@ All agent files require YAML frontmatter (`name`, `description`) to be registere
 
 ### MCP (`.mcp.json`)
 
-`.mcp.json` is the source of truth for the project's three MCP servers; the equivalent plugins are disabled in `.claude/settings.json` to avoid loading every tool twice. Antigravity (handoff of 2026-12-05) reads `.agents/mcp_config.json`, which mirrors them and adds `chrome-devtools-gpu` (Claude Code keeps that one in its local scope: `claude mcp get chrome-devtools-gpu`). Change the two files together.
+`.mcp.json` is the source of truth for the project's four MCP servers; the equivalent plugins are disabled in `.claude/settings.json` to avoid loading every tool twice. Antigravity (handoff of 2026-12-05) reads `.agents/mcp_config.json`, which mirrors the same four entries. Change the two files together.
 
 - **Context7** — Live documentation lookup for WebGPU, KTX2, wasm-bindgen, and other specs
 - **Playwright** (`@playwright/mcp`) — Browser automation for DOM-based checks in the demo harness. Until 2026-09-26 `.mcp.json` named `@anthropic-ai/mcp-playwright`, which does not exist (npm 404), so the server never connected
 - **chrome-devtools** — Real Chrome with GPU access. Preferred for anything WebGPU: `requestAdapter()` returns null headless, and this exposes console messages (WGSL validation errors), performance traces, and `evaluate_script` against the live `Hyperion` facade
+- **chrome-devtools-gpu** — Launches Chrome via `scripts/mcp-chrome-gpu.sh` with a dedicated persistent profile (`~/.cache/chrome-devtools-mcp/chrome-profile-webgpu` on Darwin, `${XDG_CACHE_HOME:-~/.cache}/chrome-devtools-mcp/chrome-profile-webgpu` on Linux): `--enable-webgpu-developer-features` on Darwin (unquantized GPU timestamps on Metal), and `--enable-unsafe-webgpu`, `--enable-features=Vulkan`, `--use-angle=vulkan`, `--use-webgpu-power-preference=default-low-power` on Linux. In Claude Code, a local-scope entry with the same name takes precedence.
 
 ### Workflows (`.claude/workflows/`)
 

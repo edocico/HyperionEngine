@@ -13,13 +13,8 @@
       "args": ["-y", "chrome-devtools-mcp@latest"]
     },
     "chrome-devtools-gpu": {
-      "command": "npx",
-      "args": [
-        "-y",
-        "chrome-devtools-mcp@latest",
-        "--userDataDir=/Users/edoardocicognani/.cache/chrome-devtools-mcp/chrome-profile-webgpu",
-        "--chromeArg=--enable-webgpu-developer-features"
-      ]
+      "command": "sh",
+      "args": ["scripts/mcp-chrome-gpu.sh"]
     }
   }
 }
