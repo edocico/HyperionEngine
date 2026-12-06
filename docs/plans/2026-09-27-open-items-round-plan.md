@@ -246,6 +246,7 @@ Decisioni rimandate, da prendere **prima del passo indicato**:
   - `audio.state`;
   - un hook di sblocco al primo gesto, verificato in Safari;
   - una segnalazione su bugs.webkit.org, perché la spec non chiede un gesto per `suspend()`.
+- **Dopo il giro — scelta strategica decisa (2026-12-06):** opzione (a) del readiness assessment (`docs/plans/2026-10-16-engine-readiness-assessment.md` §6). Hyperion resta un nucleo di rendering e simulazione (masterplan invariato), strutturato per ospitare in futuro un pacchetto core + un kit di gioco separato (plugin o pacchetto dedicato) basato esclusivamente sull'API pubblica.
 
 **Ripreso il 2026-09-30.** Dal 2026-09-29 il giro era in pausa per i test sul Mac (`docs/handoff/2026-09-29-mac-m2-handoff.md`, esito al §9). Le decisioni rimandate sono state preparate dal workflow `wf_c4b94385-585`, che ha riverificato ogni domanda nel codice e le ha passate a verificatori scettici. Su `sdfOversize` c'è stata anche una seconda ricerca indipendente. Le scelte sono state prese dall'utente il 2026-09-30 (sopra). Ordine da qui: 6 → 7 → 8 → 8b → 8c → 10 → 9.
 

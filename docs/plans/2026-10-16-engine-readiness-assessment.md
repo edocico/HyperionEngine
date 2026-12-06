@@ -165,6 +165,8 @@ Prima di pianificare le fasi dopo il giro va decisa una forca:
 
 In entrambi i casi il lavoro sul nucleo (§7, fasi 1-3) è lo stesso. Cambia chi possiede il resto.
 
+> **Decisione del proprietario (2026-12-06): opzione (a).** Hyperion resta un nucleo di rendering e simulazione (il masterplan resta l'autorità), strutturato fin dal nucleo per ospitare in futuro un pacchetto core + un kit di gioco separato (plugin o pacchetto dedicato) che consuma esclusivamente l'API pubblica.
+
 ## 7. Una strada realistica verso un gioco completo
 
 È un ordine proposto, da decidere col proprietario. Ogni fase è indipendente dal genere del gioco.
