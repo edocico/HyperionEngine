@@ -1,0 +1,9 @@
+=== M1 (worker runtime drops physics frame on empty world -> fails B and A only, C still passes) ===
+KILLED M1 (C passed, B failed, A failed)
+=== M2 (stale .rs source skips without env and fails under HYPERION_REQUIRE_REAL_WASM=1) ===
+KILLED M2 (8 skipped with reason without env, failed with HYPERION_REQUIRE_REAL_WASM=1)
+=== M3 (flipped default gravity sign +9.81 in types.ts fails default fall test) ===
+KILLED M3
+=== M4 (unauthorized glue import in physics-flag.ts caught by wasm-loader.test.ts) ===
+KILLED M4
+SUMMARY: 4/4 killed

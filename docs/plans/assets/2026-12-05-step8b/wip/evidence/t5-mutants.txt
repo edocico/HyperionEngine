@@ -1,0 +1,39 @@
+# Task 5 Mutation Testing Results (2026-12-06T22:15:34+01:00)
+# Base commit in mirror: e7fdbd8
+
+=== M1: SetGravity skips waking dynamic bodies on gravity change ===
+RESULT: KILLED (non-zero exit)
+test p45_set_gravity_updates_gravity_and_wakes_sleeping_dynamic_bodies ... FAILED
+thread 'p45_set_gravity_updates_gravity_and_wakes_sleeping_dynamic_bodies' (275) panicked at crates/hyperion-core/tests/verify_physics.rs:1692:5:
+test result: FAILED. 60 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+=== M2: SetGravity re-derives explicit controller ups too (ignores !entry.up_explicit) ===
+RESULT: KILLED (non-zero exit)
+test p46_set_gravity_rederives_derived_character_up_but_keeps_explicit_up ... FAILED
+thread 'p46_set_gravity_rederives_derived_character_up_but_keeps_explicit_up' (519) panicked at crates/hyperion-core/tests/verify_physics.rs:1715:5:
+test result: FAILED. 60 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+=== M3: CommandType::from_u8 returns None for 57 (simulates core missing SetGravity support) ===
+RESULT: KILLED (non-zero exit)
+test engine::tests::set_gravity_before_spawn_keeps_the_batch_intact_in_every_build ... FAILED
+test ring_buffer::tests::every_declared_command_type_is_decodable_and_fits_the_wire ... FAILED
+test ring_buffer::tests::max_command_type_matches_last_discriminant ... FAILED
+test ring_buffer::tests::set_gravity_protocol_entry_matches_wire_contract ... FAILED
+thread 'engine::tests::set_gravity_before_spawn_keeps_the_batch_intact_in_every_build' (732) panicked at crates/hyperion-core/src/engine.rs:3406:9:
+thread 'ring_buffer::tests::every_declared_command_type_is_decodable_and_fits_the_wire' (804) panicked at crates/hyperion-core/src/ring_buffer.rs:1174:36:
+thread 'ring_buffer::tests::max_command_type_matches_last_discriminant' (806) panicked at crates/hyperion-core/src/ring_buffer.rs:1133:9:
+thread 'ring_buffer::tests::set_gravity_protocol_entry_matches_wire_contract' (832) panicked at crates/hyperion-core/src/ring_buffer.rs:1187:9:
+test result: FAILED. 221 passed; 4 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+=== M4: Engine::state_hash skips integration_parameters.length_unit ===
+RESULT: KILLED (non-zero exit)
+test p48_state_hash_covers_gravity_length_unit_and_character_up ... FAILED
+thread 'p48_state_hash_covers_gravity_length_unit_and_character_up' (1122) panicked at crates/hyperion-core/tests/verify_physics.rs:1746:5:
+test result: FAILED. 66 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+=== M5: TS ENGINE_LEVEL_COMMANDS omits CommandType.SetGravity ===
+RESULT: KILLED (non-zero exit)
+ FAIL  src/backpressure.test.ts > phase 17 lighting commands (53-56) > setGravity writes SetGravity (57) on entity 0, survives entity 0 despawn purge, and coalesces last-wins
+AssertionError: expected [] to deeply equal [ Array(1) ]
+
+SUMMARY: 5/5 killed

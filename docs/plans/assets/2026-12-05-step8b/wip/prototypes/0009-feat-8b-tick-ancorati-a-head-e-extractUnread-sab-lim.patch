@@ -1,0 +1,331 @@
+From b1d9401c01d53db651ba01c6c209ef6584e30e07 Mon Sep 17 00:00:00 2001
+From: edocico <edoardo.cico@gmail.com>
+Date: Sun, 6 Dec 2026 22:39:34 +0100
+Subject: [PATCH] feat(8b): tick ancorati a head e extractUnread(sab, limit)
+
+---
+ ts/src/engine-worker.ts      |  4 +-
+ ts/src/ring-buffer.test.ts   | 79 ++++++++++++++++++++++++++++++++++++
+ ts/src/ring-buffer.ts        | 25 ++++++++----
+ ts/src/tick-sequencer.ts     |  9 ++--
+ ts/src/worker-bridge.test.ts | 72 ++++++++++++++++++++++++++++++++
+ ts/src/worker-bridge.ts      |  9 ++--
+ 6 files changed, 182 insertions(+), 16 deletions(-)
+
+diff --git a/ts/src/engine-worker.ts b/ts/src/engine-worker.ts
+index 411d4a9..2aa1a71 100644
+--- a/ts/src/engine-worker.ts
++++ b/ts/src/engine-worker.ts
+@@ -41,6 +41,8 @@ interface TickMessage {
+   dt: number;
+   /** The bridge's number for this tick, echoed in `tick-done` (TickSequencer). */
+   seq?: number;
++  /** Producer ring write head recorded right after this tick's flush. */
++  head?: number;
+ }
+ 
+ type WorkerMessage = InitMessage | TickMessage | StateHashMessage;
+@@ -97,7 +99,7 @@ self.onmessage = async (event: MessageEvent<WorkerMessage>) => {
+     case "tick": {
+       if (!wasm || !commandBuffer) return;
+ 
+-      const { bytes } = extractUnread(commandBuffer);
++      const { bytes } = extractUnread(commandBuffer, msg.head);
+       if (bytes.length > 0) {
+         wasm.engine_push_commands(bytes);
+       }
+diff --git a/ts/src/ring-buffer.test.ts b/ts/src/ring-buffer.test.ts
+index 617447c..e05685d 100644
+--- a/ts/src/ring-buffer.test.ts
++++ b/ts/src/ring-buffer.test.ts
+@@ -410,3 +410,82 @@ describe('step 8b SetGravity command type', () => {
+     expect(dv.getFloat32(9, true)).toBeCloseTo(-20);
+   });
+ });
++
++// ── Step 8b Task 9: extractUnread(sab, limit) ──────────────────
++describe('step 8b task 9 extractUnread(sab, limit)', () => {
++  it('stops at limit when newer commands were flushed, and returns empty when limit === readHead', () => {
++    const sab = new SharedArrayBuffer(HEADER_SIZE + 256);
++    const prod = new RingBufferProducer(sab);
++
++    expect(extractUnread(sab, 0).bytes.length).toBe(0);
++
++    // Frame 1 flush: one SpawnEntity(10) -> 6 bytes
++    expect(prod.spawnEntity(10)).toBe(true);
++    const head1 = (prod as unknown as { writeHead: number }).writeHead;
++    expect(head1).toBe(6);
++
++    // Frame 2 flush happens before lagging worker processes tick 1: SpawnEntity(20) -> +6 bytes
++    expect(prod.spawnEntity(20)).toBe(true);
++
++    const frame1 = extractUnread(sab, head1);
++    expect(frame1.bytes.length).toBe(6);
++    expect(new DataView(frame1.bytes.buffer, frame1.bytes.byteOffset).getUint32(1, true)).toBe(10);
++
++    // Calling again with limit === current readHead (head1) yields 0 bytes.
++    expect(extractUnread(sab, head1).bytes.length).toBe(0);
++
++    // Next extract reads Frame 2's 6 bytes cleanly.
++    const frame2 = extractUnread(sab);
++    expect(frame2.bytes.length).toBe(6);
++    expect(new DataView(frame2.bytes.buffer, frame2.bytes.byteOffset).getUint32(1, true)).toBe(20);
++  });
++
++  it('extracts exact span across wrap-around, including limit === 0 and wrapping past 0', () => {
++    // capacity = 60 (multiple of 4), SpawnEntity = 6 bytes, SetGravity = 13 bytes
++    const sab = new SharedArrayBuffer(HEADER_SIZE + 60);
++    const prod = new RingBufferProducer(sab);
++
++    // Advance readHead to 48 (8 * 6 = 48)
++    for (let i = 0; i < 8; i++) expect(prod.spawnEntity(i)).toBe(true);
++    expect(extractUnread(sab).bytes.length).toBe(48);
++
++    // Case A: 2 * SpawnEntity = 12 bytes wraps writeHead cleanly to 0; then Frame 2 writes SetGravity (13 B -> 13).
++    expect(prod.spawnEntity(101)).toBe(true);
++    expect(prod.spawnEntity(102)).toBe(true);
++    const limitZero = (prod as unknown as { writeHead: number }).writeHead;
++    expect(limitZero).toBe(0);
++
++    expect(prod.writeCommand(CommandType.SetGravity, 0, new Float32Array([0, -20]))).toBe(true);
++
++    const wrapZero = extractUnread(sab, limitZero);
++    expect(wrapZero.bytes.length).toBe(12);
++    expect(new DataView(wrapZero.bytes.buffer, wrapZero.bytes.byteOffset).getUint32(1, true)).toBe(101);
++    expect(new DataView(wrapZero.bytes.buffer, wrapZero.bytes.byteOffset + 6).getUint32(1, true)).toBe(102);
++
++    const restA = extractUnread(sab);
++    expect(restA.bytes.length).toBe(13);
++    expect(restA.bytes[0]).toBe(CommandType.SetGravity);
++
++    // Re-position readHead to 48 (head 13 + 35 = 48: 29 + 6 -> use capacity cleanly)
++    // Current head = 13; 48 - 13 = 35 = 7 * 5 (DespawnEntity = 5 bytes)
++    for (let i = 0; i < 7; i++) expect(prod.despawnEntity(i)).toBe(true);
++    expect(extractUnread(sab).bytes.length).toBe(35);
++
++    // Case B: readHead = 48; 3 * SpawnEntity = 18 bytes wraps past 0 to head 6; Frame 2 writes SetGravity (13 B -> 19).
++    expect(prod.spawnEntity(201)).toBe(true);
++    expect(prod.spawnEntity(202)).toBe(true);
++    expect(prod.spawnEntity(203)).toBe(true);
++    const limitSix = (prod as unknown as { writeHead: number }).writeHead;
++    expect(limitSix).toBe(6);
++
++    expect(prod.writeCommand(CommandType.SetGravity, 0, new Float32Array([8, 0]))).toBe(true);
++
++    const wrapPast = extractUnread(sab, limitSix);
++    expect(wrapPast.bytes.length).toBe(18);
++    expect(new DataView(wrapPast.bytes.buffer, wrapPast.bytes.byteOffset + 12).getUint32(1, true)).toBe(203);
++
++    const restB = extractUnread(sab);
++    expect(restB.bytes.length).toBe(13);
++    expect(restB.bytes[0]).toBe(CommandType.SetGravity);
++  });
++});
+diff --git a/ts/src/ring-buffer.ts b/ts/src/ring-buffer.ts
+index 5ca4ba2..a440bd2 100644
+--- a/ts/src/ring-buffer.ts
++++ b/ts/src/ring-buffer.ts
+@@ -195,11 +195,12 @@ export class RingBufferProducer {
+     this.f32View = new Float32Array(buffer, HEADER_SIZE, this.capacity / 4);
+   }
+ 
+-  private get writeHead(): number {
++  /** Current ring write head offset in bytes `[0, capacity)`. */
++  get writeHead(): number {
+     return Atomics.load(this.header, WRITE_HEAD_OFFSET);
+   }
+ 
+-  private set writeHead(val: number) {
++  private setWriteHead(val: number): void {
+     Atomics.store(this.header, WRITE_HEAD_OFFSET, val);
+   }
+ 
+@@ -293,7 +294,7 @@ export class RingBufferProducer {
+     }
+ 
+     // Commit write head
+-    this.writeHead = pos % this.capacity;
++    this.setWriteHead(pos % this.capacity);
+     return true;
+   }
+ 
+@@ -373,20 +374,28 @@ export function createRingBuffer(capacity: number): SharedArrayBuffer | ArrayBuf
+ }
+ 
+ /**
+- * Extract unread bytes from a ring buffer SharedArrayBuffer.
++ * Extract unread bytes from a ring buffer SharedArrayBuffer up to `limit` (or the
++ * current write head if omitted).
+  *
+  * Returns a contiguous Uint8Array of command bytes (handling wrap-around)
+- * and advances the read head to the current write head.
++ * and advances the read head to that boundary. Pinning `limit` to the write
++ * head recorded right after a frame's flush guarantees tick `k` consumes only
++ * commands flushed before tick `k` (never later frames' commands), at the cost
++ * that under worker lag the ring holds up to one extra frame of commands until
++ * the subsequent tick catches up.
+  *
+- * Used by the Worker to bridge SAB → engine_push_commands().
++ * Used by the Worker (and Mode C) to bridge SAB → engine_push_commands().
+  */
+-export function extractUnread(sab: SharedArrayBuffer): {
++export function extractUnread(
++  sab: SharedArrayBuffer,
++  limit?: number,
++): {
+   bytes: Uint8Array;
+   capacity: number;
+ } {
+   const header = new Int32Array(sab, 0, 8);
+   const capacity = sab.byteLength - HEADER_SIZE;
+-  const writeHead = Atomics.load(header, WRITE_HEAD_OFFSET);
++  const writeHead = limit !== undefined ? limit : Atomics.load(header, WRITE_HEAD_OFFSET);
+   const readHead = Atomics.load(header, READ_HEAD_OFFSET);
+ 
+   if (writeHead === readHead) {
+diff --git a/ts/src/tick-sequencer.ts b/ts/src/tick-sequencer.ts
+index fe4542c..7d2266f 100644
+--- a/ts/src/tick-sequencer.ts
++++ b/ts/src/tick-sequencer.ts
+@@ -7,10 +7,11 @@
+  *
+  * The contract every bridge keeps: once the engine has processed tick `s`, it
+  * has consumed every command written before tick `s` was sent. A flush happens
+- * at the start of `tick()`, before `send()`, so a command written now is
+- * consumed by the tick numbered `nextSeq` at the latest — earlier, when a
+- * lagging worker handles an older tick after the write (it reads up to the
+- * write head). `processed.seq >= nextSeq-at-write` therefore proves it consumed.
++ * at the start of `tick()`, before `send()` and before reading the post-flush
++ * `head` carried by that tick, so tick `s` consumes **only** up to `head_s`
++ * (never overtaking commands flushed for later ticks when a worker lags). A
++ * despawn stamped at `nextSeq` is flushed before `head_{nextSeq}`, so
++ * `processed.seq >= nextSeq-at-write` still proves it consumed.
+  */
+ export class TickSequencer {
+   private sent = 0;
+diff --git a/ts/src/worker-bridge.test.ts b/ts/src/worker-bridge.test.ts
+index e5743f1..ade56c6 100644
+--- a/ts/src/worker-bridge.test.ts
++++ b/ts/src/worker-bridge.test.ts
+@@ -2,6 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
+ import { createDirectBridge, createWorkerBridge, createFullIsolationBridge } from './worker-bridge';
+ import { WasmBuildError, WorkerStartError, type InitializedWasm } from './wasm-loader';
+ import { EMPTY_PHYSICS_FRAME } from './physics-wire';
++import { extractUnread } from './ring-buffer';
+ 
+ // Phase 5b §4.2: `transparentCount` and `entityIdsGeneration` must reach
+ // `latestRenderState` in every mode. The worker messages are untyped, so these
+@@ -390,4 +391,75 @@ describe('Task 7 build options, ready features, error classes, and physicsConfig
+     expect(EMPTY_PHYSICS_FRAME.collisions.byteLength).toBe(0);
+     coreBridge.destroy();
+   });
++
++  it('Task 9 Mode B & A: tick messages carry post-flush head so a lagging worker reads only each tick\'s commands', async () => {
++    vi.stubGlobal('Worker', FakeWorker);
++    vi.stubGlobal('MessageChannel', FakeChannel);
++    vi.stubGlobal('crossOriginIsolated', true);
++
++    const bridgeB = createWorkerBridge();
++    const wB = FakeWorker.all.at(-1)!;
++    const initB = wB.postMessage.mock.calls[0][0] as { type: string; commandBuffer: SharedArrayBuffer };
++    wB.deliver({ type: 'ready', features: { physics2d: false, devTools: false, physicsDebug: false } });
++    await bridgeB.ready();
++
++    // Flush tick 1 (entity 10) and tick 2 (entity 20) BEFORE worker processes tick 1.
++    bridgeB.commandBuffer.spawnEntity(10);
++    bridgeB.tick(1 / 60);
++    const tick1Msg = wB.postMessage.mock.calls.at(-1)![0] as { type: string; seq: number; head?: number };
++    expect(tick1Msg.head).toBeTypeOf('number');
++    expect(tick1Msg.head!).toBeGreaterThan(0);
++
++    bridgeB.commandBuffer.spawnEntity(20);
++    bridgeB.tick(1 / 60);
++    const tick2Msg = wB.postMessage.mock.calls.at(-1)![0] as { type: string; seq: number; head?: number };
++    expect(tick2Msg.head!).toBeGreaterThan(tick1Msg.head!);
++
++    // Lagging worker drains tick 1 up to tick1Msg.head, then tick 2 up to tick2Msg.head:
++    const bytes1 = extractUnread(initB.commandBuffer, tick1Msg.head).bytes;
++    expect(bytes1.length).toBe(6);
++    expect(new DataView(bytes1.buffer, bytes1.byteOffset).getUint32(1, true)).toBe(10);
++
++    const bytes2 = extractUnread(initB.commandBuffer, tick2Msg.head).bytes;
++    expect(bytes2.length).toBe(6);
++    expect(new DataView(bytes2.buffer, bytes2.byteOffset).getUint32(1, true)).toBe(20);
++    bridgeB.destroy();
++
++    // Mode A also stamps post-flush head on tick messages.
++    const canvas = { clientWidth: 100, clientHeight: 100, transferControlToOffscreen: () => ({}) } as unknown as HTMLCanvasElement;
++    vi.stubGlobal('window', { devicePixelRatio: 1 });
++    const bridgeA = createFullIsolationBridge(canvas);
++    const ecsWorker = FakeWorker.all[FakeWorker.all.length - 2];
++    const renderWorker = FakeWorker.all[FakeWorker.all.length - 1];
++    ecsWorker.deliver({ type: 'ready', features: { physics2d: false, devTools: false, physicsDebug: false } });
++    renderWorker.deliver({ type: 'ready' });
++    await bridgeA.ready();
++
++    bridgeA.commandBuffer.spawnEntity(33);
++    bridgeA.tick(1 / 60);
++    const tickA = ecsWorker.postMessage.mock.calls.at(-1)![0] as { type: string; head?: number };
++    expect(tickA.head).toBe(6);
++    bridgeA.destroy();
++  });
++
++  it('Task 9 Mode C: reads up to post-flush head on each tick', async () => {
++    vi.stubGlobal('crossOriginIsolated', true);
++    const pushed: number[] = [];
++    const base = fakeInitWasm(0);
++    const glue = {
++      ...base.glue,
++      engine_push_commands: (bytes: Uint8Array) => {
++        for (let off = 0; off + 6 <= bytes.length; off += 6) {
++          pushed.push(new DataView(bytes.buffer, bytes.byteOffset + off).getUint32(1, true));
++        }
++      },
++    };
++    const bridge = await createDirectBridge(async () => ({ glue, output: base.output }));
++    bridge.commandBuffer.spawnEntity(41);
++    bridge.tick(1 / 60);
++    bridge.commandBuffer.spawnEntity(42);
++    bridge.tick(1 / 60);
++    expect(pushed).toEqual([41, 42]);
++    bridge.destroy();
++  });
+ });
+diff --git a/ts/src/worker-bridge.ts b/ts/src/worker-bridge.ts
+index d7f437a..dc6d699 100644
+--- a/ts/src/worker-bridge.ts
++++ b/ts/src/worker-bridge.ts
+@@ -249,7 +249,8 @@ export function createWorkerBridge(
+     },
+     tick(dt: number) {
+       commandBuffer.flush();
+-      worker.postMessage({ type: "tick", dt, seq: ticks.send() });
++      const head = producer.writeHead;
++      worker.postMessage({ type: "tick", dt, seq: ticks.send(), head });
+     },
+     get nextTickSeq() {
+       return ticks.nextSeq;
+@@ -466,7 +467,8 @@ export function createFullIsolationBridge(
+     },
+     tick(dt: number) {
+       commandBuffer.flush();
+-      ecsWorker.postMessage({ type: "tick", dt, seq: ticksA.send() });
++      const head = producer.writeHead;
++      ecsWorker.postMessage({ type: "tick", dt, seq: ticksA.send(), head });
+     },
+     get nextTickSeq() {
+       return ticksA.nextSeq;
+@@ -592,8 +594,9 @@ export async function createDirectBridge(
+     },
+     tick(dt: number) {
+       commandBuffer.flush();
++      const head = producer.writeHead;
+       const seq = ticksC.send();
+-      const { bytes } = extractUnread(buffer as SharedArrayBuffer);
++      const { bytes } = extractUnread(buffer as SharedArrayBuffer, head);
+       if (bytes.length > 0) {
+         engine.engine_push_commands(bytes);
+       }
+-- 
+2.56.1
+

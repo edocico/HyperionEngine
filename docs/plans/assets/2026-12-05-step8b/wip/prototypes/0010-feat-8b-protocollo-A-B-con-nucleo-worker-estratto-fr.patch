@@ -1,0 +1,1575 @@
+From 8900dfe3d398b2fbe242c1d61659e44e23e69cae Mon Sep 17 00:00:00 2001
+From: edocico <edoardo.cico@gmail.com>
+Date: Sun, 6 Dec 2026 22:44:46 +0100
+Subject: [PATCH] feat(8b): protocollo A/B con nucleo worker estratto, frame su
+ tick-done, batch query e PendingRequests
+
+---
+ ts/src/engine-worker-runtime.test.ts | 223 +++++++++++++++++++++++++
+ ts/src/engine-worker-runtime.ts      | 212 ++++++++++++++++++++++++
+ ts/src/engine-worker.ts              | 126 ++------------
+ ts/src/hyperion.test.ts              | 110 +++++++++++++
+ ts/src/pending-requests.test.ts      |  71 ++++++++
+ ts/src/pending-requests.ts           | 106 ++++++++++++
+ ts/src/physics-api.ts                |   3 +
+ ts/src/physics-wire.ts               |  21 +++
+ ts/src/worker-bridge.test.ts         | 236 ++++++++++++++++++++++++++-
+ ts/src/worker-bridge.ts              | 176 +++++++++++++++-----
+ 10 files changed, 1126 insertions(+), 158 deletions(-)
+ create mode 100644 ts/src/engine-worker-runtime.test.ts
+ create mode 100644 ts/src/engine-worker-runtime.ts
+ create mode 100644 ts/src/pending-requests.test.ts
+ create mode 100644 ts/src/pending-requests.ts
+
+diff --git a/ts/src/engine-worker-runtime.test.ts b/ts/src/engine-worker-runtime.test.ts
+new file mode 100644
+index 0000000..74770bd
+--- /dev/null
++++ b/ts/src/engine-worker-runtime.test.ts
+@@ -0,0 +1,223 @@
++import { describe, it, expect, vi } from 'vitest';
++import { createEngineWorkerRuntime } from './engine-worker-runtime';
++import { WasmBuildError, type WasmLoader } from './wasm-loader';
++import { RingBufferProducer } from './ring-buffer';
++
++const HEADER_SIZE = 32;
++
++function makePhysicsWorkerGlue(opts: {
++  entityCount?: () => number;
++  collisionCount?: () => number;
++  charCount?: () => number;
++  onRaycast?: () => number;
++  onConfigure?: (gx: number, gy: number, upm: number) => void;
++  onInit?: () => void;
++  stateHash?: () => bigint;
++}) {
++  const mem = new WebAssembly.Memory({ initial: 1 });
++  const dv = new DataView(mem.buffer);
++  // One collision event at offset 256 (12B): [7, 8, stopped=1, sensor=1, removed=1]
++  dv.setUint32(256, 7, true);
++  dv.setUint32(260, 8, true);
++  dv.setUint8(264, 1);
++  dv.setUint8(265, 1);
++  dv.setUint8(266, 1);
++  // Raycast hit [toi, nx, ny] at offset 512
++  dv.setFloat32(512, 1.25, true);
++  dv.setFloat32(516, 0, true);
++  dv.setFloat32(520, 1, true);
++  // AABB entity [44] at offset 640
++  dv.setUint32(640, 44, true);
++
++  return {
++    mem,
++    glue: {
++      engine_init: () => opts.onInit?.(),
++      engine_push_commands: vi.fn(),
++      engine_update: vi.fn(),
++      engine_tick_count: () => 5n,
++      engine_render_state_count: () => opts.entityCount?.() ?? 0,
++      engine_render_state_ptr: () => 0,
++      engine_render_state_f32_len: () => 0,
++      engine_gpu_entity_count: () => opts.entityCount?.() ?? 0,
++      engine_gpu_transforms_ptr: () => 0,
++      engine_gpu_transforms_f32_len: () => 0,
++      engine_gpu_bounds_ptr: () => 0,
++      engine_gpu_bounds_f32_len: () => 0,
++      engine_gpu_render_meta_ptr: () => 0,
++      engine_gpu_render_meta_len: () => 0,
++      engine_gpu_tex_indices_ptr: () => 0,
++      engine_gpu_tex_indices_len: () => 0,
++      engine_gpu_prim_params_ptr: () => 0,
++      engine_gpu_prim_params_f32_len: () => 0,
++      engine_gpu_entity_ids_ptr: () => 0,
++      engine_gpu_entity_ids_len: () => 0,
++      engine_listener_x: () => 0,
++      engine_listener_y: () => 0,
++      engine_listener_z: () => 0,
++      engine_memory: () => mem,
++      engine_state_hash: opts.stateHash,
++      engine_physics_configure: (gx: number, gy: number, upm: number) => {
++        opts.onConfigure?.(gx, gy, upm);
++        return true;
++      },
++      engine_collision_events_count: () => opts.collisionCount?.() ?? 0,
++      engine_collision_events_ptr: () => 256,
++      engine_contact_force_events_count: () => 0,
++      engine_contact_force_events_ptr: () => 0,
++      engine_physics_raycast: (_a: number, _b: number, _c: number, _d: number, _e: number, _f: number, _g: number, _h: number) =>
++        opts.onRaycast ? opts.onRaycast() : 10,
++      engine_physics_raycast_result_ptr: () => 512,
++      engine_physics_overlap_aabb: (_a: number, _b: number, _c: number, _d: number, _e: number, _f: number, _g: number) => 1,
++      engine_physics_overlap_circle: (_a: number, _b: number, _c: number, _d: number, _e: number, _f: number) => 0,
++      engine_physics_overlap_results_ptr: () => 640,
++      engine_character_states_count: () => opts.charCount?.() ?? 0,
++      engine_character_states_ptr: () => 0,
++    },
++  };
++}
++
++describe('engine-worker-runtime', () => {
++  it('init applies physicsConfig before posting ready with detected features', async () => {
++    const events: string[] = [];
++    const { glue } = makePhysicsWorkerGlue({
++      onInit: () => events.push('init'),
++      onConfigure: (gx, gy, upm) => events.push(`configure(${gx},${gy},${upm})`),
++    });
++    const posted: unknown[] = [];
++    const runtime = createEngineWorkerRuntime({
++      post: (msg) => {
++        events.push(`post:${msg.type}`);
++        posted.push(msg);
++      },
++      loadWasm: async () => ({ glue, output: {} }),
++    });
++
++    const sab = new SharedArrayBuffer(HEADER_SIZE + 256);
++    await runtime.onMessage({
++      type: 'init',
++      commandBuffer: sab,
++      build: 'physics',
++      physicsConfig: { unitsPerMeter: 100, gravity: { x: 0, y: -981 } },
++    });
++
++    expect(events).toEqual(['init', 'configure(0,-981,100)', 'post:ready']);
++    expect(posted[0]).toEqual({
++      type: 'ready',
++      features: { physics2d: true, devTools: false, physicsDebug: false },
++    });
++  });
++
++  it('init load failure posts error with stage wasm-load', async () => {
++    const posted: unknown[] = [];
++    const loadWasm: WasmLoader = async () => {
++      throw new WasmBuildError({
++        build: 'physics',
++        reason: 'load',
++        specifier: '../wasm-physics/hyperion_core.js',
++        npmScript: 'build:wasm:physics',
++      });
++    };
++    const runtime = createEngineWorkerRuntime({
++      post: (msg) => posted.push(msg),
++      loadWasm,
++    });
++
++    await runtime.onMessage({
++      type: 'init',
++      commandBuffer: new SharedArrayBuffer(HEADER_SIZE + 64),
++      build: 'physics',
++    });
++
++    expect(posted).toHaveLength(1);
++    expect(posted[0]).toMatchObject({
++      type: 'error',
++      stage: 'wasm-load',
++      build: 'physics',
++      npmScript: 'build:wasm:physics',
++    });
++  });
++
++  it('tick carries physics beside renderState on empty world with events, with buffers in transfer list; omits when frame is empty', async () => {
++    let colCount = 1;
++    const { glue } = makePhysicsWorkerGlue({
++      entityCount: () => 0, // empty world!
++      collisionCount: () => colCount,
++    });
++    const posted: Array<{ msg: any; transfer: Transferable[] }> = [];
++    const runtime = createEngineWorkerRuntime({
++      post: (msg, transfer = []) => posted.push({ msg, transfer }),
++      loadWasm: async () => ({ glue, output: {} }),
++    });
++
++    const sab = new SharedArrayBuffer(HEADER_SIZE + 256);
++    const prod = new RingBufferProducer(sab);
++    await runtime.onMessage({ type: 'init', commandBuffer: sab, build: 'physics' });
++
++    prod.spawnEntity(1);
++    await runtime.onMessage({ type: 'tick', dt: 1 / 60, seq: 1, head: prod.writeHead });
++    expect(glue.engine_push_commands).toHaveBeenCalledTimes(1);
++
++    const tick1 = posted[1];
++    expect(tick1.msg.type).toBe('tick-done');
++    expect(tick1.msg.renderState.entityCount).toBe(0);
++    expect(tick1.msg.physics).toBeDefined();
++    expect(tick1.msg.physics.collisions.byteLength).toBe(12);
++    expect(tick1.transfer).toContain(tick1.msg.physics.collisions);
++
++    // Tick 2 with 0 events and 0 characters omits physics field.
++    colCount = 0;
++    await runtime.onMessage({ type: 'tick', dt: 1 / 60, seq: 2, head: prod.writeHead });
++    const tick2 = posted[2];
++    expect(tick2.msg.type).toBe('tick-done');
++    expect('physics' in tick2.msg && tick2.msg.physics !== undefined).toBe(false);
++    expect(tick2.transfer).toEqual([]);
++  });
++
++  it('physics-query batch returns one physics-query-result in order, isolates thrown export errors, and answers while paused', async () => {
++    let throwRaycast = false;
++    const { glue } = makePhysicsWorkerGlue({
++      onRaycast: () => {
++        if (throwRaycast) throw new Error('raycast exploded');
++        return 10;
++      },
++      stateHash: () => 0xabcdef123456n,
++    });
++    const posted: any[] = [];
++    const runtime = createEngineWorkerRuntime({
++      post: (msg) => posted.push(msg),
++      loadWasm: async () => ({ glue, output: {} }),
++    });
++
++    await runtime.onMessage({
++      type: 'init',
++      commandBuffer: new SharedArrayBuffer(HEADER_SIZE + 64),
++      build: 'physics',
++    });
++
++    // Trigger batch WITHOUT calling tick (paused) and with throwing raycast.
++    throwRaycast = true;
++    await runtime.onMessage({
++      type: 'physics-query',
++      batch: [
++        { id: 101, query: { type: 'raycast', ox: 0, oy: 0, dx: 1, dy: 0, maxToi: 10 } },
++        { id: 102, query: { type: 'aabb', minX: 0, minY: 0, maxX: 5, maxY: 5 } },
++      ],
++    });
++
++    expect(posted[1]).toEqual({
++      type: 'physics-query-result',
++      results: [
++        { id: 101, response: { ok: false, error: 'raycast exploded' } },
++        { id: 102, response: { ok: true, type: 'aabb', entities: [44] } },
++      ],
++    });
++
++    await runtime.onMessage({ type: 'state-hash', requestId: 7 });
++    expect(posted[2]).toEqual({
++      type: 'state-hash-result',
++      requestId: 7,
++      hash: BigInt('0xabcdef123456').toString(),
++    });
++  });
++});
+diff --git a/ts/src/engine-worker-runtime.ts b/ts/src/engine-worker-runtime.ts
+new file mode 100644
+index 0000000..beb86ea
+--- /dev/null
++++ b/ts/src/engine-worker-runtime.ts
+@@ -0,0 +1,212 @@
++import { extractUnread, HEARTBEAT_W1_OFFSET } from './ring-buffer';
++import type { ResolvedPhysicsConfig } from './types';
++import {
++  EMPTY_WASM_FEATURES,
++  featuresOf,
++  loadEngineGlue,
++  WasmBuildError,
++  type WasmBuild,
++  type WasmFeatures,
++  type WasmLoader,
++} from './wasm-loader';
++import {
++  captureRenderState,
++  type WasmEngine,
++  type WorkerRenderState,
++} from './worker-render-state';
++import {
++  capturePhysicsFrame,
++  isPhysicsFrameEmpty,
++  physicsFrameTransferables,
++  servePhysicsQuery,
++  type BatchedPhysicsQuery,
++  type BatchedPhysicsQueryResult,
++  type PhysicsFrame,
++  type PhysicsWireWasm,
++} from './physics-wire';
++
++export type PhysicsWasmEngine = WasmEngine & {
++  engine_physics_configure?: (gravity_x: number, gravity_y: number, units_per_meter: number) => boolean;
++};
++
++/** Canonical inbound messages accepted by the Engine Worker runtime (P12). */
++export type EngineWorkerInMessage =
++  | {
++      readonly type: 'init';
++      readonly commandBuffer: SharedArrayBuffer;
++      readonly build?: WasmBuild;
++      readonly physicsConfig?: ResolvedPhysicsConfig;
++    }
++  | {
++      readonly type: 'tick';
++      readonly dt: number;
++      readonly seq?: number;
++      readonly head?: number;
++    }
++  | {
++      readonly type: 'physics-query';
++      readonly batch: readonly BatchedPhysicsQuery[];
++    }
++  | {
++      readonly type: 'state-hash';
++      readonly requestId: number;
++    };
++
++/** Canonical outbound messages posted by the Engine Worker runtime (P12). */
++export type EngineWorkerOutMessage =
++  | {
++      readonly type: 'ready';
++      readonly features: WasmFeatures;
++    }
++  | {
++      readonly type: 'error';
++      readonly error: string;
++      readonly stage?: 'wasm-load';
++      readonly build?: WasmBuild;
++      readonly specifier?: string;
++      readonly npmScript?: string;
++    }
++  | {
++      readonly type: 'tick-done';
++      readonly dt: number;
++      readonly seq?: number;
++      readonly tickCount: number;
++      readonly renderState: WorkerRenderState;
++      /**
++       * Main-thread-only physics frame shipped BESIDE `renderState` (never inside
++       * it, so Mode A's render-worker forward never touches frame buffers).
++       */
++      readonly physics?: PhysicsFrame;
++    }
++  | {
++      readonly type: 'physics-query-result';
++      readonly results: readonly BatchedPhysicsQueryResult[];
++    }
++  | {
++      readonly type: 'state-hash-result';
++      readonly requestId: number;
++      readonly hash: string | null;
++    };
++
++export interface EngineWorkerRuntimeDeps {
++  readonly post: (msg: EngineWorkerOutMessage, transfer?: Transferable[]) => void;
++  readonly loadWasm?: WasmLoader;
++}
++
++/**
++ * Pure message handler backing `engine-worker.ts` and headless loopback tests.
++ * Keeps no direct reference to `self`, letting Vitest run the real worker protocol.
++ */
++export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
++  onMessage(msg: EngineWorkerInMessage): Promise<void>;
++} {
++  const loadWasm = deps.loadWasm ?? loadEngineGlue;
++  let wasm: PhysicsWasmEngine | null = null;
++  let features: WasmFeatures = EMPTY_WASM_FEATURES;
++  let loadedBuild: WasmBuild = 'core';
++  let commandBuffer: SharedArrayBuffer | null = null;
++
++  return {
++    async onMessage(msg: EngineWorkerInMessage): Promise<void> {
++      switch (msg.type) {
++        case 'init': {
++          const build: WasmBuild = msg.build ?? 'core';
++          loadedBuild = build;
++          try {
++            const { glue } = await loadWasm(build);
++            features = featuresOf(glue);
++            wasm = glue as unknown as PhysicsWasmEngine;
++            commandBuffer = msg.commandBuffer;
++
++            wasm.engine_init();
++            if (features.physics2d && msg.physicsConfig) {
++              const { gravity, unitsPerMeter } = msg.physicsConfig;
++              wasm.engine_physics_configure?.(gravity.x, gravity.y, unitsPerMeter);
++            }
++
++            deps.post({ type: 'ready', features });
++          } catch (e) {
++            if (e instanceof WasmBuildError) {
++              deps.post({
++                type: 'error',
++                error: e.message,
++                stage: 'wasm-load',
++                build: e.build,
++                specifier: e.specifier,
++                npmScript: e.npmScript,
++              });
++            } else {
++              deps.post({ type: 'error', error: String(e) });
++            }
++          }
++          break;
++        }
++
++        case 'state-hash': {
++          // Determinism harness (Phase 16): dev-tools builds only.
++          const hash = wasm?.engine_state_hash?.() ?? null;
++          deps.post({
++            type: 'state-hash-result',
++            requestId: msg.requestId,
++            // BigInt does not survive structured clone limits in all targets —
++            // ship as string, parse bridge-side.
++            hash: hash === null ? null : hash.toString(),
++          });
++          break;
++        }
++
++        case 'physics-query': {
++          if (!wasm) return;
++          const wireWasm = wasm as unknown as PhysicsWireWasm;
++          const results: BatchedPhysicsQueryResult[] = msg.batch.map((item) => ({
++            id: item.id,
++            response: features.physics2d
++              ? servePhysicsQuery(wireWasm, item.query)
++              : {
++                  ok: false,
++                  error: `Physics query failed: loaded WASM build '${loadedBuild}' lacks physics-2d. Pass physics: '2d' to Hyperion.create() (rebuild with: npm --prefix ts run build:wasm:physics).`,
++                },
++          }));
++          deps.post({ type: 'physics-query-result', results });
++          break;
++        }
++
++        case 'tick': {
++          if (!wasm || !commandBuffer) return;
++
++          const { bytes } = extractUnread(commandBuffer, msg.head);
++          if (bytes.length > 0) {
++            wasm.engine_push_commands(bytes);
++          }
++          wasm.engine_update(msg.dt);
++
++          // Increment heartbeat for supervisor monitoring
++          const header = new Int32Array(commandBuffer, 0, 8);
++          Atomics.add(header, HEARTBEAT_W1_OFFSET, 1);
++
++          const tickCount = Number(wasm.engine_tick_count());
++          // One message per tick, empty world included (its renderState carries
++          // no arrays and transfers nothing): see worker-render-state.ts.
++          const { renderState, transfer } = captureRenderState(wasm);
++          const allTransfer: Transferable[] = [...transfer];
++          let physics: PhysicsFrame | undefined;
++          if (features.physics2d) {
++            const captured = capturePhysicsFrame(wasm as unknown as PhysicsWireWasm);
++            if (!isPhysicsFrameEmpty(captured)) {
++              physics = captured;
++              allTransfer.push(...physicsFrameTransferables(captured));
++            }
++          }
++
++          deps.post(
++            physics
++              ? { type: 'tick-done', dt: msg.dt, seq: msg.seq, tickCount, renderState, physics }
++              : { type: 'tick-done', dt: msg.dt, seq: msg.seq, tickCount, renderState },
++            allTransfer,
++          );
++          break;
++        }
++      }
++    },
++  };
++}
+diff --git a/ts/src/engine-worker.ts b/ts/src/engine-worker.ts
+index 2aa1a71..a1f88c8 100644
+--- a/ts/src/engine-worker.ts
++++ b/ts/src/engine-worker.ts
+@@ -1,123 +1,21 @@
+ /// <reference lib="webworker" />
+ 
+ /**
+- * Engine Logic Worker.
+- * Loads the WASM module, extracts commands from the shared ring buffer,
+- * and runs the engine tick loop. After each tick, exports SoA GPU data
+- * (transforms, bounds, renderMeta, texIndices) as transferable ArrayBuffers.
++ * Engine Logic Worker shell: binds `self.postMessage` and `loadEngineGlue` to
++ * `createEngineWorkerRuntime` (`engine-worker-runtime.ts`).
+  */
+ 
+-import { extractUnread, HEARTBEAT_W1_OFFSET } from "./ring-buffer";
+-import type { ResolvedPhysicsConfig } from "./types";
++import { loadEngineGlue } from './wasm-loader';
+ import {
+-  loadEngineGlue,
+-  featuresOf,
+-  WasmBuildError,
+-  type WasmBuild,
+-} from "./wasm-loader";
+-import { captureRenderState, type WasmEngine } from "./worker-render-state";
++  createEngineWorkerRuntime,
++  type EngineWorkerInMessage,
++} from './engine-worker-runtime';
+ 
+-type PhysicsWasmEngine = WasmEngine & {
+-  engine_physics_configure?: (gravity_x: number, gravity_y: number, units_per_meter: number) => boolean;
+-};
+-
+-let wasm: PhysicsWasmEngine | null = null;
+-let commandBuffer: SharedArrayBuffer | null = null;
+-
+-interface InitMessage {
+-  type: "init";
+-  commandBuffer: SharedArrayBuffer;
+-  build?: WasmBuild;
+-  physicsConfig?: ResolvedPhysicsConfig;
+-}
+-
+-interface StateHashMessage {
+-  type: "state-hash";
+-  requestId: number;
+-}
+-
+-interface TickMessage {
+-  type: "tick";
+-  dt: number;
+-  /** The bridge's number for this tick, echoed in `tick-done` (TickSequencer). */
+-  seq?: number;
+-  /** Producer ring write head recorded right after this tick's flush. */
+-  head?: number;
+-}
+-
+-type WorkerMessage = InitMessage | TickMessage | StateHashMessage;
+-
+-self.onmessage = async (event: MessageEvent<WorkerMessage>) => {
+-  const msg = event.data;
+-
+-  switch (msg.type) {
+-    case "init": {
+-      const build: WasmBuild = msg.build ?? "core";
+-      try {
+-        const { glue } = await loadEngineGlue(build);
+-        const features = featuresOf(glue);
+-        wasm = glue as unknown as PhysicsWasmEngine;
+-        commandBuffer = msg.commandBuffer;
+-
+-        wasm.engine_init();
+-        if (features.physics2d && msg.physicsConfig) {
+-          const { gravity, unitsPerMeter } = msg.physicsConfig;
+-          wasm.engine_physics_configure?.(gravity.x, gravity.y, unitsPerMeter);
+-        }
+-
+-        self.postMessage({ type: "ready", features });
+-      } catch (e) {
+-        if (e instanceof WasmBuildError) {
+-          self.postMessage({
+-            type: "error",
+-            error: e.message,
+-            stage: "wasm-load",
+-            build: e.build,
+-            specifier: e.specifier,
+-            npmScript: e.npmScript,
+-          });
+-        } else {
+-          self.postMessage({ type: "error", error: String(e) });
+-        }
+-      }
+-      break;
+-    }
+-
+-    case "state-hash": {
+-      // Determinism harness (Phase 16): dev-tools builds only.
+-      const hash = wasm?.engine_state_hash?.() ?? null;
+-      self.postMessage({
+-        type: "state-hash-result",
+-        requestId: msg.requestId,
+-        // BigInt does not survive structured clone limits in all targets —
+-        // ship as string, parse bridge-side.
+-        hash: hash === null ? null : hash.toString(),
+-      });
+-      break;
+-    }
+-
+-    case "tick": {
+-      if (!wasm || !commandBuffer) return;
+-
+-      const { bytes } = extractUnread(commandBuffer, msg.head);
+-      if (bytes.length > 0) {
+-        wasm.engine_push_commands(bytes);
+-      }
+-      wasm.engine_update(msg.dt);
+-
+-      // Increment heartbeat for supervisor monitoring
+-      const header = new Int32Array(commandBuffer, 0, 8);
+-      Atomics.add(header, HEARTBEAT_W1_OFFSET, 1);
++const runtime = createEngineWorkerRuntime({
++  post: (msg, transfer) => self.postMessage(msg, transfer ?? []),
++  loadWasm: loadEngineGlue,
++});
+ 
+-      const tickCount = Number(wasm.engine_tick_count());
+-      // One message per tick, empty world included (its renderState carries
+-      // no arrays and transfers nothing): see worker-render-state.ts.
+-      const { renderState, transfer } = captureRenderState(wasm);
+-      self.postMessage(
+-        { type: "tick-done", dt: msg.dt, seq: msg.seq, tickCount, renderState },
+-        transfer
+-      );
+-      break;
+-    }
+-  }
++self.onmessage = (event: MessageEvent<EngineWorkerInMessage>) => {
++  void runtime.onMessage(event.data);
+ };
+diff --git a/ts/src/hyperion.test.ts b/ts/src/hyperion.test.ts
+index b875e5d..d01d641 100644
+--- a/ts/src/hyperion.test.ts
++++ b/ts/src/hyperion.test.ts
+@@ -1635,3 +1635,113 @@ describe('Hyperion physics wiring (Task 8)', () => {
+     }
+   });
+ });
++
++describe('Hyperion Mode B Task 10 integration', () => {
++  it('destroy() settles pending stateHash with null and pending physics query with AbortError', async () => {
++    class LocalWorker {
++      static instances: LocalWorker[] = [];
++      onmessage: ((e: { data: unknown }) => void) | null = null;
++      onerror: ((e: unknown) => void) | null = null;
++      onmessageerror: ((e: unknown) => void) | null = null;
++      postMessage = vi.fn();
++      constructor(_u: URL, _o?: unknown) {
++        LocalWorker.instances.push(this);
++      }
++      terminate() {}
++      deliver(data: unknown) {
++        this.onmessage?.({ data });
++      }
++    }
++
++    vi.stubGlobal('Worker', LocalWorker);
++    vi.stubGlobal('crossOriginIsolated', true);
++    try {
++      const bridge = createWorkerBridge({ build: 'physics' });
++      const worker = LocalWorker.instances.at(-1)!;
++      worker.deliver({
++        type: 'ready',
++        features: { physics2d: true, devTools: true, physicsDebug: false },
++      });
++      await bridge.ready();
++
++      const engine = Hyperion.fromParts(
++        { ...defaultConfig(), physics: '2d' },
++        bridge,
++        null,
++      );
++
++      const pendingHash = engine.debug!.stateHash();
++      const pendingQuery = engine.physics.raycast(0, 0, 1, 0, 50);
++
++      engine.destroy();
++
++      await expect(pendingHash).resolves.toBeNull();
++      await expect(pendingQuery).rejects.toSatisfy(
++        (e: unknown) => e instanceof DOMException && e.name === 'AbortError',
++      );
++    } finally {
++      vi.unstubAllGlobals();
++    }
++  });
++
++  it('dispatches multiple worker tick-done frames FIFO before the next bridge.tick', async () => {
++    class LocalWorker {
++      static instances: LocalWorker[] = [];
++      onmessage: ((e: { data: unknown }) => void) | null = null;
++      onerror: ((e: unknown) => void) | null = null;
++      onmessageerror: ((e: unknown) => void) | null = null;
++      postMessage = vi.fn();
++      constructor(_u: URL, _o?: unknown) {
++        LocalWorker.instances.push(this);
++      }
++      terminate() {}
++      deliver(data: unknown) {
++        this.onmessage?.({ data });
++      }
++    }
++
++    vi.stubGlobal('Worker', LocalWorker);
++    vi.stubGlobal('crossOriginIsolated', true);
++    try {
++      const bridge = createWorkerBridge({ build: 'physics' });
++      const worker = LocalWorker.instances.at(-1)!;
++      worker.deliver({
++        type: 'ready',
++        features: { physics2d: true, devTools: false, physicsDebug: false },
++      });
++      await bridge.ready();
++
++      const engine = Hyperion.fromParts(
++        { ...defaultConfig(), physics: '2d' },
++        bridge,
++        null,
++      );
++      const exits: number[] = [];
++      engine.physics.onCollisionEnd((a) => exits.push(a));
++
++      // Deliver two tick-done messages ahead of one facade tick
++      for (const a of [11, 22]) {
++        const buf = new ArrayBuffer(12);
++        const dv = new DataView(buf);
++        dv.setUint32(0, a, true);
++        dv.setUint32(4, 99, true);
++        dv.setUint8(8, 1);
++        dv.setUint8(9, 0);
++        worker.deliver({
++          type: 'tick-done',
++          dt: 1 / 60,
++          seq: a === 11 ? 1 : 2,
++          tickCount: a === 11 ? 1 : 2,
++          renderState: { entityCount: 0, listenerX: 0, listenerY: 0, listenerZ: 0, ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0, transparentCount: NaN, entityIdsGeneration: NaN },
++          physics: { collisions: buf, contactForces: new ArrayBuffer(0), characters: new ArrayBuffer(0) },
++        });
++      }
++
++      (engine as any).tick(1 / 60);
++      expect(exits).toEqual([11, 22]);
++      engine.destroy();
++    } finally {
++      vi.unstubAllGlobals();
++    }
++  });
++});
+diff --git a/ts/src/pending-requests.test.ts b/ts/src/pending-requests.test.ts
+new file mode 100644
+index 0000000..fd21cf4
+--- /dev/null
++++ b/ts/src/pending-requests.test.ts
+@@ -0,0 +1,71 @@
++import { describe, it, expect } from 'vitest';
++import { PendingRequests } from './pending-requests';
++
++describe('PendingRequests (P5)', () => {
++  it('settles queries and state-hashes by id and ignores unknown or duplicate replies', () => {
++    const pending = new PendingRequests();
++
++    const q1 = pending.addQuery();
++    const q2 = pending.addQuery();
++    const h1 = pending.addStateHash();
++
++    expect(pending.pendingCount).toBe(3);
++    expect(pending.settleQuery(999, { ok: true, type: 'raycast', hit: null })).toBe(false);
++
++    expect(pending.settleQuery(q1.id, { ok: true, type: 'raycast', hit: null })).toBe(true);
++    // Duplicate reply is ignored
++    expect(pending.settleQuery(q1.id, { ok: false, error: 'late' })).toBe(false);
++
++    expect(pending.settleStateHash(h1.id, 123n)).toBe(true);
++    expect(pending.settleStateHash(h1.id, 456n)).toBe(false);
++
++    expect(pending.settleQuery(q2.id, { ok: true, type: 'aabb', entities: [1, 2] })).toBe(true);
++    expect(pending.pendingCount).toBe(0);
++
++    return Promise.all([
++      expect(q1.promise).resolves.toEqual({ ok: true, type: 'raycast', hit: null }),
++      expect(q2.promise).resolves.toEqual({ ok: true, type: 'aabb', entities: [1, 2] }),
++      expect(h1.promise).resolves.toBe(123n),
++    ]);
++  });
++
++  it('destroy() rejects pending and later queries with AbortError, and resolves pending and later state-hashes with null', async () => {
++    const pending = new PendingRequests();
++    const q = pending.addQuery();
++    const h = pending.addStateHash();
++
++    pending.destroy();
++    expect(pending.isClosed).toBe(true);
++    expect(pending.pendingCount).toBe(0);
++
++    // Late replies after destroy are ignored without error.
++    expect(pending.settleQuery(q.id, { ok: true, type: 'raycast', hit: null })).toBe(false);
++    expect(pending.settleStateHash(h.id, 99n)).toBe(false);
++
++    await expect(q.promise).rejects.toSatisfy(
++      (err: unknown) => err instanceof DOMException && err.name === 'AbortError',
++    );
++    await expect(h.promise).resolves.toBeNull();
++
++    // Later requests submitted after destroy follow the same per-kind policy.
++    await expect(pending.addQuery().promise).rejects.toSatisfy(
++      (err: unknown) => err instanceof DOMException && err.name === 'AbortError',
++    );
++    await expect(pending.addStateHash().promise).resolves.toBeNull();
++  });
++
++  it('fail() after ready rejects queries with an Error naming the failure (first failure wins) and resolves state-hashes with null', async () => {
++    const pending = new PendingRequests();
++    const q = pending.addQuery();
++    const h = pending.addStateHash();
++
++    pending.fail('Engine Worker crashed: oom');
++    pending.fail('Second unrelated error');
++
++    await expect(q.promise).rejects.toThrow('Engine Worker crashed: oom');
++    await expect(h.promise).resolves.toBeNull();
++
++    await expect(pending.addQuery().promise).rejects.toThrow('Engine Worker crashed: oom');
++    await expect(pending.addStateHash().promise).resolves.toBeNull();
++  });
++});
+diff --git a/ts/src/pending-requests.ts b/ts/src/pending-requests.ts
+new file mode 100644
+index 0000000..8017ce7
+--- /dev/null
++++ b/ts/src/pending-requests.ts
+@@ -0,0 +1,106 @@
++import type { PhysicsQueryResponse } from './physics-wire';
++
++interface QueryEntry {
++  resolve: (value: PhysicsQueryResponse) => void;
++  reject: (reason: unknown) => void;
++}
++
++interface HashEntry {
++  resolve: (value: bigint | null) => void;
++}
++
++type CloseState =
++  | { readonly kind: 'open' }
++  | { readonly kind: 'destroyed' }
++  | { readonly kind: 'failed'; readonly reason: string };
++
++/**
++ * Shared tracker for main-thread-to-worker request/reply lifecycles (queries and
++ * state-hash reads), enforcing per-kind settlement on `destroy()` and worker `fail()` (P5):
++ *
++ * - Physics queries reject with `DOMException(..., 'AbortError')` on `destroy()`,
++ *   or `new Error(failureReason)` on post-ready `fail()`.
++ * - State-hash requests resolve with `null` on both `destroy()` and `fail()`.
++ * - Late or duplicate replies for unknown/settled IDs are ignored.
++ */
++export class PendingRequests {
++  private nextId = 1;
++  private readonly queries = new Map<number, QueryEntry>();
++  private readonly hashes = new Map<number, HashEntry>();
++  private state: CloseState = { kind: 'open' };
++
++  get isClosed(): boolean {
++    return this.state.kind !== 'open';
++  }
++
++  get pendingCount(): number {
++    return this.queries.size + this.hashes.size;
++  }
++
++  private closedQueryRejection(closed: Exclude<CloseState, { kind: 'open' }>): Error {
++    return closed.kind === 'destroyed'
++      ? new DOMException('Engine destroyed', 'AbortError')
++      : new Error(closed.reason);
++  }
++
++  addQuery(): { id: number; promise: Promise<PhysicsQueryResponse> } {
++    const id = this.nextId++;
++    if (this.state.kind !== 'open') {
++      return { id, promise: Promise.reject(this.closedQueryRejection(this.state)) };
++    }
++    const promise = new Promise<PhysicsQueryResponse>((resolve, reject) => {
++      this.queries.set(id, { resolve, reject });
++    });
++    return { id, promise };
++  }
++
++  addStateHash(): { id: number; promise: Promise<bigint | null> } {
++    const id = this.nextId++;
++    if (this.state.kind !== 'open') {
++      return { id, promise: Promise.resolve(null) };
++    }
++    const promise = new Promise<bigint | null>((resolve) => {
++      this.hashes.set(id, { resolve });
++    });
++    return { id, promise };
++  }
++
++  settleQuery(id: number, response: PhysicsQueryResponse): boolean {
++    const entry = this.queries.get(id);
++    if (!entry) return false;
++    this.queries.delete(id);
++    entry.resolve(response);
++    return true;
++  }
++
++  settleStateHash(id: number, hash: bigint | null): boolean {
++    const entry = this.hashes.get(id);
++    if (!entry) return false;
++    this.hashes.delete(id);
++    entry.resolve(hash);
++    return true;
++  }
++
++  destroy(): void {
++    if (this.state.kind !== 'open') return;
++    this.state = { kind: 'destroyed' };
++    this.settleAll({ kind: 'destroyed' });
++  }
++
++  fail(reason: string): void {
++    if (this.state.kind !== 'open') return;
++    this.state = { kind: 'failed', reason };
++    this.settleAll({ kind: 'failed', reason });
++  }
++
++  private settleAll(closed: Exclude<CloseState, { kind: 'open' }>): void {
++    const err = this.closedQueryRejection(closed);
++    const pendingQueries = [...this.queries.values()];
++    this.queries.clear();
++    for (const q of pendingQueries) q.reject(err);
++
++    const pendingHashes = [...this.hashes.values()];
++    this.hashes.clear();
++    for (const h of pendingHashes) h.resolve(null);
++  }
++}
+diff --git a/ts/src/physics-api.ts b/ts/src/physics-api.ts
+index 742c442..e72e508 100644
+--- a/ts/src/physics-api.ts
++++ b/ts/src/physics-api.ts
+@@ -388,6 +388,9 @@ export class PhysicsAPI {
+   }
+ 
+   private _runQuery(request: PhysicsQueryRequest): Promise<PhysicsQueryResponse> {
++    if (this._destroyed) {
++      return Promise.reject(new DOMException('Engine destroyed', 'AbortError'));
++    }
+     if (!this._port?.hasPhysics || !this._port.query) {
+       this._notifyAbsentPhysics();
+       return Promise.reject(new Error(this._absentPhysicsMessage()));
+diff --git a/ts/src/physics-wire.ts b/ts/src/physics-wire.ts
+index 2f97523..94bf233 100644
+--- a/ts/src/physics-wire.ts
++++ b/ts/src/physics-wire.ts
+@@ -91,6 +91,27 @@ export type PhysicsQueryResponse =
+   | { readonly ok: true; readonly type: 'aabb' | 'circle'; readonly entities: number[] }
+   | { readonly ok: false; readonly error: string };
+ 
++/** One physics query tagged with a bridge request id inside a worker batch. */
++export interface BatchedPhysicsQuery {
++  readonly id: number;
++  readonly query: PhysicsQueryRequest;
++}
++
++/** One physics query reply tagged with its matching bridge request id. */
++export interface BatchedPhysicsQueryResult {
++  readonly id: number;
++  readonly response: PhysicsQueryResponse;
++}
++
++/** True when a `PhysicsFrame` carries zero events and zero character controller states. */
++export function isPhysicsFrameEmpty(frame: PhysicsFrame): boolean {
++  return (
++    frame.collisions.byteLength === 0 &&
++    frame.contactForces.byteLength === 0 &&
++    frame.characters.byteLength === 0
++  );
++}
++
+ /** Minimal WASM export surface used to capture physics frames and serve queries. */
+ export interface PhysicsWireWasm {
+   engine_memory(): WebAssembly.Memory;
+diff --git a/ts/src/worker-bridge.test.ts b/ts/src/worker-bridge.test.ts
+index ade56c6..efd196f 100644
+--- a/ts/src/worker-bridge.test.ts
++++ b/ts/src/worker-bridge.test.ts
+@@ -14,13 +14,27 @@ class FakeWorker {
+   onmessage: ((event: { data: unknown }) => void) | null = null;
+   onerror: ((event: unknown) => void) | null = null;
+   onmessageerror: ((event: unknown) => void) | null = null;
+-  readonly postMessage = vi.fn((_msg: unknown, _transfer?: unknown) => {});
++  readonly postMessage = vi.fn((msg: unknown, transfer?: unknown) => {
++    const abTransfer = Array.isArray(transfer)
++      ? transfer.filter((t): t is ArrayBuffer => t instanceof ArrayBuffer)
++      : [];
++    if (abTransfer.length > 0) {
++      structuredClone(msg, { transfer: abTransfer });
++    } else if (typeof msg === 'object' && msg !== null && !('offscreen' in msg)) {
++      structuredClone(msg);
++    }
++  });
+   constructor(readonly url: URL, _options?: unknown) {
+     FakeWorker.all.push(this);
+   }
+   terminate(): void {}
+-  deliver(data: unknown): void {
+-    this.onmessage?.({ data });
++  deliver(data: unknown, transfer: Transferable[] = []): void {
++    const abTransfer = transfer.filter((t): t is ArrayBuffer => t instanceof ArrayBuffer);
++    const cloned =
++      abTransfer.length > 0
++        ? structuredClone(data, { transfer: abTransfer })
++        : structuredClone(data);
++    this.onmessage?.({ data: cloned });
+   }
+ }
+ 
+@@ -463,3 +477,219 @@ describe('Task 7 build options, ready features, error classes, and physicsConfig
+     bridge.destroy();
+   });
+ });
++
++describe('Task 10 Mode B & A worker protocol', () => {
++  const physicsFeatures = { physics2d: true, devTools: false, physicsDebug: false };
++
++  function makeCollisionArrayBuffer(entityA: number, entityB: number, removed = 0): ArrayBuffer {
++    const buf = new ArrayBuffer(12);
++    const dv = new DataView(buf);
++    dv.setUint32(0, entityA, true);
++    dv.setUint32(4, entityB, true);
++    dv.setUint8(8, 1); // stopped
++    dv.setUint8(9, 1); // sensor
++    dv.setUint8(10, removed);
++    return buf;
++  }
++
++  it('Mode B: two tick-done messages queue physics frames FIFO, fill omitted physics with EMPTY_PHYSICS_FRAME, and ack before dispatch', async () => {
++    vi.stubGlobal('Worker', FakeWorker);
++    vi.stubGlobal('crossOriginIsolated', true);
++
++    const bridge = createWorkerBridge({ build: 'physics' });
++    const w = FakeWorker.all.at(-1)!;
++    w.deliver({ type: 'ready', features: physicsFeatures });
++    await bridge.ready();
++
++    bridge.tick(1 / 60);
++    bridge.tick(1 / 60);
++    const col1 = makeCollisionArrayBuffer(10, 20, 0);
++    const col2 = makeCollisionArrayBuffer(30, 40, 1);
++
++    // Two tick-done messages before takePhysicsFrames(): BOTH must be kept FIFO,
++    // while renderState stays latest-wins (seq 2).
++    w.deliver(
++      {
++        type: 'tick-done',
++        dt: 1 / 60,
++        seq: 1,
++        tickCount: 1,
++        renderState: wireState({ transparentCount: 1 }),
++        physics: { collisions: col1, contactForces: new ArrayBuffer(0), characters: new ArrayBuffer(0) },
++      },
++      [col1],
++    );
++    w.deliver(
++      {
++        type: 'tick-done',
++        dt: 1 / 60,
++        seq: 2,
++        tickCount: 2,
++        renderState: wireState({ transparentCount: 5 }),
++        physics: { collisions: col2, contactForces: new ArrayBuffer(0), characters: new ArrayBuffer(0) },
++      },
++      [col2],
++    );
++    // Third tick-done on physics build with omitted physics pushes EMPTY_PHYSICS_FRAME
++    w.deliver({
++      type: 'tick-done',
++      dt: 1 / 60,
++      seq: 3,
++      tickCount: 3,
++      renderState: { entityCount: 0, listenerX: 0, listenerY: 0, listenerZ: 0, ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0, transparentCount: NaN, entityIdsGeneration: NaN },
++    });
++
++    expect(bridge.processed).toEqual({ seq: 3, tickCount: 3 });
++    expect(bridge.latestRenderState?.entityCount).toBe(0);
++
++    const frames = bridge.takePhysicsFrames!();
++    expect(frames).toHaveLength(3);
++    expect(new DataView(frames[0].collisions).getUint32(0, true)).toBe(10);
++    expect(new DataView(frames[1].collisions).getUint32(0, true)).toBe(30);
++    expect(frames[2].collisions.byteLength).toBe(0);
++    expect(bridge.takePhysicsFrames!()).toEqual([]);
++
++    bridge.destroy();
++  });
++
++  it('Mode A (P17): empty-world physics frames reach takePhysicsFrames, and render-worker forwards never carry physics or frame buffers', async () => {
++    vi.stubGlobal('Worker', FakeWorker);
++    vi.stubGlobal('MessageChannel', FakeChannel);
++    vi.stubGlobal('crossOriginIsolated', true);
++    vi.stubGlobal('window', { devicePixelRatio: 1 });
++
++    const canvas = { clientWidth: 100, clientHeight: 100, transferControlToOffscreen: () => ({}) } as unknown as HTMLCanvasElement;
++    const bridge = createFullIsolationBridge(canvas, { build: 'physics' });
++    const ecsWorker = FakeWorker.all[FakeWorker.all.length - 2];
++    const renderWorker = FakeWorker.all[FakeWorker.all.length - 1];
++    ecsWorker.deliver({ type: 'ready', features: physicsFeatures });
++    renderWorker.deliver({ type: 'ready' });
++    await bridge.ready();
++
++    // Non-empty tick with physics frame: forwarded to render worker WITHOUT physics field or buffers.
++    const colNonEmpty = makeCollisionArrayBuffer(1, 2, 0);
++    const charNonEmpty = new Uint32Array([7, 1]).buffer;
++    const rsNonEmpty = wireState({});
++    ecsWorker.deliver(
++      {
++        type: 'tick-done',
++        dt: 1 / 60,
++        seq: 1,
++        tickCount: 1,
++        renderState: rsNonEmpty,
++        physics: { collisions: colNonEmpty, contactForces: new ArrayBuffer(0), characters: charNonEmpty },
++      },
++      [colNonEmpty, charNonEmpty],
++    );
++
++    const fwdCalls = FakeChannel.last!.port1.postMessage.mock.calls;
++    expect(fwdCalls).toHaveLength(1);
++    const [fwdMsg, fwdTransfer] = fwdCalls[0] as [Record<string, unknown>, Transferable[]];
++    expect('physics' in fwdMsg).toBe(false);
++    expect('physics' in (fwdMsg.renderState as Record<string, unknown>)).toBe(false);
++
++    // Empty-world tick (entityCount: 0) with physics frame: NOT forwarded to render worker, STILL reaches takePhysicsFrames!
++    const colEmpty = makeCollisionArrayBuffer(5, 6, 1);
++    ecsWorker.deliver(
++      {
++        type: 'tick-done',
++        dt: 1 / 60,
++        seq: 2,
++        tickCount: 2,
++        renderState: { entityCount: 0, listenerX: 0, listenerY: 0, listenerZ: 0, ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0, transparentCount: NaN, entityIdsGeneration: NaN },
++        physics: { collisions: colEmpty, contactForces: new ArrayBuffer(0), characters: new ArrayBuffer(0) },
++      },
++      [colEmpty],
++    );
++
++    expect(FakeChannel.last!.port1.postMessage).toHaveBeenCalledTimes(1);
++    const frames = bridge.takePhysicsFrames!();
++    expect(frames).toHaveLength(2);
++    expect(new DataView(frames[0].collisions).getUint32(0, true)).toBe(1);
++    expect(new Uint32Array(frames[0].characters)).toEqual(new Uint32Array([7, 1]));
++    expect(fwdTransfer).not.toContain(frames[0].collisions);
++    expect(fwdTransfer).not.toContain(frames[0].characters);
++    expect(new DataView(frames[1].collisions).getUint32(0, true)).toBe(5);
++
++    bridge.destroy();
++  });
++
++  it('Mode B & A query batching: pre-tick queries flush in one batch ahead of tick; paused queries flush on microtask', async () => {
++    vi.stubGlobal('Worker', FakeWorker);
++    vi.stubGlobal('crossOriginIsolated', true);
++
++    const bridge = createWorkerBridge({ build: 'physics' });
++    const w = FakeWorker.all.at(-1)!;
++    w.deliver({ type: 'ready', features: physicsFeatures });
++    await bridge.ready();
++
++    // Two queries before tick() -> one physics-query message ahead of tick message.
++    const p1 = bridge.physicsQuery!({ type: 'raycast', ox: 0, oy: 0, dx: 1, dy: 0, maxToi: 10 });
++    const p2 = bridge.physicsQuery!({ type: 'circle', cx: 1, cy: 2, radius: 3 });
++    bridge.tick(1 / 60);
++
++    const sentTypes = w.postMessage.mock.calls.map((c) => (c[0] as { type: string }).type);
++    expect(sentTypes).toEqual(['init', 'physics-query', 'tick']);
++    const queryMsg = w.postMessage.mock.calls[1][0] as { type: string; batch: Array<{ id: number; query: unknown }> };
++    expect(queryMsg.batch).toHaveLength(2);
++
++    w.deliver({
++      type: 'physics-query-result',
++      results: [
++        { id: queryMsg.batch[0].id, response: { ok: true, type: 'raycast', hit: null } },
++        { id: queryMsg.batch[1].id, response: { ok: true, type: 'circle', entities: [8, 9] } },
++      ],
++    });
++    await expect(p1).resolves.toEqual({ ok: true, type: 'raycast', hit: null });
++    await expect(p2).resolves.toEqual({ ok: true, type: 'circle', entities: [8, 9] });
++
++    // Paused query (no tick call) flushes via microtask.
++    const pPaused = bridge.physicsQuery!({ type: 'aabb', minX: 0, minY: 0, maxX: 1, maxY: 1 });
++    await Promise.resolve();
++    const pausedCall = w.postMessage.mock.calls.at(-1)![0] as { type: string; batch: Array<{ id: number }> };
++    expect(pausedCall.type).toBe('physics-query');
++    w.deliver({
++      type: 'physics-query-result',
++      results: [{ id: pausedCall.batch[0].id, response: { ok: true, type: 'aabb', entities: [42] } }],
++    });
++    await expect(pPaused).resolves.toEqual({ ok: true, type: 'aabb', entities: [42] });
++
++    bridge.destroy();
++  });
++
++  it('Mode B & A close policies: destroy rejects queries with AbortError and resolves state-hash with null; post-ready fail rejects queries with Error and resolves state-hash with null', async () => {
++    vi.stubGlobal('Worker', FakeWorker);
++    vi.stubGlobal('MessageChannel', FakeChannel);
++    vi.stubGlobal('crossOriginIsolated', true);
++    vi.stubGlobal('window', { devicePixelRatio: 1 });
++
++    // Destroy policy on Mode B
++    const b1 = createWorkerBridge({ build: 'physics' });
++    const w1 = FakeWorker.all.at(-1)!;
++    w1.deliver({ type: 'ready', features: physicsFeatures });
++    await b1.ready();
++    const qDestroy = b1.physicsQuery!({ type: 'raycast', ox: 0, oy: 0, dx: 1, dy: 0, maxToi: 10 });
++    const hDestroy = b1.getStateHash!();
++    b1.destroy();
++    await expect(qDestroy).rejects.toSatisfy(
++      (e: unknown) => e instanceof DOMException && e.name === 'AbortError',
++    );
++    await expect(hDestroy).resolves.toBeNull();
++
++    // Fail-after-ready policy on Mode A (ecsWorker onerror)
++    const canvas = { clientWidth: 100, clientHeight: 100, transferControlToOffscreen: () => ({}) } as unknown as HTMLCanvasElement;
++    const bA = createFullIsolationBridge(canvas, { build: 'physics' });
++    const ecsW = FakeWorker.all[FakeWorker.all.length - 2];
++    const rndW = FakeWorker.all[FakeWorker.all.length - 1];
++    ecsW.deliver({ type: 'ready', features: physicsFeatures });
++    rndW.deliver({ type: 'ready' });
++    await bA.ready();
++
++    const qFail = bA.physicsQuery!({ type: 'circle', cx: 0, cy: 0, radius: 5 });
++    const hFail = bA.getStateHash!();
++    ecsW.onerror?.({ message: 'worker died' });
++    await expect(qFail).rejects.toThrow(/worker died/);
++    await expect(hFail).resolves.toBeNull();
++    bA.destroy();
++  });
++});
+diff --git a/ts/src/worker-bridge.ts b/ts/src/worker-bridge.ts
+index dc6d699..a024764 100644
+--- a/ts/src/worker-bridge.ts
++++ b/ts/src/worker-bridge.ts
+@@ -21,13 +21,17 @@ import { BackpressuredProducer } from "./backpressure";
+ import { WorkerSupervisor } from "./supervisor";
+ import { TickSequencer } from "./tick-sequencer";
+ import {
++  EMPTY_PHYSICS_FRAME,
+   capturePhysicsFrame,
+   servePhysicsQuery,
++  type BatchedPhysicsQuery,
++  type BatchedPhysicsQueryResult,
+   type PhysicsFrame,
+   type PhysicsQueryRequest,
+   type PhysicsQueryResponse,
+   type PhysicsWireWasm,
+ } from "./physics-wire";
++import { PendingRequests } from "./pending-requests";
+ 
+ export interface BridgeOptions {
+   build?: WasmBuild;
+@@ -76,6 +80,14 @@ export interface GPURenderState {
+   entityIdsGeneration: number;
+ }
+ 
++/**
++ * Bridge between the main-thread `Hyperion` facade and the WASM simulation.
++ *
++ * Transport boundary (Mode A & B): renderer inputs travel *inside*
++ * `renderState`, whereas main-thread-only data (`seq`, `tickCount`, and the
++ * `physics` frame) travel *beside* `renderState` on `tick-done` so Mode A never
++ * forwards physics frames or buffers to the render worker.
++ */
+ export interface EngineBridge {
+   mode: ExecutionMode;
+   commandBuffer: BackpressuredProducer;
+@@ -119,6 +131,49 @@ export interface EngineBridge {
+   physicsQuery?(query: PhysicsQueryRequest): Promise<PhysicsQueryResponse>;
+ }
+ 
++function createQueryBatcher(worker: Worker, pending: PendingRequests) {
++  const queued: BatchedPhysicsQuery[] = [];
++  let microtaskScheduled = false;
++
++  const flush = (): void => {
++    microtaskScheduled = false;
++    if (queued.length === 0 || pending.isClosed) {
++      queued.length = 0;
++      return;
++    }
++    const batch = queued.splice(0);
++    worker.postMessage({ type: "physics-query", batch });
++  };
++
++  return {
++    enqueue(query: PhysicsQueryRequest): Promise<PhysicsQueryResponse> {
++      const { id, promise } = pending.addQuery();
++      if (!pending.isClosed) {
++        queued.push({ id, query });
++        if (!microtaskScheduled) {
++          microtaskScheduled = true;
++          queueMicrotask(flush);
++        }
++      }
++      return promise;
++    },
++    flush,
++    clear(): void {
++      queued.length = 0;
++    },
++  };
++}
++
++function settleQueryBatchResults(
++  pending: PendingRequests,
++  results: readonly BatchedPhysicsQueryResult[] | undefined,
++): void {
++  if (!results) return;
++  for (const item of results) {
++    pending.settleQuery(item.id, item.response);
++  }
++}
++
+ /**
+  * Create the engine bridge for Mode B (Partial Isolation: Worker ECS + Main Thread Render).
+  */
+@@ -143,8 +198,9 @@ export function createWorkerBridge(
+     { type: "module" }
+   );
+ 
+-  const hashRequests = new Map<number, (hash: bigint | null) => void>();
+-  let nextHashRequestId = 1;
++  const pending = new PendingRequests();
++  const queryBatcher = createQueryBatcher(worker, pending);
++  const physicsFrames: PhysicsFrame[] = [];
+ 
+   let readyResolve: () => void;
+   let readyReject: (err: Error) => void;
+@@ -159,7 +215,9 @@ export function createWorkerBridge(
+ 
+   const ticks = new TickSequencer();
+ 
+-  function failReady(err: Error) {
++  function failWorker(err: Error) {
++    pending.fail(err.message);
++    queryBatcher.clear();
+     if (!settled) {
+       settled = true;
+       readyReject(err);
+@@ -168,15 +226,20 @@ export function createWorkerBridge(
+ 
+   worker.onerror = (event) => {
+     const message = (event as { message?: string } | undefined)?.message ?? "Engine Worker failed to load";
+-    failReady(new WorkerStartError(`Engine Worker failed: ${message}`));
++    failWorker(new WorkerStartError(`Engine Worker failed: ${message}`));
+   };
+   worker.onmessageerror = () => {
+-    failReady(new WorkerStartError("Engine Worker message deserialization failed"));
++    failWorker(new WorkerStartError("Engine Worker message deserialization failed"));
+   };
+ 
+   worker.onmessage = (event) => {
+     const msg = event.data;
+-    if (msg.type === "tick-done") ticks.ack(msg.seq, msg.tickCount);
++    if (msg.type === "tick-done") {
++      ticks.ack(msg.seq, msg.tickCount);
++      if (wasmFeatures.physics2d) {
++        physicsFrames.push((msg.physics as PhysicsFrame | undefined) ?? EMPTY_PHYSICS_FRAME);
++      }
++    }
+     if (msg.type === "ready") {
+       wasmFeatures = (msg.features as WasmFeatures | undefined) ?? EMPTY_WASM_FEATURES;
+       if (!settled) {
+@@ -188,7 +251,7 @@ export function createWorkerBridge(
+       if (msg.stage === "wasm-load") {
+         const errBuild = (msg.build as WasmBuild | undefined) ?? build;
+         const meta = BUILD_META[errBuild];
+-        failReady(new WasmBuildError({
++        failWorker(new WasmBuildError({
+           build: errBuild,
+           reason: "load",
+           specifier: (msg.specifier as string | undefined) ?? meta.specifier,
+@@ -196,14 +259,15 @@ export function createWorkerBridge(
+           cause: msg.error,
+         }));
+       } else {
+-        failReady(new WorkerStartError(`Engine Worker error: ${String(msg.error)}`));
++        failWorker(new WorkerStartError(`Engine Worker error: ${String(msg.error)}`));
+       }
++    } else if (msg.type === "physics-query-result") {
++      settleQueryBatchResults(pending, msg.results as readonly BatchedPhysicsQueryResult[] | undefined);
+     } else if (msg.type === "state-hash-result") {
+-      const pending = hashRequests.get(msg.requestId);
+-      if (pending) {
+-        hashRequests.delete(msg.requestId);
+-        pending(msg.hash === null || msg.hash === undefined ? null : BigInt(msg.hash));
+-      }
++      pending.settleStateHash(
++        msg.requestId as number,
++        msg.hash === null || msg.hash === undefined ? null : BigInt(msg.hash),
++      );
+     } else if (msg.type === "tick-done" && msg.renderState) {
+       const rs = msg.renderState;
+       latestRenderState = {
+@@ -248,6 +312,7 @@ export function createWorkerBridge(
+       return wasmFeatures;
+     },
+     tick(dt: number) {
++      queryBatcher.flush();
+       commandBuffer.flush();
+       const head = producer.writeHead;
+       worker.postMessage({ type: "tick", dt, seq: ticks.send(), head });
+@@ -262,18 +327,27 @@ export function createWorkerBridge(
+       await readyPromise;
+     },
+     destroy() {
++      queryBatcher.clear();
++      physicsFrames.length = 0;
++      pending.destroy();
+       clearInterval(supervisorInterval);
+       worker.terminate();
+     },
+     get latestRenderState() {
+       return latestRenderState;
+     },
++    takePhysicsFrames() {
++      return physicsFrames.splice(0);
++    },
++    physicsQuery(query: PhysicsQueryRequest) {
++      return queryBatcher.enqueue(query);
++    },
+     getStateHash() {
+-      return new Promise<bigint | null>((resolve) => {
+-        const requestId = nextHashRequestId++;
+-        hashRequests.set(requestId, resolve);
+-        worker.postMessage({ type: "state-hash", requestId });
+-      });
++      const { id, promise } = pending.addStateHash();
++      if (!pending.isClosed) {
++        worker.postMessage({ type: "state-hash", requestId: id });
++      }
++      return promise;
+     },
+   };
+ }
+@@ -301,9 +375,6 @@ export function createFullIsolationBridge(
+ 
+   const offscreen = canvas.transferControlToOffscreen();
+ 
+-  const hashRequestsA = new Map<number, (hash: bigint | null) => void>();
+-  let nextHashRequestIdA = 1;
+-
+   const ecsWorker = new Worker(
+     new URL("./engine-worker.ts", import.meta.url),
+     { type: "module" }
+@@ -313,6 +384,10 @@ export function createFullIsolationBridge(
+     { type: "module" }
+   );
+ 
++  const pendingA = new PendingRequests();
++  const queryBatcherA = createQueryBatcher(ecsWorker, pendingA);
++  const physicsFramesA: PhysicsFrame[] = [];
++
+   // MessageChannel: ECS Worker tick-done -> Render Worker.
+   const channel = new MessageChannel();
+ 
+@@ -333,7 +408,9 @@ export function createFullIsolationBridge(
+       readyResolve();
+     }
+   }
+-  function failReadyA(err: Error) {
++  function failWorkerA(err: Error) {
++    pendingA.fail(err.message);
++    queryBatcherA.clear();
+     if (!settledA) {
+       settledA = true;
+       readyReject(err);
+@@ -345,23 +422,29 @@ export function createFullIsolationBridge(
+ 
+   ecsWorker.onerror = (event) => {
+     const message = (event as { message?: string } | undefined)?.message ?? "ECS Worker failed to load";
+-    failReadyA(new WorkerStartError(`ECS Worker failed: ${message}`));
++    failWorkerA(new WorkerStartError(`ECS Worker failed: ${message}`));
+   };
+   ecsWorker.onmessageerror = () => {
+-    failReadyA(new WorkerStartError("ECS Worker message deserialization failed"));
++    failWorkerA(new WorkerStartError("ECS Worker message deserialization failed"));
+   };
+   renderWorker.onerror = (event) => {
+     const message = (event as { message?: string } | undefined)?.message ?? "Render Worker failed to load";
+-    failReadyA(new WorkerStartError(`Render Worker failed: ${message}`));
++    failWorkerA(new WorkerStartError(`Render Worker failed: ${message}`));
+   };
+   renderWorker.onmessageerror = () => {
+-    failReadyA(new WorkerStartError("Render Worker message deserialization failed"));
++    failWorkerA(new WorkerStartError("Render Worker message deserialization failed"));
+   };
+ 
+   ecsWorker.onmessage = (event) => {
+     const msg = event.data;
+-    // Before the entityCount filter below: an empty world still processed the tick.
+-    if (msg.type === "tick-done") ticksA.ack(msg.seq, msg.tickCount);
++    // Before the entityCount filter below: an empty world still processed the tick
++    // and still produces collision/sensor-exit/character events.
++    if (msg.type === "tick-done") {
++      ticksA.ack(msg.seq, msg.tickCount);
++      if (wasmFeaturesA.physics2d) {
++        physicsFramesA.push((msg.physics as PhysicsFrame | undefined) ?? EMPTY_PHYSICS_FRAME);
++      }
++    }
+     if (msg.type === "ready") {
+       wasmFeaturesA = (msg.features as WasmFeatures | undefined) ?? EMPTY_WASM_FEATURES;
+       ecsReady = true;
+@@ -371,7 +454,7 @@ export function createFullIsolationBridge(
+       if (msg.stage === "wasm-load") {
+         const errBuild = (msg.build as WasmBuild | undefined) ?? build;
+         const meta = BUILD_META[errBuild];
+-        failReadyA(new WasmBuildError({
++        failWorkerA(new WasmBuildError({
+           build: errBuild,
+           reason: "load",
+           specifier: (msg.specifier as string | undefined) ?? meta.specifier,
+@@ -379,14 +462,15 @@ export function createFullIsolationBridge(
+           cause: msg.error,
+         }));
+       } else {
+-        failReadyA(new WorkerStartError(`ECS Worker failed: ${msg.error}`));
++        failWorkerA(new WorkerStartError(`ECS Worker failed: ${msg.error}`));
+       }
++    } else if (msg.type === "physics-query-result") {
++      settleQueryBatchResults(pendingA, msg.results as readonly BatchedPhysicsQueryResult[] | undefined);
+     } else if (msg.type === "state-hash-result") {
+-      const pending = hashRequestsA.get(msg.requestId);
+-      if (pending) {
+-        hashRequestsA.delete(msg.requestId);
+-        pending(msg.hash === null || msg.hash === undefined ? null : BigInt(msg.hash));
+-      }
++      pendingA.settleStateHash(
++        msg.requestId as number,
++        msg.hash === null || msg.hash === undefined ? null : BigInt(msg.hash),
++      );
+     } else if (msg.type === "tick-done" && msg.renderState && msg.renderState.entityCount > 0) {
+       const rs = msg.renderState;
+ 
+@@ -436,7 +520,7 @@ export function createFullIsolationBridge(
+       checkBothReady();
+     } else if (msg.type === "error") {
+       console.error("Render Worker error:", msg.error);
+-      failReadyA(new WorkerStartError(`Render Worker failed: ${msg.error}`));
++      failWorkerA(new WorkerStartError(`Render Worker failed: ${msg.error}`));
+     }
+   };
+ 
+@@ -466,6 +550,7 @@ export function createFullIsolationBridge(
+       return wasmFeaturesA;
+     },
+     tick(dt: number) {
++      queryBatcherA.flush();
+       commandBuffer.flush();
+       const head = producer.writeHead;
+       ecsWorker.postMessage({ type: "tick", dt, seq: ticksA.send(), head });
+@@ -476,17 +561,26 @@ export function createFullIsolationBridge(
+     get processed() {
+       return ticksA.processed;
+     },
++    takePhysicsFrames() {
++      return physicsFramesA.splice(0);
++    },
++    physicsQuery(query: PhysicsQueryRequest) {
++      return queryBatcherA.enqueue(query);
++    },
+     getStateHash() {
+-      return new Promise<bigint | null>((resolve) => {
+-        const requestId = nextHashRequestIdA++;
+-        hashRequestsA.set(requestId, resolve);
+-        ecsWorker.postMessage({ type: "state-hash", requestId });
+-      });
++      const { id, promise } = pendingA.addStateHash();
++      if (!pendingA.isClosed) {
++        ecsWorker.postMessage({ type: "state-hash", requestId: id });
++      }
++      return promise;
+     },
+     async ready() {
+       await readyPromise;
+     },
+     destroy() {
++      queryBatcherA.clear();
++      physicsFramesA.length = 0;
++      pendingA.destroy();
+       clearInterval(supervisorInterval);
+       ecsWorker.terminate();
+       renderWorker.terminate();
+-- 
+2.56.1
+

@@ -1,0 +1,13 @@
+=== M1 (Mode B latest-wins instead of FIFO for physics frames) ===
+KILLED M1 (Mode B latest-wins instead of FIFO for physics frames)
+=== M2 (engine-worker-runtime skips capturePhysicsFrame on empty world) ===
+KILLED M2 (engine-worker-runtime skips capturePhysicsFrame on empty world)
+=== M3 (Mode A forwards physics field to render worker, violating P17) ===
+KILLED M3 (Mode A forwards physics field to render worker, violating P17)
+=== M4 (Mode B flushes queryBatcher after posting tick) ===
+KILLED M4 (Mode B flushes queryBatcher after posting tick)
+=== M5 (PendingRequests rejects state-hash instead of resolving null) ===
+KILLED M5 (PendingRequests rejects state-hash instead of resolving null)
+=== M6 (PendingRequests.settleQuery does not delete settled id) ===
+KILLED M6 (PendingRequests.settleQuery does not delete settled id)
+SUMMARY: 6/6 killed

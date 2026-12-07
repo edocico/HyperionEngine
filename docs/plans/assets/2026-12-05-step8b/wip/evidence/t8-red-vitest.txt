@@ -1,0 +1,491 @@
+
+ RUN  v4.1.10 /home/edoardo/.gemini/antigravity/brain/a5d2287e-7863-48bd-99fb-f001f3bb7181/scratch/step8b-mirror/ts
+
+ ❯ src/physics-wire.test.ts (0 test)
+ ❯ src/physics-api.test.ts (0 test)
+stderr | src/backpressure.test.ts > BackpressuredProducer > should queue commands when ring buffer is full
+[Hyperion] Ring buffer full: 17 commands deferred to the next flush (backpressure). Silent until the queue drains.
+
+stderr | src/backpressure.test.ts > BackpressuredProducer > should drain queued commands on flush
+[Hyperion] Ring buffer full: 17 commands deferred to the next flush (backpressure). Silent until the queue drains.
+
+stderr | src/backpressure.test.ts > BackpressuredProducer > keeps the 2D flag of a SpawnEntity queued under backpressure
+[Hyperion] Ring buffer full: 17 commands deferred to the next flush (backpressure). Silent until the queue drains.
+
+ ❯ src/worker-bridge.test.ts (0 test)
+stderr | src/backpressure.test.ts > entity id reuse support (step 1b) > a despawn held back by a full ring buffer is reported only when it is written
+[Hyperion] Ring buffer full: 11 commands deferred to the next flush (backpressure). Silent until the queue drains.
+
+ ❯ src/backpressure.test.ts (105 tests | 2 failed) 34ms
+     ✓ should enqueue critical commands and never drop them 2ms
+     ✓ should keep only latest value per entity for overwrites 0ms
+     ✓ never starves a key under backpressure: every entity and the listener get through 1ms
+     ✓ a rotation replaces a pending rotation of the other form: the last call wins 1ms
+     ✓ a teleport replaces the pending position and rotations of its entity, and a later position still follows it 0ms
+     ✓ should drain critical commands before overwrites 0ms
+     ✓ should stop draining when tryWriteCommand returns false 0ms
+     ✓ should retain the latest payload when the same entity+cmd is overwritten 1ms
+     ✓ should not attempt overwrites when critical commands remain unwritten 0ms
+     ✓ should clear after successful drain 0ms
+     ✓ should pass commands through when ring buffer has space 0ms
+     ✓ should queue commands when ring buffer is full 1ms
+     ✓ should drain queued commands on flush 0ms
+     ✓ says once per episode that a full ring buffer defers commands, never that it drops them 1ms
+     ✓ should be a no-op to flush an empty queue 0ms
+     ✓ keeps the 2D flag of a SpawnEntity queued under backpressure 0ms
+     ✓ should expose freeSpace from inner producer 0ms
+       ✓ invokes tap on successful direct write 1ms
+       ✓ invokes tap on queued command flush 0ms
+       ✓ does not invoke tap when tap is null 0ms
+       ✓ tap payload has correct byte length 0ms
+     ✓ last-write-wins: 3 SetPosition for same entity produces only 1 written 0ms
+     ✓ despawn purges pending overwrites for that entity 0ms
+     ✓ spawn and despawn bypass coalescing (ordered in critical queue) 0ms
+     ✓ different entities are not coalesced 0ms
+     ✓ different command types on same entity are not coalesced 0ms
+     ✓ FlushStats counters are accurate across mixed operations 0ms
+     ✓ recording tap fires once per flush for coalesced commands 0ms
+     ✓ should NOT coalesce ApplyForce (both forces must execute) 0ms
+     ✓ should coalesce SetGravityScale (last-write-wins) 0ms
+     ✓ should treat CreateRigidBody as critical 0ms
+     ✓ should treat DestroyRigidBody as critical 0ms
+     ✓ should treat CreateCollider as critical 0ms
+     ✓ should treat DestroyCollider as critical 0ms
+     ✓ should NOT coalesce ApplyImpulse (additive) 0ms
+     ✓ should NOT coalesce ApplyTorque (additive) 0ms
+     ✓ should treat joint creation as critical 0ms
+     ✓ should treat ALL joint commands (33-43) as non-coalescable 0ms
+     ✓ should coalesce SetColliderDensity (last-write-wins) 0ms
+     ✓ should purge physics overrides on DespawnEntity 0ms
+     ✓ setVelocity writes SetVelocity command 0ms
+     ✓ setRotation writes SetRotation command 0ms
+     ✓ setScale writes SetScale command 0ms
+     ✓ setParent writes SetParent command 0ms
+     ✓ setPrimParams0 writes SetPrimParams0 command 0ms
+     ✓ setPrimParams1 writes SetPrimParams1 command 0ms
+     ✓ should serialize createRigidBody 0ms
+     ✓ should serialize destroyRigidBody 0ms
+     ✓ should serialize createCollider with circle shape 0ms
+     ✓ should serialize destroyCollider 0ms
+     ✓ should serialize setLinearDamping 0ms
+     ✓ should serialize setAngularDamping 0ms
+     ✓ should serialize setGravityScale 0ms
+     ✓ should serialize setCCDEnabled 0ms
+     ✓ should serialize applyForce 0ms
+     ✓ should serialize applyImpulse 0ms
+     ✓ should serialize applyTorque 0ms
+     ✓ should serialize setColliderSensor 0ms
+     ✓ should serialize setColliderDensity 0ms
+     ✓ should serialize setColliderRestitution 0ms
+     ✓ should serialize setColliderFriction 0ms
+     ✓ should serialize setCollisionGroups 0ms
+     ✓ joint_handle_branded_type: createRevoluteJoint returns correct JointHandle shape 0ms
+     ✓ joint_id_monotonic: sequential creates produce incrementing IDs 0ms
+     ✓ createRevoluteJoint_serialization: verify ring buffer bytes (16B payload) 0ms
+     ✓ createFixedJoint_serialization: verify 8B payload 0ms
+     ✓ removeJoint_serialization: verify 4B payload 0ms
+     ✓ setJointMotor_serialization: verify 12B payload 0ms
+     ✓ CreateCharacterController (44) is non-coalescable — two calls produce two commands 0ms
+     ✓ SetCharacterConfig (45) is coalescable — two calls produce one command 0ms
+     ✓ MoveCharacter (46) is coalescable — two calls produce one command 0ms
+     ✓ createCharacterController serializes 1B payload and writes correct command type 0ms
+     ✓ setCharacterConfig serializes 16B payload and writes correct command type 0ms
+     ✓ setCharacterConfig slide=false clears the slide flag 0ms
+     ✓ moveCharacter serializes dx/dy as two f32 (8B payload) 0ms
+     ✓ SetPhysicsDebugRender (47) is coalescable — last write wins 0ms
+     ✓ setPhysicsDebugRender serializes 1B payload with the enabled flag 0ms
+     ✓ setPhysicsDebugRender(false) writes 0 0ms
+     ✓ PAYLOAD_SIZES covers CommandType 47 with 1 byte 0ms
+     ✓ all four are coalescable — one pending command per entity and type 0ms
+     ✓ setLightFlags packs u8 + u8 + u16 little-endian 0ms
+     ✓ setLightFlags masks lightType to 3 bits and blendMode to 2 0ms
+     ✓ setLightFlags encodes null as the preserve bit 0ms
+     ✓ setLightingFlags encodes null as the preserve bit 0ms
+     ✓ setLightFlags round-trips all 16 mask bits 0ms
+     ✓ setLightingFlags encodes both bits independently 0ms
+     ✓ setAmbientLight writes 4 f32 against entity 0 0ms
+     ✓ setAmbientLight defaults intensity to 1 0ms
+     ✓ setLightingBackend writes the backend id against entity 0 0ms
+     ✓ despawning entity 0 does not purge pending engine-level commands 0ms
+     ✓ setGravity writes SetGravity (57) on entity 0, survives entity 0 despawn purge, and coalesces last-wins 0ms
+     ✓ castsShadow then receivesLight in one frame: both survive 0ms
+     ✓ a preserved flag keeps the earlier explicit value, not the default 0ms
+     ✓ three partial SetLightingFlags in one frame compose in order 0ms
+     ✓ light() then lightLayers() in one frame keeps the shape and blend 0ms
+     ✓ a lighting flag every command in the frame preserves keeps the previous frame value 0ms
+     ✓ a light shape every command in the frame preserves keeps the previous frame value 0ms
+     ✓ an explicit SetLightFlags after a preserving one wins outright 0ms
+     ✓ reports a DespawnEntity when it is written, not when it is enqueued 0ms
+     ✓ a despawn held back by a full ring buffer is reported only when it is written 0ms
+     ✓ despawning X drops a pending SetParent that points at X 0ms
+     ✓ a SetParent re-pointed at another parent survives the despawn of the first 0ms
+     ✓ a SetParent to a blocked id is dropped at enqueue; unparent and live parents pass 0ms
+     × matches the core physics no-op arm in command_processor.rs (incl. 57, excl. 47 and 50) 8ms
+     × setAbsentPhysicsHook fires on PHYSICS_ONLY_COMMANDS writes and ignores 47, 50, and SpawnEntity 1ms
+stderr | src/hyperion.test.ts > Hyperion entity id reuse (step 1b) > raw.despawn: an id owned by a live handle throws, a double despawn is a no-op
+[Hyperion] raw.despawn(1): not a live entity (already despawned, or never spawned). Ignored; further ones are silent.
+
+stderr | src/hyperion.test.ts > Hyperion.create build selection, fallback chain, and wasmFeatures (step 8b, Task 7, P3) > Mode B failing to start (WorkerStartError) falls back to Mode C with the same build and physicsConfig
+[Hyperion] Mode B failed, trying next fallback: WorkerStartError: worker dead
+    at Object.<anonymous> (/home/edoardo/.gemini/antigravity/brain/a5d2287e-7863-48bd-99fb-f001f3bb7181/scratch/step8b-mirror/ts/src/hyperion.test.ts:1340:45)
+    at Object.Mock [as ready] (file:///home/edoardo/Code/HyperionEngine/ts/node_modules/@vitest/spy/dist/index.js:332:34)
+    at Hyperion.create (/home/edoardo/.gemini/antigravity/brain/a5d2287e-7863-48bd-99fb-f001f3bb7181/scratch/step8b-mirror/ts/src/hyperion.ts:203:22)
+    at /home/edoardo/.gemini/antigravity/brain/a5d2287e-7863-48bd-99fb-f001f3bb7181/scratch/step8b-mirror/ts/src/hyperion.test.ts:1346:35
+    at file:///home/edoardo/Code/HyperionEngine/ts/node_modules/@vitest/runner/dist/chunk-artifact.js:302:11
+    at file:///home/edoardo/Code/HyperionEngine/ts/node_modules/@vitest/runner/dist/chunk-artifact.js:1903:26
+    at file:///home/edoardo/Code/HyperionEngine/ts/node_modules/@vitest/runner/dist/chunk-artifact.js:2326:20
+    at new Promise (<anonymous>)
+    at runWithCancel (file:///home/edoardo/Code/HyperionEngine/ts/node_modules/@vitest/runner/dist/chunk-artifact.js:2323:10)
+    at file:///home/edoardo/Code/HyperionEngine/ts/node_modules/@vitest/runner/dist/chunk-artifact.js:2305:20
+
+stderr | src/hyperion.test.ts > Hyperion.create build selection, fallback chain, and wasmFeatures (step 8b, Task 7, P3) > passes { build, physicsConfig } to the last-resort Mode C bridge as well
+[Hyperion] Mode B failed, trying next fallback: WorkerStartError: B down
+    at Object.<anonymous> (/home/edoardo/.gemini/antigravity/brain/a5d2287e-7863-48bd-99fb-f001f3bb7181/scratch/step8b-mirror/ts/src/hyperion.test.ts:1382:45)
+    at Object.Mock [as ready] (file:///home/edoardo/Code/HyperionEngine/ts/node_modules/@vitest/spy/dist/index.js:332:34)
+    at Hyperion.create (/home/edoardo/.gemini/antigravity/brain/a5d2287e-7863-48bd-99fb-f001f3bb7181/scratch/step8b-mirror/ts/src/hyperion.ts:203:22)
+    at /home/edoardo/.gemini/antigravity/brain/a5d2287e-7863-48bd-99fb-f001f3bb7181/scratch/step8b-mirror/ts/src/hyperion.test.ts:1392:35
+    at file:///home/edoardo/Code/HyperionEngine/ts/node_modules/@vitest/runner/dist/chunk-artifact.js:302:11
+    at file:///home/edoardo/Code/HyperionEngine/ts/node_modules/@vitest/runner/dist/chunk-artifact.js:1903:26
+    at file:///home/edoardo/Code/HyperionEngine/ts/node_modules/@vitest/runner/dist/chunk-artifact.js:2326:20
+    at new Promise (<anonymous>)
+    at runWithCancel (file:///home/edoardo/Code/HyperionEngine/ts/node_modules/@vitest/runner/dist/chunk-artifact.js:2323:10)
+    at file:///home/edoardo/Code/HyperionEngine/ts/node_modules/@vitest/runner/dist/chunk-artifact.js:2305:20
+
+stderr | src/hyperion.test.ts > Hyperion.create build selection, fallback chain, and wasmFeatures (step 8b, Task 7, P3) > passes { build, physicsConfig } to the last-resort Mode C bridge as well
+[Hyperion] Mode C failed, trying next fallback: WorkerStartError: C chain down
+    at Object.<anonymous> (/home/edoardo/.gemini/antigravity/brain/a5d2287e-7863-48bd-99fb-f001f3bb7181/scratch/step8b-mirror/ts/src/hyperion.test.ts:1384:50)
+    at Object.Mock [as ready] (file:///home/edoardo/Code/HyperionEngine/ts/node_modules/@vitest/spy/dist/index.js:332:34)
+    at Hyperion.create (/home/edoardo/.gemini/antigravity/brain/a5d2287e-7863-48bd-99fb-f001f3bb7181/scratch/step8b-mirror/ts/src/hyperion.ts:203:22)
+    at processTicksAndRejections (node:internal/process/task_queues:104:5)
+    at /home/edoardo/.gemini/antigravity/brain/a5d2287e-7863-48bd-99fb-f001f3bb7181/scratch/step8b-mirror/ts/src/hyperion.test.ts:1392:20
+    at file:///home/edoardo/Code/HyperionEngine/ts/node_modules/@vitest/runner/dist/chunk-artifact.js:1903:20
+
+ ❯ src/hyperion.test.ts (118 tests | 5 failed) 97ms
+     ✓ constructs from dependencies 2ms
+     × has physics property 5ms
+     ✓ spawn returns an EntityHandle 1ms
+     ✓ spawn() makes a 3D entity; spawn({ mode: "2d" }) a Transform2D one 1ms
+     ✓ spawn rejects an unknown mode without spending an id or a slot 1ms
+     ✓ spawn auto-increments entity IDs 1ms
+     ✓ destroy calls bridge.destroy and renderer.destroy 1ms
+     ✓ destroy is idempotent 1ms
+     ✓ supports Symbol.dispose 1ms
+     ✓ mode getter returns bridge mode string 1ms
+     ✓ spawn throws when entity limit is reached 1ms
+     ✓ destroy() frees the slot: spawn keeps working past maxEntities cumulative spawns 1ms
+     ✓ destroying a handle twice frees its slot once 0ms
+     ✓ destroy() unregisters the handle from the leak detector 1ms
+     ✓ destroy() switches the leak detector off, once 1ms
+     ✓ destroy() switches the leak detector off before any teardown step: a throwing disableProfiler cannot leave it armed 1ms
+     ✓ destroy() switches the leak detector off before any teardown step: a throwing pluginRegistry.destroyAll cannot leave it armed 0ms
+     ✓ destroy() switches the leak detector off before any teardown step: a throwing loop.stop cannot leave it armed 0ms
+     ✓ destroy() switches the leak detector off before any teardown step: a throwing inputManager.destroy cannot leave it armed 0ms
+     ✓ destroy() switches the leak detector off before any teardown step: a throwing immediateState.clearAll cannot leave it armed 1ms
+     ✓ destroy() switches the leak detector off before any teardown step: a throwing eventBus.destroy cannot leave it armed 0ms
+     ✓ destroy() switches the leak detector off before any teardown step: a throwing audioManager.destroy cannot leave it armed 1ms
+     ✓ destroy() switches the leak detector off before any teardown step: a throwing physicsApi.destroy cannot leave it armed 0ms
+     ✓ destroy() switches the leak detector off before any teardown step: a throwing bridge.destroy cannot leave it armed 1ms
+     ✓ destroy() switches the leak detector off before any teardown step: a throwing renderer.destroy cannot leave it armed 1ms
+     ✓ spawn() refuses, loudly, when every id is live or in quarantine (WASM would drop it silently) 1ms
+     ✓ raw.spawn() draws from the same ids 1ms
+     ✓ MAX_EXTERNAL_ID matches the Rust EntityMap cap 1ms
+     ✓ a destroyed handle is never handed out again (no aliasing) 1ms
+     ✓ spawn throws after engine is destroyed 1ms
+     ✓ works without a renderer (null) 0ms
+     ✓ batch() executes callback synchronously 1ms
+     ✓ loadTexture delegates to textureManager 1ms
+     ✓ loadTextures loads multiple in parallel 1ms
+     ✓ loadTexture throws when no renderer 1ms
+     ✓ stats returns current engine statistics 0ms
+     ✓ stats.tickCount reads from render state 3ms
+     ✓ stats includes frame timing fields 1ms
+     ✓ stats.entityCount updates after spawn/destroy 0ms
+     ✓ resize() updates camera orthographic projection 1ms
+     ✓ compact() is callable 1ms
+     ✓ compact() accepts options 0ms
+     ✓ onDeviceLost callback is stored in config 0ms
+     ✓ use installs a plugin with PluginContext 1ms
+     ✓ unuse calls cleanup returned from install 1ms
+     ✓ use with null renderer provides null rendering/gpu 0ms
+     ✓ destroy() cleans up all plugins 0ms
+     ✓ addHook/removeHook delegates to game loop 1ms
+     ✓ selection getter returns SelectionManager from renderer 0ms
+     ✓ selection returns null when no renderer 0ms
+     ✓ enableOutlines delegates to renderer 1ms
+     ✓ enableOutlines throws when no renderer 0ms
+     ✓ disableOutlines is callable without renderer 0ms
+     ✓ recompileShader delegates to renderer 1ms
+     ✓ recompileShader is safe without renderer 1ms
+     ✓ compressionFormat returns null when no renderer 0ms
+     ✓ engine.input is available 1ms
+     ✓ engine.input.isKeyDown returns false initially 0ms
+     ✓ destroy cleans up InputManager 0ms
+     ✓ engine.picking exists 1ms
+     ✓ hitTest returns null with no entities 0ms
+     ✓ hitTest never returns a light, whose bounding sphere is its range 1ms
+     ✓ still renders a frame when every entity is gone, or the last image stays on screen 1ms
+     ✓ positionImmediate on spawned entity stores shadow state 0ms
+     ✓ spawned entity has immediate state wired through spawn 0ms
+     ✓ destroy clears all immediate state 5ms
+     ✓ audio getter returns AudioManager 0ms
+     ✓ audio getter returns same instance 0ms
+     ✓ destroy calls audioManager.destroy 0ms
+     ✓ pause suspends audio 0ms
+     ✓ resume resumes audio 0ms
+     ✓ audio listener update function exists 0ms
+     ✓ memoryStats returns defaults when no renderer 0ms
+     ✓ enableProfiler/disableProfiler lifecycle 0ms
+     ✓ enableProfiler is idempotent 0ms
+     ✓ disableProfiler is safe when not enabled 0ms
+     ✓ destroy cleans up profiler 0ms
+     ✓ createParticleEmitter delegates to renderer.particleSystem 0ms
+     ✓ destroyParticleEmitter delegates to renderer.particleSystem 0ms
+     ✓ createParticleEmitter returns null when headless (no renderer) 0ms
+     ✓ sets SystemViews on GameLoop from GPURenderState after tick 1ms
+     ✓ preTick sees previous frame views, postTick sees current frame views 1ms
+     ✓ does not set SystemViews when latestRenderState is null 1ms
+     ✓ hands the quality to the renderer on the next frame, once per setQuality 2ms
+     ✓ Mode A (no renderer on this thread): hands the quality to the bridge, for the render worker 0ms
+     ✓ engine.lighting.groups reads the main-thread renderer's texture counts: a sprite light at or past its array's used layers is untextured (round step 8) 1ms
+     ✓ is an async static factory 0ms
+     ✓ probe and readEntityTransforms reject without a main-thread renderer (Mode A, headless) 0ms
+     ✓ probe rejects while the engine is paused: no frame would serve it 1ms
+     ✓ probe and readEntityTransforms delegate to the renderer debug probe 1ms
+     ✓ readTransparentSort rejects without a main-thread dev renderer (Mode A, headless, production renderer) 1ms
+     ✓ readTransparentSort rejects while the engine is paused: no frame would serve it 0ms
+     ✓ textureTiers reports the texture manager's layer counts per tier, and null without a main-thread renderer (round step 8) 1ms
+     ✓ readTransparentSort delegates to the renderer sort probe 0ms
+     ✓ startRecording / stopRecording returns a CommandTape 2ms
+     ✓ stopRecording returns null when not recording 0ms
+     ✓ isRecording reflects state 2ms
+       ✓ delegates to the renderer when one is present 1ms
+       ✓ degrades to a no-op without a renderer (headless, or Mode A main thread) 0ms
+       ✓ mirrors the renderer's support flag in both directions 1ms
+       ✓ reports the GPU frame span from the renderer 0ms
+       ✓ has no frame span without a renderer (headless, or Mode A main thread) 0ms
+     ✓ hands a destroyed id out again only after its despawn was processed and a later fixed tick ran 1ms
+     ✓ frames without a fixed tick keep the id in quarantine 1ms
+     ✓ the entity that reuses an id inherits no selection, immediate position, emitter or sensor callback 1ms
+     ✓ state set on an id while it is in quarantine does not reach the entity that reuses it 1ms
+     ✓ state set on an id while it waits in the pool does not reach the entity that reuses it 0ms
+     ✓ raw.despawn: an id owned by a live handle throws, a double despawn is a no-op 2ms
+     ✓ a raw id goes through the same quarantine 0ms
+     ✓ refuses a SetParent to an id in quarantine 0ms
+     ✓ Mode B failing to start (WorkerStartError) falls back to Mode C with the same build and physicsConfig 4ms
+     ✓ rethrows WasmBuildError from Mode B at once and never tries Mode C 1ms
+     ✓ passes { build, physicsConfig } to the last-resort Mode C bridge as well 2ms
+     ✓ rejects physics: 2d with WasmBuildError missing-feature when physics2d is false, and warns when physics2d loaded unrequested 1ms
+     × ticks in exact order: drain -> bridge.tick -> drain -> ids.advance (sensor exit before entity:released) 3ms
+     × destroy() inside first drain stops before bridge.tick and renderer.render 1ms
+     × destroy() inside second drain stops before ids.advance and renderer.render 1ms
+     × P14: core build ignores SetPhysicsDebugRender (47) and emits one dev warning total across all physics uses 1ms
+
+⎯⎯⎯⎯⎯⎯ Failed Suites 3 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/physics-api.test.ts [ src/physics-api.test.ts ]
+Error: Cannot find module './physics-wire' imported from /home/edoardo/.gemini/antigravity/brain/a5d2287e-7863-48bd-99fb-f001f3bb7181/scratch/step8b-mirror/ts/src/physics-api.test.ts
+ ❯ src/physics-api.test.ts:7:1
+      5|   drainContactForceEvents,
+      6| } from './physics-api';
+      7| import { EMPTY_PHYSICS_FRAME, type PhysicsFrame } from './physics-wire…
+       | ^
+      8|
+      9| function makeCollisionBuffer(
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/10]⎯
+
+ FAIL  src/physics-wire.test.ts [ src/physics-wire.test.ts ]
+Error: Cannot find module './physics-wire' imported from /home/edoardo/.gemini/antigravity/brain/a5d2287e-7863-48bd-99fb-f001f3bb7181/scratch/step8b-mirror/ts/src/physics-wire.test.ts
+ ❯ src/physics-wire.test.ts:2:1
+      1| import { describe, it, expect, vi } from 'vitest';
+      2| import {
+       | ^
+      3|   EMPTY_PHYSICS_FRAME,
+      4|   capturePhysicsFrame,
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/10]⎯
+
+ FAIL  src/worker-bridge.test.ts [ src/worker-bridge.test.ts ]
+Error: Cannot find module './physics-wire' imported from /home/edoardo/.gemini/antigravity/brain/a5d2287e-7863-48bd-99fb-f001f3bb7181/scratch/step8b-mirror/ts/src/worker-bridge.test.ts
+ ❯ src/worker-bridge.test.ts:4:1
+      2| import { createDirectBridge, createWorkerBridge, createFullIsolationBr…
+      3| import { WasmBuildError, WorkerStartError, type InitializedWasm } from…
+      4| import { EMPTY_PHYSICS_FRAME } from './physics-wire';
+       | ^
+      5|
+      6| // Phase 5b §4.2: `transparentCount` and `entityIdsGeneration` must re…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/10]⎯
+
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 7 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/backpressure.test.ts > PHYSICS_ONLY_COMMANDS and setAbsentPhysicsHook (P14) > matches the core physics no-op arm in command_processor.rs (incl. 57, excl. 47 and 50)
+AssertionError: expected undefined to deeply equal Set{ 17, 18, 19, 20, 21, 22, 23, …(28) }
+
+- Expected:
+Set {
+  17,
+  18,
+  19,
+  20,
+  21,
+  22,
+  23,
+  24,
+  25,
+  26,
+  27,
+  28,
+  29,
+  30,
+  31,
+  32,
+  33,
+  34,
+  35,
+  36,
+  37,
+  38,
+  39,
+  40,
+  41,
+  42,
+  43,
+  44,
+  45,
+  46,
+  48,
+  49,
+  51,
+  52,
+  57,
+}
+
++ Received:
+undefined
+
+ ❯ src/backpressure.test.ts:1403:35
+    1401|     );
+    1402|
+    1403|     expect(PHYSICS_ONLY_COMMANDS).toEqual(expected);
+       |                                   ^
+    1404|     expect(PHYSICS_ONLY_COMMANDS.has(CommandType.SetGravity)).toBe(tru…
+    1405|     expect(PHYSICS_ONLY_COMMANDS.has(CommandType.SetPhysicsDebugRender…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/10]⎯
+
+ FAIL  src/backpressure.test.ts > PHYSICS_ONLY_COMMANDS and setAbsentPhysicsHook (P14) > setAbsentPhysicsHook fires on PHYSICS_ONLY_COMMANDS writes and ignores 47, 50, and SpawnEntity
+TypeError: bp.setAbsentPhysicsHook is not a function
+ ❯ src/backpressure.test.ts:1413:8
+    1411|     const bp = new BackpressuredProducer(new RingBufferProducer(sab));
+    1412|     const hook = vi.fn();
+    1413|     bp.setAbsentPhysicsHook(hook);
+       |        ^
+    1414|
+    1415|     bp.writeCommand(CommandType.SpawnEntity, 1, new Uint8Array([1]));
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[5/10]⎯
+
+ FAIL  src/hyperion.test.ts > Hyperion > has physics property
+TypeError: You must provide a Promise to expect() when using .rejects, not 'object'.
+ ❯ src/hyperion.test.ts:160:59
+    158|       const engine = Hyperion.fromParts(defaultConfig(), mockBridge(),…
+    159|       expect(engine.physics).toBeDefined();
+    160|       await expect(engine.physics.raycast(0, 0, 1, 0, 100)).rejects.to…
+       |                                                           ^
+    161|     } finally {
+    162|       warn.mockRestore();
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[6/10]⎯
+
+ FAIL  src/hyperion.test.ts > Hyperion physics wiring (Task 8) > ticks in exact order: drain -> bridge.tick -> drain -> ids.advance (sensor exit before entity:released)
+AssertionError: expected [ 'bridge.tick', 'bridge.tick', …(1) ] to deeply equal [ 'bridge.tick', …(4) ]
+
+- Expected
++ Received
+
+  [
+    "bridge.tick",
+-   "pre-drain:other",
+    "bridge.tick",
+-   "post-drain:sensor",
+    "entity:released:0",
+  ]
+
+ ❯ src/hyperion.test.ts:1504:19
+    1502|     (engine as any).tick(1 / 60);
+    1503|
+    1504|     expect(order).toEqual([
+       |                   ^
+    1505|       'bridge.tick',
+    1506|       'pre-drain:other',
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[7/10]⎯
+
+ FAIL  src/hyperion.test.ts > Hyperion physics wiring (Task 8) > destroy() inside first drain stops before bridge.tick and renderer.render
+AssertionError: expected "vi.fn()" to not be called at all, but actually been called 1 times
+
+Received:
+
+  1st vi.fn() call:
+
+    Array [
+      0.016666666666666666,
+    ]
+
+
+Number of calls: 1
+
+ ❯ src/hyperion.test.ts:1527:29
+    1525|
+    1526|     (engine as any).tick(1 / 60);
+    1527|     expect(bridge.tick).not.toHaveBeenCalled();
+       |                             ^
+    1528|     expect(renderer.render).not.toHaveBeenCalled();
+    1529|   });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[8/10]⎯
+
+ FAIL  src/hyperion.test.ts > Hyperion physics wiring (Task 8) > destroy() inside second drain stops before ids.advance and renderer.render
+AssertionError: expected "vi.fn()" to not be called at all, but actually been called 1 times
+
+Received:
+
+  1st vi.fn() call:
+
+    Array [
+      0,
+    ]
+
+
+Number of calls: 1
+
+ ❯ src/hyperion.test.ts:1580:26
+    1578|     (engine as any).tick(1 / 60);
+    1579|     expect(bridge.tick).toHaveBeenCalledTimes(2);
+    1580|     expect(released).not.toHaveBeenCalled();
+       |                          ^
+    1581|     expect(renderer.render).toHaveBeenCalledTimes(1);
+    1582|   });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[9/10]⎯
+
+ FAIL  src/hyperion.test.ts > Hyperion physics wiring (Task 8) > P14: core build ignores SetPhysicsDebugRender (47) and emits one dev warning total across all physics uses
+AssertionError: expected "warn" to be called 1 times, but got 0 times
+ ❯ src/hyperion.test.ts:1608:20
+    1606|       // First real physics use: write a PHYSICS_ONLY command -> warns…
+    1607|       commandBuffer.writeCommand(CommandType.CreateRigidBody, 1, new U…
+    1608|       expect(warn).toHaveBeenCalledTimes(1);
+       |                    ^
+    1609|       expect(warn.mock.calls[0][0]).toMatch(/core.*physics: '2d'/);
+    1610|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[10/10]⎯
+
+
+ Test Files  5 failed (5)
+      Tests  7 failed | 216 passed (223)
+   Start at  22:35:33
+   Duration  854ms (transform 1.13s, setup 0ms, import 824ms, tests 131ms, environment 0ms)
+

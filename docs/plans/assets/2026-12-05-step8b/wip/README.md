@@ -7,14 +7,12 @@ Il 2026-12-05, alle 12:46, il proprietario ha fermato la sessione di Claude Code
 | Cosa | Stato |
 |---|---|
 | Le decisioni (cinque forche) | Prese il 2026-12-05 dal controller, su delega del proprietario. Il record italiano è nel §2 del piano del giro (`docs/plans/2026-09-27-open-items-round-plan.md`). I ruling vincolanti sono in `decisions/rulings.md`. |
-| Intestazione del piano | Scritta: `plan-draft/00-header.md`. Contiene goal, architettura, vincoli globali, focus della review, struttura dei file ed elenco dei Task 0-18. Il paragrafo «Prototipi» (riga 134) descrive il piano finito: oggi vale per i Task 1-3. |
-| Task 1-3 (Rust): la mappa dei collider sulla handle intera, il flag `removed`, i sensori cinematici e il ritmo delle forze di contatto | Scritti per intero: `plan-draft/task-01.md` … `task-03.md`. Ogni task ha RED, GREEN e mutanti provati in un clone (`evidence/t1-*` … `t3-*`) e un commit di prototipo: `prototypes/0001` … `0003`, uguali ai tre commit del ramo locale `wip/step8b-plan-prototypes`. |
-| Task 4 (`PhysicsConfig` e il default y-up a `unitsPerMeter` 1) | A metà. Il diff del prototipo era verde nel clone alle 12:45-12:47: matrice `--all-features` verde, vitest 116 file con 2257 test più 7 skip, clippy e check wasm32 puliti. Il RED è registrato (`evidence/t4-red-*`), i mutanti no. Il testo `task-04.md` non esiste. Il diff è `prototypes/task-04-wip.diff`, da applicare sopra la `0003`. Mancano anche le note P1 che il brief vuole nello stesso commit: `hyperion-masterplan.md` (§16.6, riga 825, e la riga di rischio 1007) e la riscrittura di `CLAUDE.md:542`. Il diff tocca solo codice e test. |
-| Task 5-13 (codice) | Non scritti. Il brief di ognuno è in `plan-draft/skeleton.json`, sotto `tasks[n]`: scopo, file, test da scrivere prima, clausole del criterio d'uscita, dipendenze, note per l'autore. |
-| Task 0 e 14-18 (processo: base verde, documenti, preflight, review, gambe GPU, chiusura) | Non scritti: il file `90-process.md` non è mai nato. L'autore dei task di processo era al lavoro quando la sessione si è fermata, e ha lasciato solo i prototipi degli strumenti GPU del Task 17 (`gpu-tools-proto/`). Ci sono i brief nello scheletro, insieme a `gpuLegs`, `exitCriterionMap`, `risks` e `openQuestions`. |
-| La critica del piano (cinque lenti, uno scettico per finding) | Mai partita. |
+| Intestazione del piano | Completata (`plan-draft/00-header.md` assemblato in `docs/plans/2026-12-05-step8b-physics-api-wiring-plan.md`) con goal, architettura, vincoli globali, conteggi aggiornati dallo specchio e Task 0-18. |
+| Task 1-13 (Rust, collegamento TS, harness, L2 e strumenti) | Completati: `plan-draft/task-01.md` … `task-13.md`, tutti con prototipi `prototypes/0001-*.patch` … `0013-*.patch` provati in ordine sullo specchio e con evidenze in `evidence/t1-*` … `t13-*` (incluso `t13-preflight-full.txt` verde su L2 e `vite build`). |
+| Task 0 e 14-18 (processo: base verde, documenti, preflight, review, gambe GPU, chiusura) e appendice sotto-decisioni | Completati: `plan-draft/90-process.md`, assemblati nel piano `docs/plans/2026-12-05-step8b-physics-api-wiring-plan.md`; i 5 script GPU di `gpu-tools-proto/` sono copiati in `docs/plans/assets/2026-12-05-step8b/tools/`. |
+| La critica del piano (cinque lenti + verifica scettica) | Completata con `0` Critical su tutte le lenti; tutte le correzioni confermate applicate al piano (`evidence/critique-summary.md`). |
 
-Su master non c'è nessun commit di codice del passo 8b, e il ramo `feat/step8b-physics-wiring` non esiste.
+Su `master` resta zero codice di produzione del passo 8b (`Task 0 Step 0` committa solo piano, documenti di giro, `wip/` e `tools/`), pronto per aprire `feat/step8b-physics-wiring`.
 
 ## Come riprendere
 

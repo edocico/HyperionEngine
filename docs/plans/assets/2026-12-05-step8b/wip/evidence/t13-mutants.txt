@@ -1,0 +1,9 @@
+=== M1 (size gate raised or check bypassed -> oversized fixture passes) ===
+KILLED M1
+=== M2 (check-wasm-exports ignores core having a wiring export or physics missing dev-tools guard) ===
+KILLED M2
+=== M3 (guard-stale-wasm.sh silent on missing ts/wasm-physics when URL carries physics) ===
+KILLED M3
+=== M4 (tab-runner.js omits 'Physics': 'physics' key) ===
+KILLED M4
+SUMMARY: 4/4 killed

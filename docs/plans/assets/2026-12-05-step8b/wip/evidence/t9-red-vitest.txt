@@ -1,0 +1,119 @@
+
+ RUN  v4.1.10 /home/edoardo/.gemini/antigravity/brain/a5d2287e-7863-48bd-99fb-f001f3bb7181/scratch/step8b-mirror/ts
+
+stderr | src/ring-buffer.test.ts > RingBufferProducer > returns false when buffer is full
+[Hyperion] Ring buffer full: command 3 for entity 1 dropped (this producer has no backpressure queue)
+
+ ❯ src/ring-buffer.test.ts (29 tests | 2 failed) 22ms
+     ✓ starts with full free space 2ms
+     ✓ writes a spawn command (3D default) 0ms
+     ✓ writes a spawn command with 2D flag 0ms
+     ✓ writes a position command with f32 payload 0ms
+     ✓ returns false when buffer is full 1ms
+     ✓ tryWriteCommand returns false on a full buffer and logs nothing: the caller decides 1ms
+     ✓ writeCommand says a command that does not fit is dropped: this producer has no queue 0ms
+     ✓ writes multiple commands sequentially 0ms
+     ✓ writes SetTextureLayer command with u32 payload 0ms
+     ✓ should use 32-byte header 0ms
+     ✓ writes SetMeshHandle command with u32 payload 0ms
+     ✓ writes SetRenderPrimitive command with u32 payload 0ms
+     ✓ should detect little-endian platform 0ms
+     ✓ should produce identical bytes with TypedArray fast path 0ms
+     ✓ writes correctly when entity_id straddles the wrap boundary 0ms
+     ✓ writes correctly when f32 payload straddles the wrap boundary 0ms
+     ✓ throws when capacity is not a multiple of 4 1ms
+     ✓ should write and read SetPrimParams0 command 0ms
+     ✓ should write and read SetPrimParams1 command 0ms
+     ✓ writes and reads SetListenerPosition command 0ms
+     ✓ should have matching payload sizes for all physics commands 2ms
+     ✓ declares payload sizes for every new command 0ms
+     ✓ keeps every payload within the 16-byte wire limit 1ms
+     ✓ has a payload size declared for every discriminant up to the last one 1ms
+     ✓ declares the four discriminants at 53-56 0ms
+     ✓ declares payload sizes matching the Rust payload_size() arms 0ms
+     ✓ declares SetGravity at 57 with an 8-byte payload and writes it on entity 0 0ms
+     × stops at limit when newer commands were flushed, and returns empty when limit === readHead 5ms
+     × extracts exact span across wrap-around, including limit === 0 and wrapping past 0 2ms
+stderr | src/worker-bridge.test.ts > Task 7 build options, ready features, error classes, and physicsConfig > Mode B sends { build, physicsConfig }, sets wasmFeatures, and splits WasmBuildError from WorkerStartError
+Engine Worker error: missing
+
+stderr | src/worker-bridge.test.ts > Task 7 build options, ready features, error classes, and physicsConfig > Mode A sends { build, physicsConfig }, sets wasmFeatures, and rejects both error classes
+ECS Worker error: 404
+
+ ❯ src/worker-bridge.test.ts (13 tests | 1 failed) 18ms
+     ✓ reads both exports into the non-empty and the empty-world state 3ms
+     ✓ turns missing exports into NaN, never 0 1ms
+     ✓ copies them from the tick-done renderState 1ms
+     ✓ turns fields an older engine worker never sent into NaN 0ms
+     ✓ copies them for the main thread and forwards them to the render worker 1ms
+     ✓ turns missing fields into NaN on the main thread 1ms
+     ✓ Mode B sends { build, physicsConfig }, sets wasmFeatures, and splits WasmBuildError from WorkerStartError 3ms
+     ✓ Mode A sends { build, physicsConfig }, sets wasmFeatures, and rejects both error classes 1ms
+     ✓ Mode C never re-calls default() and applies physicsConfig after engine_init before ready 1ms
+     ✓ Mode C captures physics frames via engine_memory() (no .memory property) in both empty and non-empty count branches, and answers physicsQuery 1ms
+     ✓ Mode C plain core glue does not throw on tick, takePhysicsFrames, or physicsQuery 1ms
+     × Task 9 Mode B & A: tick messages carry post-flush head so a lagging worker reads only each tick's commands 4ms
+     ✓ Task 9 Mode C: reads up to post-flush head on each tick 0ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 3 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/ring-buffer.test.ts > step 8b task 9 extractUnread(sab, limit) > stops at limit when newer commands were flushed, and returns empty when limit === readHead
+AssertionError: expected 12 to be 6 // Object.is equality
+
+- Expected
++ Received
+
+- 6
++ 12
+
+ ❯ src/ring-buffer.test.ts:431:33
+    429|
+    430|     const frame1 = extractUnread(sab, head1);
+    431|     expect(frame1.bytes.length).toBe(6);
+       |                                 ^
+    432|     expect(new DataView(frame1.bytes.buffer, frame1.bytes.byteOffset).…
+    433|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/3]⎯
+
+ FAIL  src/ring-buffer.test.ts > step 8b task 9 extractUnread(sab, limit) > extracts exact span across wrap-around, including limit === 0 and wrapping past 0
+AssertionError: expected 25 to be 12 // Object.is equality
+
+- Expected
++ Received
+
+- 12
++ 25
+
+ ❯ src/ring-buffer.test.ts:461:35
+    459|
+    460|     const wrapZero = extractUnread(sab, limitZero);
+    461|     expect(wrapZero.bytes.length).toBe(12);
+       |                                   ^
+    462|     expect(new DataView(wrapZero.bytes.buffer, wrapZero.bytes.byteOffs…
+    463|     expect(new DataView(wrapZero.bytes.buffer, wrapZero.bytes.byteOffs…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/3]⎯
+
+ FAIL  src/worker-bridge.test.ts > Task 7 build options, ready features, error classes, and physicsConfig > Task 9 Mode B & A: tick messages carry post-flush head so a lagging worker reads only each tick's commands
+AssertionError: expected undefined to be type of 'number'
+
+Expected: "number"
+Received: "undefined"
+
+ ❯ src/worker-bridge.test.ts:410:27
+    408|     bridgeB.tick(1 / 60);
+    409|     const tick1Msg = wB.postMessage.mock.calls.at(-1)![0] as { type: s…
+    410|     expect(tick1Msg.head).toBeTypeOf('number');
+       |                           ^
+    411|     expect(tick1Msg.head!).toBeGreaterThan(0);
+    412|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/3]⎯
+
+
+ Test Files  2 failed (2)
+      Tests  3 failed | 39 passed (42)
+   Start at  22:38:36
+   Duration  272ms (transform 199ms, setup 0ms, import 234ms, tests 40ms, environment 0ms)
+

@@ -1,0 +1,7 @@
+=== M1 (extractUnread ignores limit parameter) ===
+KILLED M1 (extractUnread ignores limit parameter)
+=== M2 (extractUnread off-by-one at wrap: data.slice(0, writeHead + 1)) ===
+KILLED M2 (extractUnread off-by-one at wrap: data.slice(0, writeHead + 1))
+=== M3 (Mode B reads producer.writeHead before commandBuffer.flush()) ===
+KILLED M3 (Mode B reads producer.writeHead before commandBuffer.flush())
+SUMMARY: 3/3 killed

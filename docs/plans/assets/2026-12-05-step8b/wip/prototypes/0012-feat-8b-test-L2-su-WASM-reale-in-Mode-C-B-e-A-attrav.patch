@@ -1,0 +1,746 @@
+From c99707f79315ad1802d2b3cf438fa0bafdb55e4e Mon Sep 17 00:00:00 2001
+From: edocico <edoardo.cico@gmail.com>
+Date: Mon, 7 Dec 2026 09:53:14 +0100
+Subject: [PATCH] feat(8b): test L2 su WASM reale in Mode C, B e A attraverso
+ il nucleo del worker
+
+---
+ ts/src/real-wasm.fixture.ts | 448 ++++++++++++++++++++++++++++++++++++
+ ts/src/real-wasm.test.ts    | 231 +++++++++++++++++++
+ ts/src/wasm-loader.test.ts  |  12 +-
+ 3 files changed, 687 insertions(+), 4 deletions(-)
+ create mode 100644 ts/src/real-wasm.fixture.ts
+ create mode 100644 ts/src/real-wasm.test.ts
+
+diff --git a/ts/src/real-wasm.fixture.ts b/ts/src/real-wasm.fixture.ts
+new file mode 100644
+index 0000000..620c4bb
+--- /dev/null
++++ b/ts/src/real-wasm.fixture.ts
+@@ -0,0 +1,448 @@
++// Node real-WASM fixture for L2 integration tests across Modes C, B and A.
++// Owns the direct Node `.wasm` + JS glue loading path so engine-worker-runtime
++// and createDirectBridge run unmodified against compiled `ts/wasm` and `ts/wasm-physics`.
++import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
++import { join, resolve } from 'node:path';
++import { fileURLToPath, pathToFileURL } from 'node:url';
++import { vi } from 'vitest';
++import { Hyperion } from './hyperion';
++import { validateConfig, type ResolvedConfig, type PhysicsConfigOptions } from './types';
++import {
++  loadEngineGlue,
++  type InitializedWasm,
++  type WasmBuild,
++} from './wasm-loader';
++import {
++  createEngineWorkerRuntime,
++  type EngineWorkerInMessage,
++  type EngineWorkerOutMessage,
++} from './engine-worker-runtime';
++import {
++  createDirectBridge,
++  createFullIsolationBridge,
++  createWorkerBridge,
++  type EngineBridge,
++  type GPURenderState,
++} from './worker-bridge';
++
++const DEFAULT_REPO_ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)));
++
++export interface FreshnessResult {
++  readonly ok: boolean;
++  readonly reason: string;
++  readonly build: WasmBuild;
++  readonly wasmPath: string;
++  readonly gluePath: string;
++}
++
++export interface GateStatus {
++  readonly shouldRun: boolean;
++  readonly reason: string;
++}
++
++function buildPaths(build: WasmBuild, repoRoot = DEFAULT_REPO_ROOT): { wasmPath: string; gluePath: string } {
++  if (repoRoot === DEFAULT_REPO_ROOT) {
++    // Canonical URL references tracked by wasm-loader.test.ts P9 allowlist.
++    const glueUrl = build === 'physics'
++      ? new URL('../wasm-physics/hyperion_core.js', import.meta.url)
++      : new URL('../wasm/hyperion_core.js', import.meta.url);
++    const wasmUrl = build === 'physics'
++      ? new URL('../wasm-physics/hyperion_core_bg.wasm', import.meta.url)
++      : new URL('../wasm/hyperion_core_bg.wasm', import.meta.url);
++    return {
++      wasmPath: fileURLToPath(wasmUrl),
++      gluePath: fileURLToPath(glueUrl),
++    };
++  }
++  const dir = build === 'physics' ? 'wasm-physics' : 'wasm';
++  return {
++    wasmPath: join(repoRoot, 'ts', dir, 'hyperion_core_bg.wasm'),
++    gluePath: join(repoRoot, 'ts', dir, 'hyperion_core.js'),
++  };
++}
++
++function newestRustSourceMtimeMs(repoRoot: string): { mtimeMs: number; newestFile: string } | null {
++  const cargoToml = join(repoRoot, 'crates/hyperion-core/Cargo.toml');
++  const srcDir = join(repoRoot, 'crates/hyperion-core/src');
++  let maxMtime = -1;
++  let newestFile = '';
++
++  const visit = (path: string) => {
++    if (!existsSync(path)) return;
++    const st = statSync(path);
++    if (st.isDirectory()) {
++      for (const entry of readdirSync(path)) {
++        visit(join(path, entry));
++      }
++      return;
++    }
++    if ((path.endsWith('.rs') || path.endsWith('Cargo.toml')) && st.mtimeMs > maxMtime) {
++      maxMtime = st.mtimeMs;
++      newestFile = path.slice(repoRoot.length + 1);
++    }
++  };
++
++  visit(cargoToml);
++  visit(srcDir);
++  return maxMtime >= 0 ? { mtimeMs: maxMtime, newestFile } : null;
++}
++
++export function checkRealWasmFreshness(build: WasmBuild, repoRoot = DEFAULT_REPO_ROOT): FreshnessResult {
++  const { wasmPath, gluePath } = buildPaths(build, repoRoot);
++  const npmScript = build === 'physics' ? 'build:wasm:physics' : 'build:wasm';
++  if (!existsSync(wasmPath) || !existsSync(gluePath)) {
++    return {
++      ok: false,
++      reason: `ts/${build === 'physics' ? 'wasm-physics' : 'wasm'} binary or glue is missing; run \`npm --prefix ts run ${npmScript}\``,
++      build,
++      wasmPath,
++      gluePath,
++    };
++  }
++  const newest = newestRustSourceMtimeMs(repoRoot);
++  if (newest) {
++    const wasmMtime = statSync(wasmPath).mtimeMs;
++    if (newest.mtimeMs > wasmMtime) {
++      return {
++        ok: false,
++        reason: `ts/${build === 'physics' ? 'wasm-physics' : 'wasm'} is older/stale compared to ${newest.newestFile}; run \`npm --prefix ts run ${npmScript}\``,
++        build,
++        wasmPath,
++        gluePath,
++      };
++    }
++  }
++  return { ok: true, reason: 'fresh', build, wasmPath, gluePath };
++}
++
++export function evaluateRealWasmGate(
++  repoRoot = DEFAULT_REPO_ROOT,
++  _env: Record<string, string | undefined> = process.env,
++): GateStatus {
++  const core = checkRealWasmFreshness('core', repoRoot);
++  if (!core.ok) return { shouldRun: false, reason: core.reason };
++  const physics = checkRealWasmFreshness('physics', repoRoot);
++  if (!physics.ok) return { shouldRun: false, reason: physics.reason };
++  return { shouldRun: true, reason: 'both real WASM builds are fresh' };
++}
++
++export function requireRealWasmOrSkip(
++  repoRoot = DEFAULT_REPO_ROOT,
++  env: Record<string, string | undefined> = process.env,
++): GateStatus {
++  const status = evaluateRealWasmGate(repoRoot, env);
++  if (!status.shouldRun && env.HYPERION_REQUIRE_REAL_WASM === '1') {
++    throw new Error(`HYPERION_REQUIRE_REAL_WASM=1 set, cannot skip real-WASM L2 tests: ${status.reason}`);
++  }
++  return status;
++}
++
++export function realWasmBuildsAvailable(repoRoot = DEFAULT_REPO_ROOT): boolean {
++  return evaluateRealWasmGate(repoRoot).shouldRun;
++}
++
++/**
++ * Node loader matching the P9 `loadEngineGlue` contract: imports the JS glue,
++ * reads the `.wasm` bytes once, initializes via `default({ module_or_path })`,
++ * and returns `{ glue, output }`.
++ */
++export async function loadNodeRealWasm(
++  build: WasmBuild,
++  repoRoot = DEFAULT_REPO_ROOT,
++): Promise<InitializedWasm> {
++  const { wasmPath, gluePath } = buildPaths(build, repoRoot);
++  const spec = pathToFileURL(gluePath).href;
++  const bytes = readFileSync(wasmPath);
++  return loadEngineGlue(build, {
++    core: async () => {
++      const ns = (await import(/* @vite-ignore */ spec)) as Record<string, unknown> & {
++        default: (arg?: unknown) => Promise<Record<string, unknown>>;
++      };
++      return {
++        ...ns,
++        default: () => ns.default({ module_or_path: bytes }),
++      };
++    },
++    physics: async () => {
++      const ns = (await import(/* @vite-ignore */ spec)) as Record<string, unknown> & {
++        default: (arg?: unknown) => Promise<Record<string, unknown>>;
++      };
++      return {
++        ...ns,
++        default: () => ns.default({ module_or_path: bytes }),
++      };
++    },
++  });
++}
++
++// ── Headless Loopback Workers (real engine-worker-runtime, no self stubbing) ─
++
++class LoopbackPort {
++  onmessage: ((ev: { data: unknown }) => void) | null = null;
++  peer!: LoopbackPort;
++
++  postMessage(data: unknown, transfer?: Transferable[]): void {
++    const abTransfer = Array.isArray(transfer)
++      ? transfer.filter((t): t is ArrayBuffer => t instanceof ArrayBuffer)
++      : [];
++    const cloned = abTransfer.length > 0
++      ? structuredClone(data, { transfer: abTransfer })
++      : structuredClone(data);
++    this.peer.onmessage?.({ data: cloned });
++  }
++}
++
++class LoopbackMessageChannel {
++  readonly port1 = new LoopbackPort();
++  readonly port2 = new LoopbackPort();
++  constructor() {
++    this.port1.peer = this.port2;
++    this.port2.peer = this.port1;
++  }
++}
++
++interface PendingLoopbackWorker {
++  flush(): Promise<void>;
++}
++
++function createLoopbackGlobals(repoRoot: string): { flush: () => Promise<void> } {
++  const workers: PendingLoopbackWorker[] = [];
++
++  class LoopbackWorker {
++    onmessage: ((event: { data: unknown }) => void) | null = null;
++    onerror: ((event: unknown) => void) | null = null;
++    onmessageerror: ((event: unknown) => void) | null = null;
++
++    private terminated = false;
++    private inChain: Promise<void> = Promise.resolve();
++    private pendingTimers = new Set<ReturnType<typeof setTimeout>>();
++    private activeInbound = 0;
++    private readonly isRenderWorker: boolean;
++    private readonly runtime: ReturnType<typeof createEngineWorkerRuntime> | null;
++
++    constructor(url: URL) {
++      this.isRenderWorker = String(url).includes('render-worker');
++      this.runtime = this.isRenderWorker
++        ? null
++        : createEngineWorkerRuntime({
++            loadWasm: (build) => loadNodeRealWasm(build, repoRoot),
++            post: (msg: EngineWorkerOutMessage, transfer?: Transferable[]) => {
++              if (this.terminated) return;
++              const abTransfer = Array.isArray(transfer)
++                ? transfer.filter((t): t is ArrayBuffer => t instanceof ArrayBuffer)
++                : [];
++              const cloned = abTransfer.length > 0
++                ? structuredClone(msg, { transfer: abTransfer })
++                : structuredClone(msg);
++              const timer = setTimeout(() => {
++                this.pendingTimers.delete(timer);
++                if (!this.terminated) {
++                  this.onmessage?.({ data: cloned });
++                }
++              }, 0);
++              this.pendingTimers.add(timer);
++            },
++          });
++      workers.push(this);
++    }
++
++    postMessage(msg: unknown, transfer?: unknown): void {
++      if (this.terminated) return;
++      if (this.isRenderWorker) {
++        const data = msg as { type?: string; ecsPort?: LoopbackPort };
++        if (data.type === 'init') {
++          if (data.ecsPort) {
++            data.ecsPort.onmessage = () => {};
++          }
++          const timer = setTimeout(() => {
++            this.pendingTimers.delete(timer);
++            if (!this.terminated) {
++              this.onmessage?.({ data: { type: 'ready' } });
++            }
++          }, 0);
++          this.pendingTimers.add(timer);
++        }
++        return;
++      }
++
++      const abTransfer = Array.isArray(transfer)
++        ? transfer.filter((t): t is ArrayBuffer => t instanceof ArrayBuffer)
++        : [];
++      const cloned = (abTransfer.length > 0
++        ? structuredClone(msg, { transfer: abTransfer })
++        : structuredClone(msg)) as EngineWorkerInMessage;
++
++      this.activeInbound++;
++      this.inChain = this.inChain
++        .then(async () => {
++          if (!this.terminated && this.runtime) {
++            await this.runtime.onMessage(cloned);
++          }
++        })
++        .catch((err) => {
++          if (!this.terminated) {
++            this.onerror?.(err);
++          }
++        })
++        .finally(() => {
++          this.activeInbound--;
++        });
++    }
++
++    terminate(): void {
++      this.terminated = true;
++      for (const timer of this.pendingTimers) clearTimeout(timer);
++      this.pendingTimers.clear();
++    }
++
++    async flush(): Promise<void> {
++      while (!this.terminated && (this.activeInbound > 0 || this.pendingTimers.size > 0)) {
++        await this.inChain;
++        if (this.pendingTimers.size > 0) {
++          await new Promise<void>((r) => setTimeout(r, 0));
++        }
++      }
++    }
++  }
++
++  vi.stubGlobal('crossOriginIsolated', true);
++  vi.stubGlobal('window', { devicePixelRatio: 1 });
++  vi.stubGlobal('requestAnimationFrame', () => 1);
++  vi.stubGlobal('cancelAnimationFrame', () => {});
++  vi.stubGlobal('Worker', LoopbackWorker as unknown as typeof Worker);
++  vi.stubGlobal('MessageChannel', LoopbackMessageChannel as unknown as typeof MessageChannel);
++
++  return {
++    async flush() {
++      // Drain microtasks (e.g. queryBatcher) before flushing worker queues/timers.
++      await Promise.resolve();
++      await Promise.resolve();
++      let more = true;
++      while (more) {
++        more = false;
++        await Promise.all(workers.map((w) => w.flush()));
++        // Re-check once after microtasks run on delivered replies
++        await Promise.resolve();
++        for (const w of workers) {
++          if ((w as unknown as { activeInbound: number; pendingTimers: Set<unknown> }).activeInbound > 0
++            || (w as unknown as { pendingTimers: Set<unknown> }).pendingTimers.size > 0) {
++            more = true;
++          }
++        }
++      }
++    },
++  };
++}
++
++const trackedEngines: Hyperion[] = [];
++
++export function destroyTrackedEngines(): void {
++  for (const engine of trackedEngines.splice(0)) {
++    engine.destroy();
++  }
++  vi.unstubAllGlobals();
++}
++
++export async function createHeadlessRealEngine(opts: {
++  mode: 'C' | 'B' | 'A';
++  physics?: false | '2d';
++  physicsConfig?: PhysicsConfigOptions;
++  repoRoot?: string;
++}): Promise<{ engine: Hyperion; advance: () => Promise<void> }> {
++  const repoRoot = opts.repoRoot ?? DEFAULT_REPO_ROOT;
++  const build: WasmBuild = opts.physics === '2d' ? 'physics' : 'core';
++  const canvas = {
++    clientWidth: 800,
++    clientHeight: 600,
++    width: 800,
++    height: 600,
++    transferControlToOffscreen: () => ({ width: 800, height: 600 }),
++  } as unknown as HTMLCanvasElement;
++
++  const resolved: ResolvedConfig = validateConfig({
++    canvas,
++    preferredMode: opts.mode,
++    physics: opts.physics ?? false,
++    physicsConfig: opts.physicsConfig,
++  });
++
++  const loopback = createLoopbackGlobals(repoRoot);
++  const bridgeOptions = { build, physicsConfig: resolved.physicsConfig };
++
++  let bridge: EngineBridge;
++  if (opts.mode === 'C') {
++    bridge = await createDirectBridge(() => loadNodeRealWasm(build, repoRoot), bridgeOptions);
++  } else if (opts.mode === 'B') {
++    bridge = createWorkerBridge(bridgeOptions);
++  } else {
++    bridge = createFullIsolationBridge(canvas, bridgeOptions);
++  }
++
++  try {
++    await bridge.ready();
++  } catch (err) {
++    bridge.destroy();
++    throw err;
++  }
++
++  const engine = Hyperion.fromParts(resolved, bridge, null);
++  trackedEngines.push(engine);
++  engine.start();
++
++  let nowMs = 0;
++  const advance = async () => {
++    const loop = (engine as unknown as { loop: { frame(now: number): void } }).loop;
++    loop.frame(nowMs);
++    nowMs += resolved.fixedTimestep * 1000;
++    if (opts.mode !== 'C') {
++      await loopback.flush();
++    }
++  };
++
++  return { engine, advance };
++}
++
++export interface ParitySoASnapshot {
++  readonly entityCount: number;
++  readonly transforms: ArrayBuffer;
++  readonly bounds: ArrayBuffer;
++  readonly renderMeta: ArrayBuffer;
++  readonly texIndices: ArrayBuffer;
++  readonly primParams: ArrayBuffer;
++  readonly entityIds: ArrayBuffer;
++}
++
++export async function runRawCommandParity(
++  build: WasmBuild,
++  repoRoot = DEFAULT_REPO_ROOT,
++): Promise<ParitySoASnapshot> {
++  vi.stubGlobal('crossOriginIsolated', true);
++  const bridge = await createDirectBridge(() => loadNodeRealWasm(build, repoRoot), { build });
++  try {
++    await bridge.ready();
++    const cb = bridge.commandBuffer;
++    cb.spawnEntity(1, true);
++    cb.setPosition(1, 3.5, -2.25, 0);
++    cb.setRotation2D(1, 0.5);
++    cb.setScale(1, 2, 3, 1);
++    cb.setTextureLayer(1, 4);
++    cb.spawnEntity(2, false);
++    cb.setPosition(2, -1, 4, 2);
++    for (let i = 0; i < 4; i++) {
++      bridge.tick(1 / 60);
++    }
++    const rs: GPURenderState | null = bridge.latestRenderState;
++    if (!rs) throw new Error(`Missing latestRenderState for build '${build}'`);
++    return {
++      entityCount: rs.entityCount,
++      transforms: rs.transforms.slice().buffer,
++      bounds: rs.bounds.slice().buffer,
++      renderMeta: rs.renderMeta.slice().buffer,
++      texIndices: rs.texIndices.slice().buffer,
++      primParams: rs.primParams.slice().buffer,
++      entityIds: rs.entityIds.slice().buffer,
++    };
++  } finally {
++    bridge.destroy();
++  }
++}
+diff --git a/ts/src/real-wasm.test.ts b/ts/src/real-wasm.test.ts
+new file mode 100644
+index 0000000..f510743
+--- /dev/null
++++ b/ts/src/real-wasm.test.ts
+@@ -0,0 +1,231 @@
++import { describe, it, expect, afterEach } from 'vitest';
++import { mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++import { createTestReporter } from './demo/types';
++import { checkPhysics, gravityVerdict, PHYSICS_CHECK_NAMES, type GravitySample } from './demo/physics';
++import type { SystemViews } from './system-views';
++import {
++  checkRealWasmFreshness,
++  createHeadlessRealEngine,
++  destroyTrackedEngines,
++  evaluateRealWasmGate,
++  realWasmBuildsAvailable,
++  requireRealWasmOrSkip,
++  runRawCommandParity,
++} from './real-wasm.fixture';
++
++const gateStatus = evaluateRealWasmGate();
++const runRealTests = gateStatus.shouldRun;
++
++afterEach(() => {
++  destroyTrackedEngines();
++});
++
++describe('real-WASM L2 gate contract (step 8b, P9)', () => {
++  it('detects missing and stale builds by mtime and switches skip vs fail via HYPERION_REQUIRE_REAL_WASM=1', () => {
++    const dir = mkdtempSync(join(tmpdir(), 'hyperion-l2-gate-'));
++    try {
++      mkdirSync(join(dir, 'crates/hyperion-core/src'), { recursive: true });
++      mkdirSync(join(dir, 'ts/wasm'), { recursive: true });
++      mkdirSync(join(dir, 'ts/wasm-physics'), { recursive: true });
++      const cargoToml = join(dir, 'crates/hyperion-core/Cargo.toml');
++      const rsFile = join(dir, 'crates/hyperion-core/src/lib.rs');
++      writeFileSync(cargoToml, '[package]\nname = "hyperion-core"\n');
++      writeFileSync(rsFile, 'pub fn f() {}');
++
++      // Missing binaries
++      const missingCore = checkRealWasmFreshness('core', dir);
++      expect(missingCore.ok).toBe(false);
++      expect(missingCore.reason).toContain('missing');
++
++      const skipGate = evaluateRealWasmGate(dir, undefined);
++      expect(skipGate.shouldRun).toBe(false);
++      expect(skipGate.reason).toContain('missing');
++      expect(() => requireRealWasmOrSkip(dir, { HYPERION_REQUIRE_REAL_WASM: '1' })).toThrow(/missing/i);
++
++      // Fresh binaries (mtime newer than Rust sources)
++      const tOld = new Date(1_700_000_000_000);
++      const tNew = new Date(1_700_000_060_000);
++      utimesSync(cargoToml, tOld, tOld);
++      utimesSync(rsFile, tOld, tOld);
++      for (const b of ['wasm', 'wasm-physics']) {
++        const w = join(dir, 'ts', b, 'hyperion_core_bg.wasm');
++        const g = join(dir, 'ts', b, 'hyperion_core.js');
++        writeFileSync(w, new Uint8Array([0x00, 0x61, 0x73, 0x6d]));
++        writeFileSync(g, 'export default async function() {}');
++        utimesSync(w, tNew, tNew);
++        utimesSync(g, tNew, tNew);
++      }
++      expect(evaluateRealWasmGate(dir, undefined).shouldRun).toBe(true);
++
++      // Touching a .rs file makes the build stale: skip without env, fail under HYPERION_REQUIRE_REAL_WASM=1
++      const tStale = new Date(1_700_000_120_000);
++      utimesSync(rsFile, tStale, tStale);
++      const staleGate = evaluateRealWasmGate(dir, undefined);
++      expect(staleGate.shouldRun).toBe(false);
++      expect(staleGate.reason).toMatch(/older|stale/i);
++      expect(() => requireRealWasmOrSkip(dir, { HYPERION_REQUIRE_REAL_WASM: '1' })).toThrow(/older|stale/i);
++    } finally {
++      rmSync(dir, { recursive: true, force: true });
++    }
++  });
++
++  if (process.env.HYPERION_REQUIRE_REAL_WASM === '1') {
++    it('enforces fresh real WASM builds when HYPERION_REQUIRE_REAL_WASM=1 is set', () => {
++      expect(gateStatus.shouldRun, gateStatus.reason).toBe(true);
++      expect(realWasmBuildsAvailable()).toBe(true);
++    });
++  } else if (!runRealTests) {
++    it.skip(`real-WASM L2 suite skipped: ${gateStatus.reason}`, () => {});
++  }
++});
++
++describe.skipIf(!runRealTests).each(['C', 'B', 'A'] as const)(
++  'real physics WASM end-to-end in Mode %s (step 8b, L2)',
++  (mode) => {
++    it(`runs checkPhysics cleanly on real wasm-physics in Mode ${mode}`, async () => {
++      const { engine, advance } = await createHeadlessRealEngine({
++        mode,
++        physics: '2d',
++        physicsConfig: { gravity: { x: 0, y: -20 } },
++      });
++
++      const reporter = createTestReporter();
++      const entities: never[] = [];
++      await checkPhysics(engine, reporter, entities, {
++        requestedMode: mode,
++        advance,
++      });
++
++      const results = reporter.results();
++      expect(results).toHaveLength(PHYSICS_CHECK_NAMES.length);
++      for (const r of results) {
++        if (r.name === 'Physics debug lines' && !engine.wasmFeatures.physicsDebug) {
++          expect(r.status, `${r.name}: ${r.detail}`).toBe('skip');
++          expect(r.detail).toContain('build:wasm:physics:dev');
++        } else {
++          expect(r.status, `${r.name}: ${r.detail}`).toBe('pass');
++        }
++      }
++      expect(results[0].detail).toContain(`mode=${mode}`);
++      expect(results[0].detail).toContain('physics2d=true');
++    });
++
++    it(`applies default y-up world (0, -9.81) at unitsPerMeter 1 and create-time physicsConfig before tick 1 in Mode ${mode}`, async () => {
++      // 1. Default world (no physicsConfig passed)
++      {
++        const { engine, advance } = await createHeadlessRealEngine({
++          mode,
++          physics: '2d',
++        });
++        const mover = engine.spawn({ mode: '2d' })
++          .position(0, 0)
++          .rigidBody('dynamic')
++          .gravityScale(1)
++          .collider('circle', { radius: 0.5 });
++
++        const samples: GravitySample[] = [];
++        const collect = (_dt: number, views?: SystemViews) => {
++          if (!views) return;
++          for (let s = 0; s < views.entityCount; s++) {
++            if (views.entityIds[s] === mover.id) {
++              const t = engine.stats.tickCount;
++              if (samples.length === 0 || samples[samples.length - 1].tickCount !== t) {
++                samples.push({
++                  tickCount: t,
++                  x: views.transforms[s * 16 + 12],
++                  y: views.transforms[s * 16 + 13],
++                });
++              }
++              break;
++            }
++          }
++        };
++        engine.addHook('postTick', collect);
++        for (let i = 0; i < 16; i++) {
++          await advance();
++        }
++        engine.removeHook('postTick', collect);
++        mover.destroy();
++        await advance();
++
++        expect(samples.length).toBeGreaterThanOrEqual(8);
++        const v = gravityVerdict({
++          dt: 1 / 60,
++          samplesBefore: samples.slice(2, 10),
++          samplesAfter: samples.slice(2, 10),
++          expectInitial: [0, -9.81],
++          expectRuntime: [0, -9.81],
++        });
++        expect(v.ok, v.detail).toBe(true);
++      }
++
++      // 2. Non-default physicsConfig ({ unitsPerMeter: 100 } -> default gravity -981) active before first tick
++      {
++        const { engine, advance } = await createHeadlessRealEngine({
++          mode,
++          physics: '2d',
++          physicsConfig: { unitsPerMeter: 100 },
++        });
++        const mover = engine.spawn({ mode: '2d' })
++          .position(0, 0)
++          .rigidBody('dynamic')
++          .gravityScale(1)
++          .collider('circle', { radius: 0.5 });
++
++        const samples: GravitySample[] = [];
++        const collect = (_dt: number, views?: SystemViews) => {
++          if (!views) return;
++          for (let s = 0; s < views.entityCount; s++) {
++            if (views.entityIds[s] === mover.id) {
++              const t = engine.stats.tickCount;
++              if (samples.length === 0 || samples[samples.length - 1].tickCount !== t) {
++                samples.push({
++                  tickCount: t,
++                  x: views.transforms[s * 16 + 12],
++                  y: views.transforms[s * 16 + 13],
++                });
++              }
++              break;
++            }
++          }
++        };
++        engine.addHook('postTick', collect);
++        for (let i = 0; i < 12; i++) {
++          await advance();
++        }
++        engine.removeHook('postTick', collect);
++        mover.destroy();
++        await advance();
++
++        expect(samples[0].tickCount).toBe(1);
++        expect(samples[0].y).toBeLessThan(-0.1);
++        const v = gravityVerdict({
++          dt: 1 / 60,
++          samplesBefore: samples.slice(2, 9),
++          samplesAfter: samples.slice(2, 9),
++          expectInitial: [0, -981],
++          expectRuntime: [0, -981],
++        });
++        expect(v.ok, v.detail).toBe(true);
++      }
++    });
++  },
++);
++
++describe.skipIf(!runRealTests)('real core vs physics SoA parity (step 8b, L2, P9)', () => {
++  it('produces byte-identical SoA render buffers on real core and physics builds for the same command stream', async () => {
++    const core = await runRawCommandParity('core');
++    const phys = await runRawCommandParity('physics');
++
++    expect(phys.entityCount).toBe(core.entityCount);
++    expect(phys.entityCount).toBeGreaterThan(0);
++    expect(Array.from(new Uint8Array(phys.transforms))).toEqual(Array.from(new Uint8Array(core.transforms)));
++    expect(Array.from(new Uint8Array(phys.bounds))).toEqual(Array.from(new Uint8Array(core.bounds)));
++    expect(Array.from(new Uint8Array(phys.renderMeta))).toEqual(Array.from(new Uint8Array(core.renderMeta)));
++    expect(Array.from(new Uint8Array(phys.texIndices))).toEqual(Array.from(new Uint8Array(core.texIndices)));
++    expect(Array.from(new Uint8Array(phys.primParams))).toEqual(Array.from(new Uint8Array(core.primParams)));
++    expect(Array.from(new Uint8Array(phys.entityIds))).toEqual(Array.from(new Uint8Array(core.entityIds)));
++  });
++});
+diff --git a/ts/src/wasm-loader.test.ts b/ts/src/wasm-loader.test.ts
+index 0654aa3..e273bec 100644
+--- a/ts/src/wasm-loader.test.ts
++++ b/ts/src/wasm-loader.test.ts
+@@ -130,9 +130,9 @@ describe('loadEngineGlue (step 8b, P3, P9)', () => {
+ });
+ 
+ describe('WASM import isolation and worker bundler format (step 8b, P8, P9)', () => {
+-  it('allows only wasm-glue-core.ts and wasm-glue-physics.ts to import ts/wasm* glues in ts/src', () => {
++  it('allows only wasm-glue-core.ts, wasm-glue-physics.ts and real-wasm.fixture.ts to load ts/wasm* glues in ts/src', () => {
+     const srcRoot = fileURLToPath(new URL('.', import.meta.url));
+-    const wasmImportRe = new RegExp(`(?:from\\s+|import\\s*\\(\\s*)['"]\\.\\./wasm(?:-physics)?/hyperion_core\\.js['"]`);
++    const wasmImportRe = /(?:from\s+|import\s+|import\s*\([^)]*|new\s+URL\s*\(\s*)['"](?:\.\.\/)+wasm(?:-physics)?\/hyperion_core\.js['"]/;
+     const offenders: string[] = [];
+ 
+     function walk(dir: string) {
+@@ -142,7 +142,7 @@ describe('WASM import isolation and worker bundler format (step 8b, P8, P9)', ()
+           walk(full);
+           continue;
+         }
+-        if (!entry.endsWith('.ts') || entry.endsWith('.test.ts')) continue;
++        if (!entry.endsWith('.ts')) continue;
+         const text = readFileSync(full, 'utf8');
+         if (wasmImportRe.test(text)) {
+           offenders.push(full.slice(srcRoot.length));
+@@ -150,7 +150,11 @@ describe('WASM import isolation and worker bundler format (step 8b, P8, P9)', ()
+       }
+     }
+     walk(srcRoot);
+-    expect(offenders.sort()).toEqual(['wasm-glue-core.ts', 'wasm-glue-physics.ts']);
++    expect(offenders.sort()).toEqual([
++      'real-wasm.fixture.ts',
++      'wasm-glue-core.ts',
++      'wasm-glue-physics.ts',
++    ]);
+   });
+ 
+   it('configures Vite worker.format as es for ES module code splitting', () => {
+-- 
+2.56.1
+

@@ -1,0 +1,13 @@
+=== M1 (capturePhysicsFrame reads engine_memory().buffer before counts/ptrs) ===
+KILLED M1 (capturePhysicsFrame reads engine_memory().buffer before counts/ptrs)
+=== M2 (PhysicsAPI._invokeSafe without try/catch isolation) ===
+KILLED M2 (PhysicsAPI._invokeSafe without try/catch isolation)
+=== M3 (hyperion.ts runs ids.advance before second postFrames drain) ===
+KILLED M3 (hyperion.ts runs ids.advance before second postFrames drain)
+=== M4 (encodeQueryFilter clears bit 0 by default) ===
+KILLED M4 (encodeQueryFilter clears bit 0 by default)
+=== M5 (hyperion.ts warns per call instead of once) ===
+KILLED M5 (hyperion.ts warns per call instead of once)
+=== M6 (SetPhysicsDebugRender 47 added to PHYSICS_ONLY_COMMANDS) ===
+KILLED M6 (SetPhysicsDebugRender 47 added to PHYSICS_ONLY_COMMANDS)
+SUMMARY: 6/6 killed

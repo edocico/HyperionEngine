@@ -1,0 +1,57 @@
+# Task 4 Mutation Testing Results (2026-12-06T22:06:31+01:00)
+# Base commit in mirror: 9bb383a
+
+=== M1: PhysicsConfig::default() gravity y flipped to +9.81 ===
+RESULT: KILLED (non-zero exit)
+test engine::tests::ball_falls_under_gravity ... FAILED
+test physics::tests::physics_config_default_is_a_y_up_unit_world ... FAILED
+test physics::tests::physics_world_default_gravity ... FAILED
+test physics::tests::physics_world_default_trait ... FAILED
+test physics::tests::physics_world_step_moves_dynamic_body ... FAILED
+thread 'engine::tests::ball_falls_under_gravity' (664) panicked at crates/hyperion-core/src/engine.rs:2358:9:
+thread 'physics::tests::physics_config_default_is_a_y_up_unit_world' (710) panicked at crates/hyperion-core/src/physics.rs:1648:9:
+thread 'physics::tests::physics_world_default_gravity' (722) panicked at crates/hyperion-core/src/physics.rs:1676:9:
+thread 'physics::tests::physics_world_default_trait' (724) panicked at crates/hyperion-core/src/physics.rs:1736:9:
+thread 'physics::tests::physics_world_step_moves_dynamic_body' (729) panicked at crates/hyperion-core/src/physics.rs:1757:9:
+
+=== M2: PhysicsConfig::is_valid() accepts units_per_meter == 0.0 (>= 0.0) ===
+RESULT: KILLED (non-zero exit)
+test physics::tests::physics_config_validity ... FAILED
+thread 'physics::tests::physics_config_validity' (1568) panicked at crates/hyperion-core/src/physics.rs:1669:13:
+test result: FAILED. 303 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+=== M3: Engine::reset() reconstructs physics with new() instead of with_config(self.physics_base) ===
+RESULT: KILLED (non-zero exit)
+test p42_reset_rebuilds_the_configured_world ... FAILED
+test p43_a_restore_takes_the_snapshots_world_over_the_base ... FAILED
+thread 'p42_reset_rebuilds_the_configured_world' (1994) panicked at crates/hyperion-core/tests/verify_physics.rs:1596:5:
+thread 'p43_a_restore_takes_the_snapshots_world_over_the_base' (1995) panicked at crates/hyperion-core/tests/verify_physics.rs:1619:5:
+test result: FAILED. 60 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+=== M4: restore_physics() skips !config.is_valid() check ===
+RESULT: KILLED (non-zero exit)
+test p44_a_snapshot_with_an_invalid_world_fails_to_restore ... FAILED
+thread 'p44_a_snapshot_with_an_invalid_world_fails_to_restore' (2247) panicked at crates/hyperion-core/tests/verify_physics.rs:1662:9:
+test result: FAILED. 61 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+=== M5: Engine::snapshot_restore() uses new() instead of with_config(self.physics_base) ===
+RESULT: KILLED (non-zero exit)
+test p43_a_restore_takes_the_snapshots_world_over_the_base ... FAILED
+thread 'p43_a_restore_takes_the_snapshots_world_over_the_base' (2497) panicked at crates/hyperion-core/tests/verify_physics.rs:1634:5:
+test result: FAILED. 61 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+=== M6: TS resolvePhysicsConfig() defaults gravity y to +9.81 * unitsPerMeter ===
+RESULT: KILLED (non-zero exit)
+ FAIL  src/types.test.ts > physicsConfig (step 8b, decision 4 (iii-b), U2) > resolves the y-up unit world by default
+AssertionError: expected { unitsPerMeter: 1, gravity: { …(2) } } to deeply equal { unitsPerMeter: 1, gravity: { …(2) } }
+ FAIL  src/types.test.ts > physicsConfig (step 8b, decision 4 (iii-b), U2) > scales the default gravity with unitsPerMeter
+AssertionError: expected { unitsPerMeter: 100, …(1) } to deeply equal { unitsPerMeter: 100, …(1) }
+ FAIL  src/types.test.ts > physicsConfig (step 8b, decision 4 (iii-b), U2) > matches PhysicsConfig::default() in physics.rs
+AssertionError: expected { unitsPerMeter: 1, gravity: { …(2) } } to deeply equal { unitsPerMeter: 1, gravity: { …(2) } }
+
+=== M7: TS resolvePhysicsConfig() accepts unitsPerMeter == 0 (< 0 instead of <= 0) ===
+RESULT: KILLED (non-zero exit)
+ FAIL  src/types.test.ts > physicsConfig (step 8b, decision 4 (iii-b), U2) > throws on a unitsPerMeter that is not a finite number above 0
+AssertionError: 0: expected [Function] to throw an error
+
+SUMMARY: 7/7 killed

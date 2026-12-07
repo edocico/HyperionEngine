@@ -1,0 +1,693 @@
+From 485f7eeb56a80199a7fdf81f236a7878f064274b Mon Sep 17 00:00:00 2001
+From: edocico <edoardo.cico@gmail.com>
+Date: Sun, 6 Dec 2026 22:19:18 +0100
+Subject: [PATCH] feat(8b): tabella ordinata character states, filtri query e
+ test di contratto Rust
+
+---
+ crates/hyperion-core/src/engine.rs            |  83 ++++++++
+ crates/hyperion-core/src/lib.rs               |  93 ++++++++-
+ crates/hyperion-core/src/physics.rs           | 100 ++++++++-
+ crates/hyperion-core/tests/verify_physics.rs  | 189 +++++++++++++++++-
+ crates/hyperion-core/tests/verify_snapshot.rs |  58 ++++++
+ 5 files changed, 508 insertions(+), 15 deletions(-)
+
+diff --git a/crates/hyperion-core/src/engine.rs b/crates/hyperion-core/src/engine.rs
+index 82c6fe4..c884e79 100644
+--- a/crates/hyperion-core/src/engine.rs
++++ b/crates/hyperion-core/src/engine.rs
+@@ -300,6 +300,12 @@ impl Engine {
+             self.ids_generation = self.ids_generation.wrapping_add(1);
+         }
+ 
++        // 4c. Sorted character controller states table for bulk WASM transfer.
++        #[cfg(feature = "physics-2d")]
++        {
++            self.physics.refill_character_states();
++        }
++
+         // 5. Physics debug lines: once per FRAME, not per tick (I-1).
+         #[cfg(feature = "physics-debug")]
+         if self.debug_render_enabled {
+@@ -517,6 +523,83 @@ impl Engine {
+     pub fn physics_base(&self) -> crate::physics::PhysicsConfig {
+         self.physics_base
+     }
++
++    fn resolve_query_filter(
++        &self,
++        flags: u32,
++        groups: u32,
++        exclude: u32,
++    ) -> rapier2d::prelude::QueryFilter<'static> {
++        let exclude_body = if flags & crate::physics::QUERY_USE_EXCLUDE != 0 {
++            self.entity_map.get(exclude).and_then(|ent| {
++                self.world
++                    .get::<&crate::physics::PhysicsBodyHandle>(ent)
++                    .ok()
++                    .map(|h| h.0)
++            })
++        } else {
++            None
++        };
++        crate::physics::build_query_filter(flags, groups, exclude_body)
++    }
++
++    /// Cast a solid ray filtered by `(flags, groups, exclude)`.
++    #[allow(clippy::too_many_arguments)]
++    pub fn physics_raycast(
++        &self,
++        ox: f32,
++        oy: f32,
++        dx: f32,
++        dy: f32,
++        max_toi: f32,
++        flags: u32,
++        groups: u32,
++        exclude: u32,
++    ) -> i32 {
++        let filter = self.resolve_query_filter(flags, groups, exclude);
++        self.physics.raycast_filtered(ox, oy, dx, dy, max_toi, filter)
++    }
++
++    /// Find entities overlapping `[min_x..max_x, min_y..max_y]` filtered by `(flags, groups, exclude)`.
++    #[allow(clippy::too_many_arguments)]
++    pub fn physics_overlap_aabb(
++        &self,
++        min_x: f32,
++        min_y: f32,
++        max_x: f32,
++        max_y: f32,
++        flags: u32,
++        groups: u32,
++        exclude: u32,
++    ) -> u32 {
++        let filter = self.resolve_query_filter(flags, groups, exclude);
++        self.physics.overlap_aabb_filtered(min_x, min_y, max_x, max_y, filter)
++    }
++
++    /// Find entities overlapping a circle filtered by `(flags, groups, exclude)`.
++    pub fn physics_overlap_circle(
++        &self,
++        cx: f32,
++        cy: f32,
++        radius: f32,
++        flags: u32,
++        groups: u32,
++        exclude: u32,
++    ) -> u32 {
++        let filter = self.resolve_query_filter(flags, groups, exclude);
++        self.physics.overlap_circle_filtered(cx, cy, radius, filter)
++    }
++
++    /// Copy the entity IDs collected by the most recent overlap query.
++    pub fn physics_overlap_results(&self) -> Vec<u32> {
++        // SAFETY: wasm32 is single-threaded (and tests run this synchronously).
++        unsafe { (&*std::ptr::addr_of!(crate::physics::OVERLAP_RESULTS)).clone() }
++    }
++
++    /// Sorted `[entity_id, grounded | (sliding << 1), ...]` pairs from the last `update()`.
++    pub fn character_states(&self) -> &[u32] {
++        &self.physics.frame_character_states
++    }
+ }
+ 
+ // ── Dev-tools debug methods ──────────────────────────────────────
+diff --git a/crates/hyperion-core/src/lib.rs b/crates/hyperion-core/src/lib.rs
+index e6d920f..599d51b 100644
+--- a/crates/hyperion-core/src/lib.rs
++++ b/crates/hyperion-core/src/lib.rs
+@@ -650,16 +650,31 @@ pub fn engine_contact_force_events_count() -> u32 {
+     }
+ }
+ 
+-/// Cast a ray and return the external entity ID of the closest hit, or -1.
++/// Cast a solid ray and return the external entity ID of the closest hit, or -1.
+ /// After a hit, read toi+normal from engine_physics_raycast_result_ptr().
++///
++/// Trailing filter arguments: `flags` (`bit 0 = exclude sensors`,
++/// `bit 1 = use groups`, `bit 2 = exclude body of entity exclude`), `groups`
++/// (`(filter << 16) | membership`, matching `SetCollisionGroups`), and `exclude`
++/// (external entity ID whose rigid body is skipped when `bit 2` is set).
+ #[cfg(feature = "physics-2d")]
+ #[wasm_bindgen]
+-pub fn engine_physics_raycast(ox: f32, oy: f32, dx: f32, dy: f32, max_toi: f32) -> i32 {
++#[allow(clippy::too_many_arguments)]
++pub fn engine_physics_raycast(
++    ox: f32,
++    oy: f32,
++    dx: f32,
++    dy: f32,
++    max_toi: f32,
++    flags: u32,
++    groups: u32,
++    exclude: u32,
++) -> i32 {
+     // SAFETY: wasm32 is single-threaded.
+     unsafe {
+         (*addr_of_mut!(ENGINE))
+             .as_ref()
+-            .map_or(-1, |e| e.physics.raycast(ox, oy, dx, dy, max_toi))
++            .map_or(-1, |e| e.physics_raycast(ox, oy, dx, dy, max_toi, flags, groups, exclude))
+     }
+ }
+ 
+@@ -671,29 +686,47 @@ pub fn engine_physics_raycast_result_ptr() -> *const f32 {
+     addr_of_mut!(physics::RAYCAST_RESULT) as *const f32
+ }
+ 
+-/// Find all entities whose colliders overlap the given AABB.
+-/// Returns the count. Read entity IDs from engine_physics_overlap_results_ptr().
++/// Find all entities whose colliders overlap the given AABB, filtered by
++/// `(flags, groups, exclude)`. Returns the count; read entity IDs from
++/// engine_physics_overlap_results_ptr().
+ #[cfg(feature = "physics-2d")]
+ #[wasm_bindgen]
+-pub fn engine_physics_overlap_aabb(min_x: f32, min_y: f32, max_x: f32, max_y: f32) -> u32 {
++#[allow(clippy::too_many_arguments)]
++pub fn engine_physics_overlap_aabb(
++    min_x: f32,
++    min_y: f32,
++    max_x: f32,
++    max_y: f32,
++    flags: u32,
++    groups: u32,
++    exclude: u32,
++) -> u32 {
+     // SAFETY: wasm32 is single-threaded.
+     unsafe {
+         (*addr_of_mut!(ENGINE))
+             .as_ref()
+-            .map_or(0, |e| e.physics.overlap_aabb(min_x, min_y, max_x, max_y))
++            .map_or(0, |e| e.physics_overlap_aabb(min_x, min_y, max_x, max_y, flags, groups, exclude))
+     }
+ }
+ 
+-/// Find all entities whose colliders overlap a circle at (cx, cy) with radius.
+-/// Returns the count. Read entity IDs from engine_physics_overlap_results_ptr().
++/// Find all entities whose colliders overlap a circle at (cx, cy) with radius,
++/// filtered by `(flags, groups, exclude)`. Returns the count; read entity IDs
++/// from engine_physics_overlap_results_ptr().
+ #[cfg(feature = "physics-2d")]
+ #[wasm_bindgen]
+-pub fn engine_physics_overlap_circle(cx: f32, cy: f32, radius: f32) -> u32 {
++pub fn engine_physics_overlap_circle(
++    cx: f32,
++    cy: f32,
++    radius: f32,
++    flags: u32,
++    groups: u32,
++    exclude: u32,
++) -> u32 {
+     // SAFETY: wasm32 is single-threaded.
+     unsafe {
+         (*addr_of_mut!(ENGINE))
+             .as_ref()
+-            .map_or(0, |e| e.physics.overlap_circle(cx, cy, radius))
++            .map_or(0, |e| e.physics_overlap_circle(cx, cy, radius, flags, groups, exclude))
+     }
+ }
+ 
+@@ -741,6 +774,31 @@ pub fn engine_character_sliding(entity_id: u32) -> u8 {
+     }
+ }
+ 
++/// Number of `[entity_id, state_bits]` pairs in the sorted character controller table.
++#[cfg(feature = "physics-2d")]
++#[wasm_bindgen]
++pub fn engine_character_states_count() -> u32 {
++    // SAFETY: wasm32 is single-threaded.
++    unsafe {
++        (*addr_of_mut!(ENGINE))
++            .as_ref()
++            .map_or(0, |e| (e.physics.frame_character_states.len() / 2) as u32)
++    }
++}
++
++/// Pointer to the sorted `[entity_id, grounded | (sliding << 1), ...]` u32 table
++/// refilled at the end of every `engine_update()`. Valid until the next `engine_update()`.
++#[cfg(feature = "physics-2d")]
++#[wasm_bindgen]
++pub fn engine_character_states_ptr() -> *const u32 {
++    // SAFETY: wasm32 is single-threaded.
++    unsafe {
++        (*addr_of_mut!(ENGINE))
++            .as_ref()
++            .map_or(std::ptr::null(), |e| e.physics.frame_character_states.as_ptr())
++    }
++}
++
+ // ── Dev-tools WASM exports ──────────────────────────────────────
+ 
+ /// Returns the number of active entities (dev-tools only).
+@@ -890,3 +948,16 @@ pub fn engine_state_hash() -> u64 {
+             .map_or(0, |e| e.state_hash())
+     }
+ }
++
++#[cfg(all(test, feature = "physics-2d"))]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn missing_controller_returns_255_and_states_table_starts_empty() {
++        assert_eq!(engine_character_grounded(999), 255);
++        assert_eq!(engine_character_sliding(999), 255);
++        assert_eq!(engine_character_states_count(), 0);
++        let _ptr = engine_character_states_ptr();
++    }
++}
+diff --git a/crates/hyperion-core/src/physics.rs b/crates/hyperion-core/src/physics.rs
+index e71906b..b151615 100644
+--- a/crates/hyperion-core/src/physics.rs
++++ b/crates/hyperion-core/src/physics.rs
+@@ -227,6 +227,40 @@ mod world {
+         pub max_force_direction_y: f32,     // 4B
+     }  // 20 bytes total, naturally aligned
+ 
++    pub const QUERY_EXCLUDE_SENSORS: u32 = 1 << 0;
++    pub const QUERY_USE_GROUPS: u32 = 1 << 1;
++    pub const QUERY_USE_EXCLUDE: u32 = 1 << 2;
++
++    /// Build a Rapier `QueryFilter` from the wire `(flags, groups, exclude_body)` tuple.
++    /// Bit 0 (`QUERY_EXCLUDE_SENSORS`) calls `.exclude_sensors()`.
++    /// Bit 1 (`QUERY_USE_GROUPS`) applies `InteractionGroups` with low 16 bits
++    /// membership and high 16 bits filter under `InteractionTestMode::And`
++    /// (matching `CommandType::SetCollisionGroups`).
++    /// Bit 2 (`QUERY_USE_EXCLUDE`) excludes `exclude_body` when resolved.
++    pub fn build_query_filter(
++        flags: u32,
++        groups: u32,
++        exclude_body: Option<RigidBodyHandle>,
++    ) -> QueryFilter<'static> {
++        let mut filter = QueryFilter::default();
++        if flags & QUERY_EXCLUDE_SENSORS != 0 {
++            filter = filter.exclude_sensors();
++        }
++        if flags & QUERY_USE_GROUPS != 0 {
++            filter = filter.groups(InteractionGroups::new(
++                Group::from_bits_truncate(groups & 0xFFFF),
++                Group::from_bits_truncate(groups >> 16),
++                InteractionTestMode::And,
++            ));
++        }
++        if flags & QUERY_USE_EXCLUDE != 0
++            && let Some(body_handle) = exclude_body
++        {
++            filter = filter.exclude_rigid_body(body_handle);
++        }
++        filter
++    }
++
+     /// The physics world's scale and gravity (step 8b, decision 4 (iii)).
+     ///
+     /// `Engine::configure_physics` validates one, applies it and keeps it as
+@@ -307,6 +341,9 @@ mod world {
+         // Frame event buffers — cleared in Engine::update(), accumulated across N ticks
+         pub frame_collision_events: Vec<HyperionCollisionEvent>,
+         pub frame_contact_force_events: Vec<HyperionContactForceEvent>,
++        /// Sorted `[entity_id, grounded | (sliding << 1), ...]` pairs refilled at
++        /// the end of every `Engine::update` for bulk WASM transfer (step 8b).
++        pub frame_character_states: Vec<u32>,
+ 
+         /// Reverse map: collider -> external entity ID, for event translation
+         /// and the scene queries. Keyed by the WHOLE handle (index and
+@@ -397,6 +434,7 @@ mod world {
+                 force_recv,
+                 frame_collision_events: Vec::new(),
+                 frame_contact_force_events: Vec::new(),
++                frame_character_states: Vec::new(),
+                 collider_to_entity: std::collections::HashMap::new(),
+                 removed_colliders: Vec::new(),
+                 joint_map: std::collections::HashMap::new(),
+@@ -464,14 +502,47 @@ mod world {
+             self.rigid_body_set.len() as u32
+         }
+ 
++        /// Rebuild `frame_character_states` sorted by external entity id:
++        /// `[entity_id, grounded | (is_sliding_down_slope << 1), ...]`.
++        pub fn refill_character_states(&mut self) {
++            self.frame_character_states.clear();
++            let mut ids: Vec<u32> = self.character_map.keys().copied().collect();
++            ids.sort_unstable();
++            self.frame_character_states.reserve(ids.len() * 2);
++            for ext_id in ids {
++                let s = &self.character_map[&ext_id].state;
++                let bits = u32::from(s.grounded) | (u32::from(s.is_sliding_down_slope) << 1);
++                self.frame_character_states.push(ext_id);
++                self.frame_character_states.push(bits);
++            }
++        }
++
+         /// Cast a ray and return the external entity ID of the closest hit, or -1.
+         /// Results (toi, normal) written to RAYCAST_RESULT static buffer.
++        /// Uses `QueryFilter::default()` (unfiltered); see `raycast_filtered`.
+         pub fn raycast(&self, ox: f32, oy: f32, dx: f32, dy: f32, max_toi: f32) -> i32 {
++            self.raycast_filtered(ox, oy, dx, dy, max_toi, QueryFilter::default())
++        }
++
++        /// Cast a ray with a caller-supplied `QueryFilter`.
++        ///
++        /// The ray stays solid (`solid = true`): a ray whose origin is inside
++        /// a collider hits that collider immediately at `toi = 0.0` unless it
++        /// is filtered out (for example via `QUERY_USE_EXCLUDE`).
++        pub fn raycast_filtered(
++            &self,
++            ox: f32,
++            oy: f32,
++            dx: f32,
++            dy: f32,
++            max_toi: f32,
++            filter: QueryFilter<'_>,
++        ) -> i32 {
+             let qp = self.broad_phase.as_query_pipeline(
+                 self.narrow_phase.query_dispatcher(),
+                 &self.rigid_body_set,
+                 &self.collider_set,
+-                QueryFilter::default(),
++                filter,
+             );
+             // Normalise the direction so `max_toi` and the reported `toi` are
+             // in world units regardless of what the caller passed. Before the
+@@ -504,11 +575,23 @@ mod world {
+         /// Find all entities whose colliders overlap the given AABB.
+         /// Returns the count; entity IDs written to OVERLAP_RESULTS (deduplicated).
+         pub fn overlap_aabb(&self, min_x: f32, min_y: f32, max_x: f32, max_y: f32) -> u32 {
++            self.overlap_aabb_filtered(min_x, min_y, max_x, max_y, QueryFilter::default())
++        }
++
++        /// Filtered AABB overlap query; see `overlap_aabb`.
++        pub fn overlap_aabb_filtered(
++            &self,
++            min_x: f32,
++            min_y: f32,
++            max_x: f32,
++            max_y: f32,
++            filter: QueryFilter<'_>,
++        ) -> u32 {
+             let qp = self.broad_phase.as_query_pipeline(
+                 self.narrow_phase.query_dispatcher(),
+                 &self.rigid_body_set,
+                 &self.collider_set,
+-                QueryFilter::default(),
++                filter,
+             );
+             let aabb = Aabb::new(Vector::new(min_x, min_y), Vector::new(max_x, max_y));
+             // SAFETY: wasm32 is single-threaded
+@@ -533,11 +616,22 @@ mod world {
+         /// Find all entities whose colliders overlap a circle at (cx, cy) with given radius.
+         /// Returns the count; entity IDs written to OVERLAP_RESULTS (deduplicated, shared with overlap_aabb).
+         pub fn overlap_circle(&self, cx: f32, cy: f32, radius: f32) -> u32 {
++            self.overlap_circle_filtered(cx, cy, radius, QueryFilter::default())
++        }
++
++        /// Filtered circle overlap query; see `overlap_circle`.
++        pub fn overlap_circle_filtered(
++            &self,
++            cx: f32,
++            cy: f32,
++            radius: f32,
++            filter: QueryFilter<'_>,
++        ) -> u32 {
+             let qp = self.broad_phase.as_query_pipeline(
+                 self.narrow_phase.query_dispatcher(),
+                 &self.rigid_body_set,
+                 &self.collider_set,
+-                QueryFilter::default(),
++                filter,
+             );
+             let shape = Ball::new(radius);
+             let pose = Pose::translation(cx, cy);
+diff --git a/crates/hyperion-core/tests/verify_physics.rs b/crates/hyperion-core/tests/verify_physics.rs
+index cbef905..dbb9f64 100644
+--- a/crates/hyperion-core/tests/verify_physics.rs
++++ b/crates/hyperion-core/tests/verify_physics.rs
+@@ -6,7 +6,10 @@
+ 
+ use hyperion_core::components::*;
+ use hyperion_core::engine::{Engine, FIXED_DT};
+-use hyperion_core::physics::{HyperionCollisionEvent, PhysicsBodyHandle, PhysicsColliderHandle, PhysicsConfig};
++use hyperion_core::physics::{
++    HyperionCollisionEvent, PhysicsBodyHandle, PhysicsColliderHandle, PhysicsConfig,
++    QUERY_EXCLUDE_SENSORS, QUERY_USE_EXCLUDE, QUERY_USE_GROUPS,
++};
+ use hyperion_core::rapier2d;
+ use hyperion_core::ring_buffer::{Command, CommandType};
+ 
+@@ -1775,3 +1778,187 @@ fn p49_snapshot_restore_rederives_character_up_from_restored_gravity() {
+     let up = dst.physics.character_map[&1].controller.up;
+     assert_eq!((up.x, up.y), (0.0, -1.0), "restore must derive controller up from restored gravity");
+ }
++
++// ─────────────────────────────────────────────────────────────────
++// Step 8b Task 6: sorted character table, query filters, contracts.
++// ─────────────────────────────────────────────────────────────────
++
++fn collision_groups(id: u32, membership: u16, filter: u16) -> Command {
++    let packed = u32::from(membership) | (u32::from(filter) << 16);
++    let mut p = [0u8; 16];
++    p[0..4].copy_from_slice(&packed.to_le_bytes());
++    cmd(CommandType::SetCollisionGroups, id, p)
++}
++
++#[test]
++fn p50_character_states_table_is_sorted_and_tracks_lifecycle() {
++    let mut e = world_of(0.0, -9.81, 1.0);
++    e.process_commands(&[
++        spawn2d(9), body(9, 2), collider(9, 0, 0.5, 0.0), cmd(CommandType::CreateCharacterController, 9, [0u8; 16]),
++        spawn2d(2), body(2, 2), collider(2, 0, 0.5, 0.0), cmd(CommandType::CreateCharacterController, 2, [0u8; 16]),
++        spawn2d(5), body(5, 2), collider(5, 0, 0.5, 0.0), cmd(CommandType::CreateCharacterController, 5, [0u8; 16]),
++        // Entity 10 has a body & collider, no controller: must never enter the table.
++        spawn2d(10), setpos(10, 50.0, 0.0), body(10, 1), collider(10, 0, 0.5, 0.0),
++    ]);
++    e.update(FIXED_DT);
++    assert_eq!(e.character_states(), &[2, 0, 5, 0, 9, 0], "table must be sorted by external id");
++
++    // Destroy controller 5 and despawn entity 9; update(0.0) (zero ticks) must still refill the table.
++    e.process_commands(&[
++        cmd(CommandType::DestroyCharacterController, 5, [0u8; 16]),
++        despawn(9),
++    ]);
++    e.update(0.0);
++    assert_eq!(e.character_states(), &[2, 0], "destroyed controller and despawned entity leave the table immediately");
++    assert!(!e.physics.character_map.contains_key(&10));
++}
++
++#[test]
++fn p51_character_states_table_encodes_grounded_and_sliding_bits() {
++    // Grounded = bit 0 (1), is_sliding_down_slope = bit 1 (2).
++    let mut e = world_of(0.0, -9.81, 1.0);
++    // Entity 1: floor at y = -2.0 (box 20x2 => top at y = -1.0).
++    // Entity 2: character ball r=0.5 at (0, 0) pushed down to floor -> grounded=true, sliding=false => bits=1.
++    e.process_commands(&[
++        spawn2d(1), setpos(1, 0.0, -2.0), body(1, 1), collider(1, 1, 20.0, 2.0),
++        spawn2d(2), setpos(2, 0.0, 0.0), body(2, 2), collider(2, 0, 0.5, 0.0),
++        cmd(CommandType::CreateCharacterController, 2, [0u8; 16]),
++        // Entity 3: tall vertical wall at x = 101.5 (box 1x20 => left face at x = 101.0), far from floor [-10, 10].
++        // Entity 4: airborne character ball r=0.5 at (100.0, 0.0) pushed diagonally (1.0, -1.0) into wall at x=101.0.
++        spawn2d(3), setpos(3, 101.5, 0.0), body(3, 1), collider(3, 1, 1.0, 20.0),
++        spawn2d(4), setpos(4, 100.0, 0.0), body(4, 2), collider(4, 0, 0.5, 0.0),
++        cmd(CommandType::CreateCharacterController, 4, [0u8; 16]),
++    ]);
++    e.update(FIXED_DT);
++
++    // Settle entity 2 onto the floor, then walk horizontally across it (grounded, not sliding -> bits 1).
++    e.process_commands(&[f2(CommandType::MoveCharacter, 2, 0.0, -0.6)]);
++    e.update(FIXED_DT);
++    e.process_commands(&[
++        f2(CommandType::MoveCharacter, 2, 0.2, 0.0),
++        f2(CommandType::MoveCharacter, 4, 1.0, -1.0),
++    ]);
++    e.update(FIXED_DT);
++    assert_eq!(e.character_states(), &[2, 1, 4, 2], "grounded -> bit0 (1); airborne push down wall -> bit1 (2)");
++}
++
++#[test]
++fn p52_query_filters_sensors_groups_and_exclude() {
++    let mut e = world_of(0.0, 0.0, 1.0);
++    let mut sensor_flag = [0u8; 16];
++    sensor_flag[0] = 1;
++    // Entity 1 (at x=5): sensor; Entity 2 (at x=10): solid with membership=0x0001, filter=0x0002;
++    // Entity 3 (at x=0): solid enclosing the ray origin (radius 2).
++    e.process_commands(&[
++        spawn2d(1), setpos(1, 5.0, 0.0), body(1, 1), collider(1, 1, 2.0, 2.0),
++        cmd(CommandType::SetColliderSensor, 1, sensor_flag),
++        spawn2d(2), setpos(2, 10.0, 0.0), body(2, 1), collider(2, 1, 2.0, 2.0),
++        collision_groups(2, 0x0001, 0x0002),
++        spawn2d(3), setpos(3, 0.0, 0.0), body(3, 1), collider(3, 0, 2.0, 0.0),
++    ]);
++    e.update(FIXED_DT);
++
++    // flags = 0 keeps QueryFilter::default() (hits sensor 1).
++    assert_eq!(e.physics_raycast(3.0, 0.0, 1.0, 0.0, 20.0, 0, 0, 0), 1);
++
++    // EXCLUDE_SENSORS skips sensor 1 and hits solid 2; overlaps skip sensor 1 too.
++    assert_eq!(e.physics_raycast(3.0, 0.0, 1.0, 0.0, 20.0, QUERY_EXCLUDE_SENSORS, 0, 0), 2);
++    assert_eq!(e.physics_overlap_aabb(3.0, -2.0, 12.0, 2.0, 0, 0, 0), 2);
++    assert_eq!(e.physics_overlap_results(), vec![1, 2]);
++    assert_eq!(e.physics_overlap_aabb(3.0, -2.0, 12.0, 2.0, QUERY_EXCLUDE_SENSORS, 0, 0), 1);
++    assert_eq!(e.physics_overlap_results(), vec![2]);
++    assert_eq!(e.physics_overlap_circle(7.5, 0.0, 5.0, QUERY_EXCLUDE_SENSORS, 0, 0), 1);
++    assert_eq!(e.physics_overlap_results(), vec![2]);
++
++    // USE_GROUPS (And mode): entity 2 is (membership=0x0001, filter=0x0002).
++    // Query matching it needs (membership=0x0002, filter=0x0001) -> packed (0x0001 << 16) | 0x0002 = 0x0001_0002.
++    let match_groups = 0x0001_0002u32;
++    let swapped_groups = 0x0002_0001u32;
++    assert_eq!(e.physics_raycast(7.0, 0.0, 1.0, 0.0, 10.0, QUERY_USE_GROUPS, match_groups, 0), 2);
++    assert_eq!(e.physics_raycast(7.0, 0.0, 1.0, 0.0, 10.0, QUERY_USE_GROUPS, swapped_groups, 0), -1, "swapped halves must miss");
++    assert_eq!(e.physics_overlap_aabb(8.0, -2.0, 12.0, 2.0, QUERY_USE_GROUPS, match_groups, 0), 1);
++    assert_eq!(e.physics_overlap_aabb(8.0, -2.0, 12.0, 2.0, QUERY_USE_GROUPS, swapped_groups, 0), 0);
++    assert_eq!(e.physics_overlap_circle(10.0, 0.0, 2.0, QUERY_USE_GROUPS, match_groups, 0), 1);
++    assert_eq!(e.physics_overlap_circle(10.0, 0.0, 2.0, QUERY_USE_GROUPS, swapped_groups, 0), 0);
++
++    // USE_EXCLUDE: solid ray starting inside entity 3 hits 3 at flags=0, skips 3 with exclude=3.
++    assert_eq!(e.physics_raycast(0.0, 0.0, 1.0, 0.0, 20.0, 0, 0, 0), 3);
++    assert_eq!(e.physics_raycast(0.0, 0.0, 1.0, 0.0, 20.0, QUERY_USE_EXCLUDE | QUERY_EXCLUDE_SENSORS, 0, 3), 2);
++    assert_eq!(e.physics_overlap_aabb(-3.0, -3.0, 12.0, 3.0, QUERY_USE_EXCLUDE | QUERY_EXCLUDE_SENSORS, 0, 3), 1);
++    assert_eq!(e.physics_overlap_results(), vec![2]);
++    assert_eq!(e.physics_overlap_circle(5.0, 0.0, 8.0, QUERY_USE_EXCLUDE | QUERY_EXCLUDE_SENSORS, 0, 3), 1);
++    assert_eq!(e.physics_overlap_results(), vec![2]);
++    // Excluding a non-existent id must not panic.
++    assert_eq!(e.physics_raycast(0.0, 0.0, 1.0, 0.0, 20.0, QUERY_USE_EXCLUDE, 0, 9999), 3);
++}
++
++#[test]
++fn p53_sensor_teleport_cycles_emit_exact_counts() {
++    let mut e = world_of(0.0, 0.0, 1.0);
++    let mut sensor_flag = [0u8; 16];
++    sensor_flag[0] = 1;
++    e.process_commands(&[
++        spawn2d(1), setpos(1, 0.0, 0.0), body(1, 1), collider(1, 1, 2.0, 2.0),
++        cmd(CommandType::SetColliderSensor, 1, sensor_flag), events(1, 1),
++        spawn2d(2), setpos(2, 20.0, 0.0), body(2, 0), collider(2, 0, 0.5, 0.0),
++        events(2, 1),
++    ]);
++    e.update(FIXED_DT);
++    assert!(e.physics.frame_collision_events.is_empty());
++
++    const K: usize = 4;
++    let mut started = 0;
++    let mut stopped = 0;
++    for _ in 0..K {
++        e.process_commands(&[teleport(2, 0.0, 0.0, 0.0)]);
++        e.update(FIXED_DT);
++        assert_eq!(e.physics.frame_collision_events.len(), 1);
++        let ev = e.physics.frame_collision_events[0];
++        assert_eq!((ev.event_type, ev.is_sensor, ev.removed), (0, 1, 0));
++        started += 1;
++
++        e.process_commands(&[teleport(2, 20.0, 0.0, 0.0)]);
++        e.update(FIXED_DT);
++        assert_eq!(e.physics.frame_collision_events.len(), 1);
++        let ev = e.physics.frame_collision_events[0];
++        assert_eq!((ev.event_type, ev.is_sensor, ev.removed), (1, 1, 0));
++        stopped += 1;
++    }
++    assert_eq!((started, stopped), (K, K));
++}
++
++#[test]
++fn p54_started_precedes_stopped_in_one_multi_tick_update() {
++    let mut e = world_of(0.0, 0.0, 1.0);
++    let mut sensor_flag = [0u8; 16];
++    sensor_flag[0] = 1;
++    // Thin sensor at x=0 (width 0.4 => [-0.2, 0.2]); dynamic ball at x=-2.0 accelerated via impulse across one 6-tick frame.
++    e.process_commands(&[
++        spawn2d(1), setpos(1, 0.0, 0.0), body(1, 1), collider(1, 1, 0.4, 4.0),
++        cmd(CommandType::SetColliderSensor, 1, sensor_flag), events(1, 1),
++        spawn2d(2), setpos(2, -2.0, 0.0), body(2, 0), collider(2, 0, 0.2, 0.0),
++        events(2, 1),
++    ]);
++    e.update(FIXED_DT); // create bodies at x=-2.0 first
++    e.process_commands(&[f2(CommandType::ApplyImpulse, 2, 4.0, 0.0)]);
++    e.update(FIXED_DT * 6.0);
++    let evs = &e.physics.frame_collision_events;
++    assert_eq!(evs.len(), 2, "must emit exactly Started and Stopped in one multi-tick update, got {:?}", evs);
++    assert_eq!(evs[0].event_type, 0, "Started must precede Stopped");
++    assert_eq!(evs[1].event_type, 1, "Stopped must follow Started");
++}
++
++#[test]
++fn p55_queries_are_blind_until_first_fixed_step_after_creation() {
++    let mut e = world_of(0.0, 0.0, 1.0);
++    e.process_commands(&[spawn2d(1), setpos(1, 0.0, 0.0), body(1, 1), collider(1, 1, 2.0, 2.0)]);
++    e.update(0.0); // 0 fixed steps -> PendingRigidBody/PendingCollider not flushed to Rapier yet!
++    assert_eq!(e.physics_raycast(-5.0, 0.0, 1.0, 0.0, 20.0, 0, 0, 0), -1);
++    assert_eq!(e.physics_overlap_aabb(-2.0, -2.0, 2.0, 2.0, 0, 0, 0), 0);
++    assert_eq!(e.physics_overlap_circle(0.0, 0.0, 3.0, 0, 0, 0), 0);
++
++    e.update(FIXED_DT); // first fixed step creates the Rapier body & collider and updates BroadPhase
++    assert_eq!(e.physics_raycast(-5.0, 0.0, 1.0, 0.0, 20.0, 0, 0, 0), 1);
++    assert_eq!(e.physics_overlap_aabb(-2.0, -2.0, 2.0, 2.0, 0, 0, 0), 1);
++    assert_eq!(e.physics_overlap_circle(0.0, 0.0, 3.0, 0, 0, 0), 1);
++}
+diff --git a/crates/hyperion-core/tests/verify_snapshot.rs b/crates/hyperion-core/tests/verify_snapshot.rs
+index 48573db..54f228d 100644
+--- a/crates/hyperion-core/tests/verify_snapshot.rs
++++ b/crates/hyperion-core/tests/verify_snapshot.rs
+@@ -147,3 +147,61 @@ fn s4b_state_hash_is_child_order_independent() {
+     assert_ne!(s1, s2, "the stored order really does differ");
+     assert_eq!(h1, h2, "but the hash must not depend on it");
+ }
++
++#[cfg(feature = "physics-2d")]
++#[test]
++fn s5_overlapping_pairs_reannounce_after_snapshot_restore() {
++    use hyperion_core::physics::PhysicsConfig;
++    use hyperion_core::rapier2d;
++    use hyperion_core::ring_buffer::{Command, CommandType};
++
++    let cmd = |t: CommandType, id: u32, payload: [u8; 16]| Command { cmd_type: t, entity_id: id, payload };
++    let spawn2d = |id: u32| {
++        let mut p = [0u8; 16];
++        p[0] = 1;
++        cmd(CommandType::SpawnEntity, id, p)
++    };
++    let body = |id: u32, kind: u8| {
++        let mut p = [0u8; 16];
++        p[0] = kind;
++        cmd(CommandType::CreateRigidBody, id, p)
++    };
++    let collider = |id: u32, shape: u8, a: f32, b: f32| {
++        let mut p = [0u8; 16];
++        p[0] = shape;
++        p[1..5].copy_from_slice(&a.to_le_bytes());
++        p[5..9].copy_from_slice(&b.to_le_bytes());
++        cmd(CommandType::CreateCollider, id, p)
++    };
++    let mut sensor = [0u8; 16];
++    sensor[0] = 1;
++    let mut events = [0u8; 16];
++    events[0] = 1;
++
++    let mut src = Engine::new();
++    assert!(src.configure_physics(PhysicsConfig {
++        units_per_meter: 1.0,
++        gravity: rapier2d::math::Vector::new(0.0, 0.0),
++    }));
++    src.process_commands(&[
++        spawn2d(1), body(1, 1), collider(1, 1, 2.0, 2.0),
++        cmd(CommandType::SetColliderSensor, 1, sensor), cmd(CommandType::SetColliderEvents, 1, events),
++        spawn2d(2), body(2, 0), collider(2, 0, 0.5, 0.0),
++        cmd(CommandType::SetColliderEvents, 2, events),
++    ]);
++    src.update(1.0 / 60.0);
++    assert_eq!(src.physics.frame_collision_events.len(), 1, "premise: initial overlap fires Started");
++    assert_eq!(src.physics.frame_collision_events[0].event_type, 0);
++
++    // Second frame while staying overlapping emits nothing before snapshot.
++    src.update(1.0 / 60.0);
++    assert!(src.physics.frame_collision_events.is_empty());
++
++    let snap = src.snapshot_create();
++    let mut dst = Engine::new();
++    assert!(dst.snapshot_restore(&snap));
++    dst.update(1.0 / 60.0);
++    assert_eq!(dst.physics.frame_collision_events.len(), 1, "restoring rebuilt narrow phase re-announces overlap");
++    let ev = dst.physics.frame_collision_events[0];
++    assert_eq!((ev.event_type, ev.is_sensor, ev.removed), (0, 1, 0));
++}
+-- 
+2.56.1
+

@@ -1,0 +1,162 @@
+
+ RUN  v4.1.10 /home/edoardo/.gemini/antigravity/brain/a5d2287e-7863-48bd-99fb-f001f3bb7181/scratch/step8b-mirror/ts
+
+ ✓ src/ring-buffer.test.ts (29 tests) 19ms
+ ✓ src/backpressure.test.ts (105 tests) 34ms
+ ✓ src/entity-handle.test.ts (91 tests) 92ms
+ ✓ src/render/passes/transparent-sort-pass.test.ts (40 tests) 51ms
+ ✓ src/texture-manager.test.ts (56 tests) 175ms
+ ✓ src/render/graph-requests.test.ts (51 tests) 175ms
+ ✓ src/render/passes/transparent-sort-wgsl.test.ts (73 tests) 127ms
+ ✓ src/demo/lighting-directional.test.ts (19 tests) 92ms
+ ✓ src/worker-bridge.test.ts (13 tests) 35ms
+ ✓ src/render/gpu-profiler.test.ts (34 tests) 66ms
+ ✓ src/render/transparent-sort-probe.test.ts (15 tests) 76ms
+ ✓ src/render/timestamp-intercept.test.ts (48 tests) 22ms
+ ✓ src/render/passes/cull-pass.test.ts (44 tests) 21ms
+ ✓ src/render/passes/light-accum-stage.test.ts (64 tests) 285ms
+ ✓ src/physics-api.test.ts (22 tests) 29ms
+ ✓ src/render/light-groups.test.ts (62 tests) 398ms
+ ✓ src/render/frame-inputs.test.ts (35 tests) 32ms
+ ✓ src/demo/transparent-sort-checks.test.ts (21 tests) 45ms
+ ✓ src/capabilities.test.ts (32 tests) 18ms
+ ✓ src/render/passes/light-groups-pass.test.ts (12 tests) 24ms
+ ✓ src/demo/lighting-mix.test.ts (48 tests) 702ms
+ ✓ src/render/render-graph.test.ts (27 tests) 23ms
+ ✓ src/game-loop.test.ts (27 tests) 31ms
+ ✓ src/demo/probe-checks.test.ts (26 tests) 32ms
+ ✓ src/lighting-api.test.ts (26 tests) 18ms
+ ✓ src/render/timestamp-frames.test.ts (25 tests) 22ms
+ ✓ src/render/graph-host.test.ts (20 tests) 48ms
+ ✓ src/demo/twin-2d.test.ts (14 tests) 30ms
+ ✓ src/texture-streaming.test.ts (17 tests) 21ms
+ ✓ src/render/debug-probe.test.ts (14 tests) 31ms
+ ✓ src/input-manager.test.ts (27 tests) 21ms
+ ✓ src/playback-engine.test.ts (26 tests) 33ms
+ ✓ src/shaders/wgsl-analysis.test.ts (16 tests) 31ms
+ ✓ src/particle-system.test.ts (11 tests) 28ms
+ ✓ src/prefab/registry.test.ts (15 tests) 25ms
+ ✓ src/render/gpu-profiler-graph.test.ts (4 tests) 35ms
+ ✓ src/render/passes/occluder-seed-stage.test.ts (24 tests) 224ms
+ ✓ src/render/piece-reload-collector.test.ts (33 tests) 26ms
+ ✓ src/render/graph-assembly.test.ts (24 tests) 37ms
+ ✓ src/audio-manager.test.ts (25 tests) 33ms
+ ✓ src/immediate-state.test.ts (11 tests) 13ms
+ ✓ src/render/passes/forward-pass.test.ts (60 tests) 1194ms
+ ✓ src/physics-wire.test.ts (5 tests) 14ms
+ ✓ src/hyperion.test.ts (118 tests) 245ms
+ ✓ src/camera.test.ts (19 tests) 18ms
+ ✓ src/ktx2-stream-loader.test.ts (13 tests) 54ms
+ ✓ src/render/passes/bloom-pass.test.ts (11 tests) 21ms
+ ✓ src/demo/blend-expect.test.ts (19 tests) 15ms
+ ✓ src/render/passes/sdf-chain-stage.test.ts (9 tests) 13ms
+ ✓ src/wasm-loader.test.ts (7 tests) 56ms
+ ✓ src/basis-transcoder.test.ts (11 tests) 21ms
+ ✓ src/types.test.ts (15 tests) 24ms
+ ✓ src/hit-tester.test.ts (11 tests) 23ms
+ ✓ src/plugin.test.ts (13 tests) 22ms
+ ✓ src/integration.test.ts (5 tests) 6ms
+ ✓ src/ktx2-parser.test.ts (10 tests) 15ms
+ ✓ src/render/primitive-shaders.test.ts (97 tests) 1559ms
+ ✓ src/render/passes/debug-line-pass.test.ts (8 tests) 17ms
+ ✓ src/entity-id-allocator.test.ts (11 tests) 13ms
+ ✓ src/leak-detector.test.ts (8 tests) 12ms
+ ✓ src/prefab/integration.test.ts (6 tests) 21ms
+ ✓ src/worker-render-state.test.ts (5 tests) 10ms
+ ✓ src/selection.test.ts (14 tests) 12ms
+stdout | src/loro-bench.test.ts > Loro CRDT Feasibility Spike > Spike 1: Binary size > documents binary size findings
+Loro binary size findings: {
+  "rawWasm": 1898500,
+  "wasmOpt": 1887478,
+  "gzipped": 680554,
+  "target": 120000,
+  "hyperionCoreGzipped": 59769,
+  "verdict": "fail",
+  "notes": [
+    "Loro gzipped (664KB) is 5.7x over the 120KB budget",
+    "Loro alone is 11.4x the size of hyperion-core (58KB gzipped)",
+    "No feature flags can reduce size — loro is monolithic",
+    "Heavy deps: pest, im, serde, parking_lot, rand, md5, xxhash-rust, lz4_flex",
+    "wasm-opt second pass has negligible effect (~0.6% reduction)"
+  ]
+}
+
+ ✓ src/loro-bench.test.ts (6 tests | 5 skipped) 6ms
+ ✓ src/sound-registry.test.ts (13 tests) 20ms
+ ✓ src/spatial-grid.test.ts (8 tests) 23ms
+ ✓ src/raw-api.test.ts (9 tests) 14ms
+ ✓ src/debug/physics-debug.test.ts (9 tests) 20ms
+ ✓ src/prefab/instance.test.ts (8 tests) 18ms
+ ✓ src/render/passes/jfa-pass.test.ts (11 tests) 10ms
+ ✓ src/plugin-context.test.ts (11 tests) 14ms
+ ✓ src/replay/replay-player.test.ts (6 tests) 18ms
+ ✓ src/debug/bounds-visualizer.test.ts (7 tests) 14ms
+ ✓ src/texture-priority.test.ts (10 tests) 40ms
+ ✓ src/supervisor.test.ts (5 tests) 10ms
+ ✓ src/render/dump-composed-wgsl.test.ts (3 tests | 2 skipped) 6ms
+ ✓ src/demo/lighting-sprite.test.ts (40 tests) 2209ms
+     ✓ each defect fails the check that names it  1016ms
+ ✓ src/render/passes/prefix-sum.test.ts (10 tests) 9ms
+ ✓ src/asset-pipeline/scanner.test.ts (5 tests) 11ms
+ ✓ src/replay/command-tape.test.ts (7 tests) 12ms
+ ✓ src/prim-params-schema.test.ts (9 tests) 11ms
+ ✓ src/demo/section-switcher.test.ts (5 tests) 18ms
+ ✓ src/render/lighting-backend.test.ts (6 tests) 10ms
+ ✓ src/shaders/uniform-layout.test.ts (31 tests) 14ms
+ ✓ src/ring-buffer-utils.test.ts (4 tests) 7ms
+ ✓ src/prefab/types.test.ts (8 tests) 7ms
+ ✓ src/hmr/hot-system.test.ts (6 tests) 9ms
+ ✓ src/input-picking.test.ts (3 tests) 6ms
+ ✓ src/shaders/storage-budget.test.ts (27 tests) 15ms
+ ✓ src/asset-pipeline/ktx2-node.test.ts (4 tests) 6ms
+ ✓ src/render/render-pass.test.ts (6 tests) 8ms
+ ✓ src/demo/rendering-fx.test.ts (1 test) 19ms
+ ✓ src/profiler.test.ts (4 tests) 10ms
+ ✓ src/replay/snapshot-manager.test.ts (5 tests) 8ms
+ ✓ src/demo/types.test.ts (4 tests) 8ms
+ ✓ src/asset-pipeline/vite-plugin.test.ts (4 tests) 8ms
+ ✓ src/asset-pipeline/codegen.test.ts (3 tests) 14ms
+ ✓ src/debug/tlv-parser.test.ts (4 tests) 9ms
+ ✓ src/text/text-layout.test.ts (3 tests) 7ms
+ ✓ src/debug/debug-camera.test.ts (3 tests) 7ms
+ ✓ src/render/passes/outline-composite-pass.test.ts (6 tests) 7ms
+ ✓ src/frustum.test.ts (7 tests) 5ms
+ ✓ src/plugins/fps-counter.test.ts (3 tests) 6ms
+ ✓ src/event-bus.test.ts (5 tests) 10ms
+ ✓ src/debug/ecs-inspector.test.ts (3 tests) 7ms
+ ✓ src/particle-types.test.ts (3 tests) 6ms
+ ✓ src/demo/report.test.ts (2 tests) 9ms
+ ✓ src/render/passes/scatter-pass.test.ts (2 tests) 6ms
+ ✓ src/tick-sequencer.test.ts (4 tests) 7ms
+ ✓ src/audio-types.test.ts (3 tests) 5ms
+ ✓ src/render/passes/selection-seed-pass.test.ts (3 tests) 4ms
+ ✓ src/camera-api.test.ts (3 tests) 4ms
+ ✓ src/demo/bench-flag.test.ts (3 tests) 3ms
+ ✓ src/demo/preferred-mode.test.ts (3 tests) 3ms
+ ✓ src/system-views.test.ts (1 test) 3ms
+ ✓ src/render/passes/fxaa-tonemap-pass.test.ts (3 tests) 3ms
+ ✓ src/render/passes/transparent-sort-reference.test.ts (134 tests) 4669ms
+     ✓ equal z, shuffled workgroups and lanes  1340ms
+     ✓ distinct z, shuffled workgroups and lanes  949ms
+stdout | src/ring-buffer-bench.test.ts > Ring buffer saturation benchmark > 10k entities, 100% moving, 600 frames — metrics are reasonable
+--- 100% moving benchmark ---
+  avgCommandsPerFrame: 13334.0
+  peakUtilization:     21.62%
+  avgFlushTimeMs:      7.633 ms
+  verdict:             no-action
+
+stdout | src/ring-buffer-bench.test.ts > Ring buffer saturation benchmark > 10k entities, 10% moving, 600 frames — peak utilization < 50%
+--- 10% moving benchmark ---
+  avgCommandsPerFrame: 1334.0
+  peakUtilization:     5.72%
+  avgFlushTimeMs:      0.402 ms
+  verdict:             no-action
+
+ ✓ src/ring-buffer-bench.test.ts (2 tests) 4853ms
+     ✓ 10k entities, 100% moving, 600 frames — metrics are reasonable  4605ms
+
+ Test Files  118 passed (118)
+      Tests  2292 passed | 7 skipped (2299)
+   Start at  22:39:20
+   Duration  8.00s (transform 10.33s, setup 0ms, import 16.08s, tests 18.93s, environment 15ms)
+

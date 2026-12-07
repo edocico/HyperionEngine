@@ -1,0 +1,13 @@
+=== M1 (physicsFlag treats invalid value as null) ===
+KILLED M1 (physicsFlag treats invalid value as null)
+=== M2 (main.ts retries createEngine without physics on rejection, violating P6) ===
+KILLED M2 (main.ts retries createEngine without physics on rejection, violating P6)
+=== M3 (main.ts appends Physics tab on ?physics&bench, violating P7) ===
+KILLED M3 (main.ts appends Physics tab on ?physics&bench, violating P7)
+=== M4 (sensorVerdict ignores teleportRemovedFlags) ===
+KILLED M4 (sensorVerdict ignores teleportRemovedFlags)
+=== M5 (releaseOrderVerdict skips exitIdx < relIdx ordering check) ===
+KILLED M5 (releaseOrderVerdict skips exitIdx < relIdx ordering check)
+=== M6 (gravityVerdict uses Math.abs on gravity sign) ===
+KILLED M6 (gravityVerdict uses Math.abs on gravity sign)
+SUMMARY: 6/6 killed

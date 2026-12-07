@@ -1,0 +1,42 @@
+   Compiling hyperion-core v0.1.0 (/home/edoardo/.gemini/antigravity/brain/a5d2287e-7863-48bd-99fb-f001f3bb7181/scratch/step8b-mirror/crates/hyperion-core)
+error[E0599]: no variant, associated function, or constant named `SetGravity` found for enum `ring_buffer::CommandType` in the current scope
+    --> crates/hyperion-core/src/engine.rs:3350:33
+     |
+3350 |         bytes.push(CommandType::SetGravity as u8);
+     |                                 ^^^^^^^^^^ variant, associated function, or constant not found in `ring_buffer::CommandType`
+     |
+    ::: crates/hyperion-core/src/ring_buffer.rs:34:1
+     |
+  34 | pub enum CommandType {
+     | -------------------- variant, associated function, or constant `SetGravity` not found for this enum
+
+error[E0599]: no variant, associated function, or constant named `SetGravity` found for enum `ring_buffer::CommandType` in the current scope
+    --> crates/hyperion-core/src/ring_buffer.rs:1183:64
+     |
+  34 | pub enum CommandType {
+     | -------------------- variant, associated function, or constant `SetGravity` not found for this enum
+...
+1183 |         assert_eq!(CommandType::from_u8(57), Some(CommandType::SetGravity));
+     |                                                                ^^^^^^^^^^ variant, associated function, or constant not found in `ring_buffer::CommandType`
+
+error[E0599]: no variant, associated function, or constant named `SetGravity` found for enum `ring_buffer::CommandType` in the current scope
+    --> crates/hyperion-core/src/ring_buffer.rs:1184:33
+     |
+  34 | pub enum CommandType {
+     | -------------------- variant, associated function, or constant `SetGravity` not found for this enum
+...
+1184 |         assert_eq!(CommandType::SetGravity.payload_size(), 8);
+     |                                 ^^^^^^^^^^ variant, associated function, or constant not found in `ring_buffer::CommandType`
+
+error[E0599]: no variant, associated function, or constant named `SetGravity` found for enum `ring_buffer::CommandType` in the current scope
+    --> crates/hyperion-core/src/ring_buffer.rs:1185:33
+     |
+  34 | pub enum CommandType {
+     | -------------------- variant, associated function, or constant `SetGravity` not found for this enum
+...
+1185 |         assert_eq!(CommandType::SetGravity.message_size(), 13);
+     |                                 ^^^^^^^^^^ variant, associated function, or constant not found in `ring_buffer::CommandType`
+
+For more information about this error, try `rustc --explain E0599`.
+error: could not compile `hyperion-core` (lib test) due to 4 previous errors
+warning: build failed, waiting for other jobs to finish...

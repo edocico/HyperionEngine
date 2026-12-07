@@ -1,0 +1,34 @@
+   Compiling hyperion-core v0.1.0 (/home/edoardo/.gemini/antigravity/brain/a5d2287e-7863-48bd-99fb-f001f3bb7181/scratch/step8b-mirror/crates/hyperion-core)
+error[E0425]: cannot find function `engine_character_states_count` in this scope
+   --> crates/hyperion-core/src/lib.rs:902:20
+    |
+122 | pub fn engine_render_state_count() -> u32 {
+    | ----------------------------------------- similarly named function `engine_render_state_count` defined here
+...
+902 |         assert_eq!(engine_character_states_count(), 0);
+    |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: a function with a similar name exists
+    |
+902 -         assert_eq!(engine_character_states_count(), 0);
+902 +         assert_eq!(engine_render_state_count(), 0);
+    |
+
+error[E0425]: cannot find function `engine_character_states_ptr` in this scope
+   --> crates/hyperion-core/src/lib.rs:903:20
+    |
+137 | pub fn engine_render_state_ptr() -> *const f32 {
+    | ---------------------------------------------- similarly named function `engine_render_state_ptr` defined here
+...
+903 |         let _ptr = engine_character_states_ptr();
+    |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: a function with a similar name exists
+    |
+903 -         let _ptr = engine_character_states_ptr();
+903 +         let _ptr = engine_render_state_ptr();
+    |
+
+For more information about this error, try `rustc --explain E0425`.
+error: could not compile `hyperion-core` (lib test) due to 2 previous errors
+warning: build failed, waiting for other jobs to finish...

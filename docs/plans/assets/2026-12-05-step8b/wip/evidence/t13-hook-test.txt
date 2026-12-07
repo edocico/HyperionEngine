@@ -1,0 +1,8 @@
+=== available shells ===
+sh: /usr/bin/sh
+dash: NOT INSTALLED on host
+bash: /usr/bin/bash
+=== sh ===
+guard-stale-wasm.test.sh: shells=[ sh bash] cases=12 failures=0
+=== bash ===
+guard-stale-wasm.test.sh: shells=[ sh bash] cases=12 failures=0

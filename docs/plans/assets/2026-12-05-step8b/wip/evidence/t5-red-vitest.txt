@@ -1,0 +1,233 @@
+
+ RUN  v4.1.10 /home/edoardo/.gemini/antigravity/brain/a5d2287e-7863-48bd-99fb-f001f3bb7181/scratch/step8b-mirror/ts
+
+stderr | src/ring-buffer.test.ts > RingBufferProducer > returns false when buffer is full
+[Hyperion] Ring buffer full: command 3 for entity 1 dropped (this producer has no backpressure queue)
+
+ ❯ src/ring-buffer.test.ts (27 tests | 1 failed) 12ms
+     ✓ starts with full free space 1ms
+     ✓ writes a spawn command (3D default) 0ms
+     ✓ writes a spawn command with 2D flag 0ms
+     ✓ writes a position command with f32 payload 0ms
+     ✓ returns false when buffer is full 1ms
+     ✓ tryWriteCommand returns false on a full buffer and logs nothing: the caller decides 1ms
+     ✓ writeCommand says a command that does not fit is dropped: this producer has no queue 0ms
+     ✓ writes multiple commands sequentially 0ms
+     ✓ writes SetTextureLayer command with u32 payload 0ms
+     ✓ should use 32-byte header 0ms
+     ✓ writes SetMeshHandle command with u32 payload 0ms
+     ✓ writes SetRenderPrimitive command with u32 payload 0ms
+     ✓ should detect little-endian platform 0ms
+     ✓ should produce identical bytes with TypedArray fast path 0ms
+     ✓ writes correctly when entity_id straddles the wrap boundary 0ms
+     ✓ writes correctly when f32 payload straddles the wrap boundary 0ms
+     ✓ throws when capacity is not a multiple of 4 1ms
+     ✓ should write and read SetPrimParams0 command 0ms
+     ✓ should write and read SetPrimParams1 command 0ms
+     ✓ writes and reads SetListenerPosition command 0ms
+     ✓ should have matching payload sizes for all physics commands 1ms
+     ✓ declares payload sizes for every new command 0ms
+     ✓ keeps every payload within the 16-byte wire limit 0ms
+     ✓ has a payload size declared for every discriminant up to the last one 0ms
+     ✓ declares the four discriminants at 53-56 0ms
+     ✓ declares payload sizes matching the Rust payload_size() arms 0ms
+     × declares SetGravity at 57 with an 8-byte payload and writes it on entity 0 3ms
+stderr | src/backpressure.test.ts > BackpressuredProducer > should queue commands when ring buffer is full
+[Hyperion] Ring buffer full: 17 commands deferred to the next flush (backpressure). Silent until the queue drains.
+
+stderr | src/backpressure.test.ts > BackpressuredProducer > should drain queued commands on flush
+[Hyperion] Ring buffer full: 17 commands deferred to the next flush (backpressure). Silent until the queue drains.
+
+stderr | src/backpressure.test.ts > BackpressuredProducer > keeps the 2D flag of a SpawnEntity queued under backpressure
+[Hyperion] Ring buffer full: 17 commands deferred to the next flush (backpressure). Silent until the queue drains.
+
+ ❯ src/physics-api.test.ts (23 tests | 1 failed) 16ms
+     ✓ returns empty for count 0 1ms
+     ✓ parses 12-byte events correctly 1ms
+     ✓ reads byte 10 as removed: any non-zero value, byte 11 ignored 0ms
+     ✓ parses 20-byte events correctly 0ms
+     ✓ raycast returns null when no WASM 0ms
+     ✓ queryAABB returns empty when no WASM 0ms
+     ✓ queryCircle returns empty when no WASM 0ms
+     ✓ onCollisionStart fires callback on dispatch 1ms
+     ✓ onCollisionEnd fires callback on dispatch 0ms
+     ✓ passes removed last to the end and sensor-exit callbacks 0ms
+     ✓ onContactForce fires callback with direction 0ms
+     ✓ unsubscribe removes callback 0ms
+     ✓ onSensorEnter filters by entity ID 0ms
+     ✓ onSensorEnter bidirectional check 0ms
+     ✓ destroy clears all callbacks 0ms
+     ✓ joint convenience methods delegate to producer 1ms
+     ✓ joint convenience methods no-op without producer 4ms
+     ✓ isGrounded returns false when WASM not loaded 0ms
+     ✓ isSlidingDownSlope returns false when WASM not loaded 0ms
+     ✓ destroy clears producer 0ms
+     ✓ dispatch survives WASM call in callback 0ms
+     ✓ _forgetEntity drops the sensor callbacks registered for that id 0ms
+     × setGravity delegates (x, y) to the producer and is safe when detached 3ms
+stderr | src/backpressure.test.ts > entity id reuse support (step 1b) > a despawn held back by a full ring buffer is reported only when it is written
+[Hyperion] Ring buffer full: 11 commands deferred to the next flush (backpressure). Silent until the queue drains.
+
+ ❯ src/backpressure.test.ts (103 tests | 1 failed) 23ms
+     ✓ should enqueue critical commands and never drop them 1ms
+     ✓ should keep only latest value per entity for overwrites 0ms
+     ✓ never starves a key under backpressure: every entity and the listener get through 0ms
+     ✓ a rotation replaces a pending rotation of the other form: the last call wins 1ms
+     ✓ a teleport replaces the pending position and rotations of its entity, and a later position still follows it 0ms
+     ✓ should drain critical commands before overwrites 0ms
+     ✓ should stop draining when tryWriteCommand returns false 0ms
+     ✓ should retain the latest payload when the same entity+cmd is overwritten 1ms
+     ✓ should not attempt overwrites when critical commands remain unwritten 0ms
+     ✓ should clear after successful drain 0ms
+     ✓ should pass commands through when ring buffer has space 0ms
+     ✓ should queue commands when ring buffer is full 1ms
+     ✓ should drain queued commands on flush 0ms
+     ✓ says once per episode that a full ring buffer defers commands, never that it drops them 1ms
+     ✓ should be a no-op to flush an empty queue 0ms
+     ✓ keeps the 2D flag of a SpawnEntity queued under backpressure 0ms
+     ✓ should expose freeSpace from inner producer 0ms
+       ✓ invokes tap on successful direct write 1ms
+       ✓ invokes tap on queued command flush 0ms
+       ✓ does not invoke tap when tap is null 0ms
+       ✓ tap payload has correct byte length 0ms
+     ✓ last-write-wins: 3 SetPosition for same entity produces only 1 written 0ms
+     ✓ despawn purges pending overwrites for that entity 0ms
+     ✓ spawn and despawn bypass coalescing (ordered in critical queue) 0ms
+     ✓ different entities are not coalesced 0ms
+     ✓ different command types on same entity are not coalesced 0ms
+     ✓ FlushStats counters are accurate across mixed operations 0ms
+     ✓ recording tap fires once per flush for coalesced commands 0ms
+     ✓ should NOT coalesce ApplyForce (both forces must execute) 0ms
+     ✓ should coalesce SetGravityScale (last-write-wins) 0ms
+     ✓ should treat CreateRigidBody as critical 0ms
+     ✓ should treat DestroyRigidBody as critical 0ms
+     ✓ should treat CreateCollider as critical 0ms
+     ✓ should treat DestroyCollider as critical 0ms
+     ✓ should NOT coalesce ApplyImpulse (additive) 0ms
+     ✓ should NOT coalesce ApplyTorque (additive) 0ms
+     ✓ should treat joint creation as critical 0ms
+     ✓ should treat ALL joint commands (33-43) as non-coalescable 0ms
+     ✓ should coalesce SetColliderDensity (last-write-wins) 0ms
+     ✓ should purge physics overrides on DespawnEntity 0ms
+     ✓ setVelocity writes SetVelocity command 0ms
+     ✓ setRotation writes SetRotation command 0ms
+     ✓ setScale writes SetScale command 0ms
+     ✓ setParent writes SetParent command 0ms
+     ✓ setPrimParams0 writes SetPrimParams0 command 0ms
+     ✓ setPrimParams1 writes SetPrimParams1 command 0ms
+     ✓ should serialize createRigidBody 0ms
+     ✓ should serialize destroyRigidBody 0ms
+     ✓ should serialize createCollider with circle shape 0ms
+     ✓ should serialize destroyCollider 0ms
+     ✓ should serialize setLinearDamping 0ms
+     ✓ should serialize setAngularDamping 0ms
+     ✓ should serialize setGravityScale 0ms
+     ✓ should serialize setCCDEnabled 0ms
+     ✓ should serialize applyForce 0ms
+     ✓ should serialize applyImpulse 0ms
+     ✓ should serialize applyTorque 0ms
+     ✓ should serialize setColliderSensor 0ms
+     ✓ should serialize setColliderDensity 0ms
+     ✓ should serialize setColliderRestitution 0ms
+     ✓ should serialize setColliderFriction 0ms
+     ✓ should serialize setCollisionGroups 0ms
+     ✓ joint_handle_branded_type: createRevoluteJoint returns correct JointHandle shape 0ms
+     ✓ joint_id_monotonic: sequential creates produce incrementing IDs 0ms
+     ✓ createRevoluteJoint_serialization: verify ring buffer bytes (16B payload) 0ms
+     ✓ createFixedJoint_serialization: verify 8B payload 0ms
+     ✓ removeJoint_serialization: verify 4B payload 0ms
+     ✓ setJointMotor_serialization: verify 12B payload 0ms
+     ✓ CreateCharacterController (44) is non-coalescable — two calls produce two commands 0ms
+     ✓ SetCharacterConfig (45) is coalescable — two calls produce one command 0ms
+     ✓ MoveCharacter (46) is coalescable — two calls produce one command 0ms
+     ✓ createCharacterController serializes 1B payload and writes correct command type 0ms
+     ✓ setCharacterConfig serializes 16B payload and writes correct command type 0ms
+     ✓ setCharacterConfig slide=false clears the slide flag 0ms
+     ✓ moveCharacter serializes dx/dy as two f32 (8B payload) 0ms
+     ✓ SetPhysicsDebugRender (47) is coalescable — last write wins 0ms
+     ✓ setPhysicsDebugRender serializes 1B payload with the enabled flag 0ms
+     ✓ setPhysicsDebugRender(false) writes 0 0ms
+     ✓ PAYLOAD_SIZES covers CommandType 47 with 1 byte 0ms
+     ✓ all four are coalescable — one pending command per entity and type 0ms
+     ✓ setLightFlags packs u8 + u8 + u16 little-endian 0ms
+     ✓ setLightFlags masks lightType to 3 bits and blendMode to 2 0ms
+     ✓ setLightFlags encodes null as the preserve bit 0ms
+     ✓ setLightingFlags encodes null as the preserve bit 0ms
+     ✓ setLightFlags round-trips all 16 mask bits 0ms
+     ✓ setLightingFlags encodes both bits independently 0ms
+     ✓ setAmbientLight writes 4 f32 against entity 0 0ms
+     ✓ setAmbientLight defaults intensity to 1 0ms
+     ✓ setLightingBackend writes the backend id against entity 0 0ms
+     ✓ despawning entity 0 does not purge pending engine-level commands 0ms
+     × setGravity writes SetGravity (57) on entity 0, survives entity 0 despawn purge, and coalesces last-wins 3ms
+     ✓ castsShadow then receivesLight in one frame: both survive 0ms
+     ✓ a preserved flag keeps the earlier explicit value, not the default 0ms
+     ✓ three partial SetLightingFlags in one frame compose in order 0ms
+     ✓ light() then lightLayers() in one frame keeps the shape and blend 0ms
+     ✓ a lighting flag every command in the frame preserves keeps the previous frame value 0ms
+     ✓ a light shape every command in the frame preserves keeps the previous frame value 0ms
+     ✓ an explicit SetLightFlags after a preserving one wins outright 0ms
+     ✓ reports a DespawnEntity when it is written, not when it is enqueued 0ms
+     ✓ a despawn held back by a full ring buffer is reported only when it is written 0ms
+     ✓ despawning X drops a pending SetParent that points at X 0ms
+     ✓ a SetParent re-pointed at another parent survives the despawn of the first 0ms
+     ✓ a SetParent to a blocked id is dropped at enqueue; unparent and live parents pass 0ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 3 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/backpressure.test.ts > phase 17 lighting commands (53-56) > setGravity writes SetGravity (57) on entity 0, survives entity 0 despawn purge, and coalesces last-wins
+TypeError: bp.setGravity is not a function
+ ❯ src/backpressure.test.ts:1167:8
+    1165|   it('setGravity writes SetGravity (57) on entity 0, survives entity 0…
+    1166|     const { bp, sab } = createProducer();
+    1167|     bp.setGravity(2, -15);
+       |        ^
+    1168|     bp.setGravity(0, -30);
+    1169|     bp.despawnEntity(0);
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/3]⎯
+
+ FAIL  src/physics-api.test.ts > PhysicsAPI entity forgetting > setGravity delegates (x, y) to the producer and is safe when detached
+AssertionError: expected [Function] to not throw an error but 'TypeError: api.setGravity is not a fu…' was thrown
+
+- Expected:
+undefined
+
++ Received:
+"TypeError: api.setGravity is not a function"
+
+ ❯ src/physics-api.test.ts:417:48
+    415|   it('setGravity delegates (x, y) to the producer and is safe when det…
+    416|     const api = new PhysicsAPI();
+    417|     expect(() => api.setGravity(0, -9.81)).not.toThrow();
+       |                                                ^
+    418|
+    419|     const setGravity = vi.fn();
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/3]⎯
+
+ FAIL  src/ring-buffer.test.ts > step 8b SetGravity command type > declares SetGravity at 57 with an 8-byte payload and writes it on entity 0
+AssertionError: expected undefined to be 57 // Object.is equality
+
+- Expected:
+57
+
++ Received:
+undefined
+
+ ❯ src/ring-buffer.test.ts:398:36
+    396| describe('step 8b SetGravity command type', () => {
+    397|   it('declares SetGravity at 57 with an 8-byte payload and writes it o…
+    398|     expect(CommandType.SetGravity).toBe(57);
+       |                                    ^
+    399|     expect(PAYLOAD_SIZES[CommandType.SetGravity]).toBe(8);
+    400|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/3]⎯
+
+
+ Test Files  3 failed (3)
+      Tests  3 failed | 150 passed (153)
+   Start at  22:14:06
+   Duration  195ms (transform 190ms, setup 0ms, import 224ms, tests 51ms, environment 0ms)
+

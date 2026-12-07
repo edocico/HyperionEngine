@@ -1,0 +1,25 @@
+
+ RUN  v4.1.10 /home/edoardo/.gemini/antigravity/brain/8a677deb-98d4-4446-a90b-bed6cb7fbc08/scratch/step8b-mirror/ts
+
+ ❯ src/check-wasm-exports.test.ts (0 test)
+
+⎯⎯⎯⎯⎯⎯ Failed Suites 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/check-wasm-exports.test.ts [ src/check-wasm-exports.test.ts ]
+Error: Cannot find module '../../scripts/check-wasm-exports.mjs' imported from /home/edoardo/.gemini/antigravity/brain/8a677deb-98d4-4446-a90b-bed6cb7fbc08/scratch/step8b-mirror/ts/src/check-wasm-exports.test.ts
+ ❯ src/check-wasm-exports.test.ts:12:1
+     10| } from './physics-exports';
+     11| // @ts-ignore — Node-executable ES module under scripts/, verified dir…
+     12| import { validateWasmExports, checkPhysicsSizeBytes, PHYSICS_WASM_MAX_…
+       | ^
+     13|
+     14| const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  no tests
+   Start at  09:55:57
+   Duration  136ms (transform 25ms, setup 0ms, import 0ms, tests 0ms, environment 0ms)
+

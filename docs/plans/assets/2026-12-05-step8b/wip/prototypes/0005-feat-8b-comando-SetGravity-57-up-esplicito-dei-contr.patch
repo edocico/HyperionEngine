@@ -1,0 +1,567 @@
+From e7fdbd82ddae41235eac23dcbbac08892980d035 Mon Sep 17 00:00:00 2001
+From: edocico <edoardo.cico@gmail.com>
+Date: Sun, 6 Dec 2026 22:15:25 +0100
+Subject: [PATCH] feat(8b): comando SetGravity (57), up esplicito dei
+ controller, copertura state_hash e API TS
+
+---
+ crates/hyperion-core/src/command_processor.rs |  10 +-
+ crates/hyperion-core/src/engine.rs            |  74 +++++++++++-
+ crates/hyperion-core/src/physics.rs           |   9 ++
+ crates/hyperion-core/src/physics_commands.rs  |   3 +
+ crates/hyperion-core/src/ring_buffer.rs       |  14 ++-
+ crates/hyperion-core/tests/verify_physics.rs  | 108 ++++++++++++++++++
+ ts/src/backpressure.test.ts                   |  26 +++++
+ ts/src/backpressure.ts                        |  12 +-
+ ts/src/physics-api.test.ts                    |  10 ++
+ ts/src/physics-api.ts                         |   5 +
+ ts/src/ring-buffer.test.ts                    |  21 +++-
+ ts/src/ring-buffer.ts                         |   3 +
+ 12 files changed, 287 insertions(+), 8 deletions(-)
+
+diff --git a/crates/hyperion-core/src/command_processor.rs b/crates/hyperion-core/src/command_processor.rs
+index 88d0c6a..230b4b2 100644
+--- a/crates/hyperion-core/src/command_processor.rs
++++ b/crates/hyperion-core/src/command_processor.rs
+@@ -127,7 +127,7 @@ impl EntityMap {
+         external_id <= MAX_EXTERNAL_ID
+     }
+ 
+-    /// Record a rejected command: an out-of-range id or render primitive.
++    /// Record a rejected command: an out-of-range id, render primitive, or non-finite SetGravity.
+     pub(crate) fn note_rejected_id(&mut self) {
+         self.rejected_ids = self.rejected_ids.saturating_add(1);
+     }
+@@ -964,8 +964,9 @@ fn process_single_command(
+             }
+         }
+ 
+-        // Physics commands (17-41, 48-52) — handled in process_single_command_physics
+-        // and process_physics_commands when physics-2d is enabled.
++        // Physics commands (17-46, 48-49, 51-52, 57) — handled in
++        // process_single_command_physics, process_physics_commands, or
++        // Engine::process_commands when physics-2d is enabled.
+         // Without physics, they are no-ops.
+         CommandType::CreateRigidBody
+         | CommandType::DestroyRigidBody
+@@ -1002,7 +1003,8 @@ fn process_single_command(
+         | CommandType::SetColliderEvents
+         | CommandType::TeleportBody
+         | CommandType::DestroyCharacterController
+-        | CommandType::SetCharacterUp => {}
++        | CommandType::SetCharacterUp
++        | CommandType::SetGravity => {}
+ 
+         // Handled in Engine::process_commands (engine-level flag, Phase 16)
+         CommandType::SetPhysicsDebugRender => {}
+diff --git a/crates/hyperion-core/src/engine.rs b/crates/hyperion-core/src/engine.rs
+index 48911a5..82c6fe4 100644
+--- a/crates/hyperion-core/src/engine.rs
++++ b/crates/hyperion-core/src/engine.rs
+@@ -177,6 +177,45 @@ impl Engine {
+             }
+         }
+ 
++        // Physics gravity: engine-level (`entity_id = 0` sentinel), validated
++        // and intercepted before ECS dispatch so non-finite values reject and
++        // bit changes wake dynamic bodies and re-derive controller `up`s.
++        #[cfg(feature = "physics-2d")]
++        for cmd in commands {
++            if cmd.cmd_type == CommandType::SetGravity {
++                let gx = f32::from_le_bytes(cmd.payload[0..4].try_into().unwrap());
++                let gy = f32::from_le_bytes(cmd.payload[4..8].try_into().unwrap());
++                if !(gx.is_finite() && gy.is_finite()) {
++                    self.entity_map.note_rejected_id();
++                    continue;
++                }
++                let changed = self.physics.gravity.x.to_bits() != gx.to_bits()
++                    || self.physics.gravity.y.to_bits() != gy.to_bits();
++                if changed {
++                    self.physics.gravity = rapier2d::math::Vector::new(gx, gy);
++                    let dynamic_handles: Vec<_> = self
++                        .physics
++                        .rigid_body_set
++                        .iter()
++                        .filter_map(|(h, b)| b.is_dynamic().then_some(h))
++                        .collect();
++                    for handle in dynamic_handles {
++                        self.physics.island_manager.wake_up(
++                            &mut self.physics.rigid_body_set,
++                            handle,
++                            true,
++                        );
++                    }
++                    let new_up = self.physics.default_character_up();
++                    for entry in self.physics.character_map.values_mut() {
++                        if !entry.up_explicit {
++                            entry.controller.up = new_up;
++                        }
++                    }
++                }
++            }
++        }
++
+         // ECS command processing
+         #[cfg(feature = "physics-2d")]
+         {
+@@ -402,7 +441,8 @@ impl Engine {
+         self.dropped_command_bytes
+     }
+ 
+-    /// Commands rejected for an out-of-range external entity id
++    /// Commands rejected for an out-of-range external entity id, render
++    /// primitive, or non-finite `SetGravity` payload
+     /// (see `command_processor::MAX_EXTERNAL_ID`).
+     pub fn rejected_command_count(&self) -> u32 {
+         self.entity_map.rejected_ids()
+@@ -1217,6 +1257,10 @@ impl Engine {
+         {
+             use crate::physics::PhysicsBodyHandle;
+ 
++            h.f32(self.physics.gravity.x);
++            h.f32(self.physics.gravity.y);
++            h.f32(self.physics.integration_parameters.length_unit);
++
+             let mut bodies: Vec<(u32, rapier2d::prelude::RigidBodyHandle)> = self
+                 .world
+                 .query::<(&ExternalId, &PhysicsBodyHandle)>()
+@@ -1254,6 +1298,8 @@ impl Engine {
+             for ext_id in cc_ids {
+                 let entry = &self.physics.character_map[&ext_id];
+                 h.u32(ext_id);
++                h.f32(entry.controller.up.x);
++                h.f32(entry.controller.up.y);
+                 h.byte(u8::from(entry.state.grounded));
+                 h.byte(u8::from(entry.state.is_sliding_down_slope));
+             }
+@@ -3339,4 +3385,30 @@ mod tests {
+             assert_eq!(e.ids_generation(), g.wrapping_add(1), "the restore's slot flag was consumed");
+         }
+     }
++
++    /// Runs without `physics-2d` too: the core build must recognise
++    /// `SetGravity` (57) in `from_u8` and handle it as a no-op rather than
++    /// aborting the rest of the command batch as an unknown opcode.
++    #[test]
++    fn set_gravity_before_spawn_keeps_the_batch_intact_in_every_build() {
++        let mut bytes = Vec::new();
++        // SetGravity (57) on entity 0, payload (0.0, -20.0)
++        bytes.push(CommandType::SetGravity as u8);
++        bytes.extend_from_slice(&0u32.to_le_bytes());
++        bytes.extend_from_slice(&0.0f32.to_le_bytes());
++        bytes.extend_from_slice(&(-20.0f32).to_le_bytes());
++        // SpawnEntity (1) on entity 1, 2D flag 1
++        bytes.push(CommandType::SpawnEntity as u8);
++        bytes.extend_from_slice(&1u32.to_le_bytes());
++        bytes.push(1);
++
++        let parsed = crate::ring_buffer::parse_commands_checked(&bytes);
++        assert_eq!(parsed.dropped_bytes, 0, "SetGravity must frame cleanly");
++        assert_eq!(parsed.commands.len(), 2);
++
++        let mut engine = Engine::new();
++        engine.process_commands(&parsed.commands);
++        assert!(engine.entity_map.get(1).is_some(), "SpawnEntity after SetGravity must execute");
++        assert!(engine.entity_map.get(0).is_none(), "SetGravity is engine-level and must not touch entity 0");
++    }
+ }
+diff --git a/crates/hyperion-core/src/physics.rs b/crates/hyperion-core/src/physics.rs
+index f4d9e18..e71906b 100644
+--- a/crates/hyperion-core/src/physics.rs
++++ b/crates/hyperion-core/src/physics.rs
+@@ -113,6 +113,9 @@ pub mod types {
+     pub struct CharacterEntry {
+         pub controller: rapier2d::control::KinematicCharacterController,
+         pub state: CharacterState,
++        /// True after `SetCharacterUp` gave this controller an explicit `up`.
++        /// Derived controllers follow runtime `SetGravity` changes; explicit ones keep theirs.
++        pub up_explicit: bool,
+     }
+ 
+     /// A live joint tracked in HyperionPhysicsWorld.joint_map.
+@@ -1523,6 +1526,10 @@ pub mod snapshot {
+         }
+ 
+         // ── Character controllers ──
++        // HSNP v3 does not serialize per-controller `up` or `up_explicit`;
++        // controllers re-derive their `up` from the restored gravity (explicit
++        // SetCharacterUp overrides are lost across snapshot restore until HSNP v4).
++        let default_up = physics.default_character_up();
+         let cc_count = read!(u32);
+         for _ in 0..cc_count {
+             let ext_id = read!(u32);
+@@ -1564,6 +1571,7 @@ pub mod snapshot {
+                 } else {
+                     None
+                 },
++                up: default_up,
+                 ..Default::default()
+             };
+ 
+@@ -1575,6 +1583,7 @@ pub mod snapshot {
+                         grounded: state & 1 != 0,
+                         is_sliding_down_slope: state & 2 != 0,
+                     },
++                    up_explicit: false,
+                 },
+             );
+         }
+diff --git a/crates/hyperion-core/src/physics_commands.rs b/crates/hyperion-core/src/physics_commands.rs
+index 836ab12..245fd85 100644
+--- a/crates/hyperion-core/src/physics_commands.rs
++++ b/crates/hyperion-core/src/physics_commands.rs
+@@ -210,6 +210,7 @@ pub fn process_physics_commands(
+                 let entry = physics.character_map.entry(cmd.entity_id).or_insert(CharacterEntry {
+                     controller: rapier2d::control::KinematicCharacterController::default(),
+                     state: CharacterState::default(),
++                    up_explicit: false,
+                 });
+                 // `KinematicCharacterController::default()` uses up = +Y, which
+                 // with a gravity pulling toward +Y (the engine's default until
+@@ -218,6 +219,7 @@ pub fn process_physics_commands(
+                 // `grounded` was never true (audit 2026-07, P1-11). Derive it
+                 // from gravity instead.
+                 entry.controller.up = up;
++                entry.up_explicit = false;
+                 continue;
+             }
+             CommandType::SetCharacterUp => {
+@@ -229,6 +231,7 @@ pub fn process_physics_commands(
+                 }
+                 if let Some(entry) = physics.character_map.get_mut(&cmd.entity_id) {
+                     entry.controller.up = rapier2d::math::Vector::new(ux / len, uy / len);
++                    entry.up_explicit = true;
+                 }
+                 continue;
+             }
+diff --git a/crates/hyperion-core/src/ring_buffer.rs b/crates/hyperion-core/src/ring_buffer.rs
+index 77f20a5..28eabbd 100644
+--- a/crates/hyperion-core/src/ring_buffer.rs
++++ b/crates/hyperion-core/src/ring_buffer.rs
+@@ -117,11 +117,13 @@ pub enum CommandType {
+     SetAmbientLight = 55,       // 16B: r(f32) + g(f32) + b(f32) + intensity(f32)
+     /// Active lighting backend — engine-level, `entity_id = 0` sentinel.
+     SetLightingBackend = 56,    // 1B: 0=off, 1=lit, 2=gi
++    /// Physics gravity at runtime — engine-level, `entity_id = 0` sentinel.
++    SetGravity = 57,            // 8B: gx(f32) + gy(f32)
+ }
+ 
+ /// One past the highest `CommandType` discriminant.
+ /// Must stay in sync with `MAX_COMMAND_TYPE` in `ts/src/backpressure.ts`.
+-pub const MAX_COMMAND_TYPE: u8 = 57;
++pub const MAX_COMMAND_TYPE: u8 = 58;
+ 
+ impl CommandType {
+     /// Try to convert a raw byte into a `CommandType`.
+@@ -193,6 +195,7 @@ impl CommandType {
+             54 => Some(Self::SetLightingFlags),
+             55 => Some(Self::SetAmbientLight),
+             56 => Some(Self::SetLightingBackend),
++            57 => Some(Self::SetGravity),
+             _ => None,
+         }
+     }
+@@ -249,6 +252,7 @@ impl CommandType {
+             Self::SetLightingFlags => 1,           // flag bitmask (u8)
+             Self::SetAmbientLight => 16,           // 4 × f32
+             Self::SetLightingBackend => 1,         // backend id (u8)
++            Self::SetGravity => 8,                 // 2 × f32
+         }
+     }
+ 
+@@ -1176,4 +1180,12 @@ mod tests {
+             assert_eq!(ct.message_size(), 5 + ct.payload_size());
+         }
+     }
++
++    #[test]
++    fn set_gravity_protocol_entry_matches_wire_contract() {
++        assert_eq!(MAX_COMMAND_TYPE, 58);
++        assert_eq!(CommandType::from_u8(57), Some(CommandType::SetGravity));
++        assert_eq!(CommandType::SetGravity.payload_size(), 8);
++        assert_eq!(CommandType::SetGravity.message_size(), 13);
++    }
+ }
+diff --git a/crates/hyperion-core/tests/verify_physics.rs b/crates/hyperion-core/tests/verify_physics.rs
+index 022e670..cbef905 100644
+--- a/crates/hyperion-core/tests/verify_physics.rs
++++ b/crates/hyperion-core/tests/verify_physics.rs
+@@ -1667,3 +1667,111 @@ fn p44_a_snapshot_with_an_invalid_world_fails_to_restore() {
+     assert!(e.snapshot_restore(&snapshot), "premise: the snapshot as written restores");
+     assert_eq!(live(&e), (0.0, -20.0, 2.0), "premise: with its world");
+ }
++
++// ─────────────────────────────────────────────────────────────────
++// Step 8b Task 5: runtime SetGravity (57), up_explicit, state_hash.
++// ─────────────────────────────────────────────────────────────────
++
++#[test]
++fn p45_set_gravity_updates_gravity_and_wakes_sleeping_dynamic_bodies() {
++    let mut e = world_of(0.0, 0.0, 1.0);
++    e.process_commands(&[spawn2d(0), body(0, 0), collider(0, 0, 0.5, 0.0)]);
++    for _ in 0..300 {
++        e.update(FIXED_DT);
++    }
++    let h = e.world.get::<&PhysicsBodyHandle>(e.entity_map.get(0).unwrap()).unwrap().0;
++    assert!(e.physics.rigid_body_set[h].is_sleeping(), "premise: weightless dynamic body sleeps after rest");
++
++    // Same bit pattern leaves the body asleep.
++    e.process_commands(&[f2(CommandType::SetGravity, 0, 0.0, 0.0)]);
++    assert!(e.physics.rigid_body_set[h].is_sleeping(), "identical gravity bits must not wake sleeping bodies");
++
++    // Changing gravity bits wakes the dynamic body and pulls it in the new direction.
++    e.process_commands(&[f2(CommandType::SetGravity, 0, 0.0, 9.81)]);
++    assert_eq!((e.physics.gravity.x, e.physics.gravity.y), (0.0, 9.81));
++    assert!(!e.physics.rigid_body_set[h].is_sleeping(), "changed gravity must wake dynamic bodies");
++    for _ in 0..10 {
++        e.update(FIXED_DT);
++    }
++    assert!(pos_of(&e, 0).1 > 0.1, "woken body must move under new +y gravity, y={}", pos_of(&e, 0).1);
++}
++
++#[test]
++fn p46_set_gravity_rederives_derived_character_up_but_keeps_explicit_up() {
++    let mut e = world_of(0.0, -9.81, 1.0);
++    e.process_commands(&[
++        spawn2d(1), body(1, 2), collider(1, 0, 0.5, 0.0),
++        cmd(CommandType::CreateCharacterController, 1, [0u8; 16]),
++        spawn2d(2), body(2, 2), collider(2, 0, 0.5, 0.0),
++        cmd(CommandType::CreateCharacterController, 2, [0u8; 16]),
++        f2(CommandType::SetCharacterUp, 2, 1.0, 0.0),
++    ]);
++    e.update(FIXED_DT);
++
++    e.process_commands(&[f2(CommandType::SetGravity, 0, 0.0, 10.0)]);
++    let up1 = e.physics.character_map[&1].controller.up;
++    let up2 = e.physics.character_map[&2].controller.up;
++    assert_eq!((up1.x, up1.y), (0.0, -1.0), "derived controller up flips opposite +y gravity");
++    assert_eq!((up2.x, up2.y), (1.0, 0.0), "explicit SetCharacterUp survives SetGravity");
++
++    // Zero gravity falls back to +Y for derived controllers only.
++    e.process_commands(&[f2(CommandType::SetGravity, 0, 0.0, 0.0)]);
++    let up1_zero = e.physics.character_map[&1].controller.up;
++    let up2_zero = e.physics.character_map[&2].controller.up;
++    assert_eq!((up1_zero.x, up1_zero.y), (0.0, 1.0), "zero gravity falls back to +Y");
++    assert_eq!((up2_zero.x, up2_zero.y), (1.0, 0.0), "explicit up still preserved at zero gravity");
++    assert_eq!(e.physics_base(), config(0.0, -9.81, 1.0), "SetGravity never overwrites physics_base");
++}
++
++#[test]
++fn p47_non_finite_set_gravity_is_rejected_and_counted() {
++    let mut e = world_of(1.0, -9.81, 2.0);
++    let before = e.rejected_command_count();
++    e.process_commands(&[
++        f2(CommandType::SetGravity, 0, f32::NAN, -9.81),
++        f2(CommandType::SetGravity, 0, 0.0, f32::INFINITY),
++        f2(CommandType::SetGravity, 0, f32::NEG_INFINITY, 0.0),
++    ]);
++    assert_eq!(live(&e), (1.0, -9.81, 2.0), "non-finite SetGravity leaves gravity untouched");
++    assert_eq!(e.rejected_command_count(), before + 3, "each invalid SetGravity is counted");
++}
++
++#[cfg(feature = "dev-tools")]
++#[test]
++fn p48_state_hash_covers_gravity_length_unit_and_character_up() {
++    let a = world_of(0.0, -9.81, 1.0);
++    let b_grav = world_of(0.0, -20.0, 1.0);
++    let c_unit = world_of(0.0, -9.81, 2.0);
++    assert_ne!(a.state_hash(), b_grav.state_hash(), "state_hash must observe gravity");
++    assert_ne!(a.state_hash(), c_unit.state_hash(), "state_hash must observe length_unit");
++
++    let mut d1 = world_of(0.0, -9.81, 1.0);
++    d1.process_commands(&[
++        spawn2d(1), body(1, 2), collider(1, 0, 0.5, 0.0),
++        cmd(CommandType::CreateCharacterController, 1, [0u8; 16]),
++    ]);
++    let mut d2 = world_of(0.0, -9.81, 1.0);
++    d2.process_commands(&[
++        spawn2d(1), body(1, 2), collider(1, 0, 0.5, 0.0),
++        cmd(CommandType::CreateCharacterController, 1, [0u8; 16]),
++        f2(CommandType::SetCharacterUp, 1, 1.0, 0.0),
++    ]);
++    assert_ne!(d1.state_hash(), d2.state_hash(), "state_hash must observe controller up");
++}
++
++#[cfg(feature = "dev-tools")]
++#[test]
++fn p49_snapshot_restore_rederives_character_up_from_restored_gravity() {
++    let mut src = world_of(0.0, 980.0, 100.0);
++    src.process_commands(&[
++        spawn2d(1), body(1, 2), collider(1, 0, 5.0, 0.0),
++        cmd(CommandType::CreateCharacterController, 1, [0u8; 16]),
++    ]);
++    src.update(FIXED_DT);
++    let snapshot = src.snapshot_create();
++
++    let mut dst = world_of(0.0, -9.81, 1.0);
++    assert!(dst.snapshot_restore(&snapshot));
++    let up = dst.physics.character_map[&1].controller.up;
++    assert_eq!((up.x, up.y), (0.0, -1.0), "restore must derive controller up from restored gravity");
++}
+diff --git a/ts/src/backpressure.test.ts b/ts/src/backpressure.test.ts
+index 9354b4c..64e191b 100644
+--- a/ts/src/backpressure.test.ts
++++ b/ts/src/backpressure.test.ts
+@@ -1162,6 +1162,32 @@ describe('phase 17 lighting commands (53-56)', () => {
+     expect(kinds).not.toContain(CommandType.SetLightFlags);
+   });
+ 
++  it('setGravity writes SetGravity (57) on entity 0, survives entity 0 despawn purge, and coalesces last-wins', () => {
++    const { bp, sab } = createProducer();
++    bp.setGravity(2, -15);
++    bp.setGravity(0, -30);
++    bp.despawnEntity(0);
++    bp.flush();
++
++    const { bytes } = extractUnread(sab);
++    const seen: Array<{ cmd: number; id: number; gx?: number; gy?: number }> = [];
++    let off = 0;
++    while (off < bytes.length) {
++      const cmd = bytes[off] as CommandType;
++      const dv = new DataView(bytes.buffer, bytes.byteOffset + off);
++      const id = dv.getUint32(1, true);
++      if (cmd === CommandType.SetGravity) {
++        seen.push({ cmd, id, gx: dv.getFloat32(5, true), gy: dv.getFloat32(9, true) });
++      } else {
++        seen.push({ cmd, id });
++      }
++      off += 5 + PAYLOAD_SIZES[cmd];
++    }
++
++    const gravs = seen.filter((e) => e.cmd === CommandType.SetGravity);
++    expect(gravs).toEqual([{ cmd: CommandType.SetGravity, id: 0, gx: 0, gy: -30 }]);
++  });
++
+   // ── Partial updates through the real queue ──────────────────────────
+   //
+   // 53 and 54 carry "preserve" bits: a field marked preserved must keep what an
+diff --git a/ts/src/backpressure.ts b/ts/src/backpressure.ts
+index 3ab25ac..757dea9 100644
+--- a/ts/src/backpressure.ts
++++ b/ts/src/backpressure.ts
+@@ -22,7 +22,7 @@ export interface FlushStats {
+  * Maximum command type value (exclusive). Used for despawn purge iteration.
+  * Must be updated if new CommandType variants are added.
+  */
+-const MAX_COMMAND_TYPE = 57; // CommandType values: 0..56 — keep in sync with ring_buffer.rs MAX_COMMAND_TYPE
++const MAX_COMMAND_TYPE = 58; // CommandType values: 0..57 — keep in sync with ring_buffer.rs MAX_COMMAND_TYPE
+ 
+ /**
+  * Commands that address *engine* state through the `entity_id = 0` sentinel
+@@ -37,6 +37,7 @@ const ENGINE_LEVEL_COMMANDS: ReadonlySet<number> = new Set<number>([
+   CommandType.SetPhysicsDebugRender, // 47
+   CommandType.SetAmbientLight,       // 55
+   CommandType.SetLightingBackend,    // 56
++  CommandType.SetGravity,            // 57
+ ]);
+ 
+ /**
+@@ -841,4 +842,13 @@ export class BackpressuredProducer {
+       new Uint8Array([backend & 0xff]),
+     );
+   }
++
++  /** Set runtime physics gravity `(gx, gy)` in world units/s². Engine-level (`entity_id = 0`). */
++  setGravity(gx: number, gy: number): boolean {
++    return this.writeCommand(
++      CommandType.SetGravity,
++      0,
++      new Float32Array([gx, gy]),
++    );
++  }
+ }
+diff --git a/ts/src/physics-api.test.ts b/ts/src/physics-api.test.ts
+index dd9a603..773288f 100644
+--- a/ts/src/physics-api.test.ts
++++ b/ts/src/physics-api.test.ts
+@@ -411,4 +411,14 @@ describe('PhysicsAPI entity forgetting', () => {
+     expect(enter).not.toHaveBeenCalled();
+     expect(exit).not.toHaveBeenCalled();
+   });
++
++  it('setGravity delegates (x, y) to the producer and is safe when detached', () => {
++    const api = new PhysicsAPI();
++    expect(() => api.setGravity(0, -9.81)).not.toThrow();
++
++    const setGravity = vi.fn();
++    api._initProducer({ setGravity } as any);
++    api.setGravity(1.5, -20);
++    expect(setGravity).toHaveBeenCalledExactlyOnceWith(1.5, -20);
++  });
+ });
+diff --git a/ts/src/physics-api.ts b/ts/src/physics-api.ts
+index 79f2084..e47630e 100644
+--- a/ts/src/physics-api.ts
++++ b/ts/src/physics-api.ts
+@@ -186,6 +186,11 @@ export class PhysicsAPI {
+     this._producer?.setJointAnchorB(joint, bx, by);
+   }
+ 
++  /** Set runtime gravity `(gx, gy)` in world units/s². */
++  setGravity(gx: number, gy: number): void {
++    this._producer?.setGravity(gx, gy);
++  }
++
+   // ── Character Controller queries ───────────────────────────
+ 
+   /** Returns true if the character is touching the ground. */
+diff --git a/ts/src/ring-buffer.test.ts b/ts/src/ring-buffer.test.ts
+index 2e57e4f..617447c 100644
+--- a/ts/src/ring-buffer.test.ts
++++ b/ts/src/ring-buffer.test.ts
+@@ -356,7 +356,7 @@ describe('audit 2026-07 command types', () => {
+   // the last member every time a CommandType is added, or the new command is
+   // silently excluded from both checks. Declared once so there is one place to
+   // change rather than two to forget.
+-  const LAST_COMMAND_TYPE = CommandType.SetLightingBackend;
++  const LAST_COMMAND_TYPE = CommandType.SetGravity;
+ 
+   it('keeps every payload within the 16-byte wire limit', () => {
+     for (let t = 0; t <= LAST_COMMAND_TYPE; t++) {
+@@ -391,3 +391,22 @@ describe('phase 17 lighting command types', () => {
+     expect(PAYLOAD_SIZES[CommandType.SetLightingBackend]).toBe(1);
+   });
+ });
++
++// ── Step 8b: SetGravity (57) ───────────────────────────────────
++describe('step 8b SetGravity command type', () => {
++  it('declares SetGravity at 57 with an 8-byte payload and writes it on entity 0', () => {
++    expect(CommandType.SetGravity).toBe(57);
++    expect(PAYLOAD_SIZES[CommandType.SetGravity]).toBe(8);
++
++    const sab = makeBuffer();
++    const prod = new RingBufferProducer(sab);
++    expect(prod.writeCommand(CommandType.SetGravity, 0, new Float32Array([1.5, -20]))).toBe(true);
++    const { bytes } = extractUnread(sab);
++    expect(bytes.length).toBe(13);
++    expect(bytes[0]).toBe(CommandType.SetGravity);
++    const dv = new DataView(bytes.buffer, bytes.byteOffset);
++    expect(dv.getUint32(1, true)).toBe(0);
++    expect(dv.getFloat32(5, true)).toBeCloseTo(1.5);
++    expect(dv.getFloat32(9, true)).toBeCloseTo(-20);
++  });
++});
+diff --git a/ts/src/ring-buffer.ts b/ts/src/ring-buffer.ts
+index b01b6df..5ca4ba2 100644
+--- a/ts/src/ring-buffer.ts
++++ b/ts/src/ring-buffer.ts
+@@ -91,6 +91,8 @@ export const enum CommandType {
+   SetAmbientLight = 55,
+   /** Active lighting backend (0=off, 1=lit, 2=gi). Engine-level: entity_id = 0. */
+   SetLightingBackend = 56,
++  /** Physics gravity at runtime (gx, gy). Engine-level: entity_id = 0. */
++  SetGravity = 57,
+ }
+ 
+ /** Payload sizes in bytes for each command type (excluding type + entity_id). */
+@@ -166,6 +168,7 @@ export const PAYLOAD_SIZES: Record<CommandType, number> = {
+   [CommandType.SetLightingFlags]: 1,           // flag bitmask (u8)
+   [CommandType.SetAmbientLight]: 16,           // r + g + b + intensity (4 × f32)
+   [CommandType.SetLightingBackend]: 1,         // backend id (u8)
++  [CommandType.SetGravity]: 8,                 // gx + gy (2 × f32)
+ };
+ 
+ export class RingBufferProducer {
+-- 
+2.56.1
+

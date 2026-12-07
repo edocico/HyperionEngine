@@ -1,0 +1,40 @@
+# Task 7 Mutation Testing Results (2026-12-06T22:26:22+01:00)
+# Base commit in mirror: c40eeea
+
+=== M1: featuresOf ignores export arity (removes fn.length === arity check) ===
+RESULT: KILLED (non-zero exit)
+ FAIL  src/wasm-loader.test.ts > PHYSICS_EXPORTS and featuresOf (step 8b, P4) > detects core, full physics, stale physics arity, devTools and physicsDebug
+AssertionError: expected true to be false // Object.is equality
+
+=== M2: Hyperion.create swallows WasmBuildError in fallback chain ===
+RESULT: KILLED (non-zero exit)
+[Hyperion] Mode B failed, trying next fallback: WorkerStartError: worker dead
+[Hyperion] Mode B failed, trying next fallback: WasmBuildError: Failed to load WASM build 'physics' (../wasm-physics/hyperion_core.js). Rebuild with: npm --prefix ts run build:wasm:physics
+[Hyperion] Mode C failed, trying next fallback: WasmBuildError: Failed to load WASM build 'physics' (../wasm-physics/hyperion_core.js). Rebuild with: npm --prefix ts run build:wasm:physics
+  [cause]: [TypeError: fetch failed] {
+    [cause]: Error: not implemented... yet...
+[Hyperion] Mode B failed, trying next fallback: WorkerStartError: B down
+[Hyperion] Mode C failed, trying next fallback: WorkerStartError: C chain down
+ FAIL  src/hyperion.test.ts > Hyperion.create build selection, fallback chain, and wasmFeatures (step 8b, Task 7, P3) > rethrows WasmBuildError from Mode B at once and never tries Mode C
+AssertionError: expected WasmBuildError: Failed to load WASM build… { …(4) } to be WasmBuildError: Failed to load WASM build… { …(4) } // Object.is equality
+Expected: WasmBuildError: Failed to load WASM build… { …(4) }
+
+=== M3: Hyperion.create drops bridgeOptions on last-resort createDirectBridge ===
+RESULT: KILLED (non-zero exit)
+[Hyperion] Mode B failed, trying next fallback: WorkerStartError: worker dead
+[Hyperion] Mode B failed, trying next fallback: WorkerStartError: B down
+[Hyperion] Mode C failed, trying next fallback: WorkerStartError: C chain down
+ FAIL  src/hyperion.test.ts > Hyperion.create build selection, fallback chain, and wasmFeatures (step 8b, Task 7, P3) > passes { build, physicsConfig } to the last-resort Mode C bridge as well
+AssertionError: expected 2nd "vi.fn()" call to have been called with [ undefined, …(1) ]
+
+=== M4: createDirectBridge calls glue.default() a second time ===
+RESULT: KILLED (non-zero exit)
+ FAIL  src/worker-bridge.test.ts > Task 7 build options, ready features, error classes, and physicsConfig > Mode C never re-calls default() and applies physicsConfig after engine_init before ready
+AssertionError: expected "vi.fn()" to not be called at all, but actually been called 1 times
+
+=== M5: createDirectBridge skips engine_physics_configure before ready ===
+RESULT: KILLED (non-zero exit)
+ FAIL  src/worker-bridge.test.ts > Task 7 build options, ready features, error classes, and physicsConfig > Mode C never re-calls default() and applies physicsConfig after engine_init before ready
+AssertionError: expected [ 'init' ] to deeply equal [ 'init', 'configure' ]
+
+SUMMARY: 5/5 killed

@@ -1,0 +1,2385 @@
+From 06ee180b527a92b7f41d352b8e5b59ec60dec1a3 Mon Sep 17 00:00:00 2001
+From: edocico <edoardo.cico@gmail.com>
+Date: Sun, 6 Dec 2026 22:37:30 +0100
+Subject: [PATCH] feat(8b): physics-wire, PhysicsAPI async/isolata, politica
+ assenza fisica e Mode C
+
+---
+ ts/src/backpressure.test.ts  |  56 +++-
+ ts/src/backpressure.ts       |  55 ++++
+ ts/src/hyperion.test.ts      | 223 ++++++++++++-
+ ts/src/hyperion.ts           |  37 ++-
+ ts/src/index.ts              |   4 +-
+ ts/src/physics-api.test.ts   | 618 ++++++++++++++++++++---------------
+ ts/src/physics-api.ts        | 264 ++++++++++-----
+ ts/src/physics-wire.test.ts  | 202 ++++++++++++
+ ts/src/physics-wire.ts       | 289 ++++++++++++++++
+ ts/src/worker-bridge.test.ts | 113 +++++++
+ ts/src/worker-bridge.ts      |  30 +-
+ 11 files changed, 1536 insertions(+), 355 deletions(-)
+ create mode 100644 ts/src/physics-wire.test.ts
+ create mode 100644 ts/src/physics-wire.ts
+
+diff --git a/ts/src/backpressure.test.ts b/ts/src/backpressure.test.ts
+index 64e191b..7d32eac 100644
+--- a/ts/src/backpressure.test.ts
++++ b/ts/src/backpressure.test.ts
+@@ -1,5 +1,6 @@
+ import { describe, it, expect, vi, beforeEach } from 'vitest';
+-import { PrioritizedCommandQueue, BackpressuredProducer } from './backpressure';
++import { readFileSync } from 'node:fs';
++import { PrioritizedCommandQueue, BackpressuredProducer, PHYSICS_ONLY_COMMANDS } from './backpressure';
+ import { RingBufferProducer, CommandType, extractUnread, PAYLOAD_SIZES } from './ring-buffer';
+ 
+ describe('PrioritizedCommandQueue', () => {
+@@ -1381,3 +1382,56 @@ describe('entity id reuse support (step 1b)', () => {
+     expect(out.map(([, entityId, parent]) => [entityId, parent])).toEqual([[6, UNPARENT], [9, 8]]);
+   });
+ });
++
++describe('PHYSICS_ONLY_COMMANDS and setAbsentPhysicsHook (P14)', () => {
++  it('matches the core physics no-op arm in command_processor.rs (incl. 57, excl. 47 and 50)', () => {
++    const rust = readFileSync(
++      new URL('../../crates/hyperion-core/src/command_processor.rs', import.meta.url),
++      'utf8',
++    );
++    const tsRing = readFileSync(
++      new URL('./ring-buffer.ts', import.meta.url),
++      'utf8',
++    );
++    const enumBody = /export const enum CommandType \{([\s\S]*?)\n\}/.exec(tsRing);
++    expect(enumBody).not.toBeNull();
++    const tsByName = new Map<string, number>();
++    for (const m of enumBody![1].matchAll(/\b([A-Za-z0-9_]+)\s*=\s*(\d+)/g)) {
++      tsByName.set(m[1], Number(m[2]));
++    }
++
++    const arm = /\/\/ Without physics, they are no-ops\.\r?\n([\s\S]*?)=> \{\}/.exec(rust);
++    expect(arm).not.toBeNull();
++    const names = [...arm![1].matchAll(/CommandType::(\w+)/g)].map((m) => m[1]);
++    const expected = new Set<number>(
++      names.map((name) => {
++        const val = tsByName.get(name);
++        expect(typeof val, `CommandType.${name}`).toBe('number');
++        return val as number;
++      }),
++    );
++
++    expect(PHYSICS_ONLY_COMMANDS).toEqual(expected);
++    expect(PHYSICS_ONLY_COMMANDS.has(CommandType.SetGravity)).toBe(true); // 57
++    expect(PHYSICS_ONLY_COMMANDS.has(CommandType.SetPhysicsDebugRender)).toBe(false); // 47
++    expect(PHYSICS_ONLY_COMMANDS.has(CommandType.SetBoundingRadius)).toBe(false); // 50
++  });
++
++  it('setAbsentPhysicsHook fires on PHYSICS_ONLY_COMMANDS writes and ignores 47, 50, and SpawnEntity', () => {
++    const sab = new SharedArrayBuffer(128 + 1024);
++    const bp = new BackpressuredProducer(new RingBufferProducer(sab));
++    const hook = vi.fn();
++    bp.setAbsentPhysicsHook(hook);
++
++    bp.writeCommand(CommandType.SpawnEntity, 1, new Uint8Array([1]));
++    bp.writeCommand(CommandType.SetPhysicsDebugRender, 0, new Uint8Array([1]));
++    bp.writeCommand(CommandType.SetBoundingRadius, 1, new Float32Array([5]));
++    expect(hook).not.toHaveBeenCalled();
++
++    bp.writeCommand(CommandType.CreateRigidBody, 1, new Uint8Array([0]));
++    expect(hook).toHaveBeenCalledTimes(1);
++
++    bp.setGravity(0, -10);
++    expect(hook).toHaveBeenCalledTimes(2);
++  });
++});
+diff --git a/ts/src/backpressure.ts b/ts/src/backpressure.ts
+index 757dea9..61c232f 100644
+--- a/ts/src/backpressure.ts
++++ b/ts/src/backpressure.ts
+@@ -40,6 +40,49 @@ const ENGINE_LEVEL_COMMANDS: ReadonlySet<number> = new Set<number>([
+   CommandType.SetGravity,            // 57
+ ]);
+ 
++/**
++ * Commands handled exclusively by Rapier when compiled with `physics-2d`
++ * (pinned by test to the core no-op arm in `command_processor.rs`). Excludes
++ * engine-level `SetPhysicsDebugRender` (47) and core-handled `SetBoundingRadius` (50).
++ */
++export const PHYSICS_ONLY_COMMANDS: ReadonlySet<number> = new Set<number>([
++  CommandType.CreateRigidBody,
++  CommandType.DestroyRigidBody,
++  CommandType.CreateCollider,
++  CommandType.DestroyCollider,
++  CommandType.SetLinearDamping,
++  CommandType.SetAngularDamping,
++  CommandType.SetGravityScale,
++  CommandType.SetCCDEnabled,
++  CommandType.ApplyForce,
++  CommandType.ApplyImpulse,
++  CommandType.ApplyTorque,
++  CommandType.SetColliderSensor,
++  CommandType.SetColliderDensity,
++  CommandType.SetColliderRestitution,
++  CommandType.SetColliderFriction,
++  CommandType.SetCollisionGroups,
++  CommandType.CreateRevoluteJoint,
++  CommandType.CreatePrismaticJoint,
++  CommandType.CreateFixedJoint,
++  CommandType.CreateRopeJoint,
++  CommandType.RemoveJoint,
++  CommandType.SetJointMotor,
++  CommandType.SetJointLimits,
++  CommandType.CreateSpringJoint,
++  CommandType.SetSpringParams,
++  CommandType.SetJointAnchorB,
++  CommandType.SetJointAnchorA,
++  CommandType.CreateCharacterController,
++  CommandType.SetCharacterConfig,
++  CommandType.MoveCharacter,
++  CommandType.SetColliderEvents,
++  CommandType.TeleportBody,
++  CommandType.DestroyCharacterController,
++  CommandType.SetCharacterUp,
++  CommandType.SetGravity,
++]);
++
+ /**
+  * Returns true for commands that must NOT be coalesced (last-write-wins).
+  * - Lifecycle: SpawnEntity, DespawnEntity
+@@ -333,6 +376,7 @@ export class BackpressuredProducer {
+   private recordingTap: ((type: number, entityId: number, payload: Uint8Array) => void) | null = null;
+   private despawnWritten: ((entityId: number) => void) | null = null;
+   private referenceGuard: ((entityId: number) => boolean) | null = null;
++  private absentPhysicsHook: (() => void) | null = null;
+   /** True from a flush that left commands queued until one drains the queue (noteDeferral). */
+   private deferring = false;
+ 
+@@ -363,6 +407,14 @@ export class BackpressuredProducer {
+     this.referenceGuard = guard;
+   }
+ 
++  /**
++   * Called at `writeCommand` when a command in `PHYSICS_ONLY_COMMANDS` is
++   * written on a build without `physics-2d` (P14).
++   */
++  setAbsentPhysicsHook(hook: (() => void) | null): void {
++    this.absentPhysicsHook = hook;
++  }
++
+   get pendingCount(): number {
+     return this.queue.criticalCount + this.queue.overwriteCount;
+   }
+@@ -396,6 +448,9 @@ export class BackpressuredProducer {
+   }
+ 
+   writeCommand(cmd: CommandType, entityId: number, payload?: Float32Array | Uint8Array): boolean {
++    if (this.absentPhysicsHook && PHYSICS_ONLY_COMMANDS.has(cmd)) {
++      this.absentPhysicsHook();
++    }
+     this.queue.enqueue(cmd, entityId, payload);
+     return true;
+   }
+diff --git a/ts/src/hyperion.test.ts b/ts/src/hyperion.test.ts
+index 01b3ee6..b875e5d 100644
+--- a/ts/src/hyperion.test.ts
++++ b/ts/src/hyperion.test.ts
+@@ -27,7 +27,8 @@ import { MAX_EXTERNAL_ID } from './types';
+ import { readFileSync } from 'node:fs';
+ import { EntityIdAllocator } from './entity-id-allocator';
+ import { BackpressuredProducer } from './backpressure';
+-import { RingBufferProducer, extractUnread } from './ring-buffer';
++import { RingBufferProducer, CommandType, extractUnread } from './ring-buffer';
++import type { PhysicsFrame } from './physics-wire';
+ import { TickSequencer } from './tick-sequencer';
+ import { makeRenderState } from './render-state.fixture';
+ 
+@@ -51,6 +52,7 @@ function mockBridge(): EngineBridge {
+       setParent: vi.fn(() => true),
+       setListenerPosition: vi.fn(() => true),
+       writeCommand: vi.fn(() => true),
++      setAbsentPhysicsHook: vi.fn(),
+       flush: vi.fn(),
+       setRecordingTap: vi.fn((tap: any) => { recordingTap = tap; }),
+       setDespawnWrittenListener: vi.fn(),
+@@ -150,10 +152,15 @@ describe('Hyperion', () => {
+     expect(engine).toBeInstanceOf(Hyperion);
+   });
+ 
+-  it('has physics property', () => {
+-    const engine = Hyperion.fromParts(defaultConfig(), mockBridge(), mockRenderer());
+-    expect(engine.physics).toBeDefined();
+-    expect(engine.physics.raycast(0, 0, 1, 0, 100)).toBeNull();
++  it('has physics property', async () => {
++    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
++    try {
++      const engine = Hyperion.fromParts(defaultConfig(), mockBridge(), mockRenderer());
++      expect(engine.physics).toBeDefined();
++      await expect(engine.physics.raycast(0, 0, 1, 0, 100)).rejects.toThrow(/core.*physics: '2d'/);
++    } finally {
++      warn.mockRestore();
++    }
+   });
+ 
+   it('spawn returns an EntityHandle', () => {
+@@ -1422,3 +1429,209 @@ describe('Hyperion.create build selection, fallback chain, and wasmFeatures (ste
+     }
+   });
+ });
++
++function makeSensorExitFrame(entityA: number, entityB: number, removed: number): PhysicsFrame {
++  const collisions = new ArrayBuffer(12);
++  const dv = new DataView(collisions);
++  dv.setUint32(0, entityA, true);
++  dv.setUint32(4, entityB, true);
++  dv.setUint8(8, 1); // stopped
++  dv.setUint8(9, 1); // is_sensor
++  dv.setUint8(10, removed);
++  return {
++    collisions,
++    contactForces: new ArrayBuffer(0),
++    characters: new ArrayBuffer(0),
++  };
++}
++
++describe('Hyperion physics wiring (Task 8)', () => {
++  it('ticks in exact order: drain -> bridge.tick -> drain -> ids.advance (sensor exit before entity:released)', () => {
++    const sab = new SharedArrayBuffer(32 + 64 * 1024);
++    const commandBuffer = new BackpressuredProducer(new RingBufferProducer(sab));
++    const ticks = new TickSequencer();
++    const order: string[] = [];
++    let pendingFrames: PhysicsFrame[] = [];
++    let tickCount = 0;
++
++    const bridge: any = {
++      mode: ExecutionMode.SingleThread,
++      commandBuffer,
++      wasmFeatures: { physics2d: true, devTools: false, physicsDebug: false },
++      latestRenderState: null,
++      ready: vi.fn(async () => {}),
++      destroy: vi.fn(),
++      get nextTickSeq() { return ticks.nextSeq; },
++      get processed() { return ticks.processed; },
++      takePhysicsFrames: vi.fn(() => {
++        const out = pendingFrames;
++        pendingFrames = [];
++        return out;
++      }),
++      tick: vi.fn(() => {
++        order.push('bridge.tick');
++        commandBuffer.flush();
++        const seq = ticks.send();
++        extractUnread(sab);
++        tickCount += 1;
++        ticks.ack(seq, tickCount);
++        // Enqueue post-tick frame produced on the tick that drains before ids.advance releases sensorId
++        if (tickCount === 2) {
++          pendingFrames.push(makeSensorExitFrame(0, 99, 1));
++        }
++      }),
++    };
++
++    const engine = Hyperion.fromParts(defaultConfig(), bridge, mockRenderer());
++    commandBuffer.setDespawnWrittenListener((id) =>
++      (engine as any).ids.written(id, ticks.nextSeq));
++    const sensor = engine.spawn();
++    const other = engine.spawn();
++    const sensorId = sensor.id;
++
++    engine.physics.onSensorExit(other.id, () => order.push('pre-drain:other'));
++    engine.physics.onSensorExit(sensorId, () => order.push('post-drain:sensor'));
++    (engine as unknown as { eventBus: { on(e: string, f: (d: unknown) => void): void } })
++      .eventBus.on('entity:released', (id) => order.push(`entity:released:${id}`));
++
++    sensor.destroy();
++    // Tick 1 consumes the despawn (sets quarantine target tickCount).
++    (engine as any).tick(1 / 60);
++    // Queue a pre-tick frame before Tick 2, and Tick 2 produces the post-tick sensor exit before ids.advance releases sensorId.
++    pendingFrames.push(makeSensorExitFrame(other.id, 77, 0));
++    (engine as any).tick(1 / 60);
++
++    expect(order).toEqual([
++      'bridge.tick',
++      'pre-drain:other',
++      'bridge.tick',
++      'post-drain:sensor',
++      `entity:released:${sensorId}`,
++    ]);
++  });
++
++  it('destroy() inside first drain stops before bridge.tick and renderer.render', () => {
++    const bridge = mockBridge() as any;
++    const renderer = mockRenderer();
++    bridge.wasmFeatures = { physics2d: true, devTools: false, physicsDebug: false };
++    bridge.latestRenderState = makeRenderState({ entityCount: 0 });
++    const pending = [makeSensorExitFrame(1, 2, 0)];
++    bridge.takePhysicsFrames = vi.fn(() => pending.splice(0));
++
++    const engine = Hyperion.fromParts(defaultConfig(), bridge, renderer);
++    engine.physics.onSensorExit(1, () => {
++      engine.destroy();
++    });
++
++    (engine as any).tick(1 / 60);
++    expect(bridge.tick).not.toHaveBeenCalled();
++    expect(renderer.render).not.toHaveBeenCalled();
++  });
++
++  it('destroy() inside second drain stops before ids.advance and renderer.render', () => {
++    const sab = new SharedArrayBuffer(32 + 64 * 1024);
++    const commandBuffer = new BackpressuredProducer(new RingBufferProducer(sab));
++    const renderer = mockRenderer();
++    const ticks = new TickSequencer();
++    const pending: PhysicsFrame[] = [];
++    let tickCount = 0;
++
++    const bridge: any = {
++      mode: ExecutionMode.SingleThread,
++      commandBuffer,
++      wasmFeatures: { physics2d: true, devTools: false, physicsDebug: false },
++      latestRenderState: makeRenderState({ entityCount: 0 }),
++      ready: vi.fn(async () => {}),
++      destroy: vi.fn(),
++      get nextTickSeq() { return ticks.nextSeq; },
++      get processed() { return ticks.processed; },
++      takePhysicsFrames: vi.fn(() => pending.splice(0)),
++      tick: vi.fn(() => {
++        commandBuffer.flush();
++        const seq = ticks.send();
++        extractUnread(sab);
++        tickCount += 1;
++        ticks.ack(seq, tickCount);
++        if (tickCount === 2) {
++          pending.push(makeSensorExitFrame(0, 99, 1));
++        }
++      }),
++    };
++
++    const engine = Hyperion.fromParts(defaultConfig(), bridge, renderer);
++    commandBuffer.setDespawnWrittenListener((id) =>
++      (engine as any).ids.written(id, ticks.nextSeq));
++    const s = engine.spawn();
++    const released = vi.fn();
++    (engine as unknown as { eventBus: { on(e: string, f: (d: unknown) => void): void } })
++      .eventBus.on('entity:released', released);
++    engine.physics.onSensorExit(s.id, () => {
++      engine.destroy();
++    });
++    s.destroy();
++
++    // Tick 1 processes despawn and renders normally.
++    (engine as any).tick(1 / 60);
++    expect(renderer.render).toHaveBeenCalledTimes(1);
++
++    // Tick 2 triggers post-tick sensor exit which calls destroy() before ids.advance and render.
++    (engine as any).tick(1 / 60);
++    expect(bridge.tick).toHaveBeenCalledTimes(2);
++    expect(released).not.toHaveBeenCalled();
++    expect(renderer.render).toHaveBeenCalledTimes(1);
++  });
++
++  it('P14: core build ignores SetPhysicsDebugRender (47) and emits one dev warning total across all physics uses', async () => {
++    const sab = new SharedArrayBuffer(128 + 1024);
++    const commandBuffer = new BackpressuredProducer(new RingBufferProducer(sab));
++    const bridge: EngineBridge = {
++      mode: ExecutionMode.SingleThread,
++      commandBuffer,
++      wasmFeatures: { physics2d: false, devTools: false, physicsDebug: false },
++      tick: vi.fn(),
++      ready: vi.fn(async () => {}),
++      destroy: vi.fn(),
++      latestRenderState: null,
++    };
++
++    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
++    try {
++      const engine = Hyperion.fromParts(defaultConfig(), bridge, mockRenderer());
++
++      // Opcode 47 (SetPhysicsDebugRender) and 50 (SetBoundingRadius) must NOT warn.
++      commandBuffer.writeCommand(CommandType.SetPhysicsDebugRender, 0, new Uint8Array([1]));
++      commandBuffer.writeCommand(CommandType.SetBoundingRadius, 1, new Float32Array([10]));
++      expect(warn).not.toHaveBeenCalled();
++
++      // First real physics use: write a PHYSICS_ONLY command -> warns once.
++      commandBuffer.writeCommand(CommandType.CreateRigidBody, 1, new Uint8Array([0]));
++      expect(warn).toHaveBeenCalledTimes(1);
++      expect(warn.mock.calls[0][0]).toMatch(/core.*physics: '2d'/);
++
++      // Subsequent physics uses of every kind must warn 0 additional times.
++      engine.physics.isGrounded(1);
++      engine.physics.isSlidingDownSlope(1);
++      engine.physics.onCollisionStart(vi.fn());
++      engine.physics.enableEvents(1, true, true);
++      engine.physics.setGravity(0, -10);
++      await expect(engine.physics.raycast(0, 0, 1, 0, 10)).rejects.toThrow(/core.*physics: '2d'/);
++      await expect(engine.physics.queryAABB(0, 0, 1, 1)).rejects.toThrow(/core.*physics: '2d'/);
++      await expect(engine.physics.queryCircle(0, 0, 1)).rejects.toThrow(/core.*physics: '2d'/);
++      expect(warn).toHaveBeenCalledTimes(1);
++
++      // Separate engine whose VERY FIRST use is a rejected query also warns once.
++      const sab2 = new SharedArrayBuffer(128 + 1024);
++      const bp2 = new BackpressuredProducer(new RingBufferProducer(sab2));
++      const engine2 = Hyperion.fromParts(
++        defaultConfig(),
++        { ...bridge, commandBuffer: bp2 },
++        mockRenderer(),
++      );
++      await expect(engine2.physics.queryCircle(0, 0, 5)).rejects.toThrow(/core.*physics: '2d'/);
++      bp2.writeCommand(CommandType.SetGravity, 0, new Float32Array([0, -10]));
++      expect(warn).toHaveBeenCalledTimes(2);
++    } finally {
++      warn.mockRestore();
++    }
++  });
++});
+diff --git a/ts/src/hyperion.ts b/ts/src/hyperion.ts
+index 6ab0cc3..fba59a4 100644
+--- a/ts/src/hyperion.ts
++++ b/ts/src/hyperion.ts
+@@ -95,6 +95,7 @@ export class Hyperion implements Disposable {
+   /** External entity ids, reused under quarantine (not readonly: tests shrink it). */
+   private ids = new EntityIdAllocator();
+   private warnedRawDespawn = false;
++  private warnedAbsentPhysics = false;
+   private entityCount = 0;
+   private destroyed = false;
+   private profiler: ProfilerOverlay | null = null;
+@@ -129,6 +130,25 @@ export class Hyperion implements Disposable {
+     this.eventBus = new EventBus();
+     this.physicsApi = new PhysicsAPI();
+     this.physicsApi._initProducer(bridge.commandBuffer);
++    const hasPhysics = Boolean(bridge.wasmFeatures?.physics2d);
++    const loadedBuild: WasmBuild = config.physics === '2d' ? 'physics' : 'core';
++    const warnAbsentPhysics = (): void => {
++      if (this.warnedAbsentPhysics) return;
++      this.warnedAbsentPhysics = true;
++      if (typeof __DEV__ === 'undefined' || !__DEV__) return;
++      console.warn(
++        `[Hyperion] Physics API used on WASM build '${loadedBuild}' without physics-2d. Pass physics: '2d' to Hyperion.create() to enable 2D physics.`,
++      );
++    };
++    this.physicsApi._initPort({
++      hasPhysics,
++      build: loadedBuild,
++      query: hasPhysics && bridge.physicsQuery ? (q) => bridge.physicsQuery!(q) : undefined,
++      onAbsentPhysics: hasPhysics ? undefined : warnAbsentPhysics,
++    });
++    if (!hasPhysics) {
++      bridge.commandBuffer.setAbsentPhysicsHook?.(warnAbsentPhysics);
++    }
+     this.lightingApi = new LightingAPI();
+     this.lightingApi._init(bridge.commandBuffer, bridge, () => this.camera.viewProjection,
+       () => (this.renderer ? textureLayerCounts(this.renderer.textureManager) : undefined));
+@@ -905,14 +925,27 @@ export class Hyperion implements Disposable {
+     // Send camera position to WASM before tick so it can extrapolate during simulation
+     this.bridge.commandBuffer.setListenerPosition(this.cameraApi.x, this.cameraApi.y, 0);
+ 
++    const preFrames = this.bridge.takePhysicsFrames?.();
++    if (preFrames && preFrames.length > 0) {
++      this.physicsApi._dispatchFrames(preFrames);
++      if (this.destroyed) return;
++    }
++
+     this.bridge.tick(dt);
+-    this.physicsApi._dispatch();
+-    // After the dispatch: a sensor's last exit event names the old entity.
++    if (this.destroyed) return;
++
++    const postFrames = this.bridge.takePhysicsFrames?.();
++    if (postFrames && postFrames.length > 0) {
++      this.physicsApi._dispatchFrames(postFrames);
++      if (this.destroyed) return;
++    }
++    // After the drain: a sensor's last exit event names the old entity.
+     const processed = this.bridge.processed;
+     if (processed) {
+       for (const id of this.ids.advance(processed.seq, processed.tickCount)) {
+         this.physicsApi._forgetEntity(id);
+         this.eventBus.emit('entity:released', id);
++        if (this.destroyed) return;
+       }
+     }
+     const state = this.bridge.latestRenderState;
+diff --git a/ts/src/index.ts b/ts/src/index.ts
+index 8968be4..5d40038 100644
+--- a/ts/src/index.ts
++++ b/ts/src/index.ts
+@@ -94,8 +94,10 @@ export type { HotSystemConfig } from './hmr/hot-system';
+ 
+ // Physics API (Phase 15c)
+ export { PhysicsAPI } from './physics-api';
+-export type { CollisionEvent, ContactForceEvent, RaycastHit, JointHandle, CharacterControllerConfig } from './physics-api';
++export type { CollisionEvent, ContactForceEvent, RaycastHit, JointHandle, CharacterControllerConfig, PhysicsPort } from './physics-api';
+ export { drainCollisionEvents, drainContactForceEvents } from './physics-api';
++export { EMPTY_PHYSICS_FRAME } from './physics-wire';
++export type { PhysicsFrame, PhysicsQueryOptions, PhysicsQueryRequest, PhysicsQueryResponse } from './physics-wire';
+ 
+ // 2D lighting (Phase 17)
+ export { LightingAPI, DEFAULT_LIGHTING_QUALITY } from './lighting-api';
+diff --git a/ts/src/physics-api.test.ts b/ts/src/physics-api.test.ts
+index 773288f..7ea897b 100644
+--- a/ts/src/physics-api.test.ts
++++ b/ts/src/physics-api.test.ts
+@@ -4,6 +4,56 @@ import {
+   drainCollisionEvents,
+   drainContactForceEvents,
+ } from './physics-api';
++import { EMPTY_PHYSICS_FRAME, type PhysicsFrame } from './physics-wire';
++
++function makeCollisionBuffer(
++  rows: ReadonlyArray<readonly [entityA: number, entityB: number, type: number, isSensor: number, removed?: number]>,
++): ArrayBuffer {
++  const buf = new ArrayBuffer(rows.length * 12);
++  const dv = new DataView(buf);
++  rows.forEach(([a, b, type, sensor, removed = 0], i) => {
++    const off = i * 12;
++    dv.setUint32(off, a, true);
++    dv.setUint32(off + 4, b, true);
++    dv.setUint8(off + 8, type);
++    dv.setUint8(off + 9, sensor);
++    dv.setUint8(off + 10, removed);
++  });
++  return buf;
++}
++
++function makeForceBuffer(
++  rows: ReadonlyArray<readonly [entityA: number, entityB: number, mag: number, dx: number, dy: number]>,
++): ArrayBuffer {
++  const buf = new ArrayBuffer(rows.length * 20);
++  const dv = new DataView(buf);
++  rows.forEach(([a, b, mag, dx, dy], i) => {
++    const off = i * 20;
++    dv.setUint32(off, a, true);
++    dv.setUint32(off + 4, b, true);
++    dv.setFloat32(off + 8, mag, true);
++    dv.setFloat32(off + 12, dx, true);
++    dv.setFloat32(off + 16, dy, true);
++  });
++  return buf;
++}
++
++function makeFrame(opts: {
++  collisions?: ArrayBuffer;
++  contactForces?: ArrayBuffer;
++  characters?: readonly [number, number][];
++}): PhysicsFrame {
++  const charArr = new Uint32Array((opts.characters?.length ?? 0) * 2);
++  opts.characters?.forEach(([id, bits], i) => {
++    charArr[i * 2] = id;
++    charArr[i * 2 + 1] = bits;
++  });
++  return {
++    collisions: opts.collisions ?? new ArrayBuffer(0),
++    contactForces: opts.contactForces ?? new ArrayBuffer(0),
++    characters: charArr.buffer,
++  };
++}
+ 
+ describe('drainCollisionEvents', () => {
+   it('returns empty for count 0', () => {
+@@ -12,18 +62,10 @@ describe('drainCollisionEvents', () => {
+   });
+ 
+   it('parses 12-byte events correctly', () => {
+-    const buf = new ArrayBuffer(24); // 2 events
+-    const dv = new DataView(buf);
+-    // Event 0: entityA=10, entityB=20, event_type=0 (started), is_sensor=0
+-    dv.setUint32(0, 10, true);
+-    dv.setUint32(4, 20, true);
+-    dv.setUint8(8, 0);
+-    dv.setUint8(9, 0);
+-    // Event 1: entityA=30, entityB=40, event_type=1 (stopped), is_sensor=1
+-    dv.setUint32(12, 30, true);
+-    dv.setUint32(16, 40, true);
+-    dv.setUint8(20, 1);
+-    dv.setUint8(21, 1);
++    const buf = makeCollisionBuffer([
++      [10, 20, 0, 0],
++      [30, 40, 1, 1],
++    ]);
+ 
+     const events = drainCollisionEvents(buf, 0, 2);
+     expect(events).toHaveLength(2);
+@@ -34,11 +76,10 @@ describe('drainCollisionEvents', () => {
+   it('reads byte 10 as removed: any non-zero value, byte 11 ignored', () => {
+     const buf = new ArrayBuffer(36); // 3 events
+     const dv = new DataView(buf);
+-    // [entityA, entityB, event_type, is_sensor, removed (byte 10), _pad (byte 11)]
+     const rows = [
+-      [1, 2, 1, 0, 1, 0], // a removal
+-      [3, 4, 1, 1, 0, 0xff], // a separation whose pad byte is set: ignored
+-      [5, 6, 1, 1, 2, 0], // a per-side bit a later record may carry: still a removal
++      [1, 2, 1, 0, 1, 0],
++      [3, 4, 1, 1, 0, 0xff],
++      [5, 6, 1, 1, 2, 0],
+     ];
+     rows.forEach(([a, b, type, sensor, removed, pad], i) => {
+       const off = i * 12;
+@@ -60,13 +101,7 @@ describe('drainCollisionEvents', () => {
+ 
+ describe('drainContactForceEvents', () => {
+   it('parses 20-byte events correctly', () => {
+-    const buf = new ArrayBuffer(20);
+-    const dv = new DataView(buf);
+-    dv.setUint32(0, 5, true);
+-    dv.setUint32(4, 6, true);
+-    dv.setFloat32(8, 123.5, true);
+-    dv.setFloat32(12, 0.707, true);
+-    dv.setFloat32(16, -0.707, true);
++    const buf = makeForceBuffer([[5, 6, 123.5, 0.707, -0.707]]);
+ 
+     const events = drainContactForceEvents(buf, 0, 1);
+     expect(events).toHaveLength(1);
+@@ -79,71 +114,98 @@ describe('drainContactForceEvents', () => {
+ });
+ 
+ describe('PhysicsAPI', () => {
+-  it('raycast returns null when no WASM', () => {
+-    const api = new PhysicsAPI();
+-    expect(api.raycast(0, 0, 1, 0, 100)).toBeNull();
++  it('queries return Promises that reject with build and physics: \'2d\' hint when physics is absent', async () => {
++    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
++    try {
++      const api = new PhysicsAPI();
++      api._initPort({ hasPhysics: false, build: 'core' });
++
++      await expect(api.raycast(0, 0, 1, 0, 100)).rejects.toThrow(/core.*physics: '2d'/);
++      await expect(api.queryAABB(0, 0, 10, 10)).rejects.toThrow(/core.*physics: '2d'/);
++      await expect(api.queryCircle(0, 0, 10)).rejects.toThrow(/core.*physics: '2d'/);
++      expect(warn).toHaveBeenCalledTimes(1);
++    } finally {
++      warn.mockRestore();
++    }
+   });
+ 
+-  it('queryAABB returns empty when no WASM', () => {
++  it('queries delegate through port with options when physics is loaded', async () => {
++    const query = vi.fn(async (req: any) => {
++      if (req.type === 'raycast') {
++        return { ok: true as const, type: 'raycast' as const, hit: { entityId: 9, toi: 2.5, normalX: -1, normalY: 0 } };
++      }
++      if (req.type === 'aabb') {
++        return { ok: true as const, type: 'aabb' as const, entities: [3, 4] };
++      }
++      return { ok: true as const, type: 'circle' as const, entities: [8] };
++    });
+     const api = new PhysicsAPI();
+-    expect(api.queryAABB(0, 0, 10, 10)).toEqual([]);
++    api._initPort({ hasPhysics: true, build: 'physics', query });
++
++    const opts = { includeSensors: true, groups: { membership: 1, filter: 2 }, exclude: 99 };
++    await expect(api.raycast(1, 2, 0, -1, 50, opts)).resolves.toEqual({
++      entityId: 9,
++      toi: 2.5,
++      normalX: -1,
++      normalY: 0,
++    });
++    await expect(api.queryAABB(-1, -1, 5, 5, opts)).resolves.toEqual([3, 4]);
++    await expect(api.queryCircle(2, 3, 10, opts)).resolves.toEqual([8]);
++
++    expect(query).toHaveBeenNthCalledWith(1, {
++      type: 'raycast', ox: 1, oy: 2, dx: 0, dy: -1, maxToi: 50, options: opts,
++    });
++    expect(query).toHaveBeenNthCalledWith(2, {
++      type: 'aabb', minX: -1, minY: -1, maxX: 5, maxY: 5, options: opts,
++    });
++    expect(query).toHaveBeenNthCalledWith(3, {
++      type: 'circle', cx: 2, cy: 3, radius: 10, options: opts,
++    });
+   });
+ 
+-  it('queryCircle returns empty when no WASM', () => {
++  it('query rejections never throw synchronously even if port query returns error or throws', async () => {
+     const api = new PhysicsAPI();
+-    expect(api.queryCircle(0, 0, 10)).toEqual([]);
++    api._initPort({
++      hasPhysics: true,
++      build: 'physics',
++      query: async () => ({ ok: false, error: 'query failed in worker' }),
++    });
++    const p1 = api.raycast(0, 0, 1, 0, 10);
++    await expect(p1).rejects.toThrow(/query failed in worker/);
++
++    api._initPort({
++      hasPhysics: true,
++      build: 'physics',
++      query: () => { throw new Error('sync boom'); },
++    });
++    let p2: Promise<number[]>;
++    expect(() => { p2 = api.queryAABB(0, 0, 1, 1); }).not.toThrow();
++    await expect(p2!).rejects.toThrow(/sync boom/);
+   });
+ 
+-  it('onCollisionStart fires callback on dispatch', () => {
++  it('onCollisionStart fires callback on _dispatchFrames', () => {
+     const api = new PhysicsAPI();
++    api._initPort({ hasPhysics: true, build: 'physics' });
+     const cb = vi.fn();
+     api.onCollisionStart(cb);
+ 
+-    const buf = new ArrayBuffer(12);
+-    const dv = new DataView(buf);
+-    dv.setUint32(0, 1, true);
+-    dv.setUint32(4, 2, true);
+-    dv.setUint8(8, 0); // started
+-    dv.setUint8(9, 0); // not sensor
+-
+-    (api as any)._wasm = {
+-      memory: { buffer: buf },
+-      engine_collision_events_count: () => 1,
+-      engine_collision_events_ptr: () => 0,
+-      engine_contact_force_events_count: () => 0,
+-      engine_contact_force_events_ptr: () => 0,
+-    };
+-
+-    api._dispatch();
++    api._dispatchFrames([makeFrame({ collisions: makeCollisionBuffer([[1, 2, 0, 0]]) })]);
+     expect(cb).toHaveBeenCalledWith(1, 2, false, false);
+   });
+ 
+-  it('onCollisionEnd fires callback on dispatch', () => {
++  it('onCollisionEnd fires callback on _dispatchFrames', () => {
+     const api = new PhysicsAPI();
++    api._initPort({ hasPhysics: true, build: 'physics' });
+     const cb = vi.fn();
+     api.onCollisionEnd(cb);
+ 
+-    const buf = new ArrayBuffer(12);
+-    const dv = new DataView(buf);
+-    dv.setUint32(0, 3, true);
+-    dv.setUint32(4, 4, true);
+-    dv.setUint8(8, 1); // stopped
+-    dv.setUint8(9, 0);
+-
+-    (api as any)._wasm = {
+-      memory: { buffer: buf },
+-      engine_collision_events_count: () => 1,
+-      engine_collision_events_ptr: () => 0,
+-      engine_contact_force_events_count: () => 0,
+-      engine_contact_force_events_ptr: () => 0,
+-    };
+-
+-    api._dispatch();
++    api._dispatchFrames([makeFrame({ collisions: makeCollisionBuffer([[3, 4, 1, 0]]) })]);
+     expect(cb).toHaveBeenCalledWith(3, 4, false, false);
+   });
+ 
+   it('passes removed last to the end and sensor-exit callbacks', () => {
+     const api = new PhysicsAPI();
++    api._initPort({ hasPhysics: true, build: 'physics' });
+     const end = vi.fn();
+     const exit7 = vi.fn();
+     const exit9 = vi.fn();
+@@ -151,32 +213,13 @@ describe('PhysicsAPI', () => {
+     api.onSensorExit(7, exit7);
+     api.onSensorExit(9, exit9);
+ 
+-    const buf = new ArrayBuffer(36); // 3 stopped events
+-    const dv = new DataView(buf);
+-    // [entityA, entityB, is_sensor, removed]
+-    const rows = [
+-      [3, 4, 0, 1], // a contact whose collider left the simulation
+-      [7, 9, 1, 1], // a sensor pair whose collider left (a collected pickup)
+-      [7, 8, 1, 0], // a sensor pair that separated
+-    ];
+-    rows.forEach(([a, b, sensor, removed], i) => {
+-      const off = i * 12;
+-      dv.setUint32(off, a, true);
+-      dv.setUint32(off + 4, b, true);
+-      dv.setUint8(off + 8, 1); // stopped
+-      dv.setUint8(off + 9, sensor);
+-      dv.setUint8(off + 10, removed);
+-    });
+-
+-    (api as any)._wasm = {
+-      memory: { buffer: buf },
+-      engine_collision_events_count: () => 3,
+-      engine_collision_events_ptr: () => 0,
+-      engine_contact_force_events_count: () => 0,
+-      engine_contact_force_events_ptr: () => 0,
+-    };
++    const collisions = makeCollisionBuffer([
++      [3, 4, 1, 0, 1],
++      [7, 9, 1, 1, 1],
++      [7, 8, 1, 1, 0],
++    ]);
+ 
+-    api._dispatch();
++    api._dispatchFrames([makeFrame({ collisions })]);
+     expect(end.mock.calls).toEqual([[3, 4, false, true], [7, 9, true, true], [7, 8, true, false]]);
+     expect(exit7.mock.calls).toEqual([[9, true], [8, false]]);
+     expect(exit9.mock.calls).toEqual([[7, true]]);
+@@ -184,241 +227,290 @@ describe('PhysicsAPI', () => {
+ 
+   it('onContactForce fires callback with direction', () => {
+     const api = new PhysicsAPI();
++    api._initPort({ hasPhysics: true, build: 'physics' });
+     const cb = vi.fn();
+     api.onContactForce(cb);
+ 
+-    const buf = new ArrayBuffer(20);
+-    const dv = new DataView(buf);
+-    dv.setUint32(0, 7, true);
+-    dv.setUint32(4, 8, true);
+-    dv.setFloat32(8, 50.0, true);
+-    dv.setFloat32(12, 1.0, true);
+-    dv.setFloat32(16, 0.0, true);
+-
+-    (api as any)._wasm = {
+-      memory: { buffer: buf },
+-      engine_collision_events_count: () => 0,
+-      engine_collision_events_ptr: () => 0,
+-      engine_contact_force_events_count: () => 1,
+-      engine_contact_force_events_ptr: () => 0,
+-    };
+-
+-    api._dispatch();
++    api._dispatchFrames([makeFrame({ contactForces: makeForceBuffer([[7, 8, 50.0, 1.0, 0.0]]) })]);
+     expect(cb).toHaveBeenCalledWith(7, 8, 50.0, 1.0, 0.0);
+   });
+ 
+   it('unsubscribe removes callback', () => {
+     const api = new PhysicsAPI();
++    api._initPort({ hasPhysics: true, build: 'physics' });
+     const cb = vi.fn();
+     const unsub = api.onCollisionStart(cb);
+     unsub();
+ 
+-    const buf = new ArrayBuffer(12);
+-    const dv = new DataView(buf);
+-    dv.setUint32(0, 1, true);
+-    dv.setUint32(4, 2, true);
+-    dv.setUint8(8, 0);
+-    dv.setUint8(9, 0);
+-
+-    (api as any)._wasm = {
+-      memory: { buffer: buf },
+-      engine_collision_events_count: () => 1,
+-      engine_collision_events_ptr: () => 0,
+-      engine_contact_force_events_count: () => 0,
+-      engine_contact_force_events_ptr: () => 0,
+-    };
+-
+-    api._dispatch();
++    api._dispatchFrames([makeFrame({ collisions: makeCollisionBuffer([[1, 2, 0, 0]]) })]);
+     expect(cb).not.toHaveBeenCalled();
+   });
+ 
+-  it('onSensorEnter filters by entity ID', () => {
++  it('onSensorEnter filters by entity ID and supports bidirectional lookup', () => {
+     const api = new PhysicsAPI();
+-    const cb = vi.fn();
+-    api.onSensorEnter(1, cb);
+-
+-    const buf = new ArrayBuffer(12);
+-    const dv = new DataView(buf);
+-    dv.setUint32(0, 1, true);  // entityA = our sensor
+-    dv.setUint32(4, 5, true);  // entityB
+-    dv.setUint8(8, 0); // started
+-    dv.setUint8(9, 1); // sensor
+-
+-    (api as any)._wasm = {
+-      memory: { buffer: buf },
+-      engine_collision_events_count: () => 1,
+-      engine_collision_events_ptr: () => 0,
+-      engine_contact_force_events_count: () => 0,
+-      engine_contact_force_events_ptr: () => 0,
+-    };
+-
+-    api._dispatch();
+-    expect(cb).toHaveBeenCalledWith(5, false); // other entity, then removed
++    api._initPort({ hasPhysics: true, build: 'physics' });
++    const cb1 = vi.fn();
++    const cb5 = vi.fn();
++    api.onSensorEnter(1, cb1);
++    api.onSensorEnter(5, cb5);
++
++    api._dispatchFrames([makeFrame({ collisions: makeCollisionBuffer([[1, 5, 0, 1]]) })]);
++    expect(cb1).toHaveBeenCalledWith(5, false);
++    expect(cb5).toHaveBeenCalledWith(1, false);
+   });
+ 
+-  it('onSensorEnter bidirectional check', () => {
+-    const api = new PhysicsAPI();
+-    const cb = vi.fn();
+-    api.onSensorEnter(5, cb); // listening on entity 5
+-
+-    const buf = new ArrayBuffer(12);
+-    const dv = new DataView(buf);
+-    dv.setUint32(0, 1, true);  // entityA
+-    dv.setUint32(4, 5, true);  // entityB = our sensor
+-    dv.setUint8(8, 0);
+-    dv.setUint8(9, 1);
+-
+-    (api as any)._wasm = {
+-      memory: { buffer: buf },
+-      engine_collision_events_count: () => 1,
+-      engine_collision_events_ptr: () => 0,
+-      engine_contact_force_events_count: () => 0,
+-      engine_contact_force_events_ptr: () => 0,
+-    };
+-
+-    api._dispatch();
+-    expect(cb).toHaveBeenCalledWith(1, false); // other entity, then removed
++  it('a throwing callback does not stop the others and logs console.error once per streak without removal', () => {
++    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
++    try {
++      const api = new PhysicsAPI();
++      api._initPort({ hasPhysics: true, build: 'physics' });
++      let shouldThrow = true;
++      const flaky = vi.fn(() => {
++        if (shouldThrow) throw new Error('cb boom');
++      });
++      const second = vi.fn();
++      const endCb = vi.fn();
++      const forceCb = vi.fn();
++      api.onCollisionStart(flaky);
++      api.onCollisionStart(second);
++      api.onCollisionEnd(endCb);
++      api.onContactForce(forceCb);
++
++      const frame = makeFrame({
++        collisions: makeCollisionBuffer([[1, 2, 0, 0], [3, 4, 1, 0]]),
++        contactForces: makeForceBuffer([[5, 6, 10, 0, 1]]),
++      });
++
++      // Frame 1: first throw of streak -> logs once, second/end/force still fire.
++      api._dispatchFrames([frame]);
++      expect(flaky).toHaveBeenCalledTimes(1);
++      expect(second).toHaveBeenCalledTimes(1);
++      expect(endCb).toHaveBeenCalledTimes(1);
++      expect(forceCb).toHaveBeenCalledTimes(1);
++      expect(errSpy).toHaveBeenCalledTimes(1);
++
++      // Frame 2: second consecutive throw in the same streak -> no extra log, still retained.
++      api._dispatchFrames([frame]);
++      expect(flaky).toHaveBeenCalledTimes(2);
++      expect(second).toHaveBeenCalledTimes(2);
++      expect(errSpy).toHaveBeenCalledTimes(1);
++
++      // Frame 3: succeeds -> streak resets.
++      shouldThrow = false;
++      api._dispatchFrames([frame]);
++      expect(flaky).toHaveBeenCalledTimes(3);
++      expect(errSpy).toHaveBeenCalledTimes(1);
++
++      // Frame 4: throws again -> new streak logs once more.
++      shouldThrow = true;
++      api._dispatchFrames([frame]);
++      expect(flaky).toHaveBeenCalledTimes(4);
++      expect(errSpy).toHaveBeenCalledTimes(2);
++    } finally {
++      errSpy.mockRestore();
++    }
+   });
+ 
+-  it('destroy clears all callbacks', () => {
++  it('destroy() inside a callback stops subsequent callbacks and remaining frames', () => {
+     const api = new PhysicsAPI();
+-    const cb = vi.fn();
+-    api.onCollisionStart(cb);
+-    api.onCollisionEnd(cb);
+-    api.onContactForce(cb as any);
+-    api.onSensorEnter(1, cb);
+-    api.onSensorExit(1, cb);
++    api._initPort({ hasPhysics: true, build: 'physics' });
++    const afterInSameEvent = vi.fn();
++    const inSecondFrame = vi.fn();
++    api.onCollisionStart(() => {
++      api.destroy();
++    });
++    api.onCollisionStart(afterInSameEvent);
++    api.onCollisionEnd(inSecondFrame);
+ 
+-    api.destroy();
++    api._dispatchFrames([
++      makeFrame({ collisions: makeCollisionBuffer([[1, 2, 0, 0]]) }),
++      makeFrame({ collisions: makeCollisionBuffer([[3, 4, 1, 0]]) }),
++    ]);
+ 
+-    api._dispatch();
+-    expect(cb).not.toHaveBeenCalled();
++    expect(afterInSameEvent).not.toHaveBeenCalled();
++    expect(inSecondFrame).not.toHaveBeenCalled();
+   });
+ 
+-  it('joint convenience methods delegate to producer', () => {
+-    const api = new PhysicsAPI();
+-    const mockProducer = {
+-      removeJoint: vi.fn(),
+-      setJointMotor: vi.fn(),
+-      setJointLimits: vi.fn(),
+-      setSpringParams: vi.fn(),
+-      setJointAnchorA: vi.fn(),
+-      setJointAnchorB: vi.fn(),
+-    };
+-    api._initProducer(mockProducer as any);
+-    const joint = { __brand: 'JointHandle' as const, _jointId: 7, _entityA: 10 };
+-
+-    api.removeJoint(joint);
+-    expect(mockProducer.removeJoint).toHaveBeenCalledWith(joint);
+-
+-    api.setJointMotor(joint, 3.14, 100);
+-    expect(mockProducer.setJointMotor).toHaveBeenCalledWith(joint, 3.14, 100);
+-
+-    api.setJointLimits(joint, -1, 1);
+-    expect(mockProducer.setJointLimits).toHaveBeenCalledWith(joint, -1, 1);
+-
+-    api.setSpringParams(joint, 200, 10);
+-    expect(mockProducer.setSpringParams).toHaveBeenCalledWith(joint, 200, 10);
++  it('dispatches cleanly from copied frame buffers even when a real WebAssembly.Memory grows inside a callback', () => {
++    const mem = new WebAssembly.Memory({ initial: 1 });
++    const dv = new DataView(mem.buffer);
++    dv.setUint32(0, 42, true);
++    dv.setUint32(4, 43, true);
++    dv.setUint8(8, 0);
++    dv.setUint8(9, 0);
++    dv.setUint32(12, 44, true);
++    dv.setUint32(16, 45, true);
++    dv.setUint8(20, 0);
++    dv.setUint8(21, 0);
+ 
+-    api.setJointAnchorA(joint, 5, 6);
+-    expect(mockProducer.setJointAnchorA).toHaveBeenCalledWith(joint, 5, 6);
++    // Frame holds an isolated .slice() copy, simulating capturePhysicsFrame output.
++    const copiedCollisions = mem.buffer.slice(0, 24);
++    const api = new PhysicsAPI();
++    api._initPort({ hasPhysics: true, build: 'physics' });
++
++    const seen: number[] = [];
++    api.onCollisionStart((a) => {
++      seen.push(a);
++      if (a === 42) {
++        mem.grow(1); // Detaches mem.buffer; copied frame must stay intact.
++      }
++    });
+ 
+-    api.setJointAnchorB(joint, 7, 8);
+-    expect(mockProducer.setJointAnchorB).toHaveBeenCalledWith(joint, 7, 8);
++    api._dispatchFrames([makeFrame({ collisions: copiedCollisions })]);
++    expect(seen).toEqual([42, 44]);
+   });
+ 
+-  it('joint convenience methods no-op without producer', () => {
++  it('updates character controller states before callbacks run in each frame and resets on empty frame', () => {
+     const api = new PhysicsAPI();
+-    const joint = { __brand: 'JointHandle' as const, _jointId: 1, _entityA: 1 };
+-    // Should not throw
+-    expect(() => api.removeJoint(joint)).not.toThrow();
+-    expect(() => api.setJointMotor(joint, 0, 0)).not.toThrow();
+-  });
++    api._initPort({ hasPhysics: true, build: 'physics' });
+ 
+-  it('isGrounded returns false when WASM not loaded', () => {
+-    const api = new PhysicsAPI();
+-    expect(api.isGrounded(1)).toBe(false);
++    let groundedInCb = false;
++    let slidingInCb = false;
++    api.onCollisionStart(() => {
++      groundedInCb = api.isGrounded(10);
++      slidingInCb = api.isSlidingDownSlope(20);
++    });
++
++    const frame = makeFrame({
++      collisions: makeCollisionBuffer([[10, 20, 0, 0]]),
++      characters: [
++        [5, 1],
++        [10, 1],
++        [20, 2],
++        [30, 3],
++      ],
++    });
++    api._dispatchFrames([frame]);
++
++    expect(groundedInCb).toBe(true);
++    expect(slidingInCb).toBe(true);
++    expect(api.isGrounded(5)).toBe(true);
++    expect(api.isSlidingDownSlope(5)).toBe(false);
++    expect(api.isGrounded(30)).toBe(true);
++    expect(api.isSlidingDownSlope(30)).toBe(true);
++    expect(api.isGrounded(999)).toBe(false);
++
++    api._dispatchFrames([EMPTY_PHYSICS_FRAME]);
++    expect(api.isGrounded(10)).toBe(false);
++    expect(api.isSlidingDownSlope(20)).toBe(false);
+   });
+ 
+-  it('isSlidingDownSlope returns false when WASM not loaded', () => {
+-    const api = new PhysicsAPI();
+-    expect(api.isSlidingDownSlope(1)).toBe(false);
++  it('isGrounded, isSlidingDownSlope, callbacks and enableEvents warn only once when physics is absent', () => {
++    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
++    try {
++      const api = new PhysicsAPI();
++      api._initPort({ hasPhysics: false, build: 'core' });
++
++      expect(api.isGrounded(1)).toBe(false);
++      expect(api.isSlidingDownSlope(1)).toBe(false);
++      api.onCollisionStart(vi.fn());
++      api.enableEvents(1, true, true);
++      expect(warn).toHaveBeenCalledTimes(1);
++      expect(warn.mock.calls[0][0]).toMatch(/core.*physics: '2d'/);
++    } finally {
++      warn.mockRestore();
++    }
+   });
+ 
+-  it('destroy clears producer', () => {
++  it('destroy clears all callbacks and producer', () => {
+     const api = new PhysicsAPI();
++    api._initPort({ hasPhysics: true, build: 'physics' });
++    const cb = vi.fn();
++    api.onCollisionStart(cb);
++    api.onCollisionEnd(cb);
++    api.onContactForce(cb as any);
++    api.onSensorEnter(1, cb);
++    api.onSensorExit(1, cb);
++
+     const mockProducer = { removeJoint: vi.fn() };
+     api._initProducer(mockProducer as any);
+     api.destroy();
++
++    api._dispatchFrames([makeFrame({ collisions: makeCollisionBuffer([[1, 2, 0, 1]]) })]);
++    expect(cb).not.toHaveBeenCalled();
++
+     const joint = { __brand: 'JointHandle' as const, _jointId: 1, _entityA: 1 };
+-    api.removeJoint(joint); // should no-op, not throw
++    api.removeJoint(joint);
+     expect(mockProducer.removeJoint).not.toHaveBeenCalled();
+   });
+ 
+-  it('dispatch survives WASM call in callback', () => {
++  it('joint convenience methods delegate to producer and no-op without producer', () => {
+     const api = new PhysicsAPI();
+-
+-    let dispatchedEntityA = -1;
+-    api.onCollisionStart((a, _b, _sensor) => {
+-      dispatchedEntityA = a;
+-    });
+-
+-    const buf = new ArrayBuffer(12);
+-    const dv = new DataView(buf);
+-    dv.setUint32(0, 42, true);
+-    dv.setUint32(4, 43, true);
+-    dv.setUint8(8, 0);
+-    dv.setUint8(9, 0);
+-
+-    (api as any)._wasm = {
+-      memory: { buffer: buf },
+-      engine_collision_events_count: () => 1,
+-      engine_collision_events_ptr: () => 0,
+-      engine_contact_force_events_count: () => 0,
+-      engine_contact_force_events_ptr: () => 0,
+-    };
+-
+-    api._dispatch();
+-    expect(dispatchedEntityA).toBe(42);
++    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
++    try {
++      const joint = { __brand: 'JointHandle' as const, _jointId: 7, _entityA: 10 };
++      expect(() => api.removeJoint(joint)).not.toThrow();
++      expect(() => api.setJointMotor(joint, 0, 0)).not.toThrow();
++
++      const mockProducer = {
++        removeJoint: vi.fn(),
++        setJointMotor: vi.fn(),
++        setJointLimits: vi.fn(),
++        setSpringParams: vi.fn(),
++        setJointAnchorA: vi.fn(),
++        setJointAnchorB: vi.fn(),
++      };
++      api._initPort({ hasPhysics: true, build: 'physics' });
++      api._initProducer(mockProducer as any);
++
++      api.removeJoint(joint);
++      expect(mockProducer.removeJoint).toHaveBeenCalledWith(joint);
++
++      api.setJointMotor(joint, 3.14, 100);
++      expect(mockProducer.setJointMotor).toHaveBeenCalledWith(joint, 3.14, 100);
++
++      api.setJointLimits(joint, -1, 1);
++      expect(mockProducer.setJointLimits).toHaveBeenCalledWith(joint, -1, 1);
++
++      api.setSpringParams(joint, 200, 10);
++      expect(mockProducer.setSpringParams).toHaveBeenCalledWith(joint, 200, 10);
++
++      api.setJointAnchorA(joint, 5, 6);
++      expect(mockProducer.setJointAnchorA).toHaveBeenCalledWith(joint, 5, 6);
++
++      api.setJointAnchorB(joint, 7, 8);
++      expect(mockProducer.setJointAnchorB).toHaveBeenCalledWith(joint, 7, 8);
++    } finally {
++      warn.mockRestore();
++    }
+   });
+ });
+ 
+ describe('PhysicsAPI entity forgetting', () => {
+   it('_forgetEntity drops the sensor callbacks registered for that id', () => {
+     const api = new PhysicsAPI();
++    api._initPort({ hasPhysics: true, build: 'physics' });
+     const enter = vi.fn();
+     const exit = vi.fn();
+     api.onSensorEnter(7, enter);
+     api.onSensorExit(7, exit);
+     api._forgetEntity(7);
+ 
+-    const buf = new ArrayBuffer(24);
+-    const dv = new DataView(buf);
+-    for (const [at, type] of [[0, 0], [12, 1]] as const) {
+-      dv.setUint32(at, 7, true);
+-      dv.setUint32(at + 4, 9, true);
+-      dv.setUint8(at + 8, type);
+-      dv.setUint8(at + 9, 1); // sensor
+-    }
+-    (api as any)._wasm = {
+-      memory: { buffer: buf },
+-      engine_collision_events_count: () => 2,
+-      engine_collision_events_ptr: () => 0,
+-      engine_contact_force_events_count: () => 0,
+-      engine_contact_force_events_ptr: () => 0,
+-    };
+-    api._dispatch();
++    api._dispatchFrames([
++      makeFrame({
++        collisions: makeCollisionBuffer([
++          [7, 9, 0, 1],
++          [7, 9, 1, 1],
++        ]),
++      }),
++    ]);
+     expect(enter).not.toHaveBeenCalled();
+     expect(exit).not.toHaveBeenCalled();
+   });
+ 
+   it('setGravity delegates (x, y) to the producer and is safe when detached', () => {
+     const api = new PhysicsAPI();
+-    expect(() => api.setGravity(0, -9.81)).not.toThrow();
+-
+-    const setGravity = vi.fn();
+-    api._initProducer({ setGravity } as any);
+-    api.setGravity(1.5, -20);
+-    expect(setGravity).toHaveBeenCalledExactlyOnceWith(1.5, -20);
++    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
++    try {
++      expect(() => api.setGravity(0, -9.81)).not.toThrow();
++
++      const setGravity = vi.fn();
++      api._initPort({ hasPhysics: true, build: 'physics' });
++      api._initProducer({ setGravity } as any);
++      api.setGravity(1.5, -20);
++      expect(setGravity).toHaveBeenCalledExactlyOnceWith(1.5, -20);
++    } finally {
++      warn.mockRestore();
++    }
+   });
+ });
+diff --git a/ts/src/physics-api.ts b/ts/src/physics-api.ts
+index e47630e..742c442 100644
+--- a/ts/src/physics-api.ts
++++ b/ts/src/physics-api.ts
+@@ -1,4 +1,14 @@
+ import type { BackpressuredProducer } from './backpressure';
++import type { WasmBuild } from './wasm-loader';
++import {
++  COLLISION_RECORD_BYTES,
++  CONTACT_FORCE_RECORD_BYTES,
++  lookupCharacterState,
++  type PhysicsFrame,
++  type PhysicsQueryOptions,
++  type PhysicsQueryRequest,
++  type PhysicsQueryResponse,
++} from './physics-wire';
+ 
+ /** Opaque handle to a physics joint. */
+ export interface JointHandle {
+@@ -66,23 +76,16 @@ type ContactForceCallback = (entityA: number, entityB: number, force: number, di
+ /** `removed`: see {@link CollisionEvent.removed}; always false on an enter. */
+ type SensorCallback = (otherEntityId: number, removed: boolean) => void;
+ 
+-// ── WASM interface ─────────────────────────────────────────────
+-
+-interface PhysicsWasmExports {
+-  memory: WebAssembly.Memory;
+-  engine_collision_events_ptr(): number;
+-  engine_collision_events_count(): number;
+-  engine_contact_force_events_ptr(): number;
+-  engine_contact_force_events_count(): number;
+-  engine_physics_raycast(ox: number, oy: number, dx: number, dy: number, max_toi: number): number;
+-  engine_physics_raycast_result_ptr(): number;
+-  engine_physics_overlap_aabb(min_x: number, min_y: number, max_x: number, max_y: number): number;
+-  engine_physics_overlap_circle(cx: number, cy: number, radius: number): number;
+-  engine_physics_overlap_results_ptr(): number;
+-  engine_character_grounded(entity_id: number): number;
+-  engine_character_sliding(entity_id: number): number;
++/** Bridge/engine query & capability port supplied to `PhysicsAPI`. */
++export interface PhysicsPort {
++  readonly hasPhysics: boolean;
++  readonly build: WasmBuild;
++  query?(request: PhysicsQueryRequest): Promise<PhysicsQueryResponse>;
++  onAbsentPhysics?(): void;
+ }
+ 
++// ── WASM interface (removed in Task 8: wire moved to physics-wire.ts) ──
++
+ // ── Drain functions (Mode B/A seam) ────────────────────────────
+ 
+ const COLLISION_EVENT_SIZE = 12;
+@@ -136,17 +139,21 @@ export function drainContactForceEvents(
+ // ── PhysicsAPI ─────────────────────────────────────────────────
+ 
+ export class PhysicsAPI {
+-  private _wasm: PhysicsWasmExports | null = null;
++  private _port: PhysicsPort | null = null;
+   private _producer: BackpressuredProducer | null = null;
++  private _characterStates = new Uint32Array(0);
+   private _startCbs: CollisionCallback[] = [];
+   private _endCbs: CollisionCallback[] = [];
+   private _forceCbs: ContactForceCallback[] = [];
+   private _sensorEnter = new Map<number, SensorCallback[]>();
+   private _sensorExit = new Map<number, SensorCallback[]>();
++  private _failingCallbacks = new WeakSet<Function>();
++  private _destroyed = false;
++  private _warnedAbsent = false;
+ 
+-  /** @internal Called by Hyperion when physics WASM build is loaded. */
+-  _init(wasm: PhysicsWasmExports): void {
+-    this._wasm = wasm;
++  /** @internal Called by Hyperion to bind bridge capability & query port. */
++  _initPort(port: PhysicsPort | null): void {
++    this._port = port;
+   }
+ 
+   /** @internal Called by Hyperion to wire the command producer for joint convenience methods. */
+@@ -154,40 +161,79 @@ export class PhysicsAPI {
+     this._producer = producer;
+   }
+ 
++  private _absentPhysicsMessage(): string {
++    const build = this._port?.build ?? 'core';
++    return `Physics query failed: loaded WASM build '${build}' lacks physics-2d. Pass physics: '2d' to Hyperion.create() (rebuild with: npm --prefix ts run build:wasm:physics).`;
++  }
++
++  private _notifyAbsentPhysics(): void {
++    if (this._destroyed || this._port?.hasPhysics) return;
++    if (this._port?.onAbsentPhysics) {
++      this._port.onAbsentPhysics();
++      return;
++    }
++    if (this._warnedAbsent) return;
++    this._warnedAbsent = true;
++    if (typeof __DEV__ === 'undefined' || !__DEV__) return;
++    const build = this._port?.build ?? 'core';
++    console.warn(
++      `[Hyperion] Physics API used on WASM build '${build}' without physics-2d. Pass physics: '2d' to Hyperion.create() to enable 2D physics.`,
++    );
++  }
++
++  private _invokeSafe(cb: Function, invoke: () => void): void {
++    try {
++      invoke();
++      this._failingCallbacks.delete(cb);
++    } catch (err) {
++      if (!this._failingCallbacks.has(cb)) {
++        this._failingCallbacks.add(cb);
++        console.error('[Hyperion] Physics callback threw an error:', err);
++      }
++    }
++  }
++
+   // ── Joint convenience methods ──────────────────────────────
+ 
+   /** Remove a joint. */
+   removeJoint(joint: JointHandle): void {
++    this._notifyAbsentPhysics();
+     this._producer?.removeJoint(joint);
+   }
+ 
+   /** Set motor target velocity and max force on a joint. */
+   setJointMotor(joint: JointHandle, targetVel: number, maxForce: number): void {
++    this._notifyAbsentPhysics();
+     this._producer?.setJointMotor(joint, targetVel, maxForce);
+   }
+ 
+   /** Set angular limits on a joint. */
+   setJointLimits(joint: JointHandle, min: number, max: number): void {
++    this._notifyAbsentPhysics();
+     this._producer?.setJointLimits(joint, min, max);
+   }
+ 
+   /** Set spring stiffness and damping on a spring joint. */
+   setSpringParams(joint: JointHandle, stiffness: number, damping: number): void {
++    this._notifyAbsentPhysics();
+     this._producer?.setSpringParams(joint, stiffness, damping);
+   }
+ 
+   /** Set anchor point on entity A of a joint. */
+   setJointAnchorA(joint: JointHandle, ax: number, ay: number): void {
++    this._notifyAbsentPhysics();
+     this._producer?.setJointAnchorA(joint, ax, ay);
+   }
+ 
+   /** Set anchor point on entity B of a joint. */
+   setJointAnchorB(joint: JointHandle, bx: number, by: number): void {
++    this._notifyAbsentPhysics();
+     this._producer?.setJointAnchorB(joint, bx, by);
+   }
+ 
+   /** Set runtime gravity `(gx, gy)` in world units/s². */
+   setGravity(gx: number, gy: number): void {
++    this._notifyAbsentPhysics();
+     this._producer?.setGravity(gx, gy);
+   }
+ 
+@@ -195,8 +241,11 @@ export class PhysicsAPI {
+ 
+   /** Returns true if the character is touching the ground. */
+   isGrounded(entityId: number): boolean {
+-    if (!this._wasm) return false;
+-    return this._wasm.engine_character_grounded(entityId) === 1;
++    if (!this._port?.hasPhysics) {
++      this._notifyAbsentPhysics();
++      return false;
++    }
++    return (lookupCharacterState(this._characterStates, entityId) & 1) !== 0;
+   }
+ 
+   /**
+@@ -208,16 +257,21 @@ export class PhysicsAPI {
+    * opts in automatically, since a silent sensor is useless.
+    */
+   enableEvents(entityId: number, collision = true, contactForce = false): void {
++    this._notifyAbsentPhysics();
+     this._producer?.setColliderEvents(entityId, collision, contactForce);
+   }
+ 
+   /** Returns true if the character is sliding down a slope. */
+   isSlidingDownSlope(entityId: number): boolean {
+-    if (!this._wasm) return false;
+-    return this._wasm.engine_character_sliding(entityId) === 1;
++    if (!this._port?.hasPhysics) {
++      this._notifyAbsentPhysics();
++      return false;
++    }
++    return (lookupCharacterState(this._characterStates, entityId) & 2) !== 0;
+   }
+ 
+   onCollisionStart(cb: CollisionCallback): () => void {
++    this._notifyAbsentPhysics();
+     this._startCbs.push(cb);
+     return () => { this._startCbs = this._startCbs.filter(c => c !== cb); };
+   }
+@@ -229,16 +283,19 @@ export class PhysicsAPI {
+    * end, then a new start, in the same update.
+    */
+   onCollisionEnd(cb: CollisionCallback): () => void {
++    this._notifyAbsentPhysics();
+     this._endCbs.push(cb);
+     return () => { this._endCbs = this._endCbs.filter(c => c !== cb); };
+   }
+ 
+   onContactForce(cb: ContactForceCallback): () => void {
++    this._notifyAbsentPhysics();
+     this._forceCbs.push(cb);
+     return () => { this._forceCbs = this._forceCbs.filter(c => c !== cb); };
+   }
+ 
+   onSensorEnter(sensorEntityId: number, cb: SensorCallback): () => void {
++    this._notifyAbsentPhysics();
+     const arr = this._sensorEnter.get(sensorEntityId) ?? [];
+     arr.push(cb);
+     this._sensorEnter.set(sensorEntityId, arr);
+@@ -259,6 +316,7 @@ export class PhysicsAPI {
+    * it moved out (see {@link CollisionEvent.removed}).
+    */
+   onSensorExit(sensorEntityId: number, cb: SensorCallback): () => void {
++    this._notifyAbsentPhysics();
+     const arr = this._sensorExit.get(sensorEntityId) ?? [];
+     arr.push(cb);
+     this._sensorExit.set(sensorEntityId, arr);
+@@ -272,75 +330,115 @@ export class PhysicsAPI {
+     };
+   }
+ 
+-  /** @internal Called after engine_update in tick loop. Two-phase dispatch. */
+-  _dispatch(): void {
+-    if (!this._wasm) return;
+-
+-    // Phase 1: Copy ALL data out of WASM memory (before any callbacks)
+-    const mem = this._wasm.memory.buffer;
+-    const colCount = this._wasm.engine_collision_events_count();
+-    const colEvents = colCount > 0
+-      ? drainCollisionEvents(mem, this._wasm.engine_collision_events_ptr(), colCount)
+-      : null;
+-    const forceCount = this._wasm.engine_contact_force_events_count();
+-    const forceEvents = forceCount > 0
+-      ? drainContactForceEvents(mem, this._wasm.engine_contact_force_events_ptr(), forceCount)
+-      : null;
+-
+-    // Phase 2: Dispatch from copied data (WASM memory no longer referenced)
+-    if (colEvents) {
+-      const startCbs = [...this._startCbs];
+-      const endCbs = [...this._endCbs];
+-      for (const e of colEvents) {
+-        const cbs = e.started ? startCbs : endCbs;
+-        for (const cb of cbs) cb(e.entityA, e.entityB, e.isSensor, e.removed);
+-
+-        if (e.isSensor) {
+-          const map = e.started ? this._sensorEnter : this._sensorExit;
+-          const cbsA = map.get(e.entityA);
+-          if (cbsA) for (const cb of cbsA) cb(e.entityB, e.removed);
+-          const cbsB = map.get(e.entityB);
+-          if (cbsB) for (const cb of cbsB) cb(e.entityA, e.removed);
++  /**
++   * @internal Called by Hyperion to dispatch one or more captured `PhysicsFrame`s
++   * in FIFO order. Updates character states before each frame's callbacks run.
++   */
++  _dispatchFrames(frames: readonly PhysicsFrame[]): void {
++    for (const frame of frames) {
++      if (this._destroyed) return;
++
++      this._characterStates = new Uint32Array(frame.characters);
++
++      const colCount = Math.floor(frame.collisions.byteLength / COLLISION_RECORD_BYTES);
++      const colEvents = colCount > 0 ? drainCollisionEvents(frame.collisions, 0, colCount) : null;
++      const forceCount = Math.floor(frame.contactForces.byteLength / CONTACT_FORCE_RECORD_BYTES);
++      const forceEvents = forceCount > 0 ? drainContactForceEvents(frame.contactForces, 0, forceCount) : null;
++
++      if (colEvents) {
++        const startCbs = [...this._startCbs];
++        const endCbs = [...this._endCbs];
++        for (const e of colEvents) {
++          const cbs = e.started ? startCbs : endCbs;
++          for (const cb of cbs) {
++            if (this._destroyed) return;
++            this._invokeSafe(cb, () => cb(e.entityA, e.entityB, e.isSensor, e.removed));
++          }
++
++          if (e.isSensor) {
++            const map = e.started ? this._sensorEnter : this._sensorExit;
++            const cbsA = map.get(e.entityA);
++            if (cbsA) {
++              for (const cb of [...cbsA]) {
++                if (this._destroyed) return;
++                this._invokeSafe(cb, () => cb(e.entityB, e.removed));
++              }
++            }
++            const cbsB = map.get(e.entityB);
++            if (cbsB) {
++              for (const cb of [...cbsB]) {
++                if (this._destroyed) return;
++                this._invokeSafe(cb, () => cb(e.entityA, e.removed));
++              }
++            }
++          }
+         }
+       }
+-    }
+ 
+-    if (forceEvents) {
+-      const forceCbs = [...this._forceCbs];
+-      for (const e of forceEvents) {
+-        for (const cb of forceCbs) cb(e.entityA, e.entityB, e.totalForceMagnitude, e.directionX, e.directionY);
++      if (forceEvents) {
++        const forceCbs = [...this._forceCbs];
++        for (const e of forceEvents) {
++          for (const cb of forceCbs) {
++            if (this._destroyed) return;
++            this._invokeSafe(cb, () => cb(e.entityA, e.entityB, e.totalForceMagnitude, e.directionX, e.directionY));
++          }
++        }
+       }
+     }
+   }
+ 
+-  raycast(ox: number, oy: number, dx: number, dy: number, maxDist: number): RaycastHit | null {
+-    if (!this._wasm) return null;
+-    const entityId = this._wasm.engine_physics_raycast(ox, oy, dx, dy, maxDist);
+-    if (entityId < 0) return null;
+-    const ptr = this._wasm.engine_physics_raycast_result_ptr();
+-    const dv = new DataView(this._wasm.memory.buffer);
+-    return {
+-      entityId,
+-      toi: dv.getFloat32(ptr, true),
+-      normalX: dv.getFloat32(ptr + 4, true),
+-      normalY: dv.getFloat32(ptr + 8, true),
+-    };
++  private _runQuery(request: PhysicsQueryRequest): Promise<PhysicsQueryResponse> {
++    if (!this._port?.hasPhysics || !this._port.query) {
++      this._notifyAbsentPhysics();
++      return Promise.reject(new Error(this._absentPhysicsMessage()));
++    }
++    try {
++      return Promise.resolve(this._port.query(request));
++    } catch (err) {
++      return Promise.reject(err instanceof Error ? err : new Error(String(err)));
++    }
++  }
++
++  raycast(
++    ox: number,
++    oy: number,
++    dx: number,
++    dy: number,
++    maxDist: number,
++    options?: PhysicsQueryOptions,
++  ): Promise<RaycastHit | null> {
++    return this._runQuery({ type: 'raycast', ox, oy, dx, dy, maxToi: maxDist, options }).then((res) => {
++      if (!res.ok) throw new Error(res.error);
++      if (res.type !== 'raycast') throw new Error(`Unexpected physics query response type: ${res.type}`);
++      return res.hit;
++    });
+   }
+ 
+-  queryAABB(minX: number, minY: number, maxX: number, maxY: number): number[] {
+-    if (!this._wasm) return [];
+-    const count = this._wasm.engine_physics_overlap_aabb(minX, minY, maxX, maxY);
+-    if (count === 0) return [];
+-    const ptr = this._wasm.engine_physics_overlap_results_ptr();
+-    return Array.from(new Uint32Array(this._wasm.memory.buffer, ptr, count));
++  queryAABB(
++    minX: number,
++    minY: number,
++    maxX: number,
++    maxY: number,
++    options?: PhysicsQueryOptions,
++  ): Promise<number[]> {
++    return this._runQuery({ type: 'aabb', minX, minY, maxX, maxY, options }).then((res) => {
++      if (!res.ok) throw new Error(res.error);
++      if (res.type !== 'aabb') throw new Error(`Unexpected physics query response type: ${res.type}`);
++      return res.entities;
++    });
+   }
+ 
+-  queryCircle(cx: number, cy: number, radius: number): number[] {
+-    if (!this._wasm) return [];
+-    const count = this._wasm.engine_physics_overlap_circle(cx, cy, radius);
+-    if (count === 0) return [];
+-    const ptr = this._wasm.engine_physics_overlap_results_ptr();
+-    return Array.from(new Uint32Array(this._wasm.memory.buffer, ptr, count));
++  queryCircle(
++    cx: number,
++    cy: number,
++    radius: number,
++    options?: PhysicsQueryOptions,
++  ): Promise<number[]> {
++    return this._runQuery({ type: 'circle', cx, cy, radius, options }).then((res) => {
++      if (!res.ok) throw new Error(res.error);
++      if (res.type !== 'circle') throw new Error(`Unexpected physics query response type: ${res.type}`);
++      return res.entities;
++    });
+   }
+ 
+   /**
+@@ -354,8 +452,10 @@ export class PhysicsAPI {
+   }
+ 
+   destroy(): void {
+-    this._wasm = null;
++    this._destroyed = true;
++    this._port = null;
+     this._producer = null;
++    this._characterStates = new Uint32Array(0);
+     this._startCbs.length = 0;
+     this._endCbs.length = 0;
+     this._forceCbs.length = 0;
+diff --git a/ts/src/physics-wire.test.ts b/ts/src/physics-wire.test.ts
+new file mode 100644
+index 0000000..8cd71ea
+--- /dev/null
++++ b/ts/src/physics-wire.test.ts
+@@ -0,0 +1,202 @@
++import { describe, it, expect, vi } from 'vitest';
++import {
++  EMPTY_PHYSICS_FRAME,
++  capturePhysicsFrame,
++  physicsFrameTransferables,
++  encodeQueryFilter,
++  servePhysicsQuery,
++  lookupCharacterState,
++  type PhysicsWireWasm,
++} from './physics-wire';
++
++describe('physics-wire', () => {
++  it('EMPTY_PHYSICS_FRAME has zero-length ArrayBuffers and no transferables', () => {
++    expect(EMPTY_PHYSICS_FRAME.collisions.byteLength).toBe(0);
++    expect(EMPTY_PHYSICS_FRAME.contactForces.byteLength).toBe(0);
++    expect(EMPTY_PHYSICS_FRAME.characters.byteLength).toBe(0);
++    expect(physicsFrameTransferables(EMPTY_PHYSICS_FRAME)).toEqual([]);
++  });
++
++  it('capturePhysicsFrame calls all counts and ptrs before reading engine_memory().buffer once and slices exact sizes', () => {
++    const mem = new WebAssembly.Memory({ initial: 1 });
++    const dv = new DataView(mem.buffer);
++
++    // 1 collision event (12 B at offset 64): entityA=10, entityB=20, stopped(1), sensor(1), removed(1)
++    dv.setUint32(64, 10, true);
++    dv.setUint32(68, 20, true);
++    dv.setUint8(72, 1);
++    dv.setUint8(73, 1);
++    dv.setUint8(74, 1);
++
++    // 1 contact force event (20 B at offset 128): entityA=3, entityB=4, mag=42.5, nx=0, ny=1
++    dv.setUint32(128, 3, true);
++    dv.setUint32(132, 4, true);
++    dv.setFloat32(136, 42.5, true);
++    dv.setFloat32(140, 0, true);
++    dv.setFloat32(144, 1, true);
++
++    // 2 character states (16 B at offset 256): [7, 1], [12, 3]
++    dv.setUint32(256, 7, true);
++    dv.setUint32(260, 1, true);
++    dv.setUint32(264, 12, true);
++    dv.setUint32(268, 3, true);
++
++    const callOrder: string[] = [];
++    const glue: PhysicsWireWasm = {
++      engine_collision_events_count: () => { callOrder.push('colCount'); return 1; },
++      engine_collision_events_ptr: () => { callOrder.push('colPtr'); return 64; },
++      engine_contact_force_events_count: () => { callOrder.push('forceCount'); return 1; },
++      engine_contact_force_events_ptr: () => { callOrder.push('forcePtr'); return 128; },
++      engine_character_states_count: () => { callOrder.push('charCount'); return 2; },
++      engine_character_states_ptr: () => {
++        callOrder.push('charPtr');
++        // Grow WASM memory right before engine_memory() is read: detaches previous ArrayBuffer.
++        mem.grow(1);
++        return 256;
++      },
++      engine_memory: () => { callOrder.push('memory'); return mem; },
++      engine_physics_raycast: () => -1,
++      engine_physics_raycast_result_ptr: () => 0,
++      engine_physics_overlap_aabb: () => 0,
++      engine_physics_overlap_circle: () => 0,
++      engine_physics_overlap_results_ptr: () => 0,
++    };
++
++    const frame = capturePhysicsFrame(glue);
++
++    expect(callOrder).toEqual([
++      'colCount',
++      'colPtr',
++      'forceCount',
++      'forcePtr',
++      'charCount',
++      'charPtr',
++      'memory',
++    ]);
++    expect(frame.collisions.byteLength).toBe(12);
++    expect(frame.contactForces.byteLength).toBe(20);
++    expect(frame.characters.byteLength).toBe(16);
++
++    // Mutate WASM memory after capture: frame copies must remain isolated.
++    new Uint8Array(mem.buffer).fill(0xff, 64, 272);
++    expect(new DataView(frame.collisions).getUint32(0, true)).toBe(10);
++    expect(new DataView(frame.contactForces).getFloat32(8, true)).toBeCloseTo(42.5);
++    expect(new Uint32Array(frame.characters)).toEqual(new Uint32Array([7, 1, 12, 3]));
++    expect(physicsFrameTransferables(frame)).toEqual([
++      frame.collisions,
++      frame.contactForces,
++      frame.characters,
++    ]);
++  });
++
++  it('encodeQueryFilter sets bit 0 by default, clears it for includeSensors, and packs groups + exclude', () => {
++    expect(encodeQueryFilter()).toEqual({ flags: 1, groups: 0, exclude: 0 });
++    expect(encodeQueryFilter({})).toEqual({ flags: 1, groups: 0, exclude: 0 });
++    expect(encodeQueryFilter({ includeSensors: true })).toEqual({ flags: 0, groups: 0, exclude: 0 });
++    expect(encodeQueryFilter({ groups: { membership: 0x0005, filter: 0x8002 } })).toEqual({
++      flags: 3,
++      groups: ((0x8002 << 16) | 0x0005) >>> 0,
++      exclude: 0,
++    });
++    expect(encodeQueryFilter({ exclude: 99 })).toEqual({ flags: 5, groups: 0, exclude: 99 });
++    expect(
++      encodeQueryFilter({
++        includeSensors: true,
++        groups: { membership: 1, filter: 2 },
++        exclude: 7,
++      }),
++    ).toEqual({
++      flags: 6,
++      groups: 0x00020001,
++      exclude: 7,
++    });
++  });
++
++  it('servePhysicsQuery handles raycast, aabb, circle, memory growth, and thrown exports', () => {
++    const mem = new WebAssembly.Memory({ initial: 1 });
++    const dv = new DataView(mem.buffer);
++    // Raycast result [toi, nx, ny] at offset 32
++    dv.setFloat32(32, 3.5, true);
++    dv.setFloat32(36, 0, true);
++    dv.setFloat32(40, 1, true);
++    // Overlap entity IDs [11, 22] at offset 64
++    dv.setUint32(64, 11, true);
++    dv.setUint32(68, 22, true);
++
++    const raycastSpy = vi.fn(() => 7);
++    const aabbSpy = vi.fn(() => 2);
++    const circleSpy = vi.fn(() => 0);
++
++    const glue: PhysicsWireWasm = {
++      engine_collision_events_count: () => 0,
++      engine_collision_events_ptr: () => 0,
++      engine_contact_force_events_count: () => 0,
++      engine_contact_force_events_ptr: () => 0,
++      engine_character_states_count: () => 0,
++      engine_character_states_ptr: () => 0,
++      engine_memory: () => mem,
++      engine_physics_raycast: raycastSpy,
++      engine_physics_raycast_result_ptr: () => 32,
++      engine_physics_overlap_aabb: aabbSpy,
++      engine_physics_overlap_circle: circleSpy,
++      engine_physics_overlap_results_ptr: () => {
++        mem.grow(1);
++        return 64;
++      },
++    };
++
++    const rayRes = servePhysicsQuery(glue, {
++      type: 'raycast',
++      ox: 0, oy: 1, dx: 1, dy: 0, maxToi: 50,
++      options: { exclude: 5 },
++    });
++    expect(raycastSpy).toHaveBeenCalledWith(0, 1, 1, 0, 50, 5, 0, 5);
++    expect(rayRes).toEqual({
++      ok: true,
++      type: 'raycast',
++      hit: { entityId: 7, toi: 3.5, normalX: 0, normalY: 1 },
++    });
++
++    const aabbRes = servePhysicsQuery(glue, {
++      type: 'aabb',
++      minX: -1, minY: -2, maxX: 3, maxY: 4,
++      options: { includeSensors: true, groups: { membership: 2, filter: 4 } },
++    });
++    expect(aabbSpy).toHaveBeenCalledWith(-1, -2, 3, 4, 2, 0x00040002, 0);
++    expect(aabbRes).toEqual({ ok: true, type: 'aabb', entities: [11, 22] });
++
++    const circleRes = servePhysicsQuery(glue, {
++      type: 'circle',
++      cx: 0, cy: 0, radius: 5,
++    });
++    expect(circleSpy).toHaveBeenCalledWith(0, 0, 5, 1, 0, 0);
++    expect(circleRes).toEqual({ ok: true, type: 'circle', entities: [] });
++
++    const throwingGlue: PhysicsWireWasm = {
++      ...glue,
++      engine_physics_raycast: () => {
++        throw new Error('wasm trap');
++      },
++    };
++    expect(
++      servePhysicsQuery(throwingGlue, {
++        type: 'raycast',
++        ox: 0, oy: 0, dx: 1, dy: 0, maxToi: 10,
++      }),
++    ).toEqual({ ok: false, error: 'wasm trap' });
++  });
++
++  it('lookupCharacterState binary-searches sorted [entityId, bits] pairs', () => {
++    const empty = new Uint32Array(0);
++    expect(lookupCharacterState(empty, 5)).toBe(0);
++
++    const table = new Uint32Array([2, 1, 7, 2, 15, 3, 40, 0]);
++    expect(lookupCharacterState(table, 2)).toBe(1);
++    expect(lookupCharacterState(table, 7)).toBe(2);
++    expect(lookupCharacterState(table, 15)).toBe(3);
++    expect(lookupCharacterState(table, 40)).toBe(0);
++    expect(lookupCharacterState(table, 1)).toBe(0);
++    expect(lookupCharacterState(table, 10)).toBe(0);
++    expect(lookupCharacterState(table, 99)).toBe(0);
++  });
++});
+diff --git a/ts/src/physics-wire.ts b/ts/src/physics-wire.ts
+new file mode 100644
+index 0000000..2f97523
+--- /dev/null
++++ b/ts/src/physics-wire.ts
+@@ -0,0 +1,289 @@
++import type { RaycastHit } from './physics-api';
++
++/**
++ * Byte size of one `HyperionCollisionEvent` record in WASM linear memory.
++ */
++export const COLLISION_RECORD_BYTES = 12;
++
++/**
++ * Byte size of one `HyperionContactForceEvent` record in WASM linear memory.
++ */
++export const CONTACT_FORCE_RECORD_BYTES = 20;
++
++/**
++ * Byte size of one `[entity_id: u32, bits: u32]` record in the sorted
++ * character states table (`engine_character_states_ptr`).
++ */
++export const CHARACTER_STATE_RECORD_BYTES = 8;
++
++const QUERY_EXCLUDE_SENSORS = 1;
++const QUERY_USE_GROUPS = 2;
++const QUERY_USE_EXCLUDE = 4;
++
++/**
++ * Isolated per-tick physics outputs captured from WASM linear memory after
++ * `engine_update`. Each buffer is an independent `.slice()` copy safe to hold
++ * across memory growth or transfer across `MessagePort`/`Worker` boundaries.
++ */
++export interface PhysicsFrame {
++  readonly collisions: ArrayBuffer;
++  readonly contactForces: ArrayBuffer;
++  readonly characters: ArrayBuffer;
++}
++
++/** Shared empty physics frame (never passed directly to transfer lists). */
++export const EMPTY_PHYSICS_FRAME: PhysicsFrame = {
++  collisions: new ArrayBuffer(0),
++  contactForces: new ArrayBuffer(0),
++  characters: new ArrayBuffer(0),
++};
++
++/** Optional Rapier query filter parameters supported by raycast / overlap queries. */
++export interface PhysicsQueryOptions {
++  /** Include sensor colliders in query hits/overlaps. Default: false. */
++  includeSensors?: boolean;
++  /** Interaction group bitmasks: low 16 bits membership, high 16 bits filter. */
++  groups?: {
++    membership: number;
++    filter: number;
++  };
++  /** Entity ID whose rigid body should be excluded from results. */
++  exclude?: number;
++}
++
++/** Packed wire tuple passed to WASM physics query exports. */
++export interface EncodedQueryFilter {
++  readonly flags: number;
++  readonly groups: number;
++  readonly exclude: number;
++}
++
++/** Discriminated union of physics spatial queries routed over a bridge/worker. */
++export type PhysicsQueryRequest =
++  | {
++      readonly type: 'raycast';
++      readonly ox: number;
++      readonly oy: number;
++      readonly dx: number;
++      readonly dy: number;
++      readonly maxToi: number;
++      readonly options?: PhysicsQueryOptions;
++    }
++  | {
++      readonly type: 'aabb';
++      readonly minX: number;
++      readonly minY: number;
++      readonly maxX: number;
++      readonly maxY: number;
++      readonly options?: PhysicsQueryOptions;
++    }
++  | {
++      readonly type: 'circle';
++      readonly cx: number;
++      readonly cy: number;
++      readonly radius: number;
++      readonly options?: PhysicsQueryOptions;
++    };
++
++/** Response returned by `servePhysicsQuery` and bridge/worker query channels. */
++export type PhysicsQueryResponse =
++  | { readonly ok: true; readonly type: 'raycast'; readonly hit: RaycastHit | null }
++  | { readonly ok: true; readonly type: 'aabb' | 'circle'; readonly entities: number[] }
++  | { readonly ok: false; readonly error: string };
++
++/** Minimal WASM export surface used to capture physics frames and serve queries. */
++export interface PhysicsWireWasm {
++  engine_memory(): WebAssembly.Memory;
++  engine_collision_events_count(): number;
++  engine_collision_events_ptr(): number;
++  engine_contact_force_events_count(): number;
++  engine_contact_force_events_ptr(): number;
++  engine_character_states_count(): number;
++  engine_character_states_ptr(): number;
++  engine_physics_raycast(
++    ox: number,
++    oy: number,
++    dx: number,
++    dy: number,
++    maxToi: number,
++    flags: number,
++    groups: number,
++    exclude: number,
++  ): number;
++  engine_physics_raycast_result_ptr(): number;
++  engine_physics_overlap_aabb(
++    minX: number,
++    minY: number,
++    maxX: number,
++    maxY: number,
++    flags: number,
++    groups: number,
++    exclude: number,
++  ): number;
++  engine_physics_overlap_circle(
++    cx: number,
++    cy: number,
++    radius: number,
++    flags: number,
++    groups: number,
++    exclude: number,
++  ): number;
++  engine_physics_overlap_results_ptr(): number;
++}
++
++/**
++ * Capture collision events, contact force events, and sorted character controller
++ * states into isolated `ArrayBuffer` slices.
++ *
++ * All WASM count/ptr exports run before `engine_memory().buffer` is read once,
++ * preventing detached-buffer errors if any export grows linear memory (P4).
++ */
++export function capturePhysicsFrame(glue: PhysicsWireWasm): PhysicsFrame {
++  const colCount = glue.engine_collision_events_count();
++  const colPtr = glue.engine_collision_events_ptr();
++  const forceCount = glue.engine_contact_force_events_count();
++  const forcePtr = glue.engine_contact_force_events_ptr();
++  const charCount = glue.engine_character_states_count();
++  const charPtr = glue.engine_character_states_ptr();
++
++  if (colCount === 0 && forceCount === 0 && charCount === 0) {
++    return EMPTY_PHYSICS_FRAME;
++  }
++
++  const buf = glue.engine_memory().buffer;
++  return {
++    collisions:
++      colCount > 0 && colPtr !== 0
++        ? buf.slice(colPtr, colPtr + colCount * COLLISION_RECORD_BYTES)
++        : new ArrayBuffer(0),
++    contactForces:
++      forceCount > 0 && forcePtr !== 0
++        ? buf.slice(forcePtr, forcePtr + forceCount * CONTACT_FORCE_RECORD_BYTES)
++        : new ArrayBuffer(0),
++    characters:
++      charCount > 0 && charPtr !== 0
++        ? buf.slice(charPtr, charPtr + charCount * CHARACTER_STATE_RECORD_BYTES)
++        : new ArrayBuffer(0),
++  };
++}
++
++/**
++ * Collect the non-empty transferable `ArrayBuffer`s backing a `PhysicsFrame`.
++ */
++export function physicsFrameTransferables(frame: PhysicsFrame): Transferable[] {
++  const transfer: Transferable[] = [];
++  if (frame.collisions.byteLength > 0) transfer.push(frame.collisions);
++  if (frame.contactForces.byteLength > 0) transfer.push(frame.contactForces);
++  if (frame.characters.byteLength > 0) transfer.push(frame.characters);
++  return transfer;
++}
++
++/**
++ * Encode `PhysicsQueryOptions` into the `(flags, groups, exclude)` ABI tuple
++ * decoded by `physics::build_query_filter` in Rust.
++ */
++export function encodeQueryFilter(options?: PhysicsQueryOptions): EncodedQueryFilter {
++  let flags = options?.includeSensors ? 0 : QUERY_EXCLUDE_SENSORS;
++  let groups = 0;
++  let exclude = 0;
++
++  if (options?.groups !== undefined) {
++    flags |= QUERY_USE_GROUPS;
++    groups = (((options.groups.filter & 0xffff) << 16) | (options.groups.membership & 0xffff)) >>> 0;
++  }
++  if (options?.exclude !== undefined) {
++    flags |= QUERY_USE_EXCLUDE;
++    exclude = options.exclude >>> 0;
++  }
++
++  return { flags, groups, exclude };
++}
++
++/**
++ * Execute one spatial physics query against `glue` and copy its result out of
++ * WASM linear memory. Any thrown WASM/runtime error is returned as `{ ok: false, error }`.
++ */
++export function servePhysicsQuery(
++  glue: PhysicsWireWasm,
++  query: PhysicsQueryRequest,
++): PhysicsQueryResponse {
++  try {
++    const { flags, groups, exclude } = encodeQueryFilter(query.options);
++
++    if (query.type === 'raycast') {
++      const entityId = glue.engine_physics_raycast(
++        query.ox,
++        query.oy,
++        query.dx,
++        query.dy,
++        query.maxToi,
++        flags,
++        groups,
++        exclude,
++      );
++      if (entityId < 0) {
++        return { ok: true, type: 'raycast', hit: null };
++      }
++      const ptr = glue.engine_physics_raycast_result_ptr();
++      const view = new Float32Array(glue.engine_memory().buffer, ptr, 3);
++      return {
++        ok: true,
++        type: 'raycast',
++        hit: {
++          entityId,
++          toi: view[0],
++          normalX: view[1],
++          normalY: view[2],
++        },
++      };
++    }
++
++    const count =
++      query.type === 'aabb'
++        ? glue.engine_physics_overlap_aabb(
++            query.minX,
++            query.minY,
++            query.maxX,
++            query.maxY,
++            flags,
++            groups,
++            exclude,
++          )
++        : glue.engine_physics_overlap_circle(
++            query.cx,
++            query.cy,
++            query.radius,
++            flags,
++            groups,
++            exclude,
++          );
++    if (count === 0) {
++      return { ok: true, type: query.type, entities: [] };
++    }
++    const ptr = glue.engine_physics_overlap_results_ptr();
++    const view = new Uint32Array(glue.engine_memory().buffer, ptr, count);
++    return { ok: true, type: query.type, entities: Array.from(view) };
++  } catch (err) {
++    return {
++      ok: false,
++      error: err instanceof Error ? err.message : String(err),
++    };
++  }
++}
++
++/**
++ * Binary-search a sorted `[entityId: u32, statusBits: u32]` character states table.
++ * Returns `0` when the entity has no character controller entry.
++ */
++export function lookupCharacterState(characters: Uint32Array, entityId: number): number {
++  let lo = 0;
++  let hi = (characters.length >>> 1) - 1;
++  while (lo <= hi) {
++    const mid = (lo + hi) >>> 1;
++    const id = characters[mid * 2];
++    if (id === entityId) return characters[mid * 2 + 1];
++    if (id < entityId) lo = mid + 1;
++    else hi = mid - 1;
++  }
++  return 0;
++}
+diff --git a/ts/src/worker-bridge.test.ts b/ts/src/worker-bridge.test.ts
+index 3409091..e5743f1 100644
+--- a/ts/src/worker-bridge.test.ts
++++ b/ts/src/worker-bridge.test.ts
+@@ -1,6 +1,7 @@
+ import { describe, it, expect, vi, afterEach } from 'vitest';
+ import { createDirectBridge, createWorkerBridge, createFullIsolationBridge } from './worker-bridge';
+ import { WasmBuildError, WorkerStartError, type InitializedWasm } from './wasm-loader';
++import { EMPTY_PHYSICS_FRAME } from './physics-wire';
+ 
+ // Phase 5b §4.2: `transparentCount` and `entityIdsGeneration` must reach
+ // `latestRenderState` in every mode. The worker messages are untyped, so these
+@@ -277,4 +278,116 @@ describe('Task 7 build options, ready features, error classes, and physicsConfig
+     expect(bridge.wasmFeatures?.physics2d).toBe(true);
+     bridge.destroy();
+   });
++
++  it('Mode C captures physics frames via engine_memory() (no .memory property) in both empty and non-empty count branches, and answers physicsQuery', async () => {
++    const mem = new WebAssembly.Memory({ initial: 1 });
++    const dv = new DataView(mem.buffer);
++    let entityCount = 0;
++
++    // 1 collision event at offset 512 (12 B): entityA=10, entityB=20, stopped=1, sensor=1, removed=1
++    dv.setUint32(512, 10, true);
++    dv.setUint32(516, 20, true);
++    dv.setUint8(520, 1);
++    dv.setUint8(521, 1);
++    dv.setUint8(522, 1);
++    // 1 character state at offset 640 (8 B): [entity=7, bits=3]
++    dv.setUint32(640, 7, true);
++    dv.setUint32(644, 3, true);
++    // Raycast hit [toi, nx, ny] at offset 768
++    dv.setFloat32(768, 4.5, true);
++    dv.setFloat32(772, 0, true);
++    dv.setFloat32(776, -1, true);
++
++    const glue: Record<string, unknown> = {
++      default: vi.fn(),
++      engine_init: () => {},
++      engine_push_commands: () => {},
++      engine_update: () => {},
++      engine_render_state_count: () => entityCount,
++      engine_render_state_ptr: () => 0,
++      engine_render_state_f32_len: () => 0,
++      engine_gpu_entity_count: () => entityCount,
++      engine_gpu_transforms_ptr: () => 0,
++      engine_gpu_transforms_f32_len: () => 0,
++      engine_gpu_bounds_ptr: () => 0,
++      engine_gpu_bounds_f32_len: () => 0,
++      engine_gpu_render_meta_ptr: () => 0,
++      engine_gpu_render_meta_len: () => 0,
++      engine_gpu_tex_indices_ptr: () => 0,
++      engine_gpu_tex_indices_len: () => 0,
++      engine_gpu_prim_params_ptr: () => 0,
++      engine_gpu_prim_params_f32_len: () => 0,
++      engine_gpu_entity_ids_ptr: () => 0,
++      engine_gpu_entity_ids_len: () => 0,
++      engine_listener_x: () => 0,
++      engine_listener_y: () => 0,
++      engine_listener_z: () => 0,
++      engine_tick_count: () => 1n,
++      engine_memory: () => mem, // NOTE: deliberately NO `.memory` property on glue!
++      engine_dirty_count: () => 0,
++      engine_dirty_ratio: () => 0,
++      engine_staging_ptr: () => 0,
++      engine_staging_u32_len: () => 0,
++      engine_staging_indices_ptr: () => 0,
++      engine_staging_indices_len: () => 0,
++      engine_physics_configure: (_gx: number, _gy: number, _upm: number) => true,
++      engine_collision_events_count: () => 1,
++      engine_collision_events_ptr: () => 512,
++      engine_contact_force_events_count: () => 0,
++      engine_contact_force_events_ptr: () => 0,
++      engine_physics_raycast: (_a: number, _b: number, _c: number, _d: number, _e: number, _f: number, _g: number, _h: number) => 10,
++      engine_physics_raycast_result_ptr: () => 768,
++      engine_physics_overlap_aabb: (_a: number, _b: number, _c: number, _d: number, _e: number, _f: number, _g: number) => 0,
++      engine_physics_overlap_circle: (_a: number, _b: number, _c: number, _d: number, _e: number, _f: number) => 0,
++      engine_physics_overlap_results_ptr: () => 0,
++      engine_character_states_count: () => 1,
++      engine_character_states_ptr: () => 640,
++    };
++
++    vi.stubGlobal('crossOriginIsolated', true);
++    const bridge = await createDirectBridge(async () => ({ glue, output: {} }), { build: 'physics' });
++
++    // Empty world (count === 0) still captures physics frames.
++    entityCount = 0;
++    bridge.tick(1 / 60);
++    // Non-empty world (count > 0) also captures physics frames, queued FIFO.
++    entityCount = 2;
++    bridge.tick(1 / 60);
++
++    const frames = bridge.takePhysicsFrames!();
++    expect(frames).toHaveLength(2);
++    expect(new DataView(frames[0].collisions).getUint32(0, true)).toBe(10);
++    expect(new Uint32Array(frames[1].characters)).toEqual(new Uint32Array([7, 3]));
++    expect(bridge.takePhysicsFrames!()).toEqual([]);
++
++    const qRes = await bridge.physicsQuery!({
++      type: 'raycast',
++      ox: 0, oy: 0, dx: 1, dy: 0, maxToi: 20,
++    });
++    expect(qRes).toEqual({
++      ok: true,
++      type: 'raycast',
++      hit: { entityId: 10, toi: 4.5, normalX: 0, normalY: -1 },
++    });
++
++    bridge.destroy();
++  });
++
++  it('Mode C plain core glue does not throw on tick, takePhysicsFrames, or physicsQuery', async () => {
++    vi.stubGlobal('crossOriginIsolated', true);
++    const coreBridge = await createDirectBridge(async () => fakeInitWasm(0));
++    expect(coreBridge.wasmFeatures?.physics2d).toBe(false);
++    expect(() => coreBridge.tick(1 / 60)).not.toThrow();
++    expect(coreBridge.takePhysicsFrames?.() ?? []).toEqual([]);
++    const qRes = await coreBridge.physicsQuery!({
++      type: 'raycast',
++      ox: 0, oy: 0, dx: 1, dy: 0, maxToi: 10,
++    });
++    expect(qRes.ok).toBe(false);
++    if (!qRes.ok) {
++      expect(qRes.error).toMatch(/core.*physics: '2d'/);
++    }
++    expect(EMPTY_PHYSICS_FRAME.collisions.byteLength).toBe(0);
++    coreBridge.destroy();
++  });
+ });
+diff --git a/ts/src/worker-bridge.ts b/ts/src/worker-bridge.ts
+index f290fb4..d7f437a 100644
+--- a/ts/src/worker-bridge.ts
++++ b/ts/src/worker-bridge.ts
+@@ -20,6 +20,14 @@ import {
+ import { BackpressuredProducer } from "./backpressure";
+ import { WorkerSupervisor } from "./supervisor";
+ import { TickSequencer } from "./tick-sequencer";
++import {
++  capturePhysicsFrame,
++  servePhysicsQuery,
++  type PhysicsFrame,
++  type PhysicsQueryRequest,
++  type PhysicsQueryResponse,
++  type PhysicsWireWasm,
++} from "./physics-wire";
+ 
+ export interface BridgeOptions {
+   build?: WasmBuild;
+@@ -105,6 +113,10 @@ export interface EngineBridge {
+   readonly nextTickSeq?: number;
+   /** The latest tick the engine has fully processed, and its fixed-tick count after it. */
+   readonly processed?: { readonly seq: number; readonly tickCount: number };
++  /** Drain FIFO physics frames captured since the last call. */
++  takePhysicsFrames?(): PhysicsFrame[];
++  /** Execute a spatial physics query against the simulation thread. */
++  physicsQuery?(query: PhysicsQueryRequest): Promise<PhysicsQueryResponse>;
+ }
+ 
+ /**
+@@ -569,6 +581,7 @@ export async function createDirectBridge(
+ 
+   let latestRenderState: GPURenderState | null = null;
+   const ticksC = new TickSequencer();
++  const physicsFrames: PhysicsFrame[] = [];
+ 
+   return {
+     mode: ExecutionMode.SingleThread,
+@@ -588,6 +601,9 @@ export async function createDirectBridge(
+ 
+       const tickCount = Number(engine.engine_tick_count());
+       ticksC.ack(seq, tickCount); // push and update are synchronous here
++      if (wasmFeatures.physics2d) {
++        physicsFrames.push(capturePhysicsFrame(engine as unknown as PhysicsWireWasm));
++      }
+       const count = engine.engine_gpu_entity_count();
+       // Read in both literals below, empty world included. NaN, never 0, when
+       // the build lacks the export (render/frame-inputs.ts).
+@@ -692,7 +708,19 @@ export async function createDirectBridge(
+       // Already ready.
+     },
+     destroy() {
+-      // Nothing to terminate.
++      physicsFrames.length = 0;
++    },
++    takePhysicsFrames() {
++      return physicsFrames.splice(0);
++    },
++    physicsQuery(query: PhysicsQueryRequest) {
++      if (!wasmFeatures.physics2d) {
++        return Promise.resolve({
++          ok: false as const,
++          error: `Physics query failed: loaded WASM build '${build}' lacks physics-2d. Pass physics: '2d' to Hyperion.create() (rebuild with: npm --prefix ts run build:wasm:physics).`,
++        });
++      }
++      return Promise.resolve(servePhysicsQuery(engine as unknown as PhysicsWireWasm, query));
+     },
+     get latestRenderState() {
+       return latestRenderState;
+-- 
+2.56.1
+

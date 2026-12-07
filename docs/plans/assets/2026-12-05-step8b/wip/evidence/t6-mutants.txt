@@ -1,0 +1,38 @@
+# Task 6 Mutation Testing Results (2026-12-06T22:22:08+01:00)
+# Base commit in mirror: 485f7ee
+
+=== M1: refill_character_states sorts descending instead of ascending (unsorted/wrong order) ===
+RESULT: KILLED (non-zero exit)
+test p50_character_states_table_is_sorted_and_tracks_lifecycle ... FAILED
+test p51_character_states_table_encodes_grounded_and_sliding_bits ... FAILED
+thread 'p50_character_states_table_is_sorted_and_tracks_lifecycle' (285) panicked at crates/hyperion-core/tests/verify_physics.rs:1804:5:
+thread 'p51_character_states_table_encodes_grounded_and_sliding_bits' (286) panicked at crates/hyperion-core/tests/verify_physics.rs:1842:5:
+test result: FAILED. 65 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+=== M2: build_query_filter swaps membership and filter halves in QUERY_USE_GROUPS ===
+RESULT: KILLED (non-zero exit)
+test p52_query_filters_sensors_groups_and_exclude ... FAILED
+thread 'p52_query_filters_sensors_groups_and_exclude' (541) panicked at crates/hyperion-core/tests/verify_physics.rs:1877:5:
+test result: FAILED. 66 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+=== M3: build_query_filter ignores QUERY_USE_EXCLUDE ===
+RESULT: KILLED (non-zero exit)
+test p52_query_filters_sensors_groups_and_exclude ... FAILED
+thread 'p52_query_filters_sensors_groups_and_exclude' (792) panicked at crates/hyperion-core/tests/verify_physics.rs:1886:5:
+test result: FAILED. 66 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+=== M4: build_query_filter ignores QUERY_EXCLUDE_SENSORS ===
+RESULT: KILLED (non-zero exit)
+test p52_query_filters_sensors_groups_and_exclude ... FAILED
+thread 'p52_query_filters_sensors_groups_and_exclude' (1043) panicked at crates/hyperion-core/tests/verify_physics.rs:1865:5:
+test result: FAILED. 66 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+=== M5: Engine::update omits refill_character_states() ===
+RESULT: KILLED (non-zero exit)
+test p50_character_states_table_is_sorted_and_tracks_lifecycle ... FAILED
+test p51_character_states_table_encodes_grounded_and_sliding_bits ... FAILED
+thread 'p50_character_states_table_is_sorted_and_tracks_lifecycle' (1293) panicked at crates/hyperion-core/tests/verify_physics.rs:1804:5:
+thread 'p51_character_states_table_encodes_grounded_and_sliding_bits' (1294) panicked at crates/hyperion-core/tests/verify_physics.rs:1842:5:
+test result: FAILED. 65 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+SUMMARY: 5/5 killed

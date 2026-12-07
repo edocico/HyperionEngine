@@ -1,0 +1,334 @@
+
+ RUN  v4.1.10 /home/edoardo/.gemini/antigravity/brain/a5d2287e-7863-48bd-99fb-f001f3bb7181/scratch/step8b-mirror/ts
+
+ ❯ src/pending-requests.test.ts (0 test)
+ ❯ src/engine-worker-runtime.test.ts (0 test)
+stderr | src/worker-bridge.test.ts > Task 7 build options, ready features, error classes, and physicsConfig > Mode B sends { build, physicsConfig }, sets wasmFeatures, and splits WasmBuildError from WorkerStartError
+Engine Worker error: missing
+
+stderr | src/worker-bridge.test.ts > Task 7 build options, ready features, error classes, and physicsConfig > Mode A sends { build, physicsConfig }, sets wasmFeatures, and rejects both error classes
+ECS Worker error: 404
+
+ ❯ src/worker-bridge.test.ts (17 tests | 4 failed) 21ms
+     ✓ reads both exports into the non-empty and the empty-world state 3ms
+     ✓ turns missing exports into NaN, never 0 1ms
+     ✓ copies them from the tick-done renderState 1ms
+     ✓ turns fields an older engine worker never sent into NaN 0ms
+     ✓ copies them for the main thread and forwards them to the render worker 1ms
+     ✓ turns missing fields into NaN on the main thread 0ms
+     ✓ Mode B sends { build, physicsConfig }, sets wasmFeatures, and splits WasmBuildError from WorkerStartError 3ms
+     ✓ Mode A sends { build, physicsConfig }, sets wasmFeatures, and rejects both error classes 1ms
+     ✓ Mode C never re-calls default() and applies physicsConfig after engine_init before ready 1ms
+     ✓ Mode C captures physics frames via engine_memory() (no .memory property) in both empty and non-empty count branches, and answers physicsQuery 1ms
+     ✓ Mode C plain core glue does not throw on tick, takePhysicsFrames, or physicsQuery 1ms
+     ✓ Task 9 Mode B & A: tick messages carry post-flush head so a lagging worker reads only each tick's commands 1ms
+     ✓ Task 9 Mode C: reads up to post-flush head on each tick 0ms
+     × Mode B: two tick-done messages queue physics frames FIFO, fill omitted physics with EMPTY_PHYSICS_FRAME, and ack before dispatch 3ms
+     × Mode A (P17): empty-world physics frames reach takePhysicsFrames, and render-worker forwards never carry physics or frame buffers 1ms
+     × Mode B & A query batching: pre-tick queries flush in one batch ahead of tick; paused queries flush on microtask 1ms
+     × Mode B & A close policies: destroy rejects queries with AbortError and resolves state-hash with null; post-ready fail rejects queries with Error and resolves state-hash with null 1ms
+stderr | src/hyperion.test.ts > Hyperion entity id reuse (step 1b) > the entity that reuses an id inherits no selection, immediate position, emitter or sensor callback
+[Hyperion] Physics API used on WASM build 'core' without physics-2d. Pass physics: '2d' to Hyperion.create() to enable 2D physics.
+
+stderr | src/hyperion.test.ts > Hyperion entity id reuse (step 1b) > raw.despawn: an id owned by a live handle throws, a double despawn is a no-op
+[Hyperion] raw.despawn(1): not a live entity (already despawned, or never spawned). Ignored; further ones are silent.
+
+stderr | src/hyperion.test.ts > Hyperion.create build selection, fallback chain, and wasmFeatures (step 8b, Task 7, P3) > Mode B failing to start (WorkerStartError) falls back to Mode C with the same build and physicsConfig
+[Hyperion] Mode B failed, trying next fallback: WorkerStartError: worker dead
+    at Object.<anonymous> (/home/edoardo/.gemini/antigravity/brain/a5d2287e-7863-48bd-99fb-f001f3bb7181/scratch/step8b-mirror/ts/src/hyperion.test.ts:1340:45)
+    at Object.Mock [as ready] (file:///home/edoardo/Code/HyperionEngine/ts/node_modules/@vitest/spy/dist/index.js:332:34)
+    at Hyperion.create (/home/edoardo/.gemini/antigravity/brain/a5d2287e-7863-48bd-99fb-f001f3bb7181/scratch/step8b-mirror/ts/src/hyperion.ts:223:22)
+    at /home/edoardo/.gemini/antigravity/brain/a5d2287e-7863-48bd-99fb-f001f3bb7181/scratch/step8b-mirror/ts/src/hyperion.test.ts:1346:35
+    at file:///home/edoardo/Code/HyperionEngine/ts/node_modules/@vitest/runner/dist/chunk-artifact.js:302:11
+    at file:///home/edoardo/Code/HyperionEngine/ts/node_modules/@vitest/runner/dist/chunk-artifact.js:1903:26
+    at file:///home/edoardo/Code/HyperionEngine/ts/node_modules/@vitest/runner/dist/chunk-artifact.js:2326:20
+    at new Promise (<anonymous>)
+    at runWithCancel (file:///home/edoardo/Code/HyperionEngine/ts/node_modules/@vitest/runner/dist/chunk-artifact.js:2323:10)
+    at file:///home/edoardo/Code/HyperionEngine/ts/node_modules/@vitest/runner/dist/chunk-artifact.js:2305:20
+
+stderr | src/hyperion.test.ts > Hyperion.create build selection, fallback chain, and wasmFeatures (step 8b, Task 7, P3) > passes { build, physicsConfig } to the last-resort Mode C bridge as well
+[Hyperion] Mode B failed, trying next fallback: WorkerStartError: B down
+    at Object.<anonymous> (/home/edoardo/.gemini/antigravity/brain/a5d2287e-7863-48bd-99fb-f001f3bb7181/scratch/step8b-mirror/ts/src/hyperion.test.ts:1382:45)
+    at Object.Mock [as ready] (file:///home/edoardo/Code/HyperionEngine/ts/node_modules/@vitest/spy/dist/index.js:332:34)
+    at Hyperion.create (/home/edoardo/.gemini/antigravity/brain/a5d2287e-7863-48bd-99fb-f001f3bb7181/scratch/step8b-mirror/ts/src/hyperion.ts:223:22)
+    at /home/edoardo/.gemini/antigravity/brain/a5d2287e-7863-48bd-99fb-f001f3bb7181/scratch/step8b-mirror/ts/src/hyperion.test.ts:1392:35
+    at file:///home/edoardo/Code/HyperionEngine/ts/node_modules/@vitest/runner/dist/chunk-artifact.js:302:11
+    at file:///home/edoardo/Code/HyperionEngine/ts/node_modules/@vitest/runner/dist/chunk-artifact.js:1903:26
+    at file:///home/edoardo/Code/HyperionEngine/ts/node_modules/@vitest/runner/dist/chunk-artifact.js:2326:20
+    at new Promise (<anonymous>)
+    at runWithCancel (file:///home/edoardo/Code/HyperionEngine/ts/node_modules/@vitest/runner/dist/chunk-artifact.js:2323:10)
+    at file:///home/edoardo/Code/HyperionEngine/ts/node_modules/@vitest/runner/dist/chunk-artifact.js:2305:20
+
+stderr | src/hyperion.test.ts > Hyperion.create build selection, fallback chain, and wasmFeatures (step 8b, Task 7, P3) > passes { build, physicsConfig } to the last-resort Mode C bridge as well
+[Hyperion] Mode C failed, trying next fallback: WorkerStartError: C chain down
+    at Object.<anonymous> (/home/edoardo/.gemini/antigravity/brain/a5d2287e-7863-48bd-99fb-f001f3bb7181/scratch/step8b-mirror/ts/src/hyperion.test.ts:1384:50)
+    at Object.Mock [as ready] (file:///home/edoardo/Code/HyperionEngine/ts/node_modules/@vitest/spy/dist/index.js:332:34)
+    at Hyperion.create (/home/edoardo/.gemini/antigravity/brain/a5d2287e-7863-48bd-99fb-f001f3bb7181/scratch/step8b-mirror/ts/src/hyperion.ts:223:22)
+    at processTicksAndRejections (node:internal/process/task_queues:104:5)
+    at /home/edoardo/.gemini/antigravity/brain/a5d2287e-7863-48bd-99fb-f001f3bb7181/scratch/step8b-mirror/ts/src/hyperion.test.ts:1392:20
+    at file:///home/edoardo/Code/HyperionEngine/ts/node_modules/@vitest/runner/dist/chunk-artifact.js:1903:20
+
+ ❯ src/hyperion.test.ts (120 tests | 2 failed) 1591ms
+     ✓ constructs from dependencies 2ms
+     ✓ has physics property 2ms
+     ✓ spawn returns an EntityHandle 1ms
+     ✓ spawn() makes a 3D entity; spawn({ mode: "2d" }) a Transform2D one 1ms
+     ✓ spawn rejects an unknown mode without spending an id or a slot 1ms
+     ✓ spawn auto-increments entity IDs 0ms
+     ✓ destroy calls bridge.destroy and renderer.destroy 0ms
+     ✓ destroy is idempotent 0ms
+     ✓ supports Symbol.dispose 0ms
+     ✓ mode getter returns bridge mode string 1ms
+     ✓ spawn throws when entity limit is reached 1ms
+     ✓ destroy() frees the slot: spawn keeps working past maxEntities cumulative spawns 1ms
+     ✓ destroying a handle twice frees its slot once 0ms
+     ✓ destroy() unregisters the handle from the leak detector 1ms
+     ✓ destroy() switches the leak detector off, once 0ms
+     ✓ destroy() switches the leak detector off before any teardown step: a throwing disableProfiler cannot leave it armed 0ms
+     ✓ destroy() switches the leak detector off before any teardown step: a throwing pluginRegistry.destroyAll cannot leave it armed 0ms
+     ✓ destroy() switches the leak detector off before any teardown step: a throwing loop.stop cannot leave it armed 0ms
+     ✓ destroy() switches the leak detector off before any teardown step: a throwing inputManager.destroy cannot leave it armed 0ms
+     ✓ destroy() switches the leak detector off before any teardown step: a throwing immediateState.clearAll cannot leave it armed 0ms
+     ✓ destroy() switches the leak detector off before any teardown step: a throwing eventBus.destroy cannot leave it armed 0ms
+     ✓ destroy() switches the leak detector off before any teardown step: a throwing audioManager.destroy cannot leave it armed 1ms
+     ✓ destroy() switches the leak detector off before any teardown step: a throwing physicsApi.destroy cannot leave it armed 0ms
+     ✓ destroy() switches the leak detector off before any teardown step: a throwing bridge.destroy cannot leave it armed 0ms
+     ✓ destroy() switches the leak detector off before any teardown step: a throwing renderer.destroy cannot leave it armed 0ms
+     ✓ spawn() refuses, loudly, when every id is live or in quarantine (WASM would drop it silently) 0ms
+     ✓ raw.spawn() draws from the same ids 0ms
+     ✓ MAX_EXTERNAL_ID matches the Rust EntityMap cap 1ms
+     ✓ a destroyed handle is never handed out again (no aliasing) 1ms
+     ✓ spawn throws after engine is destroyed 0ms
+     ✓ works without a renderer (null) 0ms
+     ✓ batch() executes callback synchronously 0ms
+     ✓ loadTexture delegates to textureManager 1ms
+     ✓ loadTextures loads multiple in parallel 1ms
+     ✓ loadTexture throws when no renderer 0ms
+     ✓ stats returns current engine statistics 1ms
+     ✓ stats.tickCount reads from render state 1ms
+     ✓ stats includes frame timing fields 1ms
+     ✓ stats.entityCount updates after spawn/destroy 0ms
+     ✓ resize() updates camera orthographic projection 1ms
+     ✓ compact() is callable 4ms
+     ✓ compact() accepts options 1ms
+     ✓ onDeviceLost callback is stored in config 0ms
+     ✓ use installs a plugin with PluginContext 1ms
+     ✓ unuse calls cleanup returned from install 0ms
+     ✓ use with null renderer provides null rendering/gpu 0ms
+     ✓ destroy() cleans up all plugins 0ms
+     ✓ addHook/removeHook delegates to game loop 1ms
+     ✓ selection getter returns SelectionManager from renderer 0ms
+     ✓ selection returns null when no renderer 1ms
+     ✓ enableOutlines delegates to renderer 1ms
+     ✓ enableOutlines throws when no renderer 0ms
+     ✓ disableOutlines is callable without renderer 0ms
+     ✓ recompileShader delegates to renderer 0ms
+     ✓ recompileShader is safe without renderer 0ms
+     ✓ compressionFormat returns null when no renderer 0ms
+     ✓ engine.input is available 0ms
+     ✓ engine.input.isKeyDown returns false initially 0ms
+     ✓ destroy cleans up InputManager 0ms
+     ✓ engine.picking exists 0ms
+     ✓ hitTest returns null with no entities 1ms
+     ✓ hitTest never returns a light, whose bounding sphere is its range 1ms
+     ✓ still renders a frame when every entity is gone, or the last image stays on screen 1ms
+     ✓ positionImmediate on spawned entity stores shadow state 1ms
+     ✓ spawned entity has immediate state wired through spawn 1ms
+     ✓ destroy clears all immediate state 1ms
+     ✓ audio getter returns AudioManager 0ms
+     ✓ audio getter returns same instance 0ms
+     ✓ destroy calls audioManager.destroy 0ms
+     ✓ pause suspends audio 6ms
+     ✓ resume resumes audio 0ms
+     ✓ audio listener update function exists 0ms
+     ✓ memoryStats returns defaults when no renderer 0ms
+     ✓ enableProfiler/disableProfiler lifecycle 1ms
+     ✓ enableProfiler is idempotent 0ms
+     ✓ disableProfiler is safe when not enabled 0ms
+     ✓ destroy cleans up profiler 0ms
+     ✓ createParticleEmitter delegates to renderer.particleSystem 0ms
+     ✓ destroyParticleEmitter delegates to renderer.particleSystem 0ms
+     ✓ createParticleEmitter returns null when headless (no renderer) 0ms
+     ✓ sets SystemViews on GameLoop from GPURenderState after tick 1ms
+     ✓ preTick sees previous frame views, postTick sees current frame views 0ms
+     ✓ does not set SystemViews when latestRenderState is null 0ms
+     ✓ hands the quality to the renderer on the next frame, once per setQuality 1ms
+     ✓ Mode A (no renderer on this thread): hands the quality to the bridge, for the render worker 0ms
+     ✓ engine.lighting.groups reads the main-thread renderer's texture counts: a sprite light at or past its array's used layers is untextured (round step 8) 1ms
+     ✓ is an async static factory 0ms
+     ✓ probe and readEntityTransforms reject without a main-thread renderer (Mode A, headless) 1ms
+     ✓ probe rejects while the engine is paused: no frame would serve it 1ms
+     ✓ probe and readEntityTransforms delegate to the renderer debug probe 1ms
+     ✓ readTransparentSort rejects without a main-thread dev renderer (Mode A, headless, production renderer) 1ms
+     ✓ readTransparentSort rejects while the engine is paused: no frame would serve it 0ms
+     ✓ textureTiers reports the texture manager's layer counts per tier, and null without a main-thread renderer (round step 8) 1ms
+     ✓ readTransparentSort delegates to the renderer sort probe 0ms
+     ✓ startRecording / stopRecording returns a CommandTape 1ms
+     ✓ stopRecording returns null when not recording 0ms
+     ✓ isRecording reflects state 2ms
+       ✓ delegates to the renderer when one is present 1ms
+       ✓ degrades to a no-op without a renderer (headless, or Mode A main thread) 0ms
+       ✓ mirrors the renderer's support flag in both directions 1ms
+       ✓ reports the GPU frame span from the renderer 0ms
+       ✓ has no frame span without a renderer (headless, or Mode A main thread) 0ms
+     ✓ hands a destroyed id out again only after its despawn was processed and a later fixed tick ran 1ms
+     ✓ frames without a fixed tick keep the id in quarantine 0ms
+     ✓ the entity that reuses an id inherits no selection, immediate position, emitter or sensor callback 1ms
+     ✓ state set on an id while it is in quarantine does not reach the entity that reuses it 1ms
+     ✓ state set on an id while it waits in the pool does not reach the entity that reuses it 0ms
+     ✓ raw.despawn: an id owned by a live handle throws, a double despawn is a no-op 1ms
+     ✓ a raw id goes through the same quarantine 0ms
+     ✓ refuses a SetParent to an id in quarantine 0ms
+     ✓ Mode B failing to start (WorkerStartError) falls back to Mode C with the same build and physicsConfig 6ms
+     ✓ rethrows WasmBuildError from Mode B at once and never tries Mode C 1ms
+     ✓ passes { build, physicsConfig } to the last-resort Mode C bridge as well 1ms
+     ✓ rejects physics: 2d with WasmBuildError missing-feature when physics2d is false, and warns when physics2d loaded unrequested 1ms
+     ✓ ticks in exact order: drain -> bridge.tick -> drain -> ids.advance (sensor exit before entity:released) 1ms
+     ✓ destroy() inside first drain stops before bridge.tick and renderer.render 1ms
+     ✓ destroy() inside second drain stops before ids.advance and renderer.render 1ms
+     ✓ P14: core build ignores SetPhysicsDebugRender (47) and emits one dev warning total across all physics uses 1ms
+     × destroy() settles pending stateHash with null and pending physics query with AbortError 1501ms
+     × dispatches multiple worker tick-done frames FIFO before the next bridge.tick 3ms
+
+⎯⎯⎯⎯⎯⎯ Failed Suites 2 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/engine-worker-runtime.test.ts [ src/engine-worker-runtime.test.ts ]
+Error: Cannot find module './engine-worker-runtime' imported from /home/edoardo/.gemini/antigravity/brain/a5d2287e-7863-48bd-99fb-f001f3bb7181/scratch/step8b-mirror/ts/src/engine-worker-runtime.test.ts
+ ❯ src/engine-worker-runtime.test.ts:2:1
+      1| import { describe, it, expect, vi } from 'vitest';
+      2| import { createEngineWorkerRuntime } from './engine-worker-runtime';
+       | ^
+      3| import { WasmBuildError, type WasmLoader } from './wasm-loader';
+      4| import { RingBufferProducer, HEADER_SIZE } from './ring-buffer';
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/8]⎯
+
+ FAIL  src/pending-requests.test.ts [ src/pending-requests.test.ts ]
+Error: Cannot find module './pending-requests' imported from /home/edoardo/.gemini/antigravity/brain/a5d2287e-7863-48bd-99fb-f001f3bb7181/scratch/step8b-mirror/ts/src/pending-requests.test.ts
+ ❯ src/pending-requests.test.ts:2:1
+      1| import { describe, it, expect } from 'vitest';
+      2| import { PendingRequests } from './pending-requests';
+       | ^
+      3|
+      4| describe('PendingRequests (P5)', () => {
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/8]⎯
+
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 6 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/hyperion.test.ts > Hyperion Mode B Task 10 integration > destroy() settles pending stateHash with null and pending physics query with AbortError
+Error: Test timed out in 1500ms.
+If this is a long-running test, pass a timeout value as the last argument or configure it globally with "testTimeout".
+ ❯ src/hyperion.test.ts:1640:3
+    1638|
+    1639| describe('Hyperion Mode B Task 10 integration', () => {
+    1640|   it('destroy() settles pending stateHash with null and pending physic…
+       |   ^
+    1641|     class LocalWorker {
+    1642|       static instances: LocalWorker[] = [];
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/8]⎯
+
+ FAIL  src/hyperion.test.ts > Hyperion Mode B Task 10 integration > dispatches multiple worker tick-done frames FIFO before the next bridge.tick
+AssertionError: expected [] to deeply equal [ 11, 22 ]
+
+- Expected
++ Received
+
+- [
+-   11,
+-   22,
+- ]
++ []
+
+ ❯ src/hyperion.test.ts:1741:21
+    1739|
+    1740|       (engine as any).tick(1 / 60);
+    1741|       expect(exits).toEqual([11, 22]);
+       |                     ^
+    1742|       engine.destroy();
+    1743|     } finally {
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/8]⎯
+
+ FAIL  src/worker-bridge.test.ts > Task 10 Mode B & A worker protocol > Mode B: two tick-done messages queue physics frames FIFO, fill omitted physics with EMPTY_PHYSICS_FRAME, and ack before dispatch
+TypeError: bridge.takePhysicsFrames is not a function
+ ❯ src/worker-bridge.test.ts:545:27
+    543|     expect(bridge.latestRenderState?.entityCount).toBe(0);
+    544|
+    545|     const frames = bridge.takePhysicsFrames!();
+       |                           ^
+    546|     expect(frames).toHaveLength(3);
+    547|     expect(new DataView(frames[0].collisions).getUint32(0, true)).toBe…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[5/8]⎯
+
+ FAIL  src/worker-bridge.test.ts > Task 10 Mode B & A worker protocol > Mode A (P17): empty-world physics frames reach takePhysicsFrames, and render-worker forwards never carry physics or frame buffers
+TypeError: bridge.takePhysicsFrames is not a function
+ ❯ src/worker-bridge.test.ts:606:27
+    604|
+    605|     expect(FakeChannel.last!.port1.postMessage).toHaveBeenCalledTimes(…
+    606|     const frames = bridge.takePhysicsFrames!();
+       |                           ^
+    607|     expect(frames).toHaveLength(2);
+    608|     expect(new DataView(frames[0].collisions).getUint32(0, true)).toBe…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[6/8]⎯
+
+ FAIL  src/worker-bridge.test.ts > Task 10 Mode B & A worker protocol > Mode B & A query batching: pre-tick queries flush in one batch ahead of tick; paused queries flush on microtask
+TypeError: bridge.physicsQuery is not a function
+ ❯ src/worker-bridge.test.ts:627:23
+    625|
+    626|     // Two queries before tick() -> one physics-query message ahead of…
+    627|     const p1 = bridge.physicsQuery!({ type: 'raycast', ox: 0, oy: 0, d…
+       |                       ^
+    628|     const p2 = bridge.physicsQuery!({ type: 'circle', cx: 1, cy: 2, ra…
+    629|     bridge.tick(1 / 60);
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[7/8]⎯
+
+ FAIL  src/worker-bridge.test.ts > Task 10 Mode B & A worker protocol > Mode B & A close policies: destroy rejects queries with AbortError and resolves state-hash with null; post-ready fail rejects queries with Error and resolves state-hash with null
+TypeError: b1.physicsQuery is not a function
+ ❯ src/worker-bridge.test.ts:671:25
+    669|     w1.deliver({ type: 'ready', features: physicsFeatures });
+    670|     await b1.ready();
+    671|     const qDestroy = b1.physicsQuery!({ type: 'raycast', ox: 0, oy: 0,…
+       |                         ^
+    672|     const hDestroy = b1.getStateHash!();
+    673|     b1.destroy();
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[8/8]⎯
+
+⎯⎯⎯⎯⎯⎯ Unhandled Errors ⎯⎯⎯⎯⎯⎯
+
+Vitest caught 1 unhandled error during the test run.
+This might cause false positive tests. Resolve unhandled errors to make sure your tests are not affected.
+
+⎯⎯⎯⎯ Unhandled Rejection ⎯⎯⎯⎯⎯
+Error: Physics query failed: loaded WASM build 'physics' lacks physics-2d. Pass physics: '2d' to Hyperion.create() (rebuild with: npm --prefix ts run build:wasm:physics).
+ ❯ PhysicsAPI._runQuery src/physics-api.ts:393:29
+    391|     if (!this._port?.hasPhysics || !this._port.query) {
+    392|       this._notifyAbsentPhysics();
+    393|       return Promise.reject(new Error(this._absentPhysicsMessage()));
+       |                             ^
+    394|     }
+    395|     try {
+ ❯ PhysicsAPI.raycast src/physics-api.ts:410:17
+ ❯ src/hyperion.test.ts:1674:43
+ ❯ processTicksAndRejections ../../../../../../../Code/HyperionEngine/node:internal/process/task_queues:104:5
+ ❯ ../../../../../../../Code/HyperionEngine/ts/node_modules/@vitest/runner/dist/chunk-artifact.js:1903:20
+
+This error originated in "src/hyperion.test.ts" test file. It doesn't mean the error was thrown inside the file itself, but while it was running.
+The latest test that might've caused the error is "destroy() settles pending stateHash with null and pending physics query with AbortError". It might mean one of the following:
+- The error was thrown, while Vitest was running this test.
+- If the error occurred after the test had been completed, this was the last documented test before it was thrown.
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯
+
+
+ Test Files  4 failed (4)
+      Tests  6 failed | 131 passed (137)
+     Errors  1 error
+   Start at  22:42:29
+   Duration  2.21s (transform 753ms, setup 0ms, import 701ms, tests 1.61s, environment 0ms)
+

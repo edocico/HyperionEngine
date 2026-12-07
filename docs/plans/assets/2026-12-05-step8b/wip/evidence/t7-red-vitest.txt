@@ -1,0 +1,101 @@
+
+ RUN  v4.1.10 /home/edoardo/.gemini/antigravity/brain/a5d2287e-7863-48bd-99fb-f001f3bb7181/scratch/step8b-mirror/ts
+
+ ❯ src/wasm-loader.test.ts (0 test)
+ ❯ src/types.test.ts (15 tests | 2 failed) 14ms
+     ✓ returns defaults for minimal config 2ms
+     ✓ preserves user overrides 0ms
+     ✓ throws on missing canvas 1ms
+     ✓ throws on invalid maxEntities 0ms
+     ✓ defaults maxEntities to MAX_GPU_ENTITIES and accepts exactly that many 0ms
+     ✓ rejects maxEntities above MAX_GPU_ENTITIES, naming the limit 0ms
+     ✓ is the only copy of the GPU capacity (phase 5b §6.4) 1ms
+     ✓ resolves the y-up unit world by default 1ms
+     ✓ scales the default gravity with unitsPerMeter 0ms
+     ✓ keeps a gravity given explicitly, as a copy 0ms
+     ✓ throws on a unitsPerMeter that is not a finite number above 0 1ms
+     ✓ throws on a gravity that is not finite 0ms
+     ✓ matches PhysicsConfig::default() in physics.rs 1ms
+     × defaults physics to false and accepts false or 2d 4ms
+     × throws on any value other than false or 2d 1ms
+ ❯ src/worker-bridge.test.ts (0 test)
+ ❯ src/hyperion.test.ts (0 test)
+
+⎯⎯⎯⎯⎯⎯ Failed Suites 3 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/hyperion.test.ts [ src/hyperion.test.ts ]
+Error: Cannot find module '/src/wasm-loader' imported from /home/edoardo/.gemini/antigravity/brain/a5d2287e-7863-48bd-99fb-f001f3bb7181/scratch/step8b-mirror/ts/src/hyperion.test.ts
+ ❯ src/hyperion.test.ts:19:1
+     17|   createFullIsolationBridge,
+     18| } from './worker-bridge';
+     19| import { WasmBuildError, WorkerStartError } from './wasm-loader';
+       | ^
+     20| import type { Renderer } from './renderer';
+     21| import type { ResolvedConfig } from './types';
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/5]⎯
+
+ FAIL  src/wasm-loader.test.ts [ src/wasm-loader.test.ts ]
+Error: Cannot find module './wasm-loader' imported from /home/edoardo/.gemini/antigravity/brain/a5d2287e-7863-48bd-99fb-f001f3bb7181/scratch/step8b-mirror/ts/src/wasm-loader.test.ts
+ ❯ src/wasm-loader.test.ts:5:1
+      3| import { join } from 'node:path';
+      4| import { fileURLToPath } from 'node:url';
+      5| import {
+       | ^
+      6|   PHYSICS_EXPORTS,
+      7|   DEV_TOOLS_EXPORT,
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/5]⎯
+
+ FAIL  src/worker-bridge.test.ts [ src/worker-bridge.test.ts ]
+Error: Cannot find module './wasm-loader' imported from /home/edoardo/.gemini/antigravity/brain/a5d2287e-7863-48bd-99fb-f001f3bb7181/scratch/step8b-mirror/ts/src/worker-bridge.test.ts
+ ❯ src/worker-bridge.test.ts:3:1
+      1| import { describe, it, expect, vi, afterEach } from 'vitest';
+      2| import { createDirectBridge, createWorkerBridge, createFullIsolationBr…
+      3| import { WasmBuildError, WorkerStartError, type InitializedWasm } from…
+       | ^
+      4|
+      5| // Phase 5b §4.2: `transparentCount` and `entityIdsGeneration` must re…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/5]⎯
+
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/types.test.ts > physics build option (step 8b, Task 7) > defaults physics to false and accepts false or 2d
+AssertionError: expected undefined to be false // Object.is equality
+
+- Expected:
+false
+
++ Received:
+undefined
+
+ ❯ src/types.test.ts:117:48
+    115|
+    116|   it('defaults physics to false and accepts false or 2d', () => {
+    117|     expect(validateConfig({ canvas }).physics).toBe(false);
+       |                                                ^
+    118|     expect(validateConfig({ canvas, physics: false }).physics).toBe(fa…
+    119|     expect(validateConfig({ canvas, physics: '2d' }).physics).toBe('2d…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/5]⎯
+
+ FAIL  src/types.test.ts > physics build option (step 8b, Task 7) > throws on any value other than false or 2d
+AssertionError: 3d: expected [Function] to throw an error
+ ❯ src/types.test.ts:124:84
+    122|   it('throws on any value other than false or 2d', () => {
+    123|     for (const bad of ['3d', true, 'yes', 1, null] as unknown[]) {
+    124|       expect(() => validateConfig({ canvas, physics: bad as never }), …
+       |                                                                                    ^
+    125|     }
+    126|   });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[5/5]⎯
+
+
+ Test Files  4 failed (4)
+      Tests  2 failed | 13 passed (15)
+   Start at  22:23:26
+   Duration  612ms (transform 739ms, setup 0ms, import 116ms, tests 14ms, environment 0ms)
+
