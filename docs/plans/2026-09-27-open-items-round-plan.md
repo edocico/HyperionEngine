@@ -419,6 +419,7 @@ Dentro L l'ordine è directional → mix → sprite: prima il raggio d'azione pi
   - **Ordine delle luci.** Anche add e sub dipendono dall'ordine delle luci, di 1-2 ULP fp16 (modello su CPU, non misurato su GPU). Il §10.2 del design 17 quindi oggi vale solo a meno di un ULP. → passo 7, lista ordinata per tutte le luci.
   - **Luci e parola 0 di `renderMeta`.** Per le luci nessuno legge la parola 0 di `renderMeta` (MeshHandle): è il posto di un eventuale ordine esplicito delle luci, alla Unity.
   - **Mode A e le texture.** In Mode A le texture non si caricano (`loadTexture` lancia): tocca i cookie del passo 8, e anche gli sprite di chi usa Chromium di default o il desktop embedding — ✅ passo 8: limitazione dichiarata (in Mode A una luce sprite non accende mai nulla; JSDoc di `LightType` e di `loadTexture`, `CLAUDE.md`, `/gpu-check`).
+- **Roadmap architetturale post-giro (`P1`–`P9`, 2026-12-07):** tutte le proposte di miglioramento emerse dalla revisione architetturale e approvate dal proprietario (inclusa la direttiva di progettare da zero eventuali librerie, crate o strumenti mancanti) sono registrate come «da fare» in `docs/plans/2026-12-07-post-round-architectural-roadmap.md` (ordine consigliato: chiusura giro `P2` → `P1 + P8a` → `P7` → `P4` → `P3 → P5 → P6` → `P9` → `P8b`).
 
 ## 5. Documenti obsoleti da correggere lungo la strada
 
