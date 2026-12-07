@@ -15,33 +15,48 @@ Autorità: `hyperion-masterplan.md` resta l'autorità architetturale; ogni event
 Direttiva esplicita del proprietario (`2026-12-07`): **se per realizzare un'evoluzione mancano librerie, crate o strumenti adeguati (o le alternative esistenti appesantiscono il runtime), li si progetta e costruisce internamente da zero.**
 
 I punti della roadmap in cui una soluzione progettata da zero massimizza il controllo su determinismo, zero-GC e budget WASM (`< 200 KB` gzip core, `< 400 KiB` gzip `physics-2d`) sono:
+- **`P1`:** parser binario pure-TS (~60 LOC) per header PNG/JPEG/WebP al posto di `require('image-size')` rotto;
+- **`P3`:** **`HyperionStore`**, nostro storage SoA denso a colonne fisse GPU-native progettato su misura per sostituire `hecs` (ed eliminare la doppia copia `ECS -> RenderState`);
 - **`P5`:** manifesto dichiarativo unico + generatore di codice deterministico Rust / TypeScript / WGSL privo di dipendenze esterne, verificato in `preflight.sh`;
-- **`P6`:** pool di `ArrayBuffer` riciclabili e buffer `SharedArrayBuffer` a slot fissi, più scratch lineare WASM per il percorso comandi in Mode C;
+- **`P5b`:** **ABI `extern "C"` pura + loader ESM custom (~40 LOC)** per eliminare `wasm-bindgen` e `wasm-pack`, abilitando anche lo scratch comandi zero-malloc;
+- **`P6`:** pool di `ArrayBuffer` riciclabili e buffer `SharedArrayBuffer` a slot fissi, più scratch lineare WASM;
 - **`P7`:** `freeList` + generazioni handle in `TextureManager`, generazione mipmap GPU su compute/blit, helper UV sub-rect/atlanti per texture non quadrate;
 - **`P9`:** pipeline di packaging ESM/`.d.ts` e risoluzione binari WASM indipendente da path hardcoded a Vite.
 
+### Valutazione dipendenze esterne (`replace` vs `keep`, verificata il `2026-12-07`)
+
+| Dipendenza attuale | Costo / Problema verificato | Decisione | Destinazione |
+|---|---|---|---|
+| `hecs` `0.11.1` (+ `hashbrown`, `foldhash`, `spin`) | Set di ~22 struct chiuse ma doppio storage (`hecs` + `RenderState`), doppia indirezione ID, migrazioni archetipo su flag e lookup dinamici | **Sostituire da zero** con `HyperionStore` SoA GPU-native | **`P3`** |
+| `wasm-bindgen` `0.2.126` + `wasm-pack` (`+6` crate, `16–20 KB` glue JS) | Quasi tutti gli export in `lib.rs` sono già scalari C-ABI; solo 4 export usano glue/allocazioni (`engine_memory`, `engine_push_commands`, `snapshot_*`) | **Sostituire da zero** con `extern "C"` + loader ESM ~40 LOC | **`P5b`** |
+| `require('image-size')` (`ts/src/asset-pipeline/scanner.ts:35-46`) | Pacchetto assente + `require()` in ESM: restituisce sempre `0×0` su PNG/JPEG/WebP | **Sostituire da zero** con parser header ~60 LOC pure-TS | **`P1`** |
+| `rapier2d` `0.34.0` (`+39` crate, `nalgebra` + `glamx`, ~77% WASM fisico) | Doppio sync `physics_sync_pre/post` e +~270 KB gz, ma solver stacking/CCD/joint molto costoso da replicare con pari robustezza | **Tenere ora** (opzione futura: `physics-lite` in `HyperionStore`, ~25–45 KB gz) | **`P2` / futuro** |
+| `ts/vendor/basis_transcoder.{js,wasm}` (`50 KB` JS + `938 KB` WASM) | Glue UMD/CJS importato come ESM (`module.exports = BASIS`), include codec legacy inutilizzati | **Non riscrivere** da zero: ricompilare ESM 3-target (`BC7`/`ASTC`/`RGBA8`) o KTX2 pre-compressi | **`P7` / `P9`** |
+| `glam` `0.33.2`, `bytemuck` `1.25.2`, `typescript`/`vite`/`vitest`/`wasm-opt` | `glam` SIMD `wasm32` con LTO; `bytemuck` 0 B runtime + safety `Pod`; dev tool zero-runtime | **Tenere** (nessun guadagno reale a riscriverli) | — |
+
 ---
 
-## Quadro riassuntivo ed ordine di esecuzione (`Milestone 1–5`)
+## Quadro riassuntivo ed ordine di esecuzione (`Milestone 1–6`)
 
 | Ordine | ID | Titolo | Ambito | Stato | Prerequisiti |
 |---:|---|---|---|---|---|
 | **1°** | **P2** | Completamento ordinato del giro aperto (`8b → 8c → 10 → 9`) | Fisica, Vite build, Lighting SDF, Mode A base, Docs | **in corso** (piano Step 8b su `master` @ `90b76f9`) | Nessuno |
-| **2°** | **P1** | Quick win di correttezza, safety, hygiene workspace e rafforzamento preflight/CI | Rust FFI, WGSL, Texture/Particles, `Cargo.toml`, CI | **da fare** | Chiusura 8b (o coda del giro per i fix non sovrapposti) |
+| **2°** | **P1** | Quick win correttezza, safety, parser header immagini, hygiene workspace e CI | Rust FFI, WGSL, Texture/Particles, Scanner, `Cargo.toml`, CI | **da fare** | Chiusura 8b (o coda del giro per i fix non sovrapposti) |
 | **2°** | **P8a** | Promozione di Mode B a default su `auto` (Mode A opt-in temporaneo) | Threading / `capabilities.ts` | **da fare** | Con `P1` / dopo Step 10 |
-| **3°** | **P7** | Modello Texture 2.0 & primitiva sprite completa (abilitante per Game Kit) | `Quad`, `TextureManager`, Sampler, `gradient()` | **da fare** | `P2` + `P1` |
+| **3°** | **P7** | Modello Texture 2.0 & primitiva sprite completa (abilitante per Game Kit) | `Quad`, `TextureManager`, Sampler, `gradient()`, KTX2/Basis ESM | **da fare** | `P2` + `P1` |
 | **4°** | **P4** | Pipeline di Post-Processing componibile & fix definitivo Outline/JFA | `RenderGraph`, Shader Post-FX | **da fare** | `P2` (indipendente da `P3`; richiede verifica GPU) |
-| **4°–5°** | **P3** | Riduzione colli di bottiglia CPU/memoria, modularizzazione Rust & fix HSNP v3 | Rust ECS, `RenderState`, Snapshots | **da fare** | `P2` (consigliato prima di `P6`) |
+| **4°–5°** | **P3** | `HyperionStore` (sostituzione `hecs`), ottimizzazione CPU/RAM, modularizzazione & HSNP v3 | Rust Store SoA GPU-native, `RenderState`, Snapshots | **da fare** | `P2` (consigliato prima di `P6`) |
 | **5°** | **P5** | Single Source of Truth protocollo/layout & pulizia `HyperionConfig` | Cross-layer Rust/TS/WGSL, API pubblica | **da fare** | `P2` / `P3` (prima di `P6` bucket cull e `P9`) |
-| **6°** | **P6** | Trasporto pooled/SAB zero-churn, `ScatterPass` in A/B, VRAM dinamica & `gpu_light_slots` | Bridge, Worker, GPU Memory, Lighting CPU | **da fare** | `P3` + `P5` |
-| **7°** | **P9** | Governance documentale & packaging npm / `.d.ts` (Core + Game Kit) | Packaging, Docs, API stabile | **da fare** | `P5` + `P7` |
-| **8°** | **P8b** | RenderWorker Command Channel & trasferimento diretto ECS → Render (Mode A completa) | Mode A Full Isolation | **da fare** *(opzionale / target desktop)* | `P6` + `P7` |
+| **5°–6°** | **P5b** | ABI WASM `extern "C"` pura + loader ESM custom (rimozione `wasm-bindgen` / `wasm-pack`) | `lib.rs` FFI, `wasm-loader.ts`, Scratch Buffer, Build | **da fare** | `P5` (prepara `P6` comandi zero-malloc e `P9` packaging) |
+| **6°** | **P6** | Trasporto pooled/SAB zero-churn, `ScatterPass` in A/B, VRAM dinamica & `gpu_light_slots` | Bridge, Worker, GPU Memory, Lighting CPU | **da fare** | `P3` + `P5` (`P5b` consigliato) |
+| **7°** | **P9** | Governance documentale & packaging npm / `.d.ts` (Core + Game Kit) | Packaging, Docs, API pubblica stabile | **da fare** | `P5` + `P5b` + `P7` |
+| **8°** | **P8b** | RenderWorker Command Channel & parità completa Mode A (Mode A completa) | Mode A Full Isolation | **da fare** *(opzionale / target desktop)* | `P6` + `P7` |
 
 Sequenza consigliata (Milestone):
 1. **Milestone 1–2:** chiudere il giro aperto **`P2`** (`8b → 8c → 10 → 9`).
-2. **Milestone 3 (hardening rapido):** eseguire **`P1` + `P8a`** per mettere al sicuro il core Rust/WGSL, ripulire `Cargo.lock` e impedire a Chromium di cadere di default su Mode A incompleta.
+2. **Milestone 3 (hardening rapido):** eseguire **`P1` + `P8a`** per mettere al sicuro il core Rust/WGSL, riparare `scanner.ts`, ripulire `Cargo.lock` e impedire a Chromium di cadere di default su Mode A incompleta.
 3. **Milestone 4 (valore prodotto & Game Kit):** eseguire **`P7`** (Texture 2.0 / sprite complete) e **`P4`** (Post-Processing componibile).
-4. **Milestone 5 (fondamenta & scala):** eseguire **`P3` → `P5` → `P6`** per abbattere RAM/CPU/GC e automatizzare i contratti binari.
+4. **Milestone 5 (fondamenta & scala):** eseguire **`P3` (`HyperionStore`) → `P5` → `P5b` (ABI `extern "C"` pura) → `P6`** per unificare storage ECS/GPU, abbattere RAM/CPU/GC e automatizzare i contratti binari.
 5. **Milestone 6 (distribuzione & desktop multi-thread):** eseguire **`P9`** e, se richiesto dal target Electron/Tauri/desktop embedding, **`P8b`**.
 
 ---
@@ -83,12 +98,13 @@ Sequenza consigliata (Milestone):
     - proteggere `tickFn` in `game-loop.ts` con callback `onError` opzionale;
     - aggiungere `inFlight: Map<string, Promise<TextureHandle>>` in `TextureManager` e settare `mipLevelCount: 1` finché la generazione reale delle mip non entra con `P7`;
     - applicare `Math.max(1, ...)` alle dimensioni di `scene-hdr`;
+    - sostituire `require('image-size')` in `ts/src/asset-pipeline/scanner.ts:35-46` con un parser binario pure-TS (~60 LOC, zero dipendenze) per leggere le dimensioni reali dagli header PNG (`IHDR`), JPEG (`SOF0`/`SOF2`) e WebP (`VP8`/`VP8L`/`VP8X`) invece di emettere `0×0`;
     - usare `atomicAdd` per lo spawn in `particle-simulate.wgsl` e sostituire la `new Map()` O(N) per-frame in `renderer.ts:1130` con lookup limitato ai soli ID tracciati dagli emitter.
   - *Tooling (`scripts/preflight.sh`, `validate-wgsl-naga.mjs`, `.github/workflows/ci.yml`):*
     - integrare in `preflight.sh` l'intera verifica di `guard-protocol-drift.sh` (non il solo `MAX_COMMAND_TYPE`), estendere `validate-wgsl-naga.mjs` a tutti gli shader (incluso `cull.wgsl` post-`prepareShaderSource`, archiviando i 2 shader morti), includere `npm --prefix ts run build` nel flusso standard e aggiungere una pipeline GitHub Actions che esegua `scripts/preflight.sh --full`.
-- **Vantaggi:** riduzione netta di `Cargo.lock` (~−115 dipendenze) e build più veloci, −33% VRAM texture immediato (no mip vuoti), zero allocazioni `new Map()` O(N) per le particelle, blocco automatico in preflight e CI di derive di protocollo, errori WGSL/Naga e regressioni di `vite build`.
+- **Vantaggi:** riduzione netta di `Cargo.lock` (~−115 dipendenze) e build più veloci, −33% VRAM texture immediato (no mip vuoti), parser dimensioni immagini della pipeline asset finalmente funzionante, zero allocazioni `new Map()` O(N) per le particelle, blocco automatico in preflight e CI di derive di protocollo, errori WGSL/Naga e regressioni di `vite build`.
 - **Svantaggi e rischi:** richiede test di regressione mirati e verifica GPU su `bloom.wgsl` e `particle-simulate.wgsl`; l'esclusione degli spike da `Cargo.toml` interrompe chi lancia `cargo test -p loro-spike` senza `--manifest-path`.
-- **Criterio d'uscita:** `scripts/preflight.sh --full` e workflow CI verdi con test di unità/mutazione su `NaN dt`, re-init, `checked_mul`, `inFlight`, `atomicAdd` e `Naga` su tutti gli shader attivi.
+- **Criterio d'uscita:** `scripts/preflight.sh --full` e workflow CI verdi con test di unità/mutazione su `NaN dt`, re-init, `checked_mul`, parser PNG/JPEG/WebP, `inFlight`, `atomicAdd` e `Naga` su tutti gli shader attivi.
 
 ---
 
@@ -118,6 +134,7 @@ Sequenza consigliata (Milestone):
     - aggiungere supporto al sampler `nearest` selezionabile per texture/entità;
     - implementare generazione reale dei mipmap su GPU (compute/blit al caricamento, opt-in) e allocazione nel tier di `max(w, h)` registrando l'UV sub-rect reale `(w/tierSize, h/tierSize)` invece del resize forzato al quadrato (più opzione standalone per asset > 512 px / tilemap / sfondi).
   - *Fix `gradient()` stop1:* impacchettare entrambi gli stop (`pack4x8unorm` per `stop0RGBA` e `stop1RGBA`) negli slot `primParams` di `gradient` risolvendo la limitazione nota di `stop1` (`open-items-round-plan.md` §4).
+  - *KTX2 / Basis Transcoder:* non riscrivere da zero il transcoder Basis (`ts/vendor/basis_transcoder.{js,wasm}`, UMD/CJS da ~988 KB); ricompilarlo in ESM ridotto ai soli 3 target (`BC7`, `ASTC`, `RGBA8`) o preferire KTX2 pre-compressi per target letti direttamente da `ktx2-parser.ts`.
 - **Note «build from scratch»:** `freeList` generazionale, generatore mipmap GPU compute/blit e calcolatore di packing sub-rect per tier/atlanti progettati interamente in-house senza librerie esterne.
 - **Vantaggi:** sblocca sprite sheet, animazioni frame-based, tileset, pixel art nitida, cambio livello senza esaurimento layer, tint/fade/flash e visibilità per entità mantenendo invariato il budget di 8 storage buffer GPU.
 - **Svantaggi e rischi:** attenzione al texel bleeding con filtro lineare al bordo delle sub-rect non quadrate (richiede clamping UV nello shader o 1 px di padding/extrusion); aggiungere il secondo sampler incrementa di 1 i binding del bind group materiale (ben entro i limiti WebGPU); le verifiche pixel vanno coperte con nuovi check GPU.
@@ -141,18 +158,23 @@ Sequenza consigliata (Milestone):
 
 ---
 
-### P3 — Snaturamento dei Colli di Bottiglia CPU/Memoria e Modularizzazione del Core Rust
+### P3 — `HyperionStore` (sostituzione `hecs`), Colli di Bottiglia CPU/Memoria e Modularizzazione del Core Rust
 
 - [ ] **Stato:** **da fare** *(Prerequisito: `P2`; consigliato prima di `P6`)*
-- **Problema risolto:** abbatte ~20 MB di RAM sprecata a 100k entità (~40% del core), elimina l'allocazione per-frame di ~2,2 MB di `HashMap` in `Engine::update`, la tripla trigonometria di Format 0, i bug HSNP v3 (`BoundsOverride`, residui di stato pre-restore, float non validati) e la manutenzione onerosa dei monoliti da 2.600–3.300 LOC.
-- **Azioni e moduli coinvolti (`crates/hyperion-core/src/*`, `ts/src/debug/tlv-parser.ts`):**
-  - *Componenti e path morti:* rimuovere `Children` dallo spawn di default (componente opzionale o struttura `FirstChild`/`NextSibling` in 8 B/entità oppure `HierarchyIndex` esterna invece di 132 B/entità); eliminare `render_state.collect(&self.world)` legacy, `collect_gpu()` legacy, `gpu_depths` (previa conferma definitiva sull'eventuale rimozione dall'API debug) e `LocalMatrix`.
-  - *Eliminazione lavoro O(N) per frame:* passare `&EntityMap` direttamente a `propagate_transforms` con contatore `parented_count` (fast-path O(1) quando `0`, zero `HashMap` per frame); unificare `update_bounding_radii` in un'unica query filtrata/dirty-driven; scansionare `DirtyTracker` a parole `u64` (`trailing_zeros()`) riusando la capacità di `staging_cache` / `staging_indices_cache` con `.clear()`; eliminare Format 0 (sempre Format 1 `mat4x4`, 64 B invariati, zero `sin`/`cos` in `scatter.wgsl` e `write_slot_2d`).
+- **Problema risolto:** elimina il doppio storage e il costo strutturale di `hecs` (`hecs`, `hashbrown`, `foldhash`, `spin`) su un insieme chiuso di ~22 struct (`components.rs`) + 5 componenti ponte (`physics.rs`): rimuove ~20–30 MB di RAM sprecata a 100k entità (~45–60% del core), la doppia copia continua `hecs -> RenderState`, le migrazioni di archetipo costose su flag singoli (`setTransparent`, `setDepth`, `setBoundsOverride`, `setLightFlags`, `createRigidBody`), l'allocazione per-frame di ~2,2 MB di `HashMap` in `Engine::update`, la tripla trigonometria di Format 0, i bug HSNP v3 (`BoundsOverride`, residui di stato pre-restore, float non validati) e la manutenzione onerosa dei monoliti da 2.600–3.300 LOC.
+- **Azioni e moduli coinvolti (`crates/hyperion-core/src/*`, `crates/hyperion-core/Cargo.toml`, `ts/src/debug/tlv-parser.ts`):**
+  - *`HyperionStore` SoA GPU-native (progettato da zero al posto di `hecs`):*
+    - unificare le colonne GPU (`gpu_transforms`, `gpu_bounds`, `gpu_render_meta`, `gpu_tex_indices`, `gpu_prim_params`, `gpu_entity_ids`) in un unico store SoA compatto indicizzato per `slot: u32` con swap-remove (eliminando la duplicazione verso `RenderState`);
+    - accesso diretto `O(1)` `ext_id -> slot` senza lookup d'archetipo, check `TypeId` né borrow dinamici;
+    - flag booleani (`is_2d`, `transparent`, `bounds_override`, `physics_controlled`, `active`) in bitset `u64` (zero migrazioni d'archetipo su cambi stato/render);
+    - dati rari (`FirstChild`/`NextSibling` in 8 B/entità per la gerarchia invece di `Children` 132 B/`OverflowChildren`, lista compatta `gpu_light_slots` per iterare le luci in `O(L)` invece di `O(N)`, handle fisici) in sparse-set o array dedicati.
+  - *Rimozione path morti e lavoro O(N):* eliminare `render_state.collect(&self.world)` legacy, `collect_gpu()` legacy, `gpu_depths` (previa conferma definitiva sull'eventuale rimozione dall'API debug) e `LocalMatrix`; passare `&EntityMap` direttamente a `propagate_transforms` con contatore `parented_count` (fast-path O(1) quando `0`); unificare `update_bounding_radii` (dirty-driven); scansionare `DirtyTracker` a parole `u64` (`trailing_zeros()`) riusando `staging_cache` / `staging_indices_cache`; eliminare Format 0 (sempre Format 1 `mat4x4`, 64 B invariati, zero `sin`/`cos` in `scatter.wgsl`).
   - *Chiusura HSNP v3 / TLV:* includere `BoundsOverride` (bit 20) in HSNP (v3 o v4 insieme a `ambient_light`, `lighting_backend` e `c.up`), resettare sempre tutto lo stato motore non serializzato in `snapshot_restore`, validare `.is_finite()` sul trailer dello snapshot, riallineare `tlv-parser.ts` ai tipi 1–21.
-  - *Modularizzazione:* spezzare i monoliti estraendo `engine/snapshot.rs`, `engine/state_hash.rs`, `engine/debug.rs`, `entity_map.rs`, `dirty_tracker.rs` e spostando l'elaborazione dei comandi fisici di `command_processor.rs:1091-1492` nel modulo fisica e i test estesi in `tests/`.
-- **Vantaggi:** **−40% RAM del core Rust** (~30 MB vs ~50 MB a 100k entità), zero `HashMap` allocate per frame (−2,2 MB/frame), eliminazione dei 6,4 MB/frame di copie legacy `matrices`, `RenderState` compatto e modulare.
-- **Svantaggi e rischi:** eventuale cambio di versione HSNP richiede supporto in lettura retrocompatibile per v1/v2/v3 o migrazione esplicita delle fixture test; la scelta tra `Children` opzionale e `FirstChild`/`NextSibling` impatta i reparent dinamici (preferibile `FirstChild`/`NextSibling` o tabella esterna per evitare transizioni di archetipo `hecs`).
-- **Criterio d'uscita:** suite Rust (`--all-features` e `--no-default-features`) + `check:wasm-size` (ancora più leggero) + benchmark CPU/memoria 100k entità migliorati e verdi.
+  - *Modularizzazione:* spezzare i monoliti estraendo `store.rs` (`HyperionStore`), `engine/snapshot.rs`, `engine/state_hash.rs`, `engine/debug.rs`, `entity_map.rs`, `dirty_tracker.rs` e spostando l'elaborazione dei comandi fisici di `command_processor.rs:1091-1492` nel modulo fisica e i test estesi in `tests/`.
+- **Note «build from scratch»:** `HyperionStore` rimuove 4 crate (`hecs`, `hashbrown`, `foldhash`, `spin`) adattandosi esattamente alle ~27 componenti fisse e al layout SoA condiviso con GPU e snapshot.
+- **Vantaggi:** **−45–60% RAM del core Rust** a 100k entità, eliminazione completa della copia `ECS -> RenderState`, zero migrazioni d'archetipo su flag e zero `HashMap` per frame (−2,2 MB/frame), binario WASM core più piccolo e letture lineari banali per HSNP/`state_hash`.
+- **Svantaggi e rischi:** è il refactor più profondo del core Rust (tocca `command_processor`, `systems`, `physics` bridge, `snapshot` e `state_hash`), mitigabile dietro un'unica migrazione modulare guidata dai 447+ test Rust e 2249+ test Vitest esistenti; un cambio versione HSNP richiede backward-compatibility in lettura v1–v3 o aggiornamento esplicito delle fixture test.
+- **Criterio d'uscita:** rimozione di `hecs` da `crates/hyperion-core/Cargo.toml`, suite Rust (`--all-features` e `--no-default-features`) + `check:wasm-size` (riduzione verificata) + benchmark CPU/memoria 100k entità migliorati e verdi.
 
 ---
 
@@ -170,6 +192,24 @@ Sequenza consigliata (Milestone):
 - **Vantaggi:** aggiunta di un comando, di una primitiva o di un flag `renderMeta` atomica da un solo file; zero bug silenziosi di offset/shift tra Rust, TS e shader; API `HyperionConfig` trasparente senza campi inerti.
 - **Svantaggi e rischi:** la rimozione dei campi config morti costituisce un breaking change tecnico verso eventuale codice che li imposta (attualmente il pacchetto è privato `0.1.0`, quindi è il momento migliore prima di `P9`).
 - **Criterio d'uscita:** generatore deterministico integrato in `scripts/preflight.sh`, zero regex test obsoleti sostituiti da contratti generati, `HyperionConfig` privo di campi morti e verificato end-to-end.
+
+---
+
+### P5b — ABI WASM `extern "C"` Pura & Loader ESM Custom *(Sostituzione `wasm-bindgen` / `wasm-pack`)*
+
+- [ ] **Stato:** **da fare** *(Prerequisito: `P5`; abilita `P6` scratch comandi zero-malloc e `P9` packaging indipendente)*
+- **Problema risolto:** oggi `crates/hyperion-core/src/lib.rs` usa `wasm-bindgen` (6 crate nel grafo tra macro, `once_cell`, `cfg-if`, `rustversion`) e `wasm-pack` solo per emettere `16–20 KB` di wrapper JS (`ts/wasm/hyperion_core.js`), nonostante quasi tutti gli export siano già scalari C-ABI (`u32`, `i32`, `u64`, `f32`, `*const T`, `*mut T`); `engine_push_commands(data: &[u8])` paga persino `malloc` + copia JS→WASM + `free` a ogni tick, e il target `--target web` di `wasm-pack` complica la fixture Node (`real-wasm.fixture.ts`).
+- **Azioni e moduli coinvolti (`crates/hyperion-core/{Cargo.toml,src/lib.rs}`, `ts/src/wasm-loader.ts`, `ts/src/wasm-glue-*.ts`, `ts/package.json`):**
+  - sostituire gli export `#[wasm_bindgen]` con `#[unsafe(no_mangle)] pub extern "C" fn ...`:
+    1. `engine_memory()` eliminato: si usa direttamente `instance.exports.memory as WebAssembly.Memory`;
+    2. `engine_push_commands` sostituito da un buffer scratch lineare pre-allocato in WASM (`engine_cmd_scratch_ptr() -> *mut u8`, `engine_cmd_scratch_cap() -> u32`, `engine_process_cmd_scratch(byte_len: u32)`);
+    3. `engine_snapshot_create` / `engine_snapshot_restore` (sotto `dev-tools`) portati a coppia scalare `ptr`/`len` su buffer interno invece di `Vec<u8>`/`&[u8]`;
+  - scrivere da zero un loader ESM TypeScript (~40 LOC) su `WebAssembly.instantiateStreaming` (browser) e `WebAssembly.instantiate` (Node), rimuovendo `wasm-bindgen`, `wasm-pack`, `ts/wasm*/hyperion_core.js`, `// @ts-ignore` nei glue e l'adapter L2 per `--target web`;
+  - passare gli script build (`ts/package.json`, `preflight.sh --full`) a `cargo build --target wasm32-unknown-unknown --release` (+ `--features physics-2d`) seguito da `wasm-opt`.
+- **Note «build from scratch»:** loader WebAssembly minimale (~40 LOC) e tipizzazioni `WasmExports` emesse direttamente dallo schema `P5`, zero toolchain di binding generiche.
+- **Vantaggi:** elimina ~16–20 KB di glue JS (`TextDecoder`, `externref`, `__wbindgen_malloc`), rimuove 6 crate dal grafo Rust e la dipendenza operativa da `wasm-pack`, azzera `malloc`/`free` sul push dei comandi per-frame e semplifica sia L2 in Node sia il packaging npm di `P9`.
+- **Svantaggi e rischi:** perdita dell'eventuale stack-trace `console_error_panic_hook` automatico (compensabile con un import minimalista `env.on_panic(ptr, len)` opzionale di 10 righe in debug); richiede aggiornamento di `check-wasm-exports.mjs` e della fixture L2.
+- **Criterio d'uscita:** rimozione di `wasm-bindgen` da `Cargo.toml` e di `wasm-pack` dagli script runtime/build, `preflight.sh --full` e L2 C/B/A verdi su loader pure-ESM.
 
 ---
 
@@ -201,7 +241,7 @@ Sequenza consigliata (Milestone):
 - **Azioni e moduli coinvolti (`PLAN_DOC_SYNC.md`, `PROJECT_ARCHITECTURE.md`, `CLAUDE.md`, `ts/package.json`, build/packaging):**
   - archiviare `PLAN_DOC_SYNC.md` e snellire `PROJECT_ARCHITECTURE.md` trasformandolo in una panoramica architetturale ad alto livello priva di contatori volatili (numeri di test o elenchi di file ridondanti), mantenendo `CLAUDE.md` + schema `P5` come riferimento operativo;
   - esplicitare il pinning Node (`^24` / `.nvmrc` / `fnm`) rispetto ad ambienti di sistema più recenti;
-  - configurare `ts/package.json` con `exports` ESM, emissione `.d.ts` pulita (`tsc --emitDeclarationOnly` / lib mode), esclusione dei moduli interni dall'export pubblico e caricamento riproducibile di `wasm/` + `wasm-physics/` svincolato da assunzioni su `vite.config.ts` del monorepo.
+  - configurare `ts/package.json` con `exports` ESM, emissione `.d.ts` pulita (`tsc --emitDeclarationOnly` / lib mode), esclusione dei moduli interni dall'export pubblico e caricamento riproducibile di `wasm/` + `wasm-physics/` (reso nativo e privo di work-around bundler grazie all'ABI `extern "C"` + loader ESM di `P5b`).
 - **Vantaggi:** abilita subito l'importazione di `HyperionEngine` in un repository o workspace esterno per costruire il Game Kit senza modificare il core, azzerando il mantenimento manuale di metriche duplicate nei documenti.
 - **Svantaggi e rischi:** esporre `exports` e `.d.ts` stabilizza il contratto pubblico imponendo versioning semantico (motivo per cui segue `P5` e `P7`).
 - **Criterio d'uscita:** smoke test reale di consumo del pacchetto (`npm pack` / import esterno in progetto demo separato con TypeScript strict + bundler) verde con entrambe le build WASM.
