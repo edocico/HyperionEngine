@@ -224,11 +224,20 @@ root_notes() {  # what to know about the code under test, one line each
   _no_w=$ROOT/ts/wasm/hyperion_core_bg.wasm
   if [ ! -f "$_no_w" ]; then
     say "$_no_w is missing, so the harness cannot load the engine: npm --prefix $ROOT/ts run build:wasm, then up again (SKILL.md section 1)"
-    return 0
+  else
+    _no_new=$(find "$ROOT/crates/hyperion-core/src" "$ROOT/crates/hyperion-core/Cargo.toml" -newer "$_no_w" \( -name '*.rs' -o -name Cargo.toml \) 2>/dev/null | sed -n '1p')
+    if [ -n "$_no_new" ]; then
+      say "$ROOT/ts/wasm is older than $_no_new: npm --prefix $ROOT/ts run build:wasm, then up again, unless only mtimes changed (SKILL.md section 1)"
+    fi
   fi
-  _no_new=$(find "$ROOT/crates/hyperion-core/src" "$ROOT/crates/hyperion-core/Cargo.toml" -newer "$_no_w" \( -name '*.rs' -o -name Cargo.toml \) 2>/dev/null | sed -n '1p')
-  if [ -n "$_no_new" ]; then
-    say "$ROOT/ts/wasm is older than $_no_new: npm --prefix $ROOT/ts run build:wasm, then up again, unless only mtimes changed (SKILL.md section 1)"
+  _no_pw=$ROOT/ts/wasm-physics/hyperion_core_bg.wasm
+  if [ ! -f "$_no_pw" ]; then
+    say "$_no_pw is missing (required for ?physics pages): npm --prefix $ROOT/ts run build:wasm:physics, then up again (SKILL.md section 1)"
+  else
+    _no_pnew=$(find "$ROOT/crates/hyperion-core/src" "$ROOT/crates/hyperion-core/Cargo.toml" -newer "$_no_pw" \( -name '*.rs' -o -name Cargo.toml \) 2>/dev/null | sed -n '1p')
+    if [ -n "$_no_pnew" ]; then
+      say "$ROOT/ts/wasm-physics is older than $_no_pnew: npm --prefix $ROOT/ts run build:wasm:physics, then up again, unless only mtimes changed (SKILL.md section 1)"
+    fi
   fi
   return 0
 }

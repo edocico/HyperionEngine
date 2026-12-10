@@ -21,7 +21,7 @@ async () => {
   // TABS) throws.
   // The SKILL.md §4 runner with the setup wait in place of a fixed 3.5 s
   // (round step 6, ruling R27), plus window.__tabsOnly.
-  const KEYS = { 'Primitives': 'primitives', 'Scene Graph': 'scene-graph', 'Input': 'input', 'Audio': 'audio', 'Particles': 'particles', 'Rendering FX': 'rendering-fx', 'Lighting': 'lighting', 'Debug Tools': 'debug-tools', 'Lifecycle': 'lifecycle', '2D Twins': 'twin-2d' };
+  const KEYS = { 'Primitives': 'primitives', 'Scene Graph': 'scene-graph', 'Input': 'input', 'Audio': 'audio', 'Particles': 'particles', 'Rendering FX': 'rendering-fx', 'Lighting': 'lighting', 'Debug Tools': 'debug-tools', 'Lifecycle': 'lifecycle', '2D Twins': 'twin-2d', 'Physics': 'physics' };
   const ONLY = [].concat(window.__tabsOnly ?? []);
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const tabs = [...document.querySelectorAll('.tab')];
