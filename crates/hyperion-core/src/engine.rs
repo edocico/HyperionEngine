@@ -2841,8 +2841,7 @@ mod tests {
             other => panic!("expected ball, got {other:?}"),
         }
         // collider_to_entity reverse map rebuilt for event translation
-        let idx = col_handle.0.into_raw_parts().0 as usize;
-        assert_eq!(engine.physics.collider_to_entity[idx], Some(0));
+        assert_eq!(engine.physics.collider_to_entity.get(&col_handle), Some(&0));
     }
 
     #[cfg(all(feature = "physics-2d", feature = "dev-tools"))]
