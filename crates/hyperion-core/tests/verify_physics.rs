@@ -1179,3 +1179,92 @@ fn p31_reused_index_self_replacement_stops_then_starts() {
     assert_eq!(all, vec![((0, 1), 1), ((0, 1), 0)], "the removal's Stopped, then the new Started");
     assert_map_holds_the_live_colliders(&e, "self replacement");
 }
+
+// ─────────────────────────────────────────────────────────────────
+// Step 8b: the REMOVED flag (decision 3, second commit).
+//
+// Rapier flags with REMOVED the Stopped of a pair one of whose colliders left
+// the collider set (`remove_collider` in its narrow phase: REMOVED on a
+// contact, REMOVED | SENSOR on an intersection), and no other event: a
+// separation's Stopped and every Started go without it. The record carries
+// the flag at byte 10, `_pad` at 11; it stays 12 bytes.
+// ─────────────────────────────────────────────────────────────────
+
+/// One event as (pair, event_type, is_sensor, removed).
+fn record(ev: &HyperionCollisionEvent) -> ((u32, u32), u8, u8, u8) {
+    (pair(ev), ev.event_type, ev.is_sensor, ev.removed)
+}
+fn records(evs: &[HyperionCollisionEvent]) -> Vec<((u32, u32), u8, u8, u8)> {
+    evs.iter().map(record).collect()
+}
+
+/// Between two contacts: a separation gives a Stopped with 0; each of the six
+/// ways a collider leaves (p20-p25) a Stopped with 1, in the first frame,
+/// whether the entity lives on or not; a collider replaced in place gives, in
+/// the same frame, the removal's Stopped with 1, then a fresh Started with 0.
+#[test]
+fn p32_removed_flag_tells_a_removal_from_a_separation() {
+    assert_eq!(std::mem::size_of::<HyperionCollisionEvent>(), 12);
+    assert_eq!(std::mem::offset_of!(HyperionCollisionEvent, removed), 10);
+
+    let run = |batch: &[Command], frames: usize| {
+        let mut e = overlapping_pair();
+        e.process_commands(batch);
+        records(&collect(&mut e, frames))
+    };
+    let separated = run(&[teleport(1, 5000.0, 5000.0, 0.0)], 3);
+    println!("P32 separated: {separated:?}");
+    assert_eq!(separated, vec![((0, 1), 1, 0, 0)], "a separation is not a removal");
+    for (name, batch) in [
+        ("despawn", vec![despawn(1)]),
+        ("spawn on a live id", vec![spawn2d(1)]),
+        ("CreateRigidBody on a live body", vec![body(1, 0)]),
+        ("CreateCollider on a live collider, shape rejected", vec![collider(1, 0, 0.0, 0.0)]),
+        ("DestroyRigidBody", vec![cmd(CommandType::DestroyRigidBody, 1, [0u8; 16])]),
+        ("DestroyCollider", vec![cmd(CommandType::DestroyCollider, 1, [0u8; 16])]),
+    ] {
+        let got = run(&batch, 1);
+        println!("P32 {name}: {got:?}");
+        assert_eq!(got, vec![((0, 1), 1, 0, 1)], "{name}: a removal");
+    }
+    let replaced = run(&[collider(1, 0, 20.0, 0.0), events(1, 0x01)], 1);
+    println!("P32 replaced: {replaced:?}");
+    assert_eq!(replaced, vec![((0, 1), 1, 0, 1), ((0, 1), 0, 0, 0)],
+        "a replaced collider: the removal's Stopped, then a Started without the flag");
+}
+
+/// The sensor path (intersection pairs, apart from p32's contacts): an exit by
+/// teleport carries 0, and so does the re-entry's Started; the exit of a
+/// removal carries 1 whichever side left, the collected coin or the player
+/// (the flag is pair-level). The harness's `sensorVerdict` reads these cases.
+#[test]
+fn p33_removed_flag_on_a_sensor() {
+    // A dynamic player (10) inside a fixed sensor coin (11), as in p27.
+    fn player_in_coin() -> Engine {
+        let mut e = weightless_world();
+        e.process_commands(&[
+            spawn2d(10), setpos(10, 0.0, 0.0), body(10, 0), collider(10, 0, 5.0, 0.0),
+            spawn2d(11), setpos(11, 0.0, 0.0), body(11, 1), collider(11, 1, 40.0, 40.0), sensor(11), events(11, 0x01),
+        ]);
+        let first = collect(&mut e, 3);
+        assert!(first.iter().any(|ev| ev.event_type == 0 && ev.is_sensor == 1 && pair(ev) == (10, 11)),
+            "premise: the player is inside the coin");
+        e
+    }
+    let mut e = player_in_coin();
+    e.process_commands(&[teleport(10, 5000.0, 5000.0, 0.0)]);
+    let out = records(&collect(&mut e, 3));
+    e.process_commands(&[teleport(10, 0.0, 0.0, 0.0)]);
+    let back = records(&collect(&mut e, 3));
+    let mut e = player_in_coin();
+    e.process_commands(&[despawn(11)]);
+    let collected = records(&collect(&mut e, 2));
+    let mut e = player_in_coin();
+    e.process_commands(&[despawn(10)]);
+    let player_gone = records(&collect(&mut e, 2));
+    println!("P33 out {out:?}, back {back:?}, coin collected {collected:?}, player destroyed {player_gone:?}");
+    assert_eq!(out, vec![((10, 11), 1, 1, 0)], "an exit by teleport is not a removal");
+    assert_eq!(back, vec![((10, 11), 0, 1, 0)], "the re-entry");
+    assert_eq!(collected, vec![((10, 11), 1, 1, 1)], "the collected coin's exit");
+    assert_eq!(player_gone, vec![((10, 11), 1, 1, 1)], "the destroyed player's exit");
+}

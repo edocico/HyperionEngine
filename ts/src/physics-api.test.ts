@@ -27,8 +27,34 @@ describe('drainCollisionEvents', () => {
 
     const events = drainCollisionEvents(buf, 0, 2);
     expect(events).toHaveLength(2);
-    expect(events[0]).toEqual({ entityA: 10, entityB: 20, started: true, isSensor: false });
-    expect(events[1]).toEqual({ entityA: 30, entityB: 40, started: false, isSensor: true });
+    expect(events[0]).toEqual({ entityA: 10, entityB: 20, started: true, isSensor: false, removed: false });
+    expect(events[1]).toEqual({ entityA: 30, entityB: 40, started: false, isSensor: true, removed: false });
+  });
+
+  it('reads byte 10 as removed: any non-zero value, byte 11 ignored', () => {
+    const buf = new ArrayBuffer(36); // 3 events
+    const dv = new DataView(buf);
+    // [entityA, entityB, event_type, is_sensor, removed (byte 10), _pad (byte 11)]
+    const rows = [
+      [1, 2, 1, 0, 1, 0], // a removal
+      [3, 4, 1, 1, 0, 0xff], // a separation whose pad byte is set: ignored
+      [5, 6, 1, 1, 2, 0], // a per-side bit a later record may carry: still a removal
+    ];
+    rows.forEach(([a, b, type, sensor, removed, pad], i) => {
+      const off = i * 12;
+      dv.setUint32(off, a, true);
+      dv.setUint32(off + 4, b, true);
+      dv.setUint8(off + 8, type);
+      dv.setUint8(off + 9, sensor);
+      dv.setUint8(off + 10, removed);
+      dv.setUint8(off + 11, pad);
+    });
+
+    expect(drainCollisionEvents(buf, 0, 3)).toEqual([
+      { entityA: 1, entityB: 2, started: false, isSensor: false, removed: true },
+      { entityA: 3, entityB: 4, started: false, isSensor: true, removed: false },
+      { entityA: 5, entityB: 6, started: false, isSensor: true, removed: true },
+    ]);
   });
 });
 
@@ -89,7 +115,7 @@ describe('PhysicsAPI', () => {
     };
 
     api._dispatch();
-    expect(cb).toHaveBeenCalledWith(1, 2, false);
+    expect(cb).toHaveBeenCalledWith(1, 2, false, false);
   });
 
   it('onCollisionEnd fires callback on dispatch', () => {
@@ -113,7 +139,47 @@ describe('PhysicsAPI', () => {
     };
 
     api._dispatch();
-    expect(cb).toHaveBeenCalledWith(3, 4, false);
+    expect(cb).toHaveBeenCalledWith(3, 4, false, false);
+  });
+
+  it('passes removed last to the end and sensor-exit callbacks', () => {
+    const api = new PhysicsAPI();
+    const end = vi.fn();
+    const exit7 = vi.fn();
+    const exit9 = vi.fn();
+    api.onCollisionEnd(end);
+    api.onSensorExit(7, exit7);
+    api.onSensorExit(9, exit9);
+
+    const buf = new ArrayBuffer(36); // 3 stopped events
+    const dv = new DataView(buf);
+    // [entityA, entityB, is_sensor, removed]
+    const rows = [
+      [3, 4, 0, 1], // a contact whose collider left the simulation
+      [7, 9, 1, 1], // a sensor pair whose collider left (a collected pickup)
+      [7, 8, 1, 0], // a sensor pair that separated
+    ];
+    rows.forEach(([a, b, sensor, removed], i) => {
+      const off = i * 12;
+      dv.setUint32(off, a, true);
+      dv.setUint32(off + 4, b, true);
+      dv.setUint8(off + 8, 1); // stopped
+      dv.setUint8(off + 9, sensor);
+      dv.setUint8(off + 10, removed);
+    });
+
+    (api as any)._wasm = {
+      memory: { buffer: buf },
+      engine_collision_events_count: () => 3,
+      engine_collision_events_ptr: () => 0,
+      engine_contact_force_events_count: () => 0,
+      engine_contact_force_events_ptr: () => 0,
+    };
+
+    api._dispatch();
+    expect(end.mock.calls).toEqual([[3, 4, false, true], [7, 9, true, true], [7, 8, true, false]]);
+    expect(exit7.mock.calls).toEqual([[9, true], [8, false]]);
+    expect(exit9.mock.calls).toEqual([[7, true]]);
   });
 
   it('onContactForce fires callback with direction', () => {
@@ -187,7 +253,7 @@ describe('PhysicsAPI', () => {
     };
 
     api._dispatch();
-    expect(cb).toHaveBeenCalledWith(5); // other entity
+    expect(cb).toHaveBeenCalledWith(5, false); // other entity, then removed
   });
 
   it('onSensorEnter bidirectional check', () => {
@@ -211,7 +277,7 @@ describe('PhysicsAPI', () => {
     };
 
     api._dispatch();
-    expect(cb).toHaveBeenCalledWith(1); // other entity
+    expect(cb).toHaveBeenCalledWith(1, false); // other entity, then removed
   });
 
   it('destroy clears all callbacks', () => {

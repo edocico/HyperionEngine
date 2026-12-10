@@ -35,6 +35,14 @@ export interface CollisionEvent {
   entityB: number;
   started: boolean;
   isSensor: boolean;
+  /**
+   * True on the end of a pair one of whose colliders left the simulation: its
+   * entity was destroyed (or spawned again on a live id), or its collider or
+   * body was destroyed or replaced. False when the colliders separated, and on
+   * every start. Pair-level: it does not say which side left. (Rapier also
+   * reports a disabled collider as removed; Hyperion never disables one.)
+   */
+  removed: boolean;
 }
 
 export interface ContactForceEvent {
@@ -52,9 +60,11 @@ export interface RaycastHit {
   normalY: number;
 }
 
-type CollisionCallback = (entityA: number, entityB: number, isSensor: boolean) => void;
+/** `removed`: see {@link CollisionEvent.removed}; always false on a start. */
+type CollisionCallback = (entityA: number, entityB: number, isSensor: boolean, removed: boolean) => void;
 type ContactForceCallback = (entityA: number, entityB: number, force: number, dirX: number, dirY: number) => void;
-type SensorCallback = (otherEntityId: number) => void;
+/** `removed`: see {@link CollisionEvent.removed}; always false on an enter. */
+type SensorCallback = (otherEntityId: number, removed: boolean) => void;
 
 // ── WASM interface ─────────────────────────────────────────────
 
@@ -78,6 +88,13 @@ interface PhysicsWasmExports {
 const COLLISION_EVENT_SIZE = 12;
 const CONTACT_FORCE_EVENT_SIZE = 20;
 
+/**
+ * Parses `count` collision records of 12 bytes at `ptr` (Rust's
+ * `HyperionCollisionEvent`, `#[repr(C)]`): entity_a u32 at 0, entity_b u32 at
+ * 4, event_type u8 at 8 (0 started, 1 stopped), is_sensor u8 at 9, removed u8
+ * at 10, a pad byte at 11. Any non-zero byte 10 reads as removed, so bits that
+ * name the side that left can be added later.
+ */
 export function drainCollisionEvents(
   memory: ArrayBuffer, ptr: number, count: number,
 ): CollisionEvent[] {
@@ -91,6 +108,7 @@ export function drainCollisionEvents(
       entityB: dv.getUint32(off + 4, true),
       started: dv.getUint8(off + 8) === 0,
       isSensor: dv.getUint8(off + 9) !== 0,
+      removed: dv.getUint8(off + 10) !== 0,
     };
   }
   return events;
@@ -199,6 +217,12 @@ export class PhysicsAPI {
     return () => { this._startCbs = this._startCbs.filter(c => c !== cb); };
   }
 
+  /**
+   * Called when two colliders stop touching, with `removed` last: true when a
+   * collider of the pair left the simulation, false when they separated (see
+   * {@link CollisionEvent.removed}). A collider replaced in place gives this
+   * end, then a new start, in the same update.
+   */
   onCollisionEnd(cb: CollisionCallback): () => void {
     this._endCbs.push(cb);
     return () => { this._endCbs = this._endCbs.filter(c => c !== cb); };
@@ -223,6 +247,12 @@ export class PhysicsAPI {
     };
   }
 
+  /**
+   * Called when a collider stops touching the sensor `sensorEntityId`, with
+   * the other entity and `removed` last: true when a collider of the pair left
+   * the simulation (a collected pickup, or the visitor destroyed), false when
+   * it moved out (see {@link CollisionEvent.removed}).
+   */
   onSensorExit(sensorEntityId: number, cb: SensorCallback): () => void {
     const arr = this._sensorExit.get(sensorEntityId) ?? [];
     arr.push(cb);
@@ -258,14 +288,14 @@ export class PhysicsAPI {
       const endCbs = [...this._endCbs];
       for (const e of colEvents) {
         const cbs = e.started ? startCbs : endCbs;
-        for (const cb of cbs) cb(e.entityA, e.entityB, e.isSensor);
+        for (const cb of cbs) cb(e.entityA, e.entityB, e.isSensor, e.removed);
 
         if (e.isSensor) {
           const map = e.started ? this._sensorEnter : this._sensorExit;
           const cbsA = map.get(e.entityA);
-          if (cbsA) for (const cb of cbsA) cb(e.entityB);
+          if (cbsA) for (const cb of cbsA) cb(e.entityB, e.removed);
           const cbsB = map.get(e.entityB);
-          if (cbsB) for (const cb of cbsB) cb(e.entityA);
+          if (cbsB) for (const cb of cbsB) cb(e.entityA, e.removed);
         }
       }
     }
