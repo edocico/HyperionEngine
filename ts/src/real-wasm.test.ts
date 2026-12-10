@@ -1,0 +1,231 @@
+import { describe, it, expect, afterEach } from 'vitest';
+import { mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createTestReporter } from './demo/types';
+import { checkPhysics, gravityVerdict, PHYSICS_CHECK_NAMES, type GravitySample } from './demo/physics';
+import type { SystemViews } from './system-views';
+import {
+  checkRealWasmFreshness,
+  createHeadlessRealEngine,
+  destroyTrackedEngines,
+  evaluateRealWasmGate,
+  realWasmBuildsAvailable,
+  requireRealWasmOrSkip,
+  runRawCommandParity,
+} from './real-wasm.fixture';
+
+const gateStatus = evaluateRealWasmGate();
+const runRealTests = gateStatus.shouldRun;
+
+afterEach(() => {
+  destroyTrackedEngines();
+});
+
+describe('real-WASM L2 gate contract (step 8b, P9)', () => {
+  it('detects missing and stale builds by mtime and switches skip vs fail via HYPERION_REQUIRE_REAL_WASM=1', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hyperion-l2-gate-'));
+    try {
+      mkdirSync(join(dir, 'crates/hyperion-core/src'), { recursive: true });
+      mkdirSync(join(dir, 'ts/wasm'), { recursive: true });
+      mkdirSync(join(dir, 'ts/wasm-physics'), { recursive: true });
+      const cargoToml = join(dir, 'crates/hyperion-core/Cargo.toml');
+      const rsFile = join(dir, 'crates/hyperion-core/src/lib.rs');
+      writeFileSync(cargoToml, '[package]\nname = "hyperion-core"\n');
+      writeFileSync(rsFile, 'pub fn f() {}');
+
+      // Missing binaries
+      const missingCore = checkRealWasmFreshness('core', dir);
+      expect(missingCore.ok).toBe(false);
+      expect(missingCore.reason).toContain('missing');
+
+      const skipGate = evaluateRealWasmGate(dir, undefined);
+      expect(skipGate.shouldRun).toBe(false);
+      expect(skipGate.reason).toContain('missing');
+      expect(() => requireRealWasmOrSkip(dir, { HYPERION_REQUIRE_REAL_WASM: '1' })).toThrow(/missing/i);
+
+      // Fresh binaries (mtime newer than Rust sources)
+      const tOld = new Date(1_700_000_000_000);
+      const tNew = new Date(1_700_000_060_000);
+      utimesSync(cargoToml, tOld, tOld);
+      utimesSync(rsFile, tOld, tOld);
+      for (const b of ['wasm', 'wasm-physics']) {
+        const w = join(dir, 'ts', b, 'hyperion_core_bg.wasm');
+        const g = join(dir, 'ts', b, 'hyperion_core.js');
+        writeFileSync(w, new Uint8Array([0x00, 0x61, 0x73, 0x6d]));
+        writeFileSync(g, 'export default async function() {}');
+        utimesSync(w, tNew, tNew);
+        utimesSync(g, tNew, tNew);
+      }
+      expect(evaluateRealWasmGate(dir, undefined).shouldRun).toBe(true);
+
+      // Touching a .rs file makes the build stale: skip without env, fail under HYPERION_REQUIRE_REAL_WASM=1
+      const tStale = new Date(1_700_000_120_000);
+      utimesSync(rsFile, tStale, tStale);
+      const staleGate = evaluateRealWasmGate(dir, undefined);
+      expect(staleGate.shouldRun).toBe(false);
+      expect(staleGate.reason).toMatch(/older|stale/i);
+      expect(() => requireRealWasmOrSkip(dir, { HYPERION_REQUIRE_REAL_WASM: '1' })).toThrow(/older|stale/i);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  if (process.env.HYPERION_REQUIRE_REAL_WASM === '1') {
+    it('enforces fresh real WASM builds when HYPERION_REQUIRE_REAL_WASM=1 is set', () => {
+      expect(gateStatus.shouldRun, gateStatus.reason).toBe(true);
+      expect(realWasmBuildsAvailable()).toBe(true);
+    });
+  } else if (!runRealTests) {
+    it.skip(`real-WASM L2 suite skipped: ${gateStatus.reason}`, () => {});
+  }
+});
+
+describe.skipIf(!runRealTests).each(['C', 'B', 'A'] as const)(
+  'real physics WASM end-to-end in Mode %s (step 8b, L2)',
+  (mode) => {
+    it(`runs checkPhysics cleanly on real wasm-physics in Mode ${mode}`, async () => {
+      const { engine, advance } = await createHeadlessRealEngine({
+        mode,
+        physics: '2d',
+        physicsConfig: { gravity: { x: 0, y: -20 } },
+      });
+
+      const reporter = createTestReporter();
+      const entities: never[] = [];
+      await checkPhysics(engine, reporter, entities, {
+        requestedMode: mode,
+        advance,
+      });
+
+      const results = reporter.results();
+      expect(results).toHaveLength(PHYSICS_CHECK_NAMES.length);
+      for (const r of results) {
+        if (r.name === 'Physics debug lines' && !engine.wasmFeatures.physicsDebug) {
+          expect(r.status, `${r.name}: ${r.detail}`).toBe('skip');
+          expect(r.detail).toContain('build:wasm:physics:dev');
+        } else {
+          expect(r.status, `${r.name}: ${r.detail}`).toBe('pass');
+        }
+      }
+      expect(results[0].detail).toContain(`mode=${mode}`);
+      expect(results[0].detail).toContain('physics2d=true');
+    });
+
+    it(`applies default y-up world (0, -9.81) at unitsPerMeter 1 and create-time physicsConfig before tick 1 in Mode ${mode}`, async () => {
+      // 1. Default world (no physicsConfig passed)
+      {
+        const { engine, advance } = await createHeadlessRealEngine({
+          mode,
+          physics: '2d',
+        });
+        const mover = engine.spawn({ mode: '2d' })
+          .position(0, 0)
+          .rigidBody('dynamic')
+          .gravityScale(1)
+          .collider('circle', { radius: 0.5 });
+
+        const samples: GravitySample[] = [];
+        const collect = (_dt: number, views?: SystemViews) => {
+          if (!views) return;
+          for (let s = 0; s < views.entityCount; s++) {
+            if (views.entityIds[s] === mover.id) {
+              const t = engine.stats.tickCount;
+              if (samples.length === 0 || samples[samples.length - 1].tickCount !== t) {
+                samples.push({
+                  tickCount: t,
+                  x: views.transforms[s * 16 + 12],
+                  y: views.transforms[s * 16 + 13],
+                });
+              }
+              break;
+            }
+          }
+        };
+        engine.addHook('postTick', collect);
+        for (let i = 0; i < 16; i++) {
+          await advance();
+        }
+        engine.removeHook('postTick', collect);
+        mover.destroy();
+        await advance();
+
+        expect(samples.length).toBeGreaterThanOrEqual(8);
+        const v = gravityVerdict({
+          dt: 1 / 60,
+          samplesBefore: samples.slice(2, 10),
+          samplesAfter: samples.slice(2, 10),
+          expectInitial: [0, -9.81],
+          expectRuntime: [0, -9.81],
+        });
+        expect(v.ok, v.detail).toBe(true);
+      }
+
+      // 2. Non-default physicsConfig ({ unitsPerMeter: 100 } -> default gravity -981) active before first tick
+      {
+        const { engine, advance } = await createHeadlessRealEngine({
+          mode,
+          physics: '2d',
+          physicsConfig: { unitsPerMeter: 100 },
+        });
+        const mover = engine.spawn({ mode: '2d' })
+          .position(0, 0)
+          .rigidBody('dynamic')
+          .gravityScale(1)
+          .collider('circle', { radius: 0.5 });
+
+        const samples: GravitySample[] = [];
+        const collect = (_dt: number, views?: SystemViews) => {
+          if (!views) return;
+          for (let s = 0; s < views.entityCount; s++) {
+            if (views.entityIds[s] === mover.id) {
+              const t = engine.stats.tickCount;
+              if (samples.length === 0 || samples[samples.length - 1].tickCount !== t) {
+                samples.push({
+                  tickCount: t,
+                  x: views.transforms[s * 16 + 12],
+                  y: views.transforms[s * 16 + 13],
+                });
+              }
+              break;
+            }
+          }
+        };
+        engine.addHook('postTick', collect);
+        for (let i = 0; i < 12; i++) {
+          await advance();
+        }
+        engine.removeHook('postTick', collect);
+        mover.destroy();
+        await advance();
+
+        expect(samples[0].tickCount).toBe(1);
+        expect(samples[0].y).toBeLessThan(-0.1);
+        const v = gravityVerdict({
+          dt: 1 / 60,
+          samplesBefore: samples.slice(2, 9),
+          samplesAfter: samples.slice(2, 9),
+          expectInitial: [0, -981],
+          expectRuntime: [0, -981],
+        });
+        expect(v.ok, v.detail).toBe(true);
+      }
+    });
+  },
+);
+
+describe.skipIf(!runRealTests)('real core vs physics SoA parity (step 8b, L2, P9)', () => {
+  it('produces byte-identical SoA render buffers on real core and physics builds for the same command stream', async () => {
+    const core = await runRawCommandParity('core');
+    const phys = await runRawCommandParity('physics');
+
+    expect(phys.entityCount).toBe(core.entityCount);
+    expect(phys.entityCount).toBeGreaterThan(0);
+    expect(Array.from(new Uint8Array(phys.transforms))).toEqual(Array.from(new Uint8Array(core.transforms)));
+    expect(Array.from(new Uint8Array(phys.bounds))).toEqual(Array.from(new Uint8Array(core.bounds)));
+    expect(Array.from(new Uint8Array(phys.renderMeta))).toEqual(Array.from(new Uint8Array(core.renderMeta)));
+    expect(Array.from(new Uint8Array(phys.texIndices))).toEqual(Array.from(new Uint8Array(core.texIndices)));
+    expect(Array.from(new Uint8Array(phys.primParams))).toEqual(Array.from(new Uint8Array(core.primParams)));
+    expect(Array.from(new Uint8Array(phys.entityIds))).toEqual(Array.from(new Uint8Array(core.entityIds)));
+  });
+});

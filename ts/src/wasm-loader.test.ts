@@ -130,9 +130,9 @@ describe('loadEngineGlue (step 8b, P3, P9)', () => {
 });
 
 describe('WASM import isolation and worker bundler format (step 8b, P8, P9)', () => {
-  it('allows only wasm-glue-core.ts and wasm-glue-physics.ts to import ts/wasm* glues in ts/src', () => {
+  it('allows only wasm-glue-core.ts, wasm-glue-physics.ts and real-wasm.fixture.ts to load ts/wasm* glues in ts/src', () => {
     const srcRoot = fileURLToPath(new URL('.', import.meta.url));
-    const wasmImportRe = new RegExp(`(?:from\\s+|import\\s*\\(\\s*)['"]\\.\\./wasm(?:-physics)?/hyperion_core\\.js['"]`);
+    const wasmImportRe = /(?:from\s+|import\s+|import\s*\([^)]*|new\s+URL\s*\(\s*)['"](?:\.\.\/)+wasm(?:-physics)?\/hyperion_core\.js['"]/;
     const offenders: string[] = [];
 
     function walk(dir: string) {
@@ -142,7 +142,7 @@ describe('WASM import isolation and worker bundler format (step 8b, P8, P9)', ()
           walk(full);
           continue;
         }
-        if (!entry.endsWith('.ts') || entry.endsWith('.test.ts')) continue;
+        if (!entry.endsWith('.ts')) continue;
         const text = readFileSync(full, 'utf8');
         if (wasmImportRe.test(text)) {
           offenders.push(full.slice(srcRoot.length));
@@ -150,7 +150,11 @@ describe('WASM import isolation and worker bundler format (step 8b, P8, P9)', ()
       }
     }
     walk(srcRoot);
-    expect(offenders.sort()).toEqual(['wasm-glue-core.ts', 'wasm-glue-physics.ts']);
+    expect(offenders.sort()).toEqual([
+      'real-wasm.fixture.ts',
+      'wasm-glue-core.ts',
+      'wasm-glue-physics.ts',
+    ]);
   });
 
   it('configures Vite worker.format as es for ES module code splitting', () => {
