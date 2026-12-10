@@ -1,0 +1,61 @@
+{
+  "date": "2026-12-10",
+  "adapter": "amd / rdna-3, subgroups 32-64",
+  "canvasInitModeA": {
+    "entityCount": 0,
+    "clientWidth": 980,
+    "clientHeight": 624,
+    "dpr": 1.75,
+    "canvasWidth": 1715,
+    "canvasHeight": 1092,
+    "resizedFromDefault300x150": true
+  },
+  "points": [[-4, 0], [0, 0], [4, 0], [-4, 1.2]],
+  "modeA": {
+    "nonEmpty": {
+      "entityCount": 3,
+      "screenshot": "m6b-nonempty-A.png",
+      "pixels": [
+        { "world": [-4, 0], "px": [639, 616], "rgb": [255, 255, 255], "lum": 255.0 },
+        { "world": [0, 0], "px": [858, 616], "rgb": [255, 0, 0], "lum": 54.2 },
+        { "world": [4, 0], "px": [1076, 616], "rgb": [255, 255, 255], "lum": 255.0 },
+        { "world": [-4, 1.2], "px": [639, 550], "rgb": [17, 17, 17], "lum": 17.0 }
+      ]
+    },
+    "empty": {
+      "entityCount": 0,
+      "screenshot": "m6b-empty-A.png",
+      "pixels": [
+        { "world": [-4, 0], "px": [639, 616], "rgb": [17, 17, 17], "lum": 17.0 },
+        { "world": [0, 0], "px": [858, 616], "rgb": [17, 17, 17], "lum": 17.0 },
+        { "world": [4, 0], "px": [1076, 616], "rgb": [17, 17, 17], "lum": 17.0 },
+        { "world": [-4, 1.2], "px": [639, 550], "rgb": [17, 17, 17], "lum": 17.0 }
+      ]
+    },
+    "consoleWarningsErrors": 0
+  },
+  "modeB": {
+    "nonEmpty": {
+      "entityCount": 3,
+      "screenshot": "m6b-nonempty-B.png",
+      "pixels": [
+        { "world": [-4, 0], "px": [639, 616], "rgb": [255, 255, 255], "lum": 255.0 },
+        { "world": [0, 0], "px": [858, 616], "rgb": [255, 0, 0], "lum": 54.2 },
+        { "world": [4, 0], "px": [1076, 616], "rgb": [255, 255, 255], "lum": 255.0 },
+        { "world": [-4, 1.2], "px": [639, 550], "rgb": [17, 17, 17], "lum": 17.0 }
+      ]
+    },
+    "empty": {
+      "entityCount": 0,
+      "screenshot": "m6b-empty-B.png",
+      "pixels": [
+        { "world": [-4, 0], "px": [639, 616], "rgb": [17, 17, 17], "lum": 17.0 },
+        { "world": [0, 0], "px": [858, 616], "rgb": [17, 17, 17], "lum": 17.0 },
+        { "world": [4, 0], "px": [1076, 616], "rgb": [17, 17, 17], "lum": 17.0 },
+        { "world": [-4, 1.2], "px": [639, 550], "rgb": [17, 17, 17], "lum": 17.0 }
+      ]
+    },
+    "consoleWarningsErrors": 0
+  },
+  "maxPairDiffRgb": 0
+}
