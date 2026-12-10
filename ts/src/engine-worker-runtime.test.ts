@@ -220,4 +220,58 @@ describe('engine-worker-runtime', () => {
       hash: BigInt('0xabcdef123456').toString(),
     });
   });
+
+  it('serializes tick, physics-query, and state-hash behind async init and resets state if configure rejects', async () => {
+    let resolveLoad!: (val: { glue: Record<string, unknown>; output: unknown }) => void;
+    const loadPromise = new Promise<{ glue: Record<string, unknown>; output: unknown }>((r) => {
+      resolveLoad = r;
+    });
+    const { glue } = makePhysicsWorkerGlue({
+      stateHash: () => 0x1234n,
+      onRaycast: () => 9,
+    });
+    const posted: any[] = [];
+    const runtime = createEngineWorkerRuntime({
+      post: (msg) => posted.push(msg),
+      loadWasm: () => loadPromise,
+    });
+
+    const sab = new SharedArrayBuffer(HEADER_SIZE + 64);
+    const pInit = runtime.onMessage({ type: 'init', commandBuffer: sab, build: 'physics' });
+    const pQuery = runtime.onMessage({
+      type: 'physics-query',
+      batch: [{ id: 1, query: { type: 'raycast', ox: 0, oy: 0, dx: 1, dy: 0, maxToi: 5 } }],
+    });
+    const pHash = runtime.onMessage({ type: 'state-hash', requestId: 2 });
+    const pTick = runtime.onMessage({ type: 'tick', dt: 1 / 60, seq: 1, head: 0 });
+
+    resolveLoad({ glue, output: {} });
+    await Promise.all([pInit, pQuery, pHash, pTick]);
+
+    expect(posted.map((m) => m.type)).toEqual([
+      'ready',
+      'physics-query-result',
+      'state-hash-result',
+      'tick-done',
+    ]);
+    expect(posted[2].hash).toBe(BigInt('0x1234').toString());
+
+    // Rejecting configure_physics must post an error (not ready) and leave wasm unset.
+    const { glue: badGlue } = makePhysicsWorkerGlue({});
+    (badGlue as Record<string, unknown>).engine_physics_configure = (_gx: number, _gy: number, _upm: number) => false;
+    const postedBad: any[] = [];
+    const badRuntime = createEngineWorkerRuntime({
+      post: (msg) => postedBad.push(msg),
+      loadWasm: async () => ({ glue: badGlue, output: {} }),
+    });
+    await badRuntime.onMessage({
+      type: 'init',
+      commandBuffer: sab,
+      build: 'physics',
+      physicsConfig: { gravity: { x: 0, y: -9.81 }, unitsPerMeter: 1 },
+    });
+    await badRuntime.onMessage({ type: 'tick', dt: 1 / 60, seq: 1, head: 0 });
+
+    expect(postedBad.map((m) => m.type)).toEqual(['error']);
+  });
 });

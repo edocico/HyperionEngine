@@ -133,6 +133,7 @@ export interface EngineBridge {
 
 function createQueryBatcher(worker: Worker, pending: PendingRequests) {
   const queued: BatchedPhysicsQuery[] = [];
+  const inFlightBatches: number[][] = [];
   let microtaskScheduled = false;
 
   const flush = (): void => {
@@ -142,6 +143,7 @@ function createQueryBatcher(worker: Worker, pending: PendingRequests) {
       return;
     }
     const batch = queued.splice(0);
+    inFlightBatches.push(batch.map((item) => item.id));
     worker.postMessage({ type: "physics-query", batch });
   };
 
@@ -158,8 +160,12 @@ function createQueryBatcher(worker: Worker, pending: PendingRequests) {
       return promise;
     },
     flush,
+    takeBatch(): number[] | undefined {
+      return inFlightBatches.shift();
+    },
     clear(): void {
       queued.length = 0;
+      inFlightBatches.length = 0;
     },
   };
 }
@@ -167,10 +173,17 @@ function createQueryBatcher(worker: Worker, pending: PendingRequests) {
 function settleQueryBatchResults(
   pending: PendingRequests,
   results: readonly BatchedPhysicsQueryResult[] | undefined,
+  expectedIds?: readonly number[],
 ): void {
-  if (!results) return;
-  for (const item of results) {
-    pending.settleQuery(item.id, item.response);
+  if (results) {
+    for (const item of results) {
+      pending.settleQuery(item.id, item.response);
+    }
+  }
+  if (expectedIds) {
+    for (const id of expectedIds) {
+      pending.settleQuery(id, { ok: false, error: "Missing physics query result from worker" });
+    }
   }
 }
 
@@ -262,7 +275,11 @@ export function createWorkerBridge(
         failWorker(new WorkerStartError(`Engine Worker error: ${String(msg.error)}`));
       }
     } else if (msg.type === "physics-query-result") {
-      settleQueryBatchResults(pending, msg.results as readonly BatchedPhysicsQueryResult[] | undefined);
+      settleQueryBatchResults(
+        pending,
+        msg.results as readonly BatchedPhysicsQueryResult[] | undefined,
+        queryBatcher.takeBatch(),
+      );
     } else if (msg.type === "state-hash-result") {
       pending.settleStateHash(
         msg.requestId as number,
@@ -465,7 +482,11 @@ export function createFullIsolationBridge(
         failWorkerA(new WorkerStartError(`ECS Worker failed: ${msg.error}`));
       }
     } else if (msg.type === "physics-query-result") {
-      settleQueryBatchResults(pendingA, msg.results as readonly BatchedPhysicsQueryResult[] | undefined);
+      settleQueryBatchResults(
+        pendingA,
+        msg.results as readonly BatchedPhysicsQueryResult[] | undefined,
+        queryBatcherA.takeBatch(),
+      );
     } else if (msg.type === "state-hash-result") {
       pendingA.settleStateHash(
         msg.requestId as number,
@@ -672,7 +693,10 @@ export async function createDirectBridge(
   engine.engine_init();
   if (wasmFeatures.physics2d && options.physicsConfig) {
     const { gravity, unitsPerMeter } = options.physicsConfig;
-    engine.engine_physics_configure?.(gravity.x, gravity.y, unitsPerMeter);
+    const ok = engine.engine_physics_configure?.(gravity.x, gravity.y, unitsPerMeter);
+    if (ok === false) {
+      throw new Error('Invalid physicsConfig: engine_physics_configure rejected configuration');
+    }
   }
 
   let latestRenderState: GPURenderState | null = null;

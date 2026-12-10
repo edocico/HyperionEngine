@@ -105,27 +105,35 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
   let features: WasmFeatures = EMPTY_WASM_FEATURES;
   let loadedBuild: WasmBuild = 'core';
   let commandBuffer: SharedArrayBuffer | null = null;
+  let queue: Promise<void> = Promise.resolve();
 
-  return {
-    async onMessage(msg: EngineWorkerInMessage): Promise<void> {
+  const handleMessage = async (msg: EngineWorkerInMessage): Promise<void> => {
       switch (msg.type) {
         case 'init': {
           const build: WasmBuild = msg.build ?? 'core';
           loadedBuild = build;
           try {
             const { glue } = await loadWasm(build);
-            features = featuresOf(glue);
-            wasm = glue as unknown as PhysicsWasmEngine;
-            commandBuffer = msg.commandBuffer;
+            const detected = featuresOf(glue);
+            const instance = glue as unknown as PhysicsWasmEngine;
 
-            wasm.engine_init();
-            if (features.physics2d && msg.physicsConfig) {
+            instance.engine_init();
+            if (detected.physics2d && msg.physicsConfig) {
               const { gravity, unitsPerMeter } = msg.physicsConfig;
-              wasm.engine_physics_configure?.(gravity.x, gravity.y, unitsPerMeter);
+              const ok = instance.engine_physics_configure?.(gravity.x, gravity.y, unitsPerMeter);
+              if (ok === false) {
+                throw new Error('Invalid physicsConfig: engine_physics_configure rejected configuration');
+              }
             }
 
+            wasm = instance;
+            features = detected;
+            commandBuffer = msg.commandBuffer;
             deps.post({ type: 'ready', features });
           } catch (e) {
+            wasm = null;
+            features = EMPTY_WASM_FEATURES;
+            commandBuffer = null;
             if (e instanceof WasmBuildError) {
               deps.post({
                 type: 'error',
@@ -207,6 +215,13 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
           break;
         }
       }
+  };
+
+  return {
+    onMessage(msg: EngineWorkerInMessage): Promise<void> {
+      const next = queue.then(() => handleMessage(msg));
+      queue = next.catch(() => {});
+      return next;
     },
   };
 }

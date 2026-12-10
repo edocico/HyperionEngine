@@ -692,4 +692,114 @@ describe('Task 10 Mode B & A worker protocol', () => {
     await expect(hFail).resolves.toBeNull();
     bA.destroy();
   });
+
+  it('Mode C throws when engine_physics_configure returns false; Mode B & A settle missing query batch entries instead of leaking', async () => {
+    vi.stubGlobal('Worker', FakeWorker);
+    vi.stubGlobal('MessageChannel', FakeChannel);
+    vi.stubGlobal('crossOriginIsolated', false);
+    vi.stubGlobal('window', { devicePixelRatio: 1 });
+
+    const { glue } = (() => {
+      const mem = new WebAssembly.Memory({ initial: 1 });
+      return {
+        glue: {
+          default: vi.fn(),
+          engine_init: () => {},
+          engine_push_commands: () => {},
+          engine_update: () => {},
+          engine_render_state_count: () => 0,
+          engine_render_state_ptr: () => 0,
+          engine_render_state_f32_len: () => 0,
+          engine_gpu_entity_count: () => 0,
+          engine_gpu_transforms_ptr: () => 0,
+          engine_gpu_transforms_f32_len: () => 0,
+          engine_gpu_bounds_ptr: () => 0,
+          engine_gpu_bounds_f32_len: () => 0,
+          engine_gpu_render_meta_ptr: () => 0,
+          engine_gpu_render_meta_len: () => 0,
+          engine_gpu_tex_indices_ptr: () => 0,
+          engine_gpu_tex_indices_len: () => 0,
+          engine_gpu_prim_params_ptr: () => 0,
+          engine_gpu_prim_params_f32_len: () => 0,
+          engine_gpu_entity_ids_ptr: () => 0,
+          engine_gpu_entity_ids_len: () => 0,
+          engine_listener_x: () => 0,
+          engine_listener_y: () => 0,
+          engine_listener_z: () => 0,
+          engine_tick_count: () => 0n,
+          engine_memory: () => mem,
+          engine_dirty_count: () => 0,
+          engine_dirty_ratio: () => 0,
+          engine_staging_ptr: () => 0,
+          engine_staging_u32_len: () => 0,
+          engine_staging_indices_ptr: () => 0,
+          engine_staging_indices_len: () => 0,
+          engine_physics_configure: (_gx: number, _gy: number, _upm: number) => false,
+          engine_collision_events_count: () => 0,
+          engine_collision_events_ptr: () => 0,
+          engine_contact_force_events_count: () => 0,
+          engine_contact_force_events_ptr: () => 0,
+          engine_physics_raycast: (_a: number, _b: number, _c: number, _d: number, _e: number, _f: number, _g: number, _h: number) => -1,
+          engine_physics_raycast_result_ptr: () => 0,
+          engine_physics_overlap_aabb: (_a: number, _b: number, _c: number, _d: number, _e: number, _f: number, _g: number) => 0,
+          engine_physics_overlap_circle: (_a: number, _b: number, _c: number, _d: number, _e: number, _f: number) => 0,
+          engine_physics_overlap_results_ptr: () => 0,
+          engine_character_states_count: () => 0,
+          engine_character_states_ptr: () => 0,
+        },
+      };
+    })();
+
+    await expect(
+      createDirectBridge(async () => ({ glue, output: {} }), {
+        build: 'physics',
+        physicsConfig: { gravity: { x: 0, y: -9.81 }, unitsPerMeter: 1 },
+      }),
+    ).rejects.toThrow(/configure/i);
+
+    vi.stubGlobal('crossOriginIsolated', true);
+
+    // Mode B partial / undefined batch reply settles missing IDs instead of hanging.
+    const b = createWorkerBridge({ build: 'physics' });
+    const w = FakeWorker.all.at(-1)!;
+    w.deliver({ type: 'ready', features: physicsFeatures });
+    await b.ready();
+
+    const q1 = b.physicsQuery!({ type: 'raycast', ox: 0, oy: 0, dx: 1, dy: 0, maxToi: 5 });
+    const q2 = b.physicsQuery!({ type: 'circle', cx: 0, cy: 0, radius: 1 });
+    b.tick(1 / 60);
+    const queryCall = w.postMessage.mock.calls.find((c) => (c[0] as { type: string }).type === 'physics-query')!;
+    const queryMsg = queryCall[0] as { type: string; batch: Array<{ id: number }> };
+    expect(queryMsg.batch).toHaveLength(2);
+    w.deliver({
+      type: 'physics-query-result',
+      results: [{ id: queryMsg.batch[0].id, response: { ok: true, type: 'raycast', hit: null } }],
+    });
+
+    await expect(q1).resolves.toEqual({ ok: true, type: 'raycast', hit: null });
+    await expect(q2).resolves.toEqual({
+      ok: false,
+      error: expect.stringMatching(/Missing physics query result/i),
+    });
+
+    // Mode A undefined results also settles the batch entry.
+    const canvas = { clientWidth: 100, clientHeight: 100, transferControlToOffscreen: () => ({}) } as unknown as HTMLCanvasElement;
+    const bA = createFullIsolationBridge(canvas, { build: 'physics' });
+    const ecsW = FakeWorker.all[FakeWorker.all.length - 2];
+    const rndW = FakeWorker.all[FakeWorker.all.length - 1];
+    ecsW.deliver({ type: 'ready', features: physicsFeatures });
+    rndW.deliver({ type: 'ready' });
+    await bA.ready();
+
+    const qA = bA.physicsQuery!({ type: 'aabb', minX: 0, minY: 0, maxX: 1, maxY: 1 });
+    bA.tick(1 / 60);
+    ecsW.deliver({ type: 'physics-query-result', results: undefined });
+    await expect(qA).resolves.toEqual({
+      ok: false,
+      error: expect.stringMatching(/Missing physics query result/i),
+    });
+
+    b.destroy();
+    bA.destroy();
+  });
 });
