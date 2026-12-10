@@ -1,0 +1,375 @@
+import { describe, it, expect, vi } from 'vitest';
+import type { LightingQuality } from './lighting-api';
+import type { AcquiredWebGpuDevice, Renderer } from './renderer';
+import {
+  createRenderWorkerRuntime,
+  type RenderWorkerOutMessage,
+} from './render-worker-runtime';
+
+function makeFakeDevice(label = 'gpu'): AcquiredWebGpuDevice {
+  return {
+    adapter: {} as GPUAdapter,
+    device: { label, destroy: vi.fn() } as unknown as GPUDevice,
+    compressedFormat: null,
+    useSubgroups: false,
+    hasSubgroupId: false,
+    timestampSupported: false,
+  };
+}
+
+function makeHarness(overrides?: {
+  acquireDevice?: () => Promise<AcquiredWebGpuDevice>;
+  createRenderer?: (
+    canvas: OffscreenCanvas,
+    onDeviceLost?: (reason: string) => void,
+    scatterThreshold?: number,
+    preAcquired?: AcquiredWebGpuDevice,
+  ) => Promise<Renderer>;
+}) {
+  const posted: RenderWorkerOutMessage[] = [];
+  const rafQueue: FrameRequestCallback[] = [];
+  let lostCb: ((reason: string) => void) | undefined;
+  const renderCalls: Array<{ entityCount: number; width: number; height: number; aspect: number }> = [];
+  const qualityCalls: LightingQuality[] = [];
+
+  const defaultAcquired = makeFakeDevice();
+  const acquireDevice = vi.fn(overrides?.acquireDevice ?? (async () => defaultAcquired));
+
+  const renderer = {
+    render: vi.fn((state, camera) => {
+      renderCalls.push({
+        entityCount: state.entityCount,
+        width: camera.viewProjection[0],
+        height: camera.viewProjection[5],
+        aspect: camera.viewProjection[5] !== 0 ? camera.viewProjection[5] / camera.viewProjection[0] : NaN,
+      });
+    }),
+    setLightingQuality: vi.fn((q: LightingQuality) => qualityCalls.push(q)),
+    destroy: vi.fn(),
+  } as unknown as Renderer;
+
+  const createRenderer = vi.fn(
+    overrides?.createRenderer
+      ?? (async (_canvas, onDeviceLost) => {
+        lostCb = onDeviceLost;
+        return renderer;
+      }),
+  );
+
+  const runtime = createRenderWorkerRuntime({
+    post: (msg) => posted.push(msg),
+    acquireDevice,
+    createRenderer,
+    requestFrame: (cb) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    },
+  });
+
+  const ecsPort = {
+    onmessage: null as ((ev: { data: { renderState?: unknown } }) => void) | null,
+  };
+
+  const flushFrame = () => {
+    const cb = rafQueue.shift();
+    if (cb) cb(0);
+  };
+
+  return {
+    posted,
+    rafQueue,
+    renderCalls,
+    qualityCalls,
+    defaultAcquired,
+    acquireDevice,
+    createRenderer,
+    renderer,
+    ecsPort,
+    runtime,
+    flushFrame,
+    triggerDeviceLost: (reason: string) => lostCb?.(reason),
+  };
+}
+
+describe('createRenderWorkerRuntime (Step 10)', () => {
+  it('Phase 1 prepare acquires WebGPU device and posts prepared; errors post error', async () => {
+    const ok = makeHarness();
+    await ok.runtime.onMessage({ type: 'prepare' });
+    expect(ok.acquireDevice).toHaveBeenCalledTimes(1);
+    expect(ok.posted).toEqual([{ type: 'prepared' }]);
+
+    const bad = makeHarness({
+      acquireDevice: async () => {
+        throw new Error('No WebGPU adapter');
+      },
+    });
+    await bad.runtime.onMessage({ type: 'prepare' });
+    expect(bad.posted).toEqual([{ type: 'error', error: 'Error: No WebGPU adapter' }]);
+  });
+
+  it('Phase 2 attach-canvas creates renderer with preAcquired device, honours pre-attach resize/quality, and guards zero height', async () => {
+    const h = makeHarness();
+    const quality: LightingQuality = {
+      bufferScale: 0.5,
+      sdfOversize: 1.2,
+      shadowSteps: 24,
+      cascades: 6,
+      deterministic: true,
+    };
+
+    await h.runtime.onMessage({ type: 'lighting-quality', quality });
+    await h.runtime.onMessage({ type: 'resize', width: 1280, height: 640 });
+    await h.runtime.onMessage({ type: 'prepare' });
+
+    const canvas = { width: 300, height: 150 } as unknown as OffscreenCanvas;
+    await h.runtime.onMessage({
+      type: 'attach-canvas',
+      canvas,
+      width: 800,
+      height: 600,
+      ecsPort: h.ecsPort as unknown as MessagePort,
+    });
+
+    // Pre-attach resize (1280x640) takes precedence over initial 800x600 in both canvas and camera.
+    expect(canvas.width).toBe(1280);
+    expect(canvas.height).toBe(640);
+    expect(h.createRenderer).toHaveBeenCalledWith(
+      canvas,
+      expect.any(Function),
+      undefined,
+      h.defaultAcquired,
+    );
+    expect(h.qualityCalls).toEqual([quality]);
+    expect(h.posted).toEqual([{ type: 'prepared' }, { type: 'ready' }]);
+
+    h.ecsPort.onmessage?.({
+      data: {
+        renderState: {
+          entityCount: 0,
+          listenerX: 0, listenerY: 0, listenerZ: 0,
+          ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0,
+          transparentCount: 0, entityIdsGeneration: 1,
+        },
+      },
+    });
+    h.flushFrame();
+    expect(h.renderCalls[0].aspect).toBeCloseTo(1280 / 640, 5);
+
+    // Zero-height resize afterwards must keep camera finite (no Infinity/NaN).
+    await h.runtime.onMessage({ type: 'resize', width: 800, height: 0 });
+    h.flushFrame();
+    expect(Number.isFinite(h.renderCalls[1].width)).toBe(true);
+    expect(Number.isFinite(h.renderCalls[1].height)).toBe(true);
+  });
+
+  it('renderLoop skips null renderState, renders BOTH non-empty and empty-world states', async () => {
+    const h = makeHarness();
+    await h.runtime.onMessage({ type: 'prepare' });
+    const canvas = { width: 300, height: 150 } as unknown as OffscreenCanvas;
+    await h.runtime.onMessage({
+      type: 'attach-canvas',
+      canvas,
+      width: 800,
+      height: 600,
+      ecsPort: h.ecsPort as unknown as MessagePort,
+    });
+
+    // First frame while latestRenderState is still null: must not render yet.
+    h.flushFrame();
+    expect(h.renderCalls).toHaveLength(0);
+
+    // Non-empty frame arrives.
+    h.ecsPort.onmessage?.({
+      data: {
+        renderState: {
+          entityCount: 3,
+          transforms: new Float32Array(48).buffer,
+          bounds: new Float32Array(12).buffer,
+          renderMeta: new Uint32Array(6).buffer,
+          texIndices: new Uint32Array(3).buffer,
+          primParams: new Float32Array(24).buffer,
+          entityIds: new Uint32Array([1, 2, 3]).buffer,
+          listenerX: 0, listenerY: 0, listenerZ: 0,
+          ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0,
+          transparentCount: 0, entityIdsGeneration: 1,
+        },
+      },
+    });
+    h.flushFrame();
+    expect(h.renderCalls).toHaveLength(1);
+    expect(h.renderCalls[0].entityCount).toBe(3);
+
+    // Empty world arrives (omitted SoA buffers, entityCount: 0): MUST still render to clear the canvas!
+    h.ecsPort.onmessage?.({
+      data: {
+        renderState: {
+          entityCount: 0,
+          listenerX: 0, listenerY: 0, listenerZ: 0,
+          ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0,
+          transparentCount: 0, entityIdsGeneration: 2,
+        },
+      },
+    });
+    h.flushFrame();
+    expect(h.renderCalls).toHaveLength(2);
+    expect(h.renderCalls[1].entityCount).toBe(0);
+  });
+
+  it('onDeviceLost posts device-lost with reason and halts further renderLoop frames', async () => {
+    const h = makeHarness();
+    await h.runtime.onMessage({ type: 'prepare' });
+    const canvas = { width: 300, height: 150 } as unknown as OffscreenCanvas;
+    await h.runtime.onMessage({
+      type: 'attach-canvas',
+      canvas,
+      width: 800,
+      height: 600,
+      ecsPort: h.ecsPort as unknown as MessagePort,
+    });
+    h.ecsPort.onmessage?.({
+      data: {
+        renderState: {
+          entityCount: 0,
+          listenerX: 0, listenerY: 0, listenerZ: 0,
+          ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0,
+          transparentCount: 0, entityIdsGeneration: 1,
+        },
+      },
+    });
+
+    h.flushFrame();
+    expect(h.renderCalls).toHaveLength(1);
+
+    h.triggerDeviceLost('GPU process crashed');
+    // Second device-lost event must be deduplicated cleanly.
+    h.triggerDeviceLost('secondary lost');
+    expect(h.posted.filter((m) => m.type === 'device-lost')).toEqual([
+      { type: 'device-lost', reason: 'GPU process crashed' },
+    ]);
+
+    // First queued RAF fires post-loss: does not render AND stops scheduling future frames.
+    h.flushFrame();
+    expect(h.rafQueue).toHaveLength(0);
+    expect(h.renderCalls).toHaveLength(1);
+  });
+
+  it('destroys preAcquired GPUDevice and posts error when attach-canvas fails', async () => {
+    const acquired = makeFakeDevice('to-cleanup');
+    const h = makeHarness({
+      acquireDevice: async () => acquired,
+      createRenderer: async () => {
+        throw new Error('Failed to acquire WebGPU canvas context');
+      },
+    });
+
+    await h.runtime.onMessage({ type: 'prepare' });
+    const canvas = { width: 300, height: 150 } as unknown as OffscreenCanvas;
+    await h.runtime.onMessage({
+      type: 'attach-canvas',
+      canvas,
+      width: 800,
+      height: 600,
+      ecsPort: h.ecsPort as unknown as MessagePort,
+    });
+
+    expect(acquired.device.destroy).toHaveBeenCalledTimes(1);
+    expect(h.posted).toEqual([
+      { type: 'prepared' },
+      { type: 'error', error: 'Error: Failed to acquire WebGPU canvas context' },
+    ]);
+  });
+
+  it('honours a resize arriving while attach-canvas createRenderer is in flight', async () => {
+    let resolveRenderer!: (r: Renderer) => void;
+    const rendererPromise = new Promise<Renderer>((r) => {
+      resolveRenderer = r;
+    });
+    let created = false;
+    const h = makeHarness({
+      createRenderer: async () => {
+        created = true;
+        return rendererPromise;
+      },
+    });
+
+    await h.runtime.onMessage({ type: 'prepare' });
+    const canvas = { width: 300, height: 150 } as unknown as OffscreenCanvas;
+    const attachPromise = h.runtime.onMessage({
+      type: 'attach-canvas',
+      canvas,
+      width: 800,
+      height: 600,
+      ecsPort: h.ecsPort as unknown as MessagePort,
+    });
+
+    // Wait one microtask so createRenderer has started and captured initial width/height (800x600).
+    await Promise.resolve();
+    expect(created).toBe(true);
+
+    // A resize arrives while createRenderer is still awaiting.
+    await h.runtime.onMessage({ type: 'resize', width: 1280, height: 720 });
+
+    resolveRenderer(h.renderer);
+    await attachPromise;
+
+    h.ecsPort.onmessage?.({
+      data: {
+        renderState: {
+          entityCount: 0,
+          listenerX: 0, listenerY: 0, listenerZ: 0,
+          ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0,
+          transparentCount: 0, entityIdsGeneration: 1,
+        },
+      },
+    });
+    h.flushFrame();
+
+    expect(canvas.width).toBe(1280);
+    expect(canvas.height).toBe(720);
+    expect(h.renderCalls).toHaveLength(1);
+    expect(h.renderCalls[0].aspect).toBeCloseTo(1280 / 720, 5);
+  });
+
+  it('applies post-attach lighting-quality immediately and preserves queue order between async prepare and attach-canvas', async () => {
+    let resolveAcquire!: (dev: AcquiredWebGpuDevice) => void;
+    const h = makeHarness({
+      acquireDevice: () => new Promise<AcquiredWebGpuDevice>((r) => {
+        resolveAcquire = r;
+      }),
+    });
+
+    const pPrepare = h.runtime.onMessage({ type: 'prepare' });
+    const canvas = { width: 300, height: 150 } as unknown as OffscreenCanvas;
+    const pAttach = h.runtime.onMessage({
+      type: 'attach-canvas',
+      canvas,
+      width: 800,
+      height: 600,
+      ecsPort: h.ecsPort as unknown as MessagePort,
+    });
+
+    // attach-canvas must wait for async prepare so preAcquired reaches createRenderer.
+    await Promise.resolve();
+    expect(h.createRenderer).not.toHaveBeenCalled();
+
+    resolveAcquire(h.defaultAcquired);
+    await pPrepare;
+    await pAttach;
+    expect(h.createRenderer).toHaveBeenCalledWith(
+      canvas,
+      expect.any(Function),
+      undefined,
+      h.defaultAcquired,
+    );
+
+    const postAttachQuality: LightingQuality = {
+      bufferScale: 0.75,
+      sdfOversize: 1.15,
+      shadowSteps: 48,
+      cascades: 4,
+      deterministic: false,
+    };
+    await h.runtime.onMessage({ type: 'lighting-quality', quality: postAttachQuality });
+    expect(h.qualityCalls).toEqual([postAttachQuality]);
+  });
+});

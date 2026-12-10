@@ -1,0 +1,16 @@
+{
+  "date": "2026-12-10",
+  "url": "http://localhost:5173/?mode=A&bench",
+  "adapter": "amd / rdna-3, subgroups 32-64",
+  "mode": "A",
+  "triggeredManuallyByOwnerViaChromeGpucrash": true,
+  "deviceLost": [
+    "A valid external Instance reference no longer exists."
+  ],
+  "consoleMessages": [
+    "msgid=1276 [error] [Hyperion] GPU device lost: A valid external Instance reference no longer exists.",
+    "msgid=1277 [error] [Hyperion] Device lost callback: A valid external Instance reference no longer exists.",
+    "msgid=1278 [warn] [Hyperion] Worker 1 heartbeat timeout"
+  ],
+  "noErrorLoopAfterWait": true
+}

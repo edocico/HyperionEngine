@@ -112,6 +112,24 @@ describe.skipIf(!runRealTests).each(['C', 'B', 'A'] as const)(
       expect(results[0].detail).toContain('physics2d=true');
     });
 
+    if (mode === 'A') {
+      it('forwards empty-world renderState (entityCount === 0) to the Mode A render worker when the last entity is destroyed', async () => {
+        const { engine, advance, forwardedRenderStates } = await createHeadlessRealEngine({
+          mode: 'A',
+          physics: false,
+        });
+        const q = engine.spawn({ mode: '2d' }).position(0, 0);
+        await advance();
+        expect(forwardedRenderStates.at(-1)?.entityCount).toBe(1);
+        expect(engine.stats.entityCount).toBe(1);
+
+        q.destroy();
+        await advance();
+        expect(engine.stats.entityCount).toBe(0);
+        expect(forwardedRenderStates.at(-1)?.entityCount).toBe(0);
+      });
+    }
+
     it(`applies default y-up world (0, -9.81) at unitsPerMeter 1 and create-time physicsConfig before tick 1 in Mode ${mode}`, async () => {
       // 1. Default world (no physicsConfig passed)
       {

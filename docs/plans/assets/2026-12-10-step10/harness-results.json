@@ -1,0 +1,98 @@
+{
+  "date": "2026-12-10",
+  "adapter": "amd / rdna-3, subgroups 32-64",
+  "runs": {
+    "modeA_bench": {
+      "url": "http://localhost:5173/?mode=A&bench",
+      "totals": { "passed": 17, "skipped": 49, "pending": 4, "failed": 0 },
+      "consoleErrorsExcludingFavicon404": 0,
+      "favicon404": true,
+      "tabs": {
+        "Primitives": { "summary": "0/9 passed · 9 skipped", "failed": [], "pending": [], "setupMs": 767, "timedOut": false },
+        "Scene Graph": { "summary": "1/5 passed · 4 skipped", "failed": [], "pending": [], "setupMs": 624, "timedOut": false },
+        "Input": { "summary": "1/6 passed · 1 skipped", "failed": [], "pending": ["⏳Keyboard callback", "⏳Click callback", "⏳Pointer move callback", "⏳Scroll callback"], "setupMs": 601, "timedOut": false },
+        "Audio": { "summary": "4/4 passed", "failed": [], "pending": [], "setupMs": 615, "timedOut": false },
+        "Particles": { "summary": "0/4 passed · 4 skipped", "failed": [], "pending": [], "setupMs": 601, "timedOut": false },
+        "Rendering FX": { "summary": "0/4 passed · 4 skipped", "failed": [], "pending": [], "setupMs": 642, "timedOut": false },
+        "Lighting": { "summary": "4/18 passed · 14 skipped", "failed": [], "pending": [], "setupMs": 862, "timedOut": false },
+        "Debug Tools": { "summary": "6/7 passed · 1 skipped", "failed": [], "pending": [], "setupMs": 805, "timedOut": false },
+        "Lifecycle": { "summary": "1/6 passed · 5 skipped", "failed": [], "pending": [], "setupMs": 719, "timedOut": false },
+        "2D Twins": { "summary": "0/7 passed · 7 skipped", "failed": [], "pending": [], "setupMs": 646, "timedOut": false }
+      }
+    },
+    "modeB_bench": {
+      "url": "http://localhost:5173/?mode=B&bench",
+      "totals": { "passed": 62, "skipped": 4, "pending": 4, "failed": 0 },
+      "consoleErrorsExcludingFavicon404": 0,
+      "favicon404": true,
+      "tabs": {
+        "Primitives": { "summary": "8/9 passed · 1 skipped", "failed": [], "pending": [], "setupMs": 1143, "timedOut": false },
+        "Scene Graph": { "summary": "5/5 passed", "failed": [], "pending": [], "setupMs": 649, "timedOut": false },
+        "Input": { "summary": "2/6 passed", "failed": [], "pending": ["⏳Keyboard callback", "⏳Click callback", "⏳Pointer move callback", "⏳Scroll callback"], "setupMs": 602, "timedOut": false },
+        "Audio": { "summary": "4/4 passed", "failed": [], "pending": [], "setupMs": 618, "timedOut": false },
+        "Particles": { "summary": "4/4 passed", "failed": [], "pending": [], "setupMs": 601, "timedOut": false },
+        "Rendering FX": { "summary": "3/4 passed · 1 skipped", "failed": [], "pending": [], "setupMs": 892, "timedOut": false },
+        "Lighting": { "summary": "18/18 passed", "failed": [], "pending": [], "setupMs": 2933, "timedOut": false },
+        "Debug Tools": { "summary": "6/7 passed · 1 skipped", "failed": [], "pending": [], "setupMs": 806, "timedOut": false },
+        "Lifecycle": { "summary": "6/6 passed", "failed": [], "pending": [], "setupMs": 814, "timedOut": false },
+        "2D Twins": { "summary": "6/7 passed · 1 skipped", "failed": [], "pending": [], "setupMs": 1013, "timedOut": false }
+      }
+    },
+    "modeC_bench": {
+      "url": "http://localhost:5173/?mode=C&bench",
+      "totals": { "passed": 63, "skipped": 3, "pending": 4, "failed": 0 },
+      "consoleErrorsExcludingFavicon404": 0,
+      "favicon404": true,
+      "tabs": {
+        "Primitives": { "summary": "8/9 passed · 1 skipped", "failed": [], "pending": [], "setupMs": 1150, "timedOut": false },
+        "Scene Graph": { "summary": "5/5 passed", "failed": [], "pending": [], "setupMs": 650, "timedOut": false },
+        "Input": { "summary": "2/6 passed", "failed": [], "pending": ["⏳Keyboard callback", "⏳Click callback", "⏳Pointer move callback", "⏳Scroll callback"], "setupMs": 601, "timedOut": false },
+        "Audio": { "summary": "4/4 passed", "failed": [], "pending": [], "setupMs": 616, "timedOut": false },
+        "Particles": { "summary": "4/4 passed", "failed": [], "pending": [], "setupMs": 601, "timedOut": false },
+        "Rendering FX": { "summary": "3/4 passed · 1 skipped", "failed": [], "pending": [], "setupMs": 966, "timedOut": false },
+        "Lighting": { "summary": "18/18 passed", "failed": [], "pending": [], "setupMs": 2894, "timedOut": false },
+        "Debug Tools": { "summary": "6/7 passed · 1 skipped", "failed": [], "pending": [], "setupMs": 806, "timedOut": false },
+        "Lifecycle": { "summary": "6/6 passed", "failed": [], "pending": [], "setupMs": 814, "timedOut": false },
+        "2D Twins": { "summary": "7/7 passed", "failed": [], "pending": [], "setupMs": 1389, "timedOut": false }
+      }
+    },
+    "physics_modeB_bench": {
+      "url": "http://localhost:5173/?physics&mode=B&bench",
+      "totals": { "passed": 62, "skipped": 4, "pending": 4, "failed": 0 },
+      "consoleErrorsExcludingFavicon404": 0,
+      "favicon404": true,
+      "note": "?bench keeps 10 tabs (no Physics tab)",
+      "tabs": {
+        "Primitives": { "summary": "8/9 passed · 1 skipped", "failed": [], "pending": [], "setupMs": 2400, "timedOut": false },
+        "Scene Graph": { "summary": "5/5 passed", "failed": [], "pending": [], "setupMs": 649, "timedOut": false },
+        "Input": { "summary": "2/6 passed", "failed": [], "pending": ["⏳Keyboard callback", "⏳Click callback", "⏳Pointer move callback", "⏳Scroll callback"], "setupMs": 603, "timedOut": false },
+        "Audio": { "summary": "4/4 passed", "failed": [], "pending": [], "setupMs": 617, "timedOut": false },
+        "Particles": { "summary": "4/4 passed", "failed": [], "pending": [], "setupMs": 601, "timedOut": false },
+        "Rendering FX": { "summary": "3/4 passed · 1 skipped", "failed": [], "pending": [], "setupMs": 1460, "timedOut": false },
+        "Lighting": { "summary": "18/18 passed", "failed": [], "pending": [], "setupMs": 4077, "timedOut": false },
+        "Debug Tools": { "summary": "6/7 passed · 1 skipped", "failed": [], "pending": [], "setupMs": 810, "timedOut": false },
+        "Lifecycle": { "summary": "6/6 passed", "failed": [], "pending": [], "setupMs": 1076, "timedOut": false },
+        "2D Twins": { "summary": "6/7 passed · 1 skipped", "failed": [], "pending": [], "setupMs": 2949, "timedOut": false }
+      }
+    },
+    "physics_modeB": {
+      "url": "http://localhost:5173/?physics&mode=B",
+      "totals": { "passed": 71, "skipped": 5, "pending": 4, "failed": 0 },
+      "consoleErrorsExcludingFavicon404": 0,
+      "favicon404": true,
+      "tabs": {
+        "Primitives": { "summary": "8/9 passed · 1 skipped", "failed": [], "pending": [], "setupMs": 1126, "timedOut": false },
+        "Scene Graph": { "summary": "5/5 passed", "failed": [], "pending": [], "setupMs": 653, "timedOut": false },
+        "Input": { "summary": "2/6 passed", "failed": [], "pending": ["⏳Keyboard callback", "⏳Click callback", "⏳Pointer move callback", "⏳Scroll callback"], "setupMs": 602, "timedOut": false },
+        "Audio": { "summary": "4/4 passed", "failed": [], "pending": [], "setupMs": 617, "timedOut": false },
+        "Particles": { "summary": "4/4 passed", "failed": [], "pending": [], "setupMs": 601, "timedOut": false },
+        "Rendering FX": { "summary": "3/4 passed · 1 skipped", "failed": [], "pending": [], "setupMs": 1047, "timedOut": false },
+        "Lighting": { "summary": "18/18 passed", "failed": [], "pending": [], "setupMs": 4371, "timedOut": false },
+        "Debug Tools": { "summary": "6/7 passed · 1 skipped", "failed": [], "pending": [], "setupMs": 808, "timedOut": false },
+        "Lifecycle": { "summary": "6/6 passed", "failed": [], "pending": [], "setupMs": 814, "timedOut": false },
+        "2D Twins": { "summary": "6/7 passed · 1 skipped", "failed": [], "pending": [], "setupMs": 1009, "timedOut": false },
+        "Physics": { "summary": "9/10 passed · 1 skipped", "failed": [], "pending": [], "setupMs": 2032, "timedOut": false }
+      }
+    }
+  }
+}

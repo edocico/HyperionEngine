@@ -62,12 +62,16 @@ export class WasmBuildError extends Error {
 
 /**
  * Thrown when a worker fails to start or crashes for reasons unrelated to
- * loading the WASM build. Triggers A -> B -> C mode fallback in `Hyperion.create()` (P3).
+ * loading the WASM build. Triggers A -> B -> C mode fallback in `Hyperion.create()` (P3),
+ * unless `canvasTransferred` is true (P16: canvas already committed to OffscreenCanvas).
  */
 export class WorkerStartError extends Error {
-  constructor(message: string, options?: { cause?: unknown }) {
+  readonly canvasTransferred: boolean;
+
+  constructor(message: string, options?: { cause?: unknown; canvasTransferred?: boolean }) {
     super(message, options);
     this.name = 'WorkerStartError';
+    this.canvasTransferred = options?.canvasTransferred ?? false;
   }
 }
 

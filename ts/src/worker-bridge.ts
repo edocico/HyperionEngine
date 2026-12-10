@@ -36,6 +36,7 @@ import { PendingRequests } from "./pending-requests";
 export interface BridgeOptions {
   build?: WasmBuild;
   physicsConfig?: ResolvedPhysicsConfig;
+  onDeviceLost?: (reason: string) => void;
 }
 
 const RING_BUFFER_CAPACITY = 64 * 1024; // 64KB command buffer
@@ -390,8 +391,6 @@ export function createFullIsolationBridge(
   });
   const supervisorInterval = setInterval(() => supervisor.check(), 1000);
 
-  const offscreen = canvas.transferControlToOffscreen();
-
   const ecsWorker = new Worker(
     new URL("./engine-worker.ts", import.meta.url),
     { type: "module" }
@@ -411,6 +410,9 @@ export function createFullIsolationBridge(
   let readyResolve: () => void;
   let readyReject: (err: Error) => void;
   let settledA = false;
+  let destroyedA = false;
+  let canvasTransferred = false;
+  let attachSent = false;
   const readyPromise = new Promise<void>((resolve, reject) => {
     readyResolve = resolve;
     readyReject = reject;
@@ -418,6 +420,7 @@ export function createFullIsolationBridge(
 
   let wasmFeaturesA: WasmFeatures = EMPTY_WASM_FEATURES;
   let ecsReady = false;
+  let renderPrepared = false;
   let renderReady = false;
   function checkBothReady() {
     if (ecsReady && renderReady && !settledA) {
@@ -433,28 +436,61 @@ export function createFullIsolationBridge(
       readyReject(err);
     }
   }
+  function tryAttachCanvas() {
+    if (!ecsReady || !renderPrepared || attachSent || settledA || destroyedA) return;
+    attachSent = true;
+    let offscreen: OffscreenCanvas;
+    try {
+      offscreen = canvas.transferControlToOffscreen();
+    } catch (err) {
+      failWorkerA(new WorkerStartError(
+        `Canvas transfer to OffscreenCanvas failed: ${String(err)}`,
+        { cause: err, canvasTransferred: false },
+      ));
+      return;
+    }
+    canvasTransferred = true;
+    const dpr = window.devicePixelRatio || 1;
+    try {
+      renderWorker.postMessage(
+        {
+          type: "attach-canvas",
+          canvas: offscreen,
+          width: Math.floor(canvas.clientWidth * dpr),
+          height: Math.floor(canvas.clientHeight * dpr),
+          ecsPort: channel.port2,
+        },
+        [offscreen, channel.port2],
+      );
+    } catch (err) {
+      failWorkerA(new WorkerStartError(
+        `Render Worker attach-canvas failed: ${String(err)}`,
+        { cause: err, canvasTransferred: true },
+      ));
+    }
+  }
 
   let latestRenderState: GPURenderState | null = null;
   const ticksA = new TickSequencer();
 
   ecsWorker.onerror = (event) => {
     const message = (event as { message?: string } | undefined)?.message ?? "ECS Worker failed to load";
-    failWorkerA(new WorkerStartError(`ECS Worker failed: ${message}`));
+    failWorkerA(new WorkerStartError(`ECS Worker failed: ${message}`, { canvasTransferred }));
   };
   ecsWorker.onmessageerror = () => {
-    failWorkerA(new WorkerStartError("ECS Worker message deserialization failed"));
+    failWorkerA(new WorkerStartError("ECS Worker message deserialization failed", { canvasTransferred }));
   };
   renderWorker.onerror = (event) => {
     const message = (event as { message?: string } | undefined)?.message ?? "Render Worker failed to load";
-    failWorkerA(new WorkerStartError(`Render Worker failed: ${message}`));
+    failWorkerA(new WorkerStartError(`Render Worker failed: ${message}`, { canvasTransferred }));
   };
   renderWorker.onmessageerror = () => {
-    failWorkerA(new WorkerStartError("Render Worker message deserialization failed"));
+    failWorkerA(new WorkerStartError("Render Worker message deserialization failed", { canvasTransferred }));
   };
 
   ecsWorker.onmessage = (event) => {
     const msg = event.data;
-    // Before the entityCount filter below: an empty world still processed the tick
+    // Before state forwarding: an empty world still processed the tick
     // and still produces collision/sensor-exit/character events.
     if (msg.type === "tick-done") {
       ticksA.ack(msg.seq, msg.tickCount);
@@ -465,7 +501,7 @@ export function createFullIsolationBridge(
     if (msg.type === "ready") {
       wasmFeaturesA = (msg.features as WasmFeatures | undefined) ?? EMPTY_WASM_FEATURES;
       ecsReady = true;
-      checkBothReady();
+      tryAttachCanvas();
     } else if (msg.type === "error") {
       console.error("ECS Worker error:", msg.error);
       if (msg.stage === "wasm-load") {
@@ -479,7 +515,7 @@ export function createFullIsolationBridge(
           cause: msg.error,
         }));
       } else {
-        failWorkerA(new WorkerStartError(`ECS Worker failed: ${msg.error}`));
+        failWorkerA(new WorkerStartError(`ECS Worker failed: ${msg.error}`, { canvasTransferred }));
       }
     } else if (msg.type === "physics-query-result") {
       settleQueryBatchResults(
@@ -492,7 +528,7 @@ export function createFullIsolationBridge(
         msg.requestId as number,
         msg.hash === null || msg.hash === undefined ? null : BigInt(msg.hash),
       );
-    } else if (msg.type === "tick-done" && msg.renderState && msg.renderState.entityCount > 0) {
+    } else if (msg.type === "tick-done" && msg.renderState) {
       const rs = msg.renderState;
 
       // Copy all SoA data for main-thread SystemViews, picking + audio
@@ -523,10 +559,15 @@ export function createFullIsolationBridge(
         physicsDebugLines: rs.physicsDebugLines ? new Float32Array(new Float32Array(rs.physicsDebugLines)) : null,
       };
 
-      // Forward full render state to Render Worker.
-      const transferables = [rs.transforms, rs.bounds, rs.renderMeta, rs.texIndices];
-      if (rs.primParams) transferables.push(rs.primParams);
-      if (rs.entityIds) transferables.push(rs.entityIds);
+      // Forward full render state (empty world included) to Render Worker.
+      const transferables: Transferable[] = [];
+      for (const col of [
+        rs.transforms, rs.bounds, rs.renderMeta,
+        rs.texIndices, rs.primParams, rs.entityIds,
+        rs.physicsDebugLines,
+      ]) {
+        if (col instanceof ArrayBuffer) transferables.push(col);
+      }
       channel.port1.postMessage(
         { renderState: rs },
         transferables,
@@ -536,26 +577,24 @@ export function createFullIsolationBridge(
 
   renderWorker.onmessage = (event) => {
     const msg = event.data;
-    if (msg.type === "ready") {
+    if (msg.type === "prepared") {
+      renderPrepared = true;
+      tryAttachCanvas();
+    } else if (msg.type === "ready") {
       renderReady = true;
       checkBothReady();
+    } else if (msg.type === "device-lost") {
+      if (!destroyedA) {
+        options.onDeviceLost?.(String(msg.reason ?? "unknown"));
+      }
     } else if (msg.type === "error") {
       console.error("Render Worker error:", msg.error);
-      failWorkerA(new WorkerStartError(`Render Worker failed: ${msg.error}`));
+      failWorkerA(new WorkerStartError(`Render Worker failed: ${msg.error}`, { canvasTransferred }));
     }
   };
 
-  const dpr = window.devicePixelRatio || 1;
-  renderWorker.postMessage(
-    {
-      type: "init",
-      canvas: offscreen,
-      width: Math.floor(canvas.clientWidth * dpr),
-      height: Math.floor(canvas.clientHeight * dpr),
-      ecsPort: channel.port2,
-    },
-    [offscreen, channel.port2]
-  );
+  // Phase 1: acquire WebGPU adapter/device and load WASM before touching the DOM canvas.
+  renderWorker.postMessage({ type: "prepare" });
 
   ecsWorker.postMessage({
     type: "init",
@@ -599,10 +638,13 @@ export function createFullIsolationBridge(
       await readyPromise;
     },
     destroy() {
+      destroyedA = true;
       queryBatcherA.clear();
       physicsFramesA.length = 0;
       pendingA.destroy();
       clearInterval(supervisorInterval);
+      try { channel.port1.close?.(); } catch {}
+      try { channel.port2.close?.(); } catch {}
       ecsWorker.terminate();
       renderWorker.terminate();
     },

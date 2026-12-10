@@ -163,6 +163,7 @@ describe('main.ts harness page wiring (P6, P7, U5)', () => {
     expect(physCreate).toHaveBeenCalledWith(expect.objectContaining({
       physics: '2d',
       physicsConfig: { gravity: { x: 0, y: -20 } },
+      onDeviceLost: expect.any(Function),
     }));
     // 11 tabs + 1 export button = 12 children
     expect(envPhys.tabBar.children).toHaveLength(12);
@@ -181,5 +182,27 @@ describe('main.ts harness page wiring (P6, P7, U5)', () => {
       physicsConfig: { gravity: { x: 0, y: -20 } },
     }));
     expect(envBench.tabBar.children).toHaveLength(11);
+  });
+
+  it('passes onDeviceLost to createEngine and records lost reasons onto window.__hyperionDeviceLost', async () => {
+    const captureCreate = vi.fn().mockResolvedValue(fakeEngineStub('A'));
+    const env = fakeHarnessEnv('?mode=A', captureCreate);
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await startHarness({
+        doc: env.doc as unknown as Document,
+        search: '?mode=A',
+        createEngine: captureCreate,
+        win: env.win as unknown as Window,
+        setIntervalFn: (() => 0) as unknown as typeof setInterval,
+      });
+      const cfg = captureCreate.mock.calls[0][0] as { onDeviceLost?: (r: string) => void };
+      expect(typeof cfg.onDeviceLost).toBe('function');
+      expect((env.win as unknown as { __hyperionDeviceLost?: string[] }).__hyperionDeviceLost).toEqual([]);
+      cfg.onDeviceLost!('VK_ERROR_DEVICE_LOST');
+      expect((env.win as unknown as { __hyperionDeviceLost?: string[] }).__hyperionDeviceLost).toEqual(['VK_ERROR_DEVICE_LOST']);
+    } finally {
+      errSpy.mockRestore();
+    }
   });
 });

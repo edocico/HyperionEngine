@@ -1745,3 +1745,81 @@ describe('Hyperion Mode B Task 10 integration', () => {
     }
   });
 });
+
+describe('Hyperion.create Mode A onDeviceLost & P16 fallback rules (step 10)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.mocked(createWorkerBridge).mockReset();
+    vi.mocked(createDirectBridge).mockReset();
+    vi.mocked(createFullIsolationBridge).mockReset();
+  });
+
+  function stubModeAEnv() {
+    vi.stubGlobal('crossOriginIsolated', true);
+    vi.stubGlobal('SharedArrayBuffer', SharedArrayBuffer);
+    vi.stubGlobal('navigator', {
+      gpu: { requestAdapter: vi.fn(async () => ({ features: new Set(), info: {} })) },
+    });
+  }
+
+  function makeBridge(mode: ExecutionMode): EngineBridge {
+    const b = mockBridge();
+    b.mode = mode;
+    return b;
+  }
+
+  it('passes config.onDeviceLost to createFullIsolationBridge in Mode A', async () => {
+    stubModeAEnv();
+    const onDeviceLost = vi.fn();
+    const aOk = makeBridge(ExecutionMode.FullIsolation);
+    vi.mocked(createFullIsolationBridge).mockReturnValueOnce(aOk);
+    const canvas = { addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as HTMLCanvasElement;
+
+    const engine = await Hyperion.create({ canvas, preferredMode: 'A', onDeviceLost });
+    try {
+      expect(createFullIsolationBridge).toHaveBeenCalledWith(
+        canvas,
+        expect.objectContaining({ onDeviceLost }),
+      );
+    } finally {
+      engine.destroy();
+    }
+  });
+
+  it('pre-transfer Mode A WorkerStartError (canvasTransferred=false) falls back cleanly to Mode B', async () => {
+    stubModeAEnv();
+    const aFail = makeBridge(ExecutionMode.FullIsolation);
+    aFail.ready = vi.fn(async () => {
+      throw new WorkerStartError('No adapter', { canvasTransferred: false });
+    });
+    const bOk = makeBridge(ExecutionMode.PartialIsolation);
+    vi.mocked(createFullIsolationBridge).mockReturnValueOnce(aFail);
+    vi.mocked(createWorkerBridge).mockReturnValueOnce(bOk);
+    const canvas = { addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as HTMLCanvasElement;
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const engine = await Hyperion.create({ canvas, preferredMode: 'A' });
+    try {
+      expect(aFail.destroy).toHaveBeenCalledTimes(1);
+      expect(createWorkerBridge).toHaveBeenCalledTimes(1);
+      expect(engine.mode).toBe(ExecutionMode.PartialIsolation);
+    } finally {
+      warn.mockRestore();
+      engine.destroy();
+    }
+  });
+
+  it('post-transfer Mode A WorkerStartError (canvasTransferred=true) destroys bridge, rethrows, and NEVER falls back to B or C', async () => {
+    stubModeAEnv();
+    const aFail = makeBridge(ExecutionMode.FullIsolation);
+    const postErr = new WorkerStartError('attach-canvas failed', { canvasTransferred: true });
+    aFail.ready = vi.fn(async () => { throw postErr; });
+    vi.mocked(createFullIsolationBridge).mockReturnValueOnce(aFail);
+    const canvas = { addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as HTMLCanvasElement;
+
+    await expect(Hyperion.create({ canvas, preferredMode: 'A' })).rejects.toBe(postErr);
+    expect(aFail.destroy).toHaveBeenCalledTimes(1);
+    expect(createWorkerBridge).not.toHaveBeenCalled();
+    expect(createDirectBridge).not.toHaveBeenCalled();
+  });
+});

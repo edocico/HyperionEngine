@@ -254,7 +254,7 @@ probe, until `08e2a5d` 'Bloom' was a `fail` in A: on a build in that range that 
 
 **Pixels: screenshots only.** No probe, so §6's screenshot path, with `vp` from the render
 worker's camera and not from `cam.viewProjection`: the worker has its own `Camera`
-(`render-worker.ts`), orthographic 20·aspect × 20, near -1, far 1000, view identity (it never
+(`render-worker-runtime.ts`), orthographic 20·aspect × 20, near -1, far 1000, view identity (it never
 calls `setPosition`), and neither `engine.cam` nor the tabs' `fitView` reach it. Its aspect is the
 one of the last `engine.resize(w, h)`, that is `floor(clientWidth·dpr) / floor(clientHeight·dpr)`,
 not `rect.width / rect.height` (the CSS height is fractional: 0.08 % apart on the M2, under a
@@ -267,18 +267,15 @@ x = -4, 0, 4 (scale 2: white, a uniform-red gradient, a white `.transparent()`; 
 clear 17 at (-4, 1.2), the same as in B. After `engine.cam.position(3, 0, 0)` and `zoom(2)` the
 worker's image had not moved: this `vp` still hit all three quads, `cam.viewProjection` missed them.
 
-**An empty world keeps the last image.** The bridge drops render states with no entity
-(`worker-bridge.ts`) and the render worker skips a frame at 0 entities (`render-worker.ts`), so
-after everything is destroyed the screenshot still shows the last frame, and
-`window.__hyperion.bridge.latestRenderState.entityCount` keeps its last non-zero value: the three
-quads above still sampled white, red, white 1.2 s after `destroy()`, where B went back to the clear
-(17). It is step 10 of the open-items round (`docs/plans/2026-09-27-open-items-round-plan.md`), a
-known gap and not a regression: a "gone after destroy" pixel check proves nothing in A, run it in B
-or C. The same gap leaves the canvas ELEMENT at the HTML default 300 × 150 on a fresh
-`?mode=A&bench` page until the render worker presents its first frame (the canvas is transferred to
-it): in Mode A read the canvas size after a frame was drawn, never right after a resize (round step
-7, 2026-10-10: the same page read 1960 × 1248 once its tabs had drawn; the leg's verdict is
-`docs/plans/assets/2026-10-08-step7/legs/task-9c-result.json`).
+**An empty world renders the clear colour (since round step 10, 2026-12-10).** The bridge
+forwards `entityCount === 0` states (`worker-bridge.ts`) and the render worker renders them
+(`render-worker-runtime.ts`), so destroying the last entity drops
+`window.__hyperion.bridge.latestRenderState.entityCount` to `0` and clears the canvas back to
+`(17, 17, 17)`, matching B and C (`maxPairDiffRgb: 0` in M6b on AMD Phoenix1,
+`docs/plans/assets/2026-12-10-step10/`). On a fresh `?mode=A&bench` page, the first empty frame
+also resizes the canvas backing store (e.g. `1715 × 1092` at `dpr 1.75`) instead of leaving it
+at the HTML default `300 × 150`. Note: Mode A's render worker camera still has its own
+`orthographic` projection and does not track `engine.cam` moves (see `map-json.js` above).
 
 **State that travels by message.** The lighting quality and the sort's inputs (`transparentCount`,
 `entityIdsGeneration`) reach the render worker too, and only a screenshot shows it. The Lighting

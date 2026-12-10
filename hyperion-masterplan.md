@@ -229,7 +229,7 @@ Project structure, COOP/COEP dev server, capability detection, adaptive mode sel
 - Scene graph opt-in con propagazione e dirty flag
 - Dirty-flag partial upload
 - `compact()` API per sessioni long-running
-- `device.lost` recovery trasparente con texture re-upload
+- `device.lost` inoltrato a `config.onDeviceLost` in Mode A/B/C (passo 10; recupero trasparente con re-upload automatico delle texture non implementato)
 - Error handling strutturato
 - `HyperionConfig.plugins` field
 - `engine.use()`/`unuse()` stubs
@@ -244,7 +244,8 @@ Project structure, COOP/COEP dev server, capability detection, adaptive mode sel
 - [x] Entity handle pool: 100k spawn+destroy senza GC pause (< 1ms) — *rimosso il 2026-09-27, vedi sopra*
 - [x] Scene graph: entità gerarchiche con propagazione e dirty flag
 - [x] Compact() API funzionale per sessioni long-running
-- [x] device.lost recovery trasparente
+- [x] `device.lost` inoltrato a `config.onDeviceLost` (Mode A/B/C; passo 10)
+- [ ] `device.lost` recovery trasparente con texture re-upload (non implementato)
 - [x] `engine.use()`/`unuse()` funzionali con install/cleanup lifecycle
 - [x] Pre-tick/post-tick hooks eseguiti nell'ordine corretto di priorità
 - [x] `.data()` nel builder delega correttamente al plugin storage

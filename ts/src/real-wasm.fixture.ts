@@ -24,6 +24,7 @@ import {
   type EngineBridge,
   type GPURenderState,
 } from './worker-bridge';
+import type { WorkerRenderState } from './worker-render-state';
 
 const DEFAULT_REPO_ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 
@@ -205,7 +206,10 @@ interface PendingLoopbackWorker {
   flush(): Promise<void>;
 }
 
-function createLoopbackGlobals(repoRoot: string): { flush: () => Promise<void> } {
+function createLoopbackGlobals(
+  repoRoot: string,
+  forwardedRenderStates: WorkerRenderState[],
+): { flush: () => Promise<void> } {
   const workers: PendingLoopbackWorker[] = [];
 
   class LoopbackWorker {
@@ -250,9 +254,22 @@ function createLoopbackGlobals(repoRoot: string): { flush: () => Promise<void> }
       if (this.terminated) return;
       if (this.isRenderWorker) {
         const data = msg as { type?: string; ecsPort?: LoopbackPort };
-        if (data.type === 'init') {
+        if (data.type === 'prepare') {
+          const timer = setTimeout(() => {
+            this.pendingTimers.delete(timer);
+            if (!this.terminated) {
+              this.onmessage?.({ data: { type: 'prepared' } });
+            }
+          }, 0);
+          this.pendingTimers.add(timer);
+        } else if (data.type === 'attach-canvas') {
           if (data.ecsPort) {
-            data.ecsPort.onmessage = () => {};
+            data.ecsPort.onmessage = (ev) => {
+              const payload = ev.data as { renderState?: WorkerRenderState } | undefined;
+              if (payload?.renderState) {
+                forwardedRenderStates.push(payload.renderState);
+              }
+            };
           }
           const timer = setTimeout(() => {
             this.pendingTimers.delete(timer);
@@ -348,7 +365,7 @@ export async function createHeadlessRealEngine(opts: {
   physics?: false | '2d';
   physicsConfig?: PhysicsConfigOptions;
   repoRoot?: string;
-}): Promise<{ engine: Hyperion; advance: () => Promise<void> }> {
+}): Promise<{ engine: Hyperion; advance: () => Promise<void>; forwardedRenderStates: WorkerRenderState[] }> {
   const repoRoot = opts.repoRoot ?? DEFAULT_REPO_ROOT;
   const build: WasmBuild = opts.physics === '2d' ? 'physics' : 'core';
   const canvas = {
@@ -366,7 +383,8 @@ export async function createHeadlessRealEngine(opts: {
     physicsConfig: opts.physicsConfig,
   });
 
-  const loopback = createLoopbackGlobals(repoRoot);
+  const forwardedRenderStates: WorkerRenderState[] = [];
+  const loopback = createLoopbackGlobals(repoRoot, forwardedRenderStates);
   const bridgeOptions = { build, physicsConfig: resolved.physicsConfig };
 
   let bridge: EngineBridge;
@@ -399,7 +417,7 @@ export async function createHeadlessRealEngine(opts: {
     }
   };
 
-  return { engine, advance };
+  return { engine, advance, forwardedRenderStates };
 }
 
 export interface ParitySoASnapshot {
