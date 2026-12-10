@@ -24,9 +24,24 @@
 
 use hyperion_core::components::Transform2D;
 use hyperion_core::engine::Engine;
+use hyperion_core::physics::PhysicsConfig;
+use hyperion_core::rapier2d;
 use hyperion_core::ring_buffer::{Command, CommandType};
 
 const DT: f32 = 1.0 / 60.0;
+
+/// The world these scenes were built for, the engine's default until step
+/// 8b: gravity (0, +980), down in a y-down pixel space, at length_unit 100
+/// (rule P2). In the y-up default world the stack below falls away from its
+/// platform and the ball of d2 away from its floor.
+fn pixel_world() -> Engine {
+    let mut e = Engine::new();
+    assert!(e.configure_physics(PhysicsConfig {
+        units_per_meter: 100.0,
+        gravity: rapier2d::math::Vector::new(0.0, 980.0),
+    }));
+    e
+}
 
 fn cmd(t: CommandType, id: u32, payload: [u8; 16]) -> Command {
     Command { cmd_type: t, entity_id: id, payload }
@@ -105,8 +120,8 @@ fn build_stack(e: &mut Engine, origin_x: f32) {
 /// so it is architecture-independent and safe on any CI.
 #[test]
 fn d1_identical_runs_produce_identical_state() {
-    let mut a = Engine::new();
-    let mut b = Engine::new();
+    let mut a = pixel_world();
+    let mut b = pixel_world();
     build_stack(&mut a, 0.0);
     build_stack(&mut b, 0.0);
     for _ in 0..400 {
@@ -133,7 +148,7 @@ fn d1_identical_runs_produce_identical_state() {
 #[test]
 fn d2_ccd_prevents_tunneling_and_the_control_still_tunnels() {
     fn run(ccd_on: bool) -> f32 {
-        let mut e = Engine::new();
+        let mut e = pixel_world();
         let mut impulse = [0u8; 16];
         impulse[0..4].copy_from_slice(&0.0f32.to_le_bytes());
         impulse[4..8].copy_from_slice(&60000.0f32.to_le_bytes());
@@ -182,11 +197,16 @@ fn d2_ccd_prevents_tunneling_and_the_control_still_tunnels() {
 #[test]
 fn d3_deep_contacts_resolve_at_large_coordinates() {
     for origin_x in [0.0f32, 10_000.0] {
-        let mut e = Engine::new();
+        let mut e = pixel_world();
         build_stack(&mut e, origin_x);
         for _ in 0..400 {
             e.update(DT);
         }
+        // Premise: the stack rests on the platform, so the contacts carry its
+        // weight. Fallen away from it, every assertion below would hold with
+        // no contact left.
+        let lowest = pos_of(&e, 10).1;
+        assert!(lowest > 540.0, "premise: the stack rests on the platform at origin {origin_x}, lowest box at y={lowest}");
         for i in 0..8u32 {
             let (x, y) = pos_of(&e, 10 + i);
             assert!(

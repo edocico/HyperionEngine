@@ -20,6 +20,34 @@ export interface HyperionConfig {
   textureStreaming?: boolean;
   /** Max bytes fetched per frame for texture streaming. Default: 256KB. */
   streamingBudgetBytesPerFrame?: number;
+  /**
+   * The physics world's scale and gravity. Default: y-up at one world unit
+   * per meter, gravity (0, -9.81). `validateConfig` fills the defaults and
+   * validates it, in every build.
+   */
+  physicsConfig?: PhysicsConfigOptions;
+}
+
+/** The physics world's scale and gravity, both optional (`physicsConfig`). */
+export interface PhysicsConfigOptions {
+  /**
+   * World units per meter: Rapier's `length_unit`, which scales its
+   * tolerances and its sleep threshold. Default 1, the unit world of the
+   * default camera (20 units tall); a pixel world passes 100. A finite number
+   * above 0.
+   */
+  unitsPerMeter?: number;
+  /**
+   * Gravity in world units per second squared. Default (0, -9.81 ×
+   * unitsPerMeter): y-up, standard gravity at the world's scale. Finite.
+   */
+  gravity?: { x: number; y: number };
+}
+
+/** `physicsConfig` with its defaults filled in. */
+export interface ResolvedPhysicsConfig {
+  unitsPerMeter: number;
+  gravity: { x: number; y: number };
 }
 
 /** Resolved config with all defaults applied. */
@@ -36,6 +64,7 @@ export interface ResolvedConfig {
   scatterThreshold: number;
   textureStreaming: boolean;
   streamingBudgetBytesPerFrame: number;
+  physicsConfig: ResolvedPhysicsConfig;
 }
 
 /** Live engine statistics. */
@@ -132,5 +161,25 @@ export function validateConfig(config: HyperionConfig): ResolvedConfig {
     scatterThreshold: config.scatterThreshold ?? 0.3,
     textureStreaming: config.textureStreaming ?? false,
     streamingBudgetBytesPerFrame: config.streamingBudgetBytesPerFrame ?? 256 * 1024,
+    physicsConfig: resolvePhysicsConfig(config.physicsConfig),
   };
+}
+
+/**
+ * `physicsConfig` with its defaults: one world unit per meter and a gravity
+ * of (0, -9.81 × unitsPerMeter), the defaults of `PhysicsConfig::default()` in
+ * `physics.rs` (`types.test.ts` reads them there). Throws on a unitsPerMeter
+ * that is not a finite number above 0 and on a non-finite gravity, the rule
+ * of `PhysicsConfig::is_valid`. The gravity is copied.
+ */
+function resolvePhysicsConfig(options: PhysicsConfigOptions = {}): ResolvedPhysicsConfig {
+  const unitsPerMeter = options.unitsPerMeter ?? 1;
+  if (!Number.isFinite(unitsPerMeter) || unitsPerMeter <= 0) {
+    throw new Error(`physicsConfig.unitsPerMeter must be a finite number above 0, got ${String(unitsPerMeter)}`);
+  }
+  const gravity = options.gravity ?? { x: 0, y: -9.81 * unitsPerMeter };
+  if (!Number.isFinite(gravity.x) || !Number.isFinite(gravity.y)) {
+    throw new Error(`physicsConfig.gravity must have a finite x and y, got (${String(gravity.x)}, ${String(gravity.y)})`);
+  }
+  return { unitsPerMeter, gravity: { x: gravity.x, y: gravity.y } };
 }

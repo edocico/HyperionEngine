@@ -59,3 +59,53 @@ describe('MAX_GPU_ENTITIES', () => {
     expect(literals(read('./render/passes/cull-pass.ts')), 'cull-pass.ts').toBe(0);
   });
 });
+
+describe('physicsConfig (step 8b, decision 4 (iii-b), U2)', () => {
+  const canvas = {} as HTMLCanvasElement;
+  const resolve = (physicsConfig?: HyperionConfig['physicsConfig']) =>
+    validateConfig({ canvas, physicsConfig }).physicsConfig;
+
+  it('resolves the y-up unit world by default', () => {
+    expect(resolve()).toEqual({ unitsPerMeter: 1, gravity: { x: 0, y: -9.81 } });
+    expect(resolve({})).toEqual({ unitsPerMeter: 1, gravity: { x: 0, y: -9.81 } });
+  });
+
+  it('scales the default gravity with unitsPerMeter', () => {
+    expect(resolve({ unitsPerMeter: 100 })).toEqual({ unitsPerMeter: 100, gravity: { x: 0, y: -981 } });
+    expect(resolve({ unitsPerMeter: 2 }).gravity).toEqual({ x: 0, y: -9.81 * 2 });
+  });
+
+  it('keeps a gravity given explicitly, as a copy', () => {
+    const gravity = { x: 1, y: 2 };
+    const resolved = resolve({ unitsPerMeter: 100, gravity });
+    expect(resolved).toEqual({ unitsPerMeter: 100, gravity: { x: 1, y: 2 } });
+    expect(resolved.gravity).not.toBe(gravity);
+    expect(resolve({ gravity: { x: 0, y: 0 } })).toEqual({ unitsPerMeter: 1, gravity: { x: 0, y: 0 } });
+  });
+
+  it('throws on a unitsPerMeter that is not a finite number above 0', () => {
+    for (const unitsPerMeter of [Number.NaN, Infinity, -Infinity, 0, -1]) {
+      expect(() => resolve({ unitsPerMeter }), String(unitsPerMeter))
+        .toThrow(`physicsConfig.unitsPerMeter must be a finite number above 0, got ${unitsPerMeter}`);
+    }
+  });
+
+  it('throws on a gravity that is not finite', () => {
+    for (const gravity of [{ x: Number.NaN, y: 0 }, { x: 0, y: Infinity }, { x: 0, y: -Infinity }]) {
+      expect(() => resolve({ gravity }), `(${gravity.x}, ${gravity.y})`)
+        .toThrow(`physicsConfig.gravity must have a finite x and y, got (${gravity.x}, ${gravity.y})`);
+    }
+  });
+
+  it('matches PhysicsConfig::default() in physics.rs', () => {
+    const rust = readFileSync(new URL('../../crates/hyperion-core/src/physics.rs', import.meta.url), 'utf8');
+    const m = /impl Default for PhysicsConfig \{[\s\S]*?Self \{ units_per_meter: (-?[0-9.]+), gravity: Vector::new\((-?[0-9.]+), (-?[0-9.]+)\) \}/
+      .exec(rust);
+    expect(m, 'the literal of PhysicsConfig::default()').not.toBeNull();
+    const [unitsPerMeter, gx, gy] = [Number(m![1]), Number(m![2]), Number(m![3])];
+    expect(resolve()).toEqual({ unitsPerMeter, gravity: { x: gx, y: gy } });
+    // The default gravity scales with unitsPerMeter from the same per-unit value.
+    expect(resolve({ unitsPerMeter: 100 }).gravity)
+      .toEqual({ x: (gx / unitsPerMeter) * 100, y: (gy / unitsPerMeter) * 100 });
+  });
+});

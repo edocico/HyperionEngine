@@ -30,6 +30,13 @@ pub struct Engine {
     pub render_state: RenderState,
     #[cfg(feature = "physics-2d")]
     pub physics: crate::physics::HyperionPhysicsWorld,
+    /// The physics world's base (step 8b, decision 4 (iii-c)): the last
+    /// config `configure_physics` accepted, `PhysicsConfig::default()` until
+    /// then. `reset` rebuilds the world from it, and `snapshot_restore`
+    /// starts from it before the snapshot's own gravity and length unit
+    /// replace it.
+    #[cfg(feature = "physics-2d")]
+    physics_base: crate::physics::PhysicsConfig,
     /// Physics debug rendering toggle (CommandType 47, Phase 16 Track A).
     #[cfg(feature = "physics-debug")]
     pub debug_render_enabled: bool,
@@ -81,6 +88,8 @@ impl Engine {
             render_state: RenderState::new(),
             #[cfg(feature = "physics-2d")]
             physics: crate::physics::HyperionPhysicsWorld::new(),
+            #[cfg(feature = "physics-2d")]
+            physics_base: crate::physics::PhysicsConfig::default(),
             #[cfg(feature = "physics-debug")]
             debug_render_enabled: false,
             #[cfg(feature = "physics-debug")]
@@ -444,18 +453,46 @@ impl Engine {
     }
 }
 
+// ── Physics world config (step 8b) ───────────────────────────────
+#[cfg(feature = "physics-2d")]
+impl Engine {
+    /// Validate `config`, apply it to the live world and keep it as the
+    /// engine's base, which `reset` and `snapshot_restore` rebuild from.
+    /// Returns `false`, and changes nothing, on a config that is not valid
+    /// (`PhysicsConfig::is_valid`: a non-finite gravity, a `units_per_meter`
+    /// that is not a finite number above 0). Bodies keep their state: only
+    /// the gravity and Rapier's length unit change.
+    pub fn configure_physics(&mut self, config: crate::physics::PhysicsConfig) -> bool {
+        if !config.is_valid() {
+            return false;
+        }
+        self.physics_base = config;
+        self.physics.gravity = config.gravity;
+        self.physics.integration_parameters.length_unit = config.units_per_meter;
+        true
+    }
+
+    /// The physics world's base: the last config `configure_physics`
+    /// accepted, `PhysicsConfig::default()` before any.
+    pub fn physics_base(&self) -> crate::physics::PhysicsConfig {
+        self.physics_base
+    }
+}
+
 // ── Dev-tools debug methods ──────────────────────────────────────
 #[cfg(feature = "dev-tools")]
 impl Engine {
     /// Reset the engine to its initial state, clearing all entities,
-    /// mappings, render state, and counters.
+    /// mappings, render state, and counters. The physics world is rebuilt
+    /// empty from the engine's base (`configure_physics`), which a reset
+    /// keeps.
     pub fn reset(&mut self) {
         self.world = World::new();
         self.entity_map = EntityMap::new();
         self.render_state = RenderState::new();
         #[cfg(feature = "physics-2d")]
         {
-            self.physics = crate::physics::HyperionPhysicsWorld::new();
+            self.physics = crate::physics::HyperionPhysicsWorld::with_config(self.physics_base);
         }
         #[cfg(feature = "physics-debug")]
         {
@@ -991,10 +1028,11 @@ impl Engine {
         }
         // Rebuild the physics world. Always replaced wholesale — restoring
         // any snapshot on a physics build must not leak old Rapier bodies
-        // (the pre-Phase-16 orphan-body bug).
+        // (the pre-Phase-16 orphan-body bug). It starts from the engine's
+        // base; a physics section's gravity and length unit replace it.
         #[cfg(feature = "physics-2d")]
         let new_physics = {
-            let mut new_physics = crate::physics::HyperionPhysicsWorld::new();
+            let mut new_physics = crate::physics::HyperionPhysicsWorld::with_config(self.physics_base);
             if let Some((start, len)) = physics_section
                 && !crate::physics::snapshot::restore_physics(
                     &data[start..start + len],
@@ -2286,6 +2324,19 @@ mod tests {
         }
     }
 
+    /// The world the physics tests below were written for, the engine's
+    /// default until step 8b: gravity (0, +980), down in a y-down pixel
+    /// space, at length_unit 100 (rule P2).
+    #[cfg(feature = "physics-2d")]
+    fn pixel_world() -> Engine {
+        let mut engine = Engine::new();
+        assert!(engine.configure_physics(crate::physics::PhysicsConfig {
+            units_per_meter: 100.0,
+            gravity: rapier2d::math::Vector::new(0.0, 980.0),
+        }));
+        engine
+    }
+
     #[cfg(feature = "physics-2d")]
     #[test]
     fn ball_falls_under_gravity() {
@@ -2301,10 +2352,10 @@ mod tests {
             engine.update(FIXED_DT);
         }
 
-        // Ball should have fallen (gravity.y = 980)
+        // The default world is y-up: gravity (0, -9.81), the ball falls toward -y.
         let entity = engine.entity_map.get(0).unwrap();
         let t = engine.world.get::<&crate::components::Transform2D>(entity).unwrap();
-        assert!(t.y > 1.0, "ball should have fallen: y={}", t.y);
+        assert!((-0.2..-0.1).contains(&t.y), "10 ticks at 9.81 units/s^2 toward -y: y={}", t.y);
     }
 
     #[cfg(feature = "physics-2d")]
@@ -2412,10 +2463,10 @@ mod tests {
     #[cfg(feature = "physics-2d")]
     #[test]
     fn character_controller_grounded_on_floor() {
-        let mut engine = Engine::new();
+        let mut engine = pixel_world();
 
-        // Pixel-space convention (the one HyperionPhysicsWorld::new documents): gravity
-        // is (0, +980), so "down" is +Y and the floor sits BELOW the character
+        // The pixel world of `pixel_world()`: gravity is (0, +980), so
+        // "down" is +Y and the floor sits BELOW the character
         // at y=+50. The character controller derives its `up` from gravity
         // (audit 2026-07, P1-11), so this is now the coherent layout — before
         // the fix `up` was hardcoded to +Y, i.e. the direction gravity pulls,

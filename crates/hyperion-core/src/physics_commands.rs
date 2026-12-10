@@ -212,10 +212,11 @@ pub fn process_physics_commands(
                     state: CharacterState::default(),
                 });
                 // `KinematicCharacterController::default()` uses up = +Y, which
-                // with the engine's documented default gravity (0, +980 = down
-                // in pixel coordinates) points the same way gravity pulls: every
-                // floor normal then reads as a ceiling and `grounded` was never
-                // true (audit 2026-07, P1-11). Derive it from gravity instead.
+                // with a gravity pulling toward +Y (the engine's default until
+                // step 8b: (0, +980), down in pixel coordinates) points the way
+                // gravity pulls: every floor normal then reads as a ceiling and
+                // `grounded` was never true (audit 2026-07, P1-11). Derive it
+                // from gravity instead.
                 entry.controller.up = up;
                 continue;
             }

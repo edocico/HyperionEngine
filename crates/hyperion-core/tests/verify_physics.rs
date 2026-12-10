@@ -6,7 +6,7 @@
 
 use hyperion_core::components::*;
 use hyperion_core::engine::{Engine, FIXED_DT};
-use hyperion_core::physics::{HyperionCollisionEvent, PhysicsBodyHandle, PhysicsColliderHandle};
+use hyperion_core::physics::{HyperionCollisionEvent, PhysicsBodyHandle, PhysicsColliderHandle, PhysicsConfig};
 use hyperion_core::rapier2d;
 use hyperion_core::ring_buffer::{Command, CommandType};
 
@@ -426,7 +426,7 @@ fn p11_setposition_repositions_a_dynamic_body() {
 
 #[test]
 fn p11b_teleport_body_clears_velocity() {
-    let mut e = Engine::new();
+    let mut e = pixel_world();
     e.process_commands(&[spawn2d(0), body(0, 0), collider(0, 0, 10.0, 0.0)]);
     for _ in 0..10 { e.update(1.0 / 60.0); }
     let ent = e.entity_map.get(0).unwrap();
@@ -459,7 +459,7 @@ fn spawn3d(id: u32) -> Command {
 
 #[test]
 fn p18_rotation_angle_rotates_a_3d_body_and_keeps_its_momentum() {
-    let mut e = Engine::new();
+    let mut e = pixel_world();
     e.process_commands(&[spawn3d(0), body(0, 0), collider(0, 0, 10.0, 0.0)]);
     for _ in 0..10 { e.update(1.0 / 60.0); }
     let h = e.world.get::<&PhysicsBodyHandle>(e.entity_map.get(0).unwrap()).unwrap().0;
@@ -604,10 +604,11 @@ fn body_state(e: &Engine, id: u32) -> (f32, f32, f32, f32) {
 
 #[test]
 fn p19_a_position_after_a_teleport_wins_and_keeps_the_zeroed_velocity() {
-    let mut e = Engine::new();
+    let mut e = pixel_world();
     e.process_commands(&[spawn2d(0), body(0, 0), collider(0, 0, 10.0, 0.0)]);
     for _ in 0..10 { e.update(1.0 / 60.0); }
-    assert!(body_state(&e, 0).3 > 1.0, "the body should be falling");
+    assert!(body_state(&e, 0).3 > 20.0,
+        "premise: the body falls faster than the bound below, which a velocity not zeroed would break");
     e.process_commands(&[teleport(0, 0.0, 0.0, 0.0), setpos(0, 100.0, 50.0)]);
     e.update(1.0 / 60.0);
     let (x, y, _, v) = body_state(&e, 0);
@@ -692,8 +693,10 @@ fn p12_joint_id_reuse_is_rejected() {
 // engine's documented default gravity, so `grounded` was never true.
 #[test]
 fn p13_character_up_follows_gravity() {
-    let mut e = Engine::new();
-    assert_eq!(e.physics.gravity.y, 980.0, "default gravity is +Y = down in pixel space");
+    // The pixel world, where gravity pulls toward +Y: Rapier's hardcoded up
+    // (+Y) is wrong only there, so only there can this test see it come back.
+    let mut e = pixel_world();
+    assert_eq!(e.physics.gravity.y, 980.0, "premise: gravity is +Y = down in pixel space");
     e.process_commands(&[
         spawn2d(1), setpos(1, 0.0, 50.0), body(1, 1), collider(1, 1, 1000.0, 20.0),
         spawn2d(0), setpos(0, 0.0, 0.0), body(0, 2), collider(0, 0, 10.0, 0.0),
@@ -814,7 +817,7 @@ fn p15_stopped_event_survives_a_despawn() {
 // ─────────────────────────────────────────────────────────────────
 #[test]
 fn p16_child_of_a_physics_body_follows_it_on_the_gpu() {
-    let mut e = Engine::new();
+    let mut e = pixel_world();
     let mut parent = [0u8; 16];
     parent[0..4].copy_from_slice(&0u32.to_le_bytes());
     e.process_commands(&[
@@ -854,7 +857,7 @@ fn p16_child_of_a_physics_body_follows_it_on_the_gpu() {
 // ─────────────────────────────────────────────────────────────────
 #[test]
 fn p17_a_parented_physics_body_is_drawn_on_its_collider() {
-    let mut e = Engine::new();
+    let mut e = pixel_world();
     let mut to0 = [0u8; 16];
     to0[0..4].copy_from_slice(&0u32.to_le_bytes());
     let mut to1 = [0u8; 16];
@@ -909,10 +912,7 @@ fn p17_a_parented_physics_body_is_drawn_on_its_collider() {
 /// the bodies stay where they are put, and length_unit 100, the scale these
 /// tests were measured at.
 fn weightless_world() -> Engine {
-    let mut e = Engine::new();
-    e.physics.gravity = rapier2d::math::Vector::new(0.0, 0.0);
-    e.physics.integration_parameters.length_unit = 100.0;
-    e
+    world_of(0.0, 0.0, 100.0)
 }
 fn despawn(id: u32) -> Command {
     cmd(CommandType::DespawnEntity, id, [0u8; 16])
@@ -1507,4 +1507,163 @@ fn p39_a_pair_touching_without_pushing_reports_no_contact_force() {
     assert_eq!(contacts, vec![((0, 1), 0, 0, 0)], "premise: the pair is in contact");
     assert!(awake, "premise: the ball is awake (a sleeping pair reports nothing anyway)");
     assert_eq!(forces, 0, "touching without pushing reports no contact force");
+}
+
+// ─────────────────────────────────────────────────────────────────
+// Step 8b: the physics world's base (decision 4 (iii-b, iii-c), P1).
+//
+// The default world is y-up at one world unit per meter: gravity (0, -9.81)
+// at length_unit 1. `Engine::configure_physics` takes a world only if its
+// gravity is finite and its units_per_meter a finite number above 0; it then
+// applies it and keeps it as the base that `reset` and `snapshot_restore`
+// rebuild the world from, and an invalid one changes nothing. A snapshot
+// carries its own gravity and length unit: they win over the restoring
+// engine's base, and the restore validates them the same way.
+// ─────────────────────────────────────────────────────────────────
+
+fn config(gx: f32, gy: f32, units_per_meter: f32) -> PhysicsConfig {
+    PhysicsConfig { units_per_meter, gravity: rapier2d::math::Vector::new(gx, gy) }
+}
+/// A world named by its gravity and scale (rule P2), set through
+/// `configure_physics`: it is also the engine's base.
+fn world_of(gx: f32, gy: f32, units_per_meter: f32) -> Engine {
+    let mut e = Engine::new();
+    assert!(e.configure_physics(config(gx, gy, units_per_meter)), "premise: a valid world");
+    e
+}
+/// The world the older tests above were written for, the engine's default
+/// until step 8b: gravity (0, +980), down in a y-down pixel space, at
+/// length_unit 100.
+fn pixel_world() -> Engine {
+    world_of(0.0, 980.0, 100.0)
+}
+/// The live world's gravity and length unit.
+fn live(e: &Engine) -> (f32, f32, f32) {
+    (e.physics.gravity.x, e.physics.gravity.y, e.physics.integration_parameters.length_unit)
+}
+
+/// The engine starts on the default world, its base and its live world; and
+/// `configure_physics` refuses a non-finite gravity, or a units_per_meter
+/// that is not a finite number above 0, changing neither, from the default
+/// world or from a configured one.
+#[test]
+fn p40_configure_physics_refuses_an_invalid_world_and_changes_nothing() {
+    let e = Engine::new();
+    assert_eq!(e.physics_base(), PhysicsConfig::default(), "the engine starts on the default base");
+    assert_eq!(live(&e), (0.0, -9.81, 1.0), "the default world is y-up at one unit per meter");
+    let invalid = [
+        ("NaN gravity x", config(f32::NAN, -9.81, 1.0)),
+        ("infinite gravity y", config(0.0, f32::INFINITY, 1.0)),
+        ("NaN units_per_meter", config(0.0, -9.81, f32::NAN)),
+        ("infinite units_per_meter", config(0.0, -9.81, f32::INFINITY)),
+        ("units_per_meter 0", config(0.0, -9.81, 0.0)),
+        ("units_per_meter -1", config(0.0, -9.81, -1.0)),
+    ];
+    for (start, mut e) in [("the default world", Engine::new()), ("a configured world", world_of(1.0, -20.0, 2.0))] {
+        let (base, world) = (e.physics_base(), live(&e));
+        for (name, cfg) in invalid {
+            assert!(!e.configure_physics(cfg), "{start}: {name} is refused");
+            assert_eq!(e.physics_base(), base, "{start}: {name} leaves the base");
+            assert_eq!(live(&e), world, "{start}: {name} leaves the live world");
+        }
+    }
+}
+
+/// A valid world is taken: `configure_physics` returns true, the live world
+/// takes its gravity and length unit, and it becomes the base; a second call
+/// replaces the first. Zero gravity is a world.
+#[test]
+fn p41_configure_physics_applies_a_valid_world_and_keeps_it_as_the_base() {
+    let mut e = Engine::new();
+    for cfg in [config(1.0, -20.0, 2.0), config(0.0, 0.0, 100.0)] {
+        assert!(e.configure_physics(cfg), "{cfg:?} is a world");
+        assert_eq!(e.physics_base(), cfg, "{cfg:?} is the base");
+        assert_eq!(live(&e), (cfg.gravity.x, cfg.gravity.y, cfg.units_per_meter), "{cfg:?} is the live world");
+    }
+}
+
+/// `reset` rebuilds the configured world, not the default one: it returns the
+/// engine to its base, as it returns the lighting to its defaults.
+#[cfg(feature = "dev-tools")]
+#[test]
+fn p42_reset_rebuilds_the_configured_world() {
+    let mut e = world_of(1.0, -20.0, 2.0);
+    e.process_commands(&[spawn2d(0), body(0, 0), collider(0, 0, 1.0, 0.0)]);
+    e.update(FIXED_DT);
+    assert_eq!(e.physics.body_count(), 1, "premise: a body to clear");
+    e.reset();
+    assert_eq!(e.physics.body_count(), 0, "reset clears the bodies");
+    assert_eq!(live(&e), (1.0, -20.0, 2.0), "reset rebuilds the configured world");
+    assert_eq!(e.physics_base(), config(1.0, -20.0, 2.0), "and keeps the base");
+}
+
+/// `snapshot_restore` rebuilds from the restoring engine's base, then the
+/// snapshot's own gravity and length unit win; the base stays the restoring
+/// engine's, so a reset afterwards returns to it. A snapshot without a
+/// physics section (one a build without physics-2d writes) restores onto the
+/// base.
+#[cfg(feature = "dev-tools")]
+#[test]
+fn p43_a_restore_takes_the_snapshots_world_over_the_base() {
+    let mut src = world_of(1.0, -20.0, 2.0);
+    src.process_commands(&[spawn2d(0), body(0, 0), collider(0, 0, 1.0, 0.0)]);
+    src.update(FIXED_DT);
+    let snapshot = src.snapshot_create();
+
+    let mut e = world_of(0.0, -5.0, 3.0);
+    assert!(e.snapshot_restore(&snapshot));
+    assert_eq!(e.physics.body_count(), 1, "premise: the snapshot's body is back");
+    assert_eq!(live(&e), (1.0, -20.0, 2.0), "the snapshot's world wins over the base");
+    assert_eq!(e.physics_base(), config(0.0, -5.0, 3.0), "the base stays the restoring engine's");
+    e.reset();
+    assert_eq!(live(&e), (0.0, -5.0, 3.0), "a reset after the restore returns to the base");
+
+    // HSNP v3 without a physics section: the header, an empty entity map, physics_present 0.
+    let mut bare = Vec::new();
+    bare.extend_from_slice(b"HSNP");
+    bare.extend_from_slice(&hyperion_core::engine::SNAPSHOT_VERSION.to_le_bytes());
+    bare.extend_from_slice(&0u64.to_le_bytes()); // tick
+    bare.extend_from_slice(&0u32.to_le_bytes()); // entity_count
+    bare.extend_from_slice(&0u32.to_le_bytes()); // map_len
+    bare.push(0); // physics_present
+    let mut e = world_of(0.0, -5.0, 3.0);
+    e.process_commands(&[spawn2d(0), body(0, 0), collider(0, 0, 1.0, 0.0)]);
+    e.update(FIXED_DT);
+    assert!(e.snapshot_restore(&bare), "premise: a snapshot without physics restores");
+    assert_eq!(e.physics.body_count(), 0, "the restored world is empty");
+    assert_eq!(live(&e), (0.0, -5.0, 3.0), "and it is the base");
+}
+
+/// The restore validates the snapshot's world as `configure_physics`
+/// validates its input: a non-finite gravity, or a length unit that is not a
+/// finite number above 0, fails the restore and leaves the engine as it was.
+#[cfg(feature = "dev-tools")]
+#[test]
+fn p44_a_snapshot_with_an_invalid_world_fails_to_restore() {
+    let snapshot = world_of(0.0, -20.0, 2.0).snapshot_create();
+    // The physics section opens with the world: gravity x, gravity y, length unit.
+    let world: Vec<u8> = [0.0f32, -20.0, 2.0].iter().flat_map(|v| v.to_le_bytes()).collect();
+    let at: Vec<usize> = (0..=snapshot.len() - 12).filter(|&i| snapshot[i..i + 12] == world[..]).collect();
+    assert_eq!(at.len(), 1, "premise: the snapshot holds its world once");
+    for (name, bad) in [
+        ("NaN gravity x", [f32::NAN, -20.0, 2.0]),
+        ("infinite gravity y", [0.0, f32::INFINITY, 2.0]),
+        ("NaN length unit", [0.0, -20.0, f32::NAN]),
+        ("infinite length unit", [0.0, -20.0, f32::INFINITY]),
+        ("length unit 0", [0.0, -20.0, 0.0]),
+        ("length unit -2", [0.0, -20.0, -2.0]),
+    ] {
+        let mut data = snapshot.clone();
+        for (k, v) in bad.iter().enumerate() {
+            data[at[0] + 4 * k..at[0] + 4 * k + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        let mut e = world_of(0.0, -5.0, 3.0);
+        e.process_commands(&[spawn2d(7)]);
+        assert!(!e.snapshot_restore(&data), "{name}: the restore fails");
+        assert_eq!(live(&e), (0.0, -5.0, 3.0), "{name}: the world is untouched");
+        assert!(e.entity_map.get(7).is_some(), "{name}: the entities are untouched");
+    }
+    let mut e = world_of(0.0, -5.0, 3.0);
+    assert!(e.snapshot_restore(&snapshot), "premise: the snapshot as written restores");
+    assert_eq!(live(&e), (0.0, -20.0, 2.0), "premise: with its world");
 }

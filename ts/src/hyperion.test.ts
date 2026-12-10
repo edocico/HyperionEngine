@@ -102,6 +102,7 @@ function defaultConfig(): ResolvedConfig {
     scatterThreshold: 0.3,
     textureStreaming: false,
     streamingBudgetBytesPerFrame: 256 * 1024,
+    physicsConfig: { unitsPerMeter: 1, gravity: { x: 0, y: -9.81 } },
   };
 }
 

@@ -562,16 +562,23 @@ pub fn add(a: i32, b: i32) -> i32 {
 
 // ── Physics WASM exports ────────────────────────────────────────
 
-/// Configure physics gravity and scale.
-/// Call after engine_init(), before the first engine_update().
+/// Configure the physics world's gravity and scale (`Engine::configure_physics`):
+/// validated, applied, and kept as the base that a reset or a snapshot restore
+/// rebuilds from. Returns false, and changes nothing, on a non-finite gravity,
+/// on a `units_per_meter` that is not a finite number above 0, and before
+/// `engine_init()`.
 #[cfg(feature = "physics-2d")]
 #[wasm_bindgen]
-pub fn engine_physics_configure(gravity_x: f32, gravity_y: f32, pixels_per_meter: f32) {
+pub fn engine_physics_configure(gravity_x: f32, gravity_y: f32, units_per_meter: f32) -> bool {
     // SAFETY: wasm32 is single-threaded; no concurrent access.
     unsafe {
         if let Some(ref mut engine) = *addr_of_mut!(ENGINE) {
-            engine.physics.gravity = rapier2d::math::Vector::new(gravity_x, gravity_y);
-            engine.physics.integration_parameters.length_unit = pixels_per_meter;
+            engine.configure_physics(physics::PhysicsConfig {
+                units_per_meter,
+                gravity: rapier2d::math::Vector::new(gravity_x, gravity_y),
+            })
+        } else {
+            false
         }
     }
 }
