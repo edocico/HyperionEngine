@@ -841,6 +841,8 @@ engine.physics.onCollision((a, b, type) => { /* started | stopped */ });
 engine.physics.raycast(origin, direction, maxToi, (hit) => { /* ... */ });
 ```
 
+> **Nota (deviazione esplicita P15 — passo 8b):** Lo schizzo precedente del §16.7 è **superato nel suo insieme**. L'API TypeScript reale usa costruttori fluenti su `EntityHandle` (`.rigidBody()`, `.collider()`, joint e character controller), callback posizionali separate su `PhysicsAPI` (`onCollisionStart`/`onCollisionEnd`, `onSensorEnter`/`onSensorExit` con parametro finale `removed: boolean`, e `onContactForce`), `setGravity(x, y)`, e query spaziali asincrone che restituiscono `Promise` con filtri `PhysicsQueryOptions` (`raycast(ox, oy, dx, dy, maxDist, options?)`, `queryAABB(minX, minY, maxX, maxY, options?)`, `queryCircle(cx, cy, radius, options?)`). Riferimento: `docs/plans/2026-09-27-open-items-round-plan.md` §2, passo 8b.
+
 ### 16.8 Impatto sul Roadmap
 
 | Fase | Aggiunte Physics | Settimane Extra |

@@ -34,8 +34,8 @@ Without these headers, `SharedArrayBuffer` is `undefined` in the global scope, a
 | File | Description |
 |---|---|
 | `index.html` | Entry point |
-| `assets/*.js` | Bundled TypeScript (ES modules) |
-| `assets/*.wasm` | Compiled Rust simulation core |
+| `assets/*.js` | Bundled TypeScript (ES modules, including ESM worker chunks) |
+| `assets/*.wasm` | Compiled Rust simulation cores (2 `.wasm` binaries: `core` and `physics`) |
 | `assets/*.wgsl` | WebGPU shaders (inlined by Vite) |
 
 ---
@@ -49,15 +49,18 @@ Without these headers, `SharedArrayBuffer` is `undefined` in the global scope, a
 rustup target add wasm32-unknown-unknown
 cargo install wasm-pack
 
-# Node.js (18+ recommended)
+# Node.js (^24 required; ts/.npmrc sets engine-strict=true)
 cd ts && npm install
 ```
 
 ### Build Commands
 
+`vite build` (`npm --prefix ts run build`) bundles workers with `worker: { format: 'es' }` so both WASM builds (standard core `ts/wasm/` and physics `ts/wasm-physics/`) must exist before bundling. The production output in `ts/dist/assets/` contains two distinct hashed `.wasm` binaries:
+
 ```bash
-# Step 1: Compile Rust to WebAssembly
-cd ts && npm run build:wasm
+# Step 1: Compile both Rust WASM builds (standard core + physics-2d)
+cd ts && npm run build:wasm:release
+cd ts && npm run build:wasm:physics:release
 
 # Step 2: Build TypeScript + bundle with Vite
 cd ts && npm run build

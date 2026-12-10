@@ -4,6 +4,8 @@
 > **Status**: Design approved
 > **Depends on**: Phase 15d (Joints) — complete
 > **Baseline tests**: 157 Rust (228 with physics-2d), 808 TypeScript
+>
+> **Note (2026-12-05, Step 8b):** Later additions introduced `DestroyCharacterController` (51) and `SetCharacterUp` (52, setting `up_explicit: true`), and Step 8b exports all character grounded/sliding flags as a sorted `[ext_id: u32, bits: u32]` table (`engine_character_states_count` / `engine_character_states_ptr`) shipped inside `PhysicsFrame` on `tick-done` across Modes A, B, and C so `PhysicsAPI.isGrounded` / `isSlidingDownSlope` read the latest frame snapshot without per-entity cross-worker WASM calls.
 
 ---
 
