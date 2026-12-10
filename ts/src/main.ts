@@ -104,9 +104,21 @@ export async function startHarness(deps: HarnessDeps = {}) {
   // --- Hyperion init ---
   const preferredMode = harnessMode(search);
   const bench = isBenchMode(search);
+  const dev = typeof __DEV__ === 'undefined' || __DEV__;
+  if (dev) {
+    (win as unknown as { __hyperionDeviceLost?: string[] }).__hyperionDeviceLost = [];
+  }
+  const onDeviceLost = (reason: string) => {
+    console.error('[Hyperion] Device lost callback:', reason);
+    if (dev) {
+      const w = win as unknown as { __hyperionDeviceLost?: string[] };
+      if (!Array.isArray(w.__hyperionDeviceLost)) w.__hyperionDeviceLost = [];
+      w.__hyperionDeviceLost.push(reason);
+    }
+  };
   const createConfig: HyperionConfig = physFlag === '2d'
-    ? { canvas, preferredMode, physics: '2d', physicsConfig: { gravity: { x: 0, y: -20 } } }
-    : { canvas, preferredMode };
+    ? { canvas, preferredMode, physics: '2d', physicsConfig: { gravity: { x: 0, y: -20 } }, onDeviceLost }
+    : { canvas, preferredMode, onDeviceLost };
 
   let engine: HarnessEngineLike | Hyperion;
   try {

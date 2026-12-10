@@ -271,4 +271,55 @@ describe('createRenderWorkerRuntime (Step 10)', () => {
       { type: 'error', error: 'Error: Failed to acquire WebGPU canvas context' },
     ]);
   });
+
+  it('honours a resize arriving while attach-canvas createRenderer is in flight', async () => {
+    let resolveRenderer!: (r: Renderer) => void;
+    const rendererPromise = new Promise<Renderer>((r) => {
+      resolveRenderer = r;
+    });
+    let created = false;
+    const h = makeHarness({
+      createRenderer: async () => {
+        created = true;
+        return rendererPromise;
+      },
+    });
+
+    await h.runtime.onMessage({ type: 'prepare' });
+    const canvas = { width: 300, height: 150 } as unknown as OffscreenCanvas;
+    const attachPromise = h.runtime.onMessage({
+      type: 'attach-canvas',
+      canvas,
+      width: 800,
+      height: 600,
+      ecsPort: h.ecsPort as unknown as MessagePort,
+    });
+
+    // Wait one microtask so createRenderer has started and captured initial width/height (800x600).
+    await Promise.resolve();
+    expect(created).toBe(true);
+
+    // A resize arrives while createRenderer is still awaiting.
+    await h.runtime.onMessage({ type: 'resize', width: 1280, height: 720 });
+
+    resolveRenderer(h.renderer);
+    await attachPromise;
+
+    h.ecsPort.onmessage?.({
+      data: {
+        renderState: {
+          entityCount: 0,
+          listenerX: 0, listenerY: 0, listenerZ: 0,
+          ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0,
+          transparentCount: 0, entityIdsGeneration: 1,
+        },
+      },
+    });
+    h.flushFrame();
+
+    expect(canvas.width).toBe(1280);
+    expect(canvas.height).toBe(720);
+    expect(h.renderCalls).toHaveLength(1);
+    expect(h.renderCalls[0].aspect).toBeCloseTo(1280 / 720, 5);
+  });
 });

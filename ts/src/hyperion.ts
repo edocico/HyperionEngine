@@ -13,6 +13,7 @@ import {
   BUILD_META,
   EMPTY_WASM_FEATURES,
   WasmBuildError,
+  WorkerStartError,
   type WasmBuild,
   type WasmFeatures,
 } from './wasm-loader';
@@ -214,7 +215,7 @@ export class Hyperion implements Disposable {
             console.warn('[Hyperion] No WebGPU adapter on main thread, skipping Mode A');
             continue;
           }
-          bridge = createFullIsolationBridge(config.canvas, bridgeOptions);
+          bridge = createFullIsolationBridge(config.canvas, { ...bridgeOptions, onDeviceLost: config.onDeviceLost });
           rendererOnMain = false;
         } else if (mode === ExecutionMode.PartialIsolation && caps.sharedArrayBuffer) {
           bridge = createWorkerBridge(bridgeOptions);
@@ -229,7 +230,7 @@ export class Hyperion implements Disposable {
         bridge?.destroy();
         bridge = null;
         rendererOnMain = true;
-        if (err instanceof WasmBuildError) {
+        if (err instanceof WasmBuildError || (err instanceof WorkerStartError && err.canvasTransferred)) {
           throw err;
         }
         console.warn(`[Hyperion] Mode ${mode} failed, trying next fallback:`, err);

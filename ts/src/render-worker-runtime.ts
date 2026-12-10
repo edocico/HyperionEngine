@@ -108,7 +108,9 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
             renderer.setLightingQuality(pendingQuality);
           }
 
-          updateOrtho(camera, width, height);
+          const finalWidth = pendingResize?.width ?? width;
+          const finalHeight = pendingResize?.height ?? height;
+          updateOrtho(camera, finalWidth, finalHeight);
 
           msg.ecsPort.onmessage = (e: MessageEvent) => {
             if (e.data && 'renderState' in e.data && e.data.renderState) {
