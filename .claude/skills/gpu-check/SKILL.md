@@ -164,7 +164,7 @@ under churn' runs (in Mode B it skips: 6/7 passed · 1 skipped). Its setup takes
 (texture load, 10-frame reads): wait for it. `window.__hyperion` is the live facade for anything
 the tabs do not check.
 
-**`?physics` and `?physics&bench` (Step 8b):** default pages keep 10 tabs and 68 checks (B `60/4/4`, C `61/3/4`, A `17/47/4`). A `?physics` page loads `ts/wasm-physics` and appends the 11th tab **Physics** (10 checks: 9 pass + 1 skip `'Physics debug lines'` on `build:wasm:physics:release`, or 10/10 pass on `build:wasm:physics:dev`), giving 78 checks total across Modes B (`69/5/4`), C (`70/4/4`) and A (`26/48/4`). Run `?physics` in B, C and A plus `?physics&bench` (10 tabs on the physics build, captured/compared against the M4 baseline with `capture.js`/`compare.mjs`) on a full verification pass.
+**`?physics` and `?physics&bench` (Step 8b / 8c):** default pages keep 10 tabs and 70 checks (B `62/4/4`, C `63/3/4`, A `17/49/4`). A `?physics` page loads `ts/wasm-physics` and appends the 11th tab **Physics** (10 checks: 9 pass + 1 skip `'Physics debug lines'` on `build:wasm:physics:release`, or 10/10 pass on `build:wasm:physics:dev`), giving 80 checks total across Modes B (`71/5/4`), C (`72/4/4`) and A (`26/50/4`). Run `?physics` in B, C and A plus `?physics&bench` (10 tabs on the physics build, captured/compared against the M4 baseline with `capture.js`/`compare.mjs`) on a full verification pass.
 
 ## 5. Console
 
@@ -240,8 +240,8 @@ like §3, with the anti-reload initScript for a tab run.
 `fail` there is real. Measured on 2026-12-05 (M2 Pro, Chrome 158, `179f8c6`, `?mode=A&bench`, the
 §4 runner waiting for the end of each tab's setup instead of 3.5 s): Primitives 0/9 · 9 skipped,
 Scene Graph 1/5 · 4 skipped, Input 1/6 · 1 skipped (+ the 4 ⏳), Audio 4/4, Particles 0/4 · 4
-skipped, Rendering FX 0/4 · 4 skipped, Lighting 4/16 · 12 skipped, Debug Tools 6/7 · 1 skipped,
-Lifecycle 1/6 · 5 skipped, 2D Twins 0/7 · 7 skipped: 17 pass, 47 skips and 4 pending over the 68
+skipped, Rendering FX 0/4 · 4 skipped, Lighting 4/18 · 14 skipped, Debug Tools 6/7 · 1 skipped,
+Lifecycle 1/6 · 5 skipped, 2D Twins 0/7 · 7 skipped: 17 pass, 49 skips and 4 pending over the 70
 checks, no `fail`. The skips fall in a few classes: "pixel probe unavailable" (every check that
 reads pixels: the probe needs a main-thread renderer), "no renderer" (selection, particles, bloom,
 outlines), "no main-thread renderer" (test textures), the ones B has too (MSDF atlas, Tonemap stub,
@@ -304,7 +304,7 @@ checks skip (`no main-thread renderer`), spawning nothing.
 ## Report
 
 One line per tab (`N/M passed`, pending, failed), the adapter, console errors, and any pixel
-measurements with the points used. For a full verification pass include the `?physics` pages (B `69/5/4`, C `70/4/4`, A `26/48/4` of 78) and `?physics&bench` M4 comparison; say explicitly `"physics NOT covered"` whenever `?physics` pages were skipped. On the dual-GPU Fedora box (where `initScript` cannot reach workers) say `"did NOT cover Mode A"`. On single-adapter Linux/Vulkan (e.g. AMD Phoenix1) or the Mac, Mode A is covered by screenshots only for rendering (§7) plus CPU-side Physics tab checks on `?physics&mode=A`: write "Mode A: solo screenshot (rendering); Physics tab CPU-side" instead.
+measurements with the points used. For a full verification pass include the `?physics` pages (B `71/5/4`, C `72/4/4`, A `26/50/4` of 80) and `?physics&bench` M4 comparison; say explicitly `"physics NOT covered"` whenever `?physics` pages were skipped. On the dual-GPU Fedora box (where `initScript` cannot reach workers) say `"did NOT cover Mode A"`. On single-adapter Linux/Vulkan (e.g. AMD Phoenix1) or the Mac, Mode A is covered by screenshots only for rendering (§7) plus CPU-side Physics tab checks on `?physics&mode=A`: write "Mode A: solo screenshot (rendering); Physics tab CPU-side" instead.
 
 ## Bench session
 

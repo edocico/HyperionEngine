@@ -895,7 +895,7 @@ engine.lighting.setBackend('lit');      // 'off' | 'lit' | 'gi'
 engine.lighting.setAmbient('#101828', 1.0);
 engine.lighting.setQuality({
   bufferScale: 0.5,        // risoluzione del light buffer e della SDF (fisso a 0.5 per ora: un altro valore non cambia nulla e il renderer avvisa una volta)
-  sdfOversize: 1.0,        // 1.0 = nessun padding; 1.2 costerebbe +96% di pixel (§6.2) (fisso a 1.0 per ora: un altro valore non cambia nulla e il renderer avvisa una volta)
+  sdfOversize: 1.0,        // 1.0 = nessun padding; passo 8c lo abilita (>= 1.0, clampato al limite GPU): 1.1 -> +21,6% / 1.2 -> +44% texel SDF a 1080p half-res
   shadowSteps: 48,
   cascades: 6,             // solo backend 'gi'
   deterministic: true,     // vieta reproiezione, merge stocastico, ammortizzazione
@@ -1050,6 +1050,23 @@ Stesse condizioni della riga M9 (alimentatore, `chrome-devtools-gpu` con timesta
 
 P2 − P1 = 2,208 ms: circa il costo di un SDF set (seed + flood) a 1920×1080. L'A/B dell'angolo (`assets/2026-09-30-step6/penumbra-ab-m2.json`) ha cambiato solo l'angolo della penombra, mai il numero di passi, e la marcia avanza di h a ogni passo qualunque sia l'angolo: non ha una riga di costo sua. Fuori dal criterio, point e spot senza sole, `light-accum.wgsl` nuovo contro quello di `2f43e42` (coppia `pointspot`, n = 4): sotto la risoluzione, < 0,325 ms (media 0,011 ± 0,099 ms, IC 95 % con t a 3 gradi di libertà [−0,303, 0,325]). Nessun blocco rifatto e nessuna finestra scartata. Dati in `assets/2026-09-30-step6/cost-m2.json`.
 
+#### 🆕 `sdfOversize` (passo 8c del giro) — AMD Radeon 780M / Phoenix1, Vulkan — misurato 2026-12-10
+
+Adapter `amd / rdna-3, subgroups 32-64` (Mode B + `timestamp-query`, Chrome/Linux), scena mista statica (`assets/2026-12-10-step8c-oversize-bench.js`, task `cost`: 4 occludenti, 1 point, 1 spot, 1 directional, `shadowSteps: 48`) a 1920×1080 (`light-buffer` half-res `960×540`). 6 blocchi ABBA `[1.0, B, B, 1.0]` con almeno 120 campioni per finestra (`t_{0,975, df=5} = 2,5706`). Dimensioni SDF e passi JFA: `960×540` (`10` step) a `1.0`; `1058×596` (`+21,6%` texel, **`11` step** perché `1058 > 1024`) a `1.1`; `1152×648` (`+44,0%` texel, `11` step) a `1.2`. Evidenze in [`assets/2026-12-10-step8c/README.md`](assets/2026-12-10-step8c/README.md) e [`comparison.json`](assets/2026-12-10-step8c/comparison.json):
+
+| Coppia | Pass | Media `1.0` | Media `B` | `Δ` medio ± SE | IC 95 % (`df=5`) | `Δ%` |
+|---|---|---:|---:|---|---|---:|
+| `1.0` vs `1.1` | `light-groups/seed` | 0,0047 ms | 0,0048 ms | +0,0001 ± 0,0005 ms | [−0,0010, +0,0013] | +3,1% |
+| `1.0` vs `1.1` | `light-groups/sdf` | 0,7737 ms | 1,1509 ms | +0,3773 ± 0,0017 ms | [+0,3728, +0,3817] | +48,8% |
+| `1.0` vs `1.1` | `light-groups/accum` | 0,2225 ms | 0,2262 ms | +0,0037 ± 0,0005 ms | [+0,0025, +0,0049] | +1,7% |
+| `1.0` vs `1.1` | `frameMs` | 1,8630 ms | 2,2256 ms | +0,3626 ± 0,0016 ms | [+0,3585, +0,3668] | +19,5% |
+| `1.0` vs `1.2` | `light-groups/seed` | 0,0050 ms | 0,0044 ms | −0,0006 ± 0,0004 ms | [−0,0017, +0,0005] | −12,1% |
+| `1.0` vs `1.2` | `light-groups/sdf` | 0,7782 ms | 1,5408 ms | +0,7626 ± 0,0015 ms | [+0,7588, +0,7665] | +98,0% |
+| `1.0` vs `1.2` | `light-groups/accum` | 0,2236 ms | 0,2344 ms | +0,0108 ± 0,0005 ms | [+0,0094, +0,0122] | +4,8% |
+| `1.0` vs `1.2` | `frameMs` | 1,8699 ms | 2,6309 ms | +0,7610 ± 0,0030 ms | [+0,7532, +0,7688] | +40,7% |
+
+Il salto `1.0 -> 1.1` supera il solo rapporto di area (`+21,6%`) soprattutto perché a 1080p half-res la larghezza `1058` supera `1024` aggiungendo l'11º pass JFA, mentre `accum` resta quasi piatto (`+1,7%` / `+4,8%`) perché i texel aggiunti non sono ombreggiati dal light buffer (`bufWidth × bufHeight` invariato). A `sdfOversize: 1.0`, `regress` su `2304` punti in `light-buffer` è bit-identico al baseline `e4fb26d` (`maxAbs = 0`).
+
 ---
 
 ## 14. Rischi e mitigazioni
@@ -1123,7 +1140,7 @@ I passi 1-5 producono un sistema di illuminazione 2D completo. Il passo 6 è un 
 
 ### Ancora aperte
 
-1. **Oversize della SDF: quanto?** 🆕 Ora che sappiamo che il 120% costa +96% di pixel, la scelta non è ovvia. Proposta: default `1.0` (nessun padding), esporlo come parametro, e alzarlo solo se l'artefatto ai bordi si rivela visibile nei test. Godot lo dà a 120% di default, ma Godot non paga anche un light buffer. 🆕 **Misurato al passo 6 del giro (2026-10-06):** con un sole a range 100 un caster che entra dal bordo dal lato del sole porta in un frame tutta la sua ombra: pop 0,9995 sul 100 % della larghezza della vista (35,56 unità; `assets/2026-09-30-step6/edge-pop-m2-*.json`); a range 30 e 10 la banda è lunga circa quanto il range (il pop resta ≥ 0,1 fino a 29 e 9,5 unità dal bordo). Un rettangolo dell'SDF guidato dalla luce, per toglierla, dovrebbe allargarsi controvento di almeno il range e di traverso di circa range·`u.sourceFraction`, per la penombra laterale; la scelta fra padding simmetrico e rettangolo guidato dalle luci resta al passo 8c.
+1. **Oversize della SDF: quanto?** ✅ **Risolto al passo 8c (2026-12-10):** default `1.0` (nessun padding e costo zero quando non richiesto; bit-identico a pre-8c su `2304` punti, `maxAbs = 0`), `sdfOversize` esposto in `LightingAPI.setQuality()` con **padding simmetrico** (`computeSdfRect` / `widenViewProjection` in `render/sdf-geometry.ts`, clampato a `device.limits.maxTextureDimension2D`), scelto al posto del rettangolo asimmetrico guidato dalle luci (`piano del giro §2` — simmetrico rispetto a tutti i lati senza accoppiare la dimensione dell'SDF all'angolo delle directional). Nella stessa modifica è stato chiuso l'artefatto gemello delle luci `point`/`spot`/`sprite` centrate fuori schermo (`pointShadow` ora limita la marcia a `min(dist, exitDistance(origin, dir, fsize))`, restituendo `1.0` appena il pixel è entro 1 texel dall'emittente o il raggio raggiunge l'emittente fuori dal rettangolo SDF: su AMD Phoenix1 `qClear == qRef` bit-esatto contro la falsa ombra pre-8c). Costi misurati su AMD Phoenix1 in §13.2 (`+0,363 ms` / `+19,5%` frame time a `1.1`; `+0,761 ms` / `+40,7%` a `1.2` a 1080p) e sweep in [`assets/2026-12-10-step8c/README.md`](assets/2026-12-10-step8c/README.md).
 2. **Il light buffer a metà risoluzione è accettabile per il caso Canvas/design tool?** Unity lo usa nei giochi, ma per un tool tipo Figma i bordi morbidi potrebbero essere visibili su UI ad alta densità. Con desktop-first, `bufferScale: 1.0` è ragionevole come default per quel prodotto — ma raddoppia il costo dell'accumulo.
 3. **Le normal map sono un requisito o un nice-to-have?** 🆕 §4.5 le colloca nelle table stakes: chi arriva da Godot, Unity, Phaser o PixiJS se le aspetta. Sono anche l'unica parte che tocca invasivamente la pipeline dati. Il costo di introdurle dopo è identico a introdurle ora — quindi la decisione è rinviabile senza penalità tecnica, ma non senza penalità di percezione.
 4. **16 light layer bastano?** Godot ne espone 20, Unity usa i sorting layer. 16 è quanto entra in `renderMeta` senza nuove colonne.
