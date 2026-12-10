@@ -287,6 +287,19 @@ export async function acquireWebGpuDevice(): Promise<AcquiredWebGpuDevice> {
   };
 }
 
+export function wireDeviceLostHandler(
+  device: GPUDevice,
+  onDeviceLost: ((reason: string) => void) | undefined,
+  isDestroyed: () => boolean,
+): void {
+  device.lost.then((info) => {
+    if (isDestroyed() && info.reason === 'destroyed') return;
+    const reason = info.message || info.reason || 'unknown';
+    console.error(`[Hyperion] GPU device lost: ${reason}`);
+    onDeviceLost?.(reason);
+  });
+}
+
 export async function createRenderer(
   canvas: HTMLCanvasElement | OffscreenCanvas,
   onDeviceLost?: (reason: string) => void,
@@ -298,13 +311,9 @@ export async function createRenderer(
     preAcquired ?? (await acquireWebGpuDevice());
 
   let destroyed = false;
-  device.lost.then((info) => {
-    if (destroyed && info.reason === 'destroyed') return;
-    const reason = info.message || info.reason || 'unknown';
-    console.error(`[Hyperion] GPU device lost: ${reason}`);
-    onDeviceLost?.(reason);
-  });
+  wireDeviceLostHandler(device, onDeviceLost, () => destroyed);
 
+  try {
   const context = canvas.getContext("webgpu");
   if (!context) throw new Error('Failed to acquire WebGPU canvas context');
   const format = navigator.gpu.getPreferredCanvasFormat();
@@ -1332,4 +1341,11 @@ export async function createRenderer(
   }
 
   return rendererObj;
+  } catch (err) {
+    destroyed = true;
+    if (!preAcquired) {
+      try { device.destroy(); } catch {}
+    }
+    throw err;
+  }
 }

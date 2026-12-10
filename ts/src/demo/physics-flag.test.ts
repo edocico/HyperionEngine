@@ -163,6 +163,7 @@ describe('main.ts harness page wiring (P6, P7, U5)', () => {
     expect(physCreate).toHaveBeenCalledWith(expect.objectContaining({
       physics: '2d',
       physicsConfig: { gravity: { x: 0, y: -20 } },
+      onDeviceLost: expect.any(Function),
     }));
     // 11 tabs + 1 export button = 12 children
     expect(envPhys.tabBar.children).toHaveLength(12);

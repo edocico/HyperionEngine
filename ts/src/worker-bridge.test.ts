@@ -856,13 +856,24 @@ describe('Mode A Step 10: empty world, device-lost forwarding, and P16 two-phase
     render.deliver({ type: 'ready' });
     await bridge.ready();
 
+    const rs1 = wireState({ entityCount: 3, lightingBackend: 1, ambientIntensity: 0.7, transparentCount: 1, entityIdsGeneration: 4 });
+    rs1.physicsDebugLines = new Float32Array([1, 2, 3, 4]).buffer;
     ecs.deliver({
       type: 'tick-done',
       seq: 1,
       tickCount: 1,
-      renderState: wireState({ entityCount: 3, lightingBackend: 1, ambientIntensity: 0.7, transparentCount: 1, entityIdsGeneration: 4 }),
+      renderState: rs1,
     });
     expect(bridge.latestRenderState?.entityCount).toBe(3);
+    expect(bridge.latestRenderState?.transforms).toHaveLength(16);
+    expect(bridge.latestRenderState?.bounds).toHaveLength(4);
+    expect(bridge.latestRenderState?.renderMeta).toHaveLength(2);
+    expect(bridge.latestRenderState?.texIndices).toHaveLength(1);
+    expect(bridge.latestRenderState?.primParams).toHaveLength(8);
+    expect(bridge.latestRenderState?.entityIds).toHaveLength(1);
+    expect(bridge.latestRenderState?.physicsDebugLines).toHaveLength(4);
+    const [, firstTransfer] = FakeChannel.last!.port1.postMessage.mock.calls[0] as [unknown, Transferable[]];
+    expect(firstTransfer).toHaveLength(7);
 
     ecs.deliver({
       type: 'tick-done',
@@ -887,6 +898,12 @@ describe('Mode A Step 10: empty world, device-lost forwarding, and P16 two-phase
       entityIdsGeneration: 5,
     });
     expect(bridge.latestRenderState?.transforms).toHaveLength(0);
+    expect(bridge.latestRenderState?.bounds).toHaveLength(0);
+    expect(bridge.latestRenderState?.renderMeta).toHaveLength(0);
+    expect(bridge.latestRenderState?.texIndices).toHaveLength(0);
+    expect(bridge.latestRenderState?.primParams).toHaveLength(0);
+    expect(bridge.latestRenderState?.entityIds).toHaveLength(0);
+    expect(bridge.latestRenderState?.physicsDebugLines).toBeNull();
     expect(FakeChannel.last!.port1.postMessage).toHaveBeenCalledTimes(2);
     const [emptyMsg, emptyTransfer] = FakeChannel.last!.port1.postMessage.mock.calls[1] as [
       { renderState: { entityCount: number } },
@@ -894,6 +911,21 @@ describe('Mode A Step 10: empty world, device-lost forwarding, and P16 two-phase
     ];
     expect(emptyMsg.renderState.entityCount).toBe(0);
     expect(emptyTransfer).toEqual([]);
+
+    // resize & setLightingQuality forward to renderWorker cleanly
+    bridge.resize?.(1024, 576);
+    bridge.setLightingQuality?.({
+      bufferScale: 0.5,
+      sdfOversize: 1.1,
+      shadowSteps: 16,
+      cascades: 4,
+      deterministic: false,
+    });
+    expect(render.postMessage).toHaveBeenCalledWith({ type: 'resize', width: 1024, height: 576 });
+    expect(render.postMessage).toHaveBeenCalledWith({
+      type: 'lighting-quality',
+      quality: { bufferScale: 0.5, sdfOversize: 1.1, shadowSteps: 16, cascades: 4, deterministic: false },
+    });
 
     bridge.destroy();
   });
@@ -994,11 +1026,73 @@ describe('Mode A Step 10: empty world, device-lost forwarding, and P16 two-phase
       width: 1280,
       height: 720,
     });
+    expect(attachCall![1]).toEqual([offscreen, FakeChannel.last!.port2]);
 
     render.deliver({ type: 'error', error: 'context configure failed' });
     const err = await bridge.ready().catch((e) => e);
     expect(err).toBeInstanceOf(WorkerStartError);
     expect((err as WorkerStartError).canvasTransferred).toBe(true);
     bridge.destroy();
+  });
+
+  it('P16 abort guard prevents transferControlToOffscreen after pre-transfer failure or destroy(), and sets canvasTransferred=true on post-transfer ECS/postMessage failures', async () => {
+    vi.stubGlobal('Worker', FakeWorker);
+    vi.stubGlobal('MessageChannel', FakeChannel);
+    vi.stubGlobal('crossOriginIsolated', true);
+    vi.stubGlobal('window', { devicePixelRatio: 1 });
+
+    // Case 1: first worker fails in Phase 1 -> second worker becoming ready afterwards must NOT transfer canvas.
+    const c1 = createMockCanvas();
+    const b1 = createFullIsolationBridge(c1.canvas);
+    const ecs1 = FakeWorker.all.find((w) => w.url.href.includes('engine-worker'))!;
+    const rnd1 = FakeWorker.all.find((w) => w.url.href.includes('render-worker'))!;
+    rnd1.deliver({ type: 'error', error: 'No adapter' });
+    await expect(b1.ready()).rejects.toThrow();
+    ecs1.deliver({ type: 'ready', features: { physics2d: false, devTools: false, physicsDebug: false } });
+    expect(c1.transferControlToOffscreen).not.toHaveBeenCalled();
+    b1.destroy();
+
+    // Case 2: destroy() before Phase 2 -> later ready/prepared must NOT transfer canvas.
+    FakeWorker.all = [];
+    const c2 = createMockCanvas();
+    const b2 = createFullIsolationBridge(c2.canvas);
+    const ecs2 = FakeWorker.all.find((w) => w.url.href.includes('engine-worker'))!;
+    const rnd2 = FakeWorker.all.find((w) => w.url.href.includes('render-worker'))!;
+    b2.destroy();
+    ecs2.deliver({ type: 'ready', features: { physics2d: false, devTools: false, physicsDebug: false } });
+    rnd2.deliver({ type: 'prepared' });
+    expect(c2.transferControlToOffscreen).not.toHaveBeenCalled();
+
+    // Case 3: post-transfer ECS non-wasm error preserves canvasTransferred=true.
+    FakeWorker.all = [];
+    const c3 = createMockCanvas();
+    const b3 = createFullIsolationBridge(c3.canvas);
+    const ecs3 = FakeWorker.all.find((w) => w.url.href.includes('engine-worker'))!;
+    const rnd3 = FakeWorker.all.find((w) => w.url.href.includes('render-worker'))!;
+    ecs3.deliver({ type: 'ready', features: { physics2d: false, devTools: false, physicsDebug: false } });
+    rnd3.deliver({ type: 'prepared' });
+    ecs3.deliver({ type: 'error', error: 'late ecs crash' });
+    const err3 = await b3.ready().catch((e) => e);
+    expect(err3).toBeInstanceOf(WorkerStartError);
+    expect((err3 as WorkerStartError).canvasTransferred).toBe(true);
+    b3.destroy();
+
+    // Case 4: attach-canvas postMessage throws synchronously -> canvasTransferred=true.
+    FakeWorker.all = [];
+    const c4 = createMockCanvas();
+    const b4 = createFullIsolationBridge(c4.canvas);
+    const ecs4 = FakeWorker.all.find((w) => w.url.href.includes('engine-worker'))!;
+    const rnd4 = FakeWorker.all.find((w) => w.url.href.includes('render-worker'))!;
+    rnd4.postMessage.mockImplementation((msg: unknown) => {
+      if ((msg as { type?: string }).type === 'attach-canvas') {
+        throw new Error('DataCloneError');
+      }
+    });
+    ecs4.deliver({ type: 'ready', features: { physics2d: false, devTools: false, physicsDebug: false } });
+    rnd4.deliver({ type: 'prepared' });
+    const err4 = await b4.ready().catch((e) => e);
+    expect(err4).toBeInstanceOf(WorkerStartError);
+    expect((err4 as WorkerStartError).canvasTransferred).toBe(true);
+    b4.destroy();
   });
 });

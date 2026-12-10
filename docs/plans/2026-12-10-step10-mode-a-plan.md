@@ -1,7 +1,7 @@
 # Passo 10 — Piano di Implementazione: Mode A (Mondo Vuoto, `device.lost`, P16 e Fix Masterplan)
 
 **Data:** 2026-12-10
-**Ramo previsto:** `feat/step10-mode-a` (da `master` @ `8cb5984`)
+**Ramo previsto:** `feat/step10-mode-a` (da `master` @ `8bf4d2e`, sopra `8cb5984`)
 **Riferimento:** [`docs/plans/2026-09-27-open-items-round-plan.md`](2026-09-27-open-items-round-plan.md) §2–§3 (`Passo 10`)
 
 ## Obiettivo

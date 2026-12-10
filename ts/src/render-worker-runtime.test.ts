@@ -130,7 +130,7 @@ describe('createRenderWorkerRuntime (Step 10)', () => {
       ecsPort: h.ecsPort as unknown as MessagePort,
     });
 
-    // Pre-attach resize (1280x640) takes precedence over initial 800x600.
+    // Pre-attach resize (1280x640) takes precedence over initial 800x600 in both canvas and camera.
     expect(canvas.width).toBe(1280);
     expect(canvas.height).toBe(640);
     expect(h.createRenderer).toHaveBeenCalledWith(
@@ -142,8 +142,6 @@ describe('createRenderWorkerRuntime (Step 10)', () => {
     expect(h.qualityCalls).toEqual([quality]);
     expect(h.posted).toEqual([{ type: 'prepared' }, { type: 'ready' }]);
 
-    // Zero-height resize afterwards must keep camera finite (no Infinity/NaN).
-    await h.runtime.onMessage({ type: 'resize', width: 800, height: 0 });
     h.ecsPort.onmessage?.({
       data: {
         renderState: {
@@ -155,8 +153,13 @@ describe('createRenderWorkerRuntime (Step 10)', () => {
       },
     });
     h.flushFrame();
-    expect(Number.isFinite(h.renderCalls[0].width)).toBe(true);
-    expect(Number.isFinite(h.renderCalls[0].height)).toBe(true);
+    expect(h.renderCalls[0].aspect).toBeCloseTo(1280 / 640, 5);
+
+    // Zero-height resize afterwards must keep camera finite (no Infinity/NaN).
+    await h.runtime.onMessage({ type: 'resize', width: 800, height: 0 });
+    h.flushFrame();
+    expect(Number.isFinite(h.renderCalls[1].width)).toBe(true);
+    expect(Number.isFinite(h.renderCalls[1].height)).toBe(true);
   });
 
   it('renderLoop skips null renderState, renders BOTH non-empty and empty-world states', async () => {
@@ -238,11 +241,15 @@ describe('createRenderWorkerRuntime (Step 10)', () => {
     expect(h.renderCalls).toHaveLength(1);
 
     h.triggerDeviceLost('GPU process crashed');
-    expect(h.posted).toContainEqual({ type: 'device-lost', reason: 'GPU process crashed' });
+    // Second device-lost event must be deduplicated cleanly.
+    h.triggerDeviceLost('secondary lost');
+    expect(h.posted.filter((m) => m.type === 'device-lost')).toEqual([
+      { type: 'device-lost', reason: 'GPU process crashed' },
+    ]);
 
-    // Even if RAF still had a queued callback, no further render() calls occur.
+    // First queued RAF fires post-loss: does not render AND stops scheduling future frames.
     h.flushFrame();
-    h.flushFrame();
+    expect(h.rafQueue).toHaveLength(0);
     expect(h.renderCalls).toHaveLength(1);
   });
 
@@ -321,5 +328,48 @@ describe('createRenderWorkerRuntime (Step 10)', () => {
     expect(canvas.height).toBe(720);
     expect(h.renderCalls).toHaveLength(1);
     expect(h.renderCalls[0].aspect).toBeCloseTo(1280 / 720, 5);
+  });
+
+  it('applies post-attach lighting-quality immediately and preserves queue order between async prepare and attach-canvas', async () => {
+    let resolveAcquire!: (dev: AcquiredWebGpuDevice) => void;
+    const h = makeHarness({
+      acquireDevice: () => new Promise<AcquiredWebGpuDevice>((r) => {
+        resolveAcquire = r;
+      }),
+    });
+
+    const pPrepare = h.runtime.onMessage({ type: 'prepare' });
+    const canvas = { width: 300, height: 150 } as unknown as OffscreenCanvas;
+    const pAttach = h.runtime.onMessage({
+      type: 'attach-canvas',
+      canvas,
+      width: 800,
+      height: 600,
+      ecsPort: h.ecsPort as unknown as MessagePort,
+    });
+
+    // attach-canvas must wait for async prepare so preAcquired reaches createRenderer.
+    await Promise.resolve();
+    expect(h.createRenderer).not.toHaveBeenCalled();
+
+    resolveAcquire(h.defaultAcquired);
+    await pPrepare;
+    await pAttach;
+    expect(h.createRenderer).toHaveBeenCalledWith(
+      canvas,
+      expect.any(Function),
+      undefined,
+      h.defaultAcquired,
+    );
+
+    const postAttachQuality: LightingQuality = {
+      bufferScale: 0.75,
+      sdfOversize: 1.15,
+      shadowSteps: 48,
+      cascades: 4,
+      deterministic: false,
+    };
+    await h.runtime.onMessage({ type: 'lighting-quality', quality: postAttachQuality });
+    expect(h.qualityCalls).toEqual([postAttachQuality]);
   });
 });

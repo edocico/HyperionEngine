@@ -254,7 +254,7 @@ probe, until `08e2a5d` 'Bloom' was a `fail` in A: on a build in that range that 
 
 **Pixels: screenshots only.** No probe, so §6's screenshot path, with `vp` from the render
 worker's camera and not from `cam.viewProjection`: the worker has its own `Camera`
-(`render-worker.ts`), orthographic 20·aspect × 20, near -1, far 1000, view identity (it never
+(`render-worker-runtime.ts`), orthographic 20·aspect × 20, near -1, far 1000, view identity (it never
 calls `setPosition`), and neither `engine.cam` nor the tabs' `fitView` reach it. Its aspect is the
 one of the last `engine.resize(w, h)`, that is `floor(clientWidth·dpr) / floor(clientHeight·dpr)`,
 not `rect.width / rect.height` (the CSS height is fractional: 0.08 % apart on the M2, under a
