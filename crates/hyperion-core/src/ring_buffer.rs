@@ -380,8 +380,8 @@ pub struct RingBufferConsumer {
     dropped_bytes: usize,
 }
 
-// The struct is !Send by default because of the raw pointer.  We assert Send
-// manually — the SPSC contract guarantees only one consumer thread.
+// SAFETY: The struct is !Send by default because of the raw pointer.
+// The SPSC contract guarantees only one consumer thread owns it.
 unsafe impl Send for RingBufferConsumer {}
 
 impl RingBufferConsumer {
@@ -447,7 +447,7 @@ impl RingBufferConsumer {
     }
 
     fn data_ptr(&self) -> *const u8 {
-        // Data region starts at offset HEADER_SIZE.
+        // SAFETY: `self.base` points to an allocated buffer of at least `HEADER_SIZE + self.capacity` bytes.
         unsafe { self.base.add(HEADER_SIZE) }
     }
 
@@ -457,6 +457,7 @@ impl RingBufferConsumer {
     /// offset (which will be wrapped modulo capacity).
     fn read_byte(&self, offset: usize) -> u8 {
         let wrapped = offset % self.capacity;
+        // SAFETY: `wrapped < self.capacity`, so `data_ptr().add(wrapped)` stays within the ring buffer data region.
         unsafe { *self.data_ptr().add(wrapped) }
     }
 

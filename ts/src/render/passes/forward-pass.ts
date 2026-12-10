@@ -25,7 +25,7 @@ const LIGHTING_UNIFORM_BYTES = 16;
  *
  * Each registered primitive type (via SHADER_SOURCES, the COMPOSED per-type
  * modules) gets ONE opaque pipeline (depth write, no blend), drawn from the
- * material buckets 0-13 of `indirect-args`.
+ * material buckets 0-11 of `indirect-args` (buckets 12-13 belong to Light2D, drawn by LightAccumStage).
  *
  * Every transparent primitive is drawn by ONE uber pipeline, from UBER_SOURCE
  * (no depth write, straight alpha blend), back to front (design 5b §6.2).
@@ -43,7 +43,7 @@ const LIGHTING_UNIFORM_BYTES = 16;
  * CullPass produces 28 DrawIndirectArgs (14 opaque + 14 transparent, each set
  * being 7 prim types x 2 material buckets) at sequential 20-byte offsets.
  *
- * Sub-pass 1: Opaque entities (buckets 0-13) with depth write.
+ * Sub-pass 1: Opaque entities (buckets 0-11, types 0-5) with depth write.
  * Sub-pass 2: every transparent entity, in the ONE uber draw above.
  *
  * Type 6 (Light2D) has buckets here but no pipeline: `SHADER_SOURCES` registers
@@ -354,7 +354,7 @@ export class ForwardPass implements RenderPass {
       },
     });
 
-    // --- Sub-pass 1: Opaque entities (buckets 0-13) ---
+    // --- Sub-pass 1: Opaque entities (buckets 0-11, types 0-5) ---
     // Depth write enabled, no alpha blend.
     for (const [primType, pipeline] of this.opaquePipelines) {
       renderPass.setPipeline(pipeline);

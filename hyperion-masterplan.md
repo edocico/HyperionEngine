@@ -272,7 +272,7 @@ Project structure, COOP/COEP dev server, capability detection, adaptive mode sel
 - Mutuamente esclusivo con Bloom (entrambi scrivono su swapchain)
 
 **3. Instanced Line Rendering**
-- Screen-space expansion: ogni segmento = instanced quad espanso perpendicolarmente
+- Quad expansion in world o pixel-space: ogni segmento = instanced quad espanso perpendicolarmente (unità locali o pixel del backing store)
 - Caps (round/square) e joins (miter/round/bevel)
 - Dash pattern via SDF
 - 10k linee a 60fps su hardware mid-range

@@ -22,9 +22,8 @@ case "$file" in "$root"/*) ;; *) exit 0 ;; esac
 
 cd "$root" || exit 0
 
-# Matches the project's documented lint command (CLAUDE.md "Full validation").
-# Deliberately NOT --all-targets: that surfaces a long-standing dead-code warning
-# in test-only helpers, which would make this hook fire on every single Rust edit.
+# Runs clippy on the library target only after each edit for low latency;
+# compiling all 8 integration test binaries via `--all-targets` runs in `preflight.sh`.
 out=$(cargo clippy -p hyperion-core --message-format=short 2>&1)
 status=$?
 
