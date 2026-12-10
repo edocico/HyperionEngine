@@ -1764,6 +1764,36 @@ fn p48_state_hash_covers_gravity_length_unit_and_character_up() {
 
 #[cfg(feature = "dev-tools")]
 #[test]
+fn p48b_state_hash_distinguishes_explicit_vs_derived_character_up() {
+    // Both engines start with gravity (0, -9.81), so controller.up is (0, 1)
+    // in both; only e_explicit locked it with SetCharacterUp(0, 1). Because a
+    // subsequent SetGravity flips e_derived's up and preserves e_explicit's,
+    // state_hash() must distinguish them immediately.
+    let mut e_derived = world_of(0.0, -9.81, 1.0);
+    e_derived.process_commands(&[
+        spawn2d(1), body(1, 2), collider(1, 0, 0.5, 0.0),
+        cmd(CommandType::CreateCharacterController, 1, [0u8; 16]),
+    ]);
+
+    let mut e_explicit = world_of(0.0, -9.81, 1.0);
+    e_explicit.process_commands(&[
+        spawn2d(1), body(1, 2), collider(1, 0, 0.5, 0.0),
+        cmd(CommandType::CreateCharacterController, 1, [0u8; 16]),
+        // Match default_character_up() bit-for-bit (-0.0, 1.0) while setting up_explicit = true.
+        f2(CommandType::SetCharacterUp, 1, -0.0, 1.0),
+    ]);
+    e_derived.update(FIXED_DT);
+    e_explicit.update(FIXED_DT);
+
+    assert_ne!(
+        e_derived.state_hash(),
+        e_explicit.state_hash(),
+        "state_hash must observe CharacterEntry::up_explicit even when controller.up matches bit-for-bit",
+    );
+}
+
+#[cfg(feature = "dev-tools")]
+#[test]
 fn p49_snapshot_restore_rederives_character_up_from_restored_gravity() {
     let mut src = world_of(0.0, 980.0, 100.0);
     src.process_commands(&[

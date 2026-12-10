@@ -1385,6 +1385,7 @@ impl Engine {
                 h.f32(entry.controller.up.y);
                 h.byte(u8::from(entry.state.grounded));
                 h.byte(u8::from(entry.state.is_sliding_down_slope));
+                h.byte(u8::from(entry.up_explicit));
             }
         }
 
