@@ -56,6 +56,15 @@ describe('oversizeVerdict', () => {
     const darkOpen = oversizeVerdict({ ...good, o2: rgba(FLOOR) }, FLOOR, SUN);
     expect(darkOpen.ok).toBe(false);
     expect(darkOpen.detail).toContain('open');
+
+    const darkO1 = oversizeVerdict({ ...good, o1: rgba(FLOOR) }, FLOOR, SUN);
+    expect(darkO1.ok).toBe(false);
+    expect(darkO1.detail).toContain('O1');
+
+    const nearPass = oversizeVerdict({ ...good, s1: [good.s1[0] + 0.039, good.s1[1], good.s1[2], 1] }, FLOOR, SUN);
+    expect(nearPass.ok).toBe(true);
+    const overTolFail = oversizeVerdict({ ...good, s1: [good.s1[0] + 0.041, good.s1[1], good.s1[2], 1] }, FLOOR, SUN);
+    expect(overTolFail.ok).toBe(false);
   });
 });
 
@@ -86,6 +95,20 @@ describe('offscreenPointExitVerdict', () => {
     const unshadowed = offscreenPointExitVerdict({ ...good, qShadow: add(FLOOR, POINT_LIGHT) }, FLOOR);
     expect(unshadowed.ok).toBe(false);
     expect(unshadowed.detail).toContain('Q_shadow');
+  });
+
+  it('rejects non-finite / NaN probe channels rather than silently passing', () => {
+    const nanShadow = offscreenPointExitVerdict({ ...good, qShadow: [Number.NaN, 0, 0, 1] }, FLOOR);
+    expect(nanShadow.ok).toBe(false);
+    expect(nanShadow.detail).toContain('non-finite');
+
+    const nanRef = offscreenPointExitVerdict({ ...good, qRef: [Number.NaN, 0, 0, 1] }, FLOOR);
+    expect(nanRef.ok).toBe(false);
+    expect(nanRef.detail).toContain('non-finite');
+
+    const nanClear = offscreenPointExitVerdict({ ...good, qClear: [Number.NaN, 0, 0, 1] }, FLOOR);
+    expect(nanClear.ok).toBe(false);
+    expect(nanClear.detail).toContain('non-finite');
   });
 });
 
@@ -190,5 +213,25 @@ describe('checkOversize (end-to-end model)', () => {
       const failed = reporter.results().filter((r) => r.status === 'fail').map((r) => r.name);
       expect(failed).toEqual([failing]);
     }
+  });
+
+  it('probes light-buffer and cleans up entities, quality, and view even if probe throws unexpectedly', async () => {
+    const { engine, spawned, getOversize } = fakeEngine(false, 'none');
+    const calls: Array<{ target: string; layer?: number; count: number }> = [];
+    (engine.debug as unknown as { probe: (r: { target: string; layer?: number; world: unknown[] }) => Promise<unknown> }).probe = async (req) => {
+      calls.push({ target: req.target, layer: req.layer, count: req.world.length });
+      if (calls.length === 2) throw new Error('boom');
+      return { values: [add(FLOOR, SUN), add(FLOOR, SUN)] };
+    };
+    const reporter = createTestReporter();
+    const restoreView = vi.fn();
+    await checkOversize(engine, reporter, [], FLOOR, restoreView);
+    const results = reporter.results();
+    expect(results[0].status).toBe('fail');
+    expect(results[0].detail).toContain('boom');
+    expect(calls[0]).toEqual({ target: 'light-buffer', layer: 0, count: 2 });
+    expect(getOversize()).toBe(1);
+    expect(restoreView).toHaveBeenCalledTimes(1);
+    expect(spawned.every((s) => s.destroyed)).toBe(true);
   });
 });

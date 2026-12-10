@@ -89,7 +89,13 @@ export function offscreenPointExitVerdict(r: OffscreenPointReads, floor: Rgb): {
   const gain = refLum - floorLum;
   const problems: string[] = [];
 
-  if (gain <= 0.08) {
+  const allFinite =
+    [floor[0], floor[1], floor[2]].every(Number.isFinite) &&
+    [r.qClear, r.qRef, r.qShadow].every((pt) => pt.slice(0, 3).every(Number.isFinite));
+
+  if (!allFinite) {
+    problems.push(`non-finite probe sample (clear=${fmt(r.qClear)}, ref=${fmt(r.qRef)}, shadow=${fmt(r.qShadow)})`);
+  } else if (gain <= 0.08) {
     problems.push(`off-screen point light never reached Q_ref (refLum=${fmt([refLum])}, floorLum=${fmt([floorLum])})`);
   } else {
     if (!closeRgb(r.qClear, r.qRef)) {

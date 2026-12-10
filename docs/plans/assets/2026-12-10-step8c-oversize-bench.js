@@ -206,6 +206,7 @@ async () => {
       adapterLog,
     };
   } finally {
+    try { engine.disableGpuProfiling(); } catch {}
     engine.lighting.setQuality({ sdfOversize: 1.0, shadowSteps: 48 });
     engine.lighting.setBackend('off');
     for (const h of entities) {

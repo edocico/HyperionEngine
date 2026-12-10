@@ -155,9 +155,10 @@ export interface Renderer {
    */
   readonly lightingEnabled: boolean;
   /**
-   * Lighting quality (`LightingAPI.setQuality`). `shadowSteps` applies from
-   * the next frame. `bufferScale` and `sdfOversize` are fixed at their
-   * defaults for now; a different value is reported once.
+   * Lighting quality (`LightingAPI.setQuality`). `shadowSteps` and `sdfOversize`
+   * apply from the next frame (`sdfOversize` defaults to `1.0` and pads the SDF
+   * symmetrically within `device.limits.maxTextureDimension2D`). `bufferScale`
+   * is fixed at `0.5` for now; a different value is reported once.
    */
   setLightingQuality(quality: LightingQuality): void;
   /**

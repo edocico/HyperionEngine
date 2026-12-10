@@ -62,8 +62,9 @@ const MAX_SHADOW_STEPS = 0x3fffffff;
 /**
  * Accumulates the lights of ONE light group into one layer of the light buffer
  * (Phase 17; light layers, design 2026-09-26). A stage of LightGroupsPass, not
- * a graph node. The target is `halfResolution`, the SDF's texels, in
- * `SCENE_HDR_FORMAT`, cleared to the ambient light.
+ * The target `light-buffer` is `halfResolution` in `SCENE_HDR_FORMAT`, cleared
+ * to the ambient light; the input SDF may be padded symmetrically (`sdfOversize`),
+ * described by `(bufWidth, bufHeight, sdfPadX, sdfPadY)` in `LightUniform`.
  *
  * Since round step 7 it draws the frame's light list (`deriveLightGroups`)
  * through ONE pipeline with a premultiplied "over" blend (LIGHT_BLEND), in ONE

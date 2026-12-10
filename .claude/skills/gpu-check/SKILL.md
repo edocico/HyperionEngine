@@ -237,12 +237,11 @@ no probe, no bloom, no outlines, no particles and no texture loading on the main
 like §3, with the anti-reload initScript for a tab run.
 
 **Expected: no `fail` from Mode A itself.** A check that passes in B passes or skips in A, and a
-`fail` there is real. Measured on 2026-12-05 (M2 Pro, Chrome 158, `179f8c6`, `?mode=A&bench`, the
-§4 runner waiting for the end of each tab's setup instead of 3.5 s): Primitives 0/9 · 9 skipped,
+`fail` there is real. Measured on 2026-12-05 (M2 Pro, Chrome 158, `179f8c6`, `?mode=A&bench`, before step 8c): Primitives 0/9 · 9 skipped,
 Scene Graph 1/5 · 4 skipped, Input 1/6 · 1 skipped (+ the 4 ⏳), Audio 4/4, Particles 0/4 · 4
-skipped, Rendering FX 0/4 · 4 skipped, Lighting 4/18 · 14 skipped, Debug Tools 6/7 · 1 skipped,
-Lifecycle 1/6 · 5 skipped, 2D Twins 0/7 · 7 skipped: 17 pass, 49 skips and 4 pending over the 70
-checks, no `fail`. The skips fall in a few classes: "pixel probe unavailable" (every check that
+skipped, Rendering FX 0/4 · 4 skipped, Lighting 4/16 · 12 skipped, Debug Tools 6/7 · 1 skipped,
+Lifecycle 1/6 · 5 skipped, 2D Twins 0/7 · 7 skipped: 17 pass, 47 skips and 4 pending over the 68
+checks, no `fail` (with step 8c `2df8d6d` on AMD Phoenix1: Lighting 4/18 · 14 skipped → 17/49/4 over 70 checks). The skips fall in a few classes: "pixel probe unavailable" (every check that
 reads pixels: the probe needs a main-thread renderer), "no renderer" (selection, particles, bloom,
 outlines), "no main-thread renderer" (test textures), the ones B has too (MSDF atlas, Tonemap stub,
 determinism hash) and 'Transparent sort under churn' (Mode C only).

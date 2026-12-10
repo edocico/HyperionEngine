@@ -895,7 +895,7 @@ engine.lighting.setBackend('lit');      // 'off' | 'lit' | 'gi'
 engine.lighting.setAmbient('#101828', 1.0);
 engine.lighting.setQuality({
   bufferScale: 0.5,        // risoluzione del light buffer e della SDF (fisso a 0.5 per ora: un altro valore non cambia nulla e il renderer avvisa una volta)
-  sdfOversize: 1.0,        // 1.0 = nessun padding; passo 8c lo abilita (>= 1.0, clampato al limite GPU): 1.1 -> +21,6% / 1.2 -> +44% texel SDF a 1080p half-res
+  sdfOversize: 1.0,        // 1.0 = nessun padding; passo 8c lo abilita (>= 1.0, clampato al limite GPU): +44,0% texel (1152x648) a 1.1, +96,0% (1344x756) a 1.2 su 1080p half-res
   shadowSteps: 48,
   cascades: 6,             // solo backend 'gi'
   deterministic: true,     // vieta reproiezione, merge stocastico, ammortizzazione
@@ -1052,7 +1052,7 @@ P2 − P1 = 2,208 ms: circa il costo di un SDF set (seed + flood) a 1920×1080. 
 
 #### 🆕 `sdfOversize` (passo 8c del giro) — AMD Radeon 780M / Phoenix1, Vulkan — misurato 2026-12-10
 
-Adapter `amd / rdna-3, subgroups 32-64` (Mode B + `timestamp-query`, Chrome/Linux), scena mista statica (`assets/2026-12-10-step8c-oversize-bench.js`, task `cost`: 4 occludenti, 1 point, 1 spot, 1 directional, `shadowSteps: 48`) a 1920×1080 (`light-buffer` half-res `960×540`). 6 blocchi ABBA `[1.0, B, B, 1.0]` con almeno 120 campioni per finestra (`t_{0,975, df=5} = 2,5706`). Dimensioni SDF e passi JFA: `960×540` (`10` step) a `1.0`; `1058×596` (`+21,6%` texel, **`11` step** perché `1058 > 1024`) a `1.1`; `1152×648` (`+44,0%` texel, `11` step) a `1.2`. Evidenze in [`assets/2026-12-10-step8c/README.md`](assets/2026-12-10-step8c/README.md) e [`comparison.json`](assets/2026-12-10-step8c/comparison.json):
+Adapter `amd / rdna-3, subgroups 32-64` (Mode B + `timestamp-query`, Chrome/Linux), scena mista statica (`assets/2026-12-10-step8c-oversize-bench.js`, task `cost`: 4 occludenti, 1 point, 1 spot, 1 directional, `shadowSteps: 48`) a 1920×1080 (`light-buffer` half-res `960×540`). 6 blocchi ABBA `[1.0, B, B, 1.0]` con almeno 120 campioni per finestra (`t_{0,975, df=5} = 2,5706`). Dimensioni SDF e step JFA (`pad = round(buf × (oversize − 1))` per lato): `960×540` (`10` step JFA + `LOAD_PASS` = `11` pass `SdfChainStage`) a `1.0`; `1152×648` (`+44,0%` texel, **`11` step JFA** = `12` pass perché `1152 > 1024`) a `1.1`; `1344×756` (`+96,0%` texel, `11` step JFA = `12` pass) a `1.2`. Evidenze in [`assets/2026-12-10-step8c/README.md`](assets/2026-12-10-step8c/README.md) e [`comparison.json`](assets/2026-12-10-step8c/comparison.json):
 
 | Coppia | Pass | Media `1.0` | Media `B` | `Δ` medio ± SE | IC 95 % (`df=5`) | `Δ%` |
 |---|---|---:|---:|---|---|---:|
@@ -1065,7 +1065,7 @@ Adapter `amd / rdna-3, subgroups 32-64` (Mode B + `timestamp-query`, Chrome/Linu
 | `1.0` vs `1.2` | `light-groups/accum` | 0,2236 ms | 0,2344 ms | +0,0108 ± 0,0005 ms | [+0,0094, +0,0122] | +4,8% |
 | `1.0` vs `1.2` | `frameMs` | 1,8699 ms | 2,6309 ms | +0,7610 ± 0,0030 ms | [+0,7532, +0,7688] | +40,7% |
 
-Il salto `1.0 -> 1.1` supera il solo rapporto di area (`+21,6%`) soprattutto perché a 1080p half-res la larghezza `1058` supera `1024` aggiungendo l'11º pass JFA, mentre `accum` resta quasi piatto (`+1,7%` / `+4,8%`) perché i texel aggiunti non sono ombreggiati dal light buffer (`bufWidth × bufHeight` invariato). A `sdfOversize: 1.0`, `regress` su `2304` punti in `light-buffer` è bit-identico al baseline `e4fb26d` (`maxAbs = 0`).
+Il salto `1.0 -> 1.1` (`+48,8%` su `light-groups/sdf`) riflette il `+44,0%` di texel (`1152×648`) più l'11º step JFA oltre `1024`, mentre il `1.2` (`+98,0%`, `1344×756`) segue il `+96,0%` di area texel con gli stessi `11` step; `accum` resta quasi piatto (`+1,7%` / `+4,8%`) perché i texel aggiunti non sono ombreggiati dal light buffer (`bufWidth × bufHeight` invariato). A `sdfOversize: 1.0`, `regress` su `2304` punti in `light-buffer` è bit-identico al baseline `e4fb26d` (`maxAbs = 0`).
 
 ---
 

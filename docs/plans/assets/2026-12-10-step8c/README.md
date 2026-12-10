@@ -22,7 +22,7 @@
 
 ## 3. Uscita SDF per luci puntiformi fuori schermo (`offscreen`)
 
-Luce `point` fuori dal bordo sinistro (`[-20.778, 1]`, `range: 20`, `sdfOversize: 1.0`), occludente verticale a `[-16.278, 2]`:
+Luce `point` fuori dal bordo sinistro (`[-23.778, 5]`, `range: 20`, `sdfOversize: 1.0`), occludente verticale `0.8 × 2` a `[-17.778, 3]`:
 
 | Revisione | `qClear` (`[-16.778, 1]`) | `qRef` (`[-16.778, 9]`) | `qShadow` (`[-15.778, 2]`) | Esito |
 |---|---|---|---|---|
@@ -43,7 +43,7 @@ Con `sdfOversize: 1.0` l'occludente fuori schermo resta fuori dal rettangolo SDF
 
 ## 5. Costo GPU ABBA (`cost`, `6` blocchi × `>= 120` campioni per finestra)
 
-Scena mista (`4` occludenti, `1` point, `1` spot, `1` directional) a `1920x1080` (`light-buffer` `960x540`). Texture SDF: `960x540` (`10` step JFA) a `1.0`, `1058x596` (`11` step JFA) a `1.1`, `1152x648` (`11` step JFA) a `1.2`.
+Scena mista (`4` occludenti, `1` point, `1` spot con angoli default `30°`/`45°`, `1` directional) a `1920x1080` (`light-buffer` `960x540`). Texture SDF (`pad = round(buf * (oversize - 1))` per lato): `960x540` (`10` step JFA + `1` `LOAD_PASS` = `11` pass) a `1.0`, `1152x648` (`+44.0%` texel, `11` step JFA = `12` pass) a `1.1`, `1344x756` (`+96.0%` texel, `11` step JFA = `12` pass) a `1.2`.
 
 | Coppia ABBA | Pass | Media `1.0` (ms) | Media `B` (ms) | `Δ` medio ± SE (ms) | IC 95% (`df=5`) | `Δ%` |
 |---|---|---:|---:|---|---|---:|
