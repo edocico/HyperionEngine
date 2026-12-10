@@ -274,4 +274,33 @@ describe('LightingAPI — groups (light layers)', () => {
     const rs = emptyRenderState({ entityCount: 2, renderMeta, bounds: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1]), primParams: new Float32Array(16) });
     expect([...withState(rs, () => view).groups!.lightIds]).toEqual([0, 1]);
   });
+
+  it('forwards quality.sdfOversize and optional canvasSize (5th _init accessor) into groups()', () => {
+    const CAST = 1 << 9;
+    const renderMeta = new Uint32Array([
+      0, (LIGHT | (0xffff << 16)) >>> 0,
+      0, RECV,
+      0, CAST,
+    ]);
+    // Caster at x = -12.5, r = 0.5: outside viewport [-10, 10], inside 1.2 oversize [-14, 14].
+    const bounds = new Float32Array([
+      0, 0, 0, 100,
+      0, 0, 0, 1,
+      -12.5, 0, 0, 0.5,
+    ]);
+    const primParams = new Float32Array(24);
+    primParams[3] = 100;
+    primParams[7] = 1;
+    const sab = new SharedArrayBuffer(HEADER + 4096);
+    const producer = new BackpressuredProducer(new RingBufferProducer(sab));
+    const rs = emptyRenderState({ entityCount: 3, renderMeta, bounds, primParams });
+    const bridge = { get latestRenderState() { return rs; } } as unknown as EngineBridge;
+    const api = new LightingAPI();
+    api._init(producer, bridge, () => view, undefined, () => [1920, 1080]);
+
+    expect(api.groups!.sdfSets).toEqual([]);
+    api.setQuality({ sdfOversize: 1.2 });
+    expect(api.groups!.sdfSets).toEqual([{ occluderLayers: 1 }]);
+    expect([...api.groups!.occluderOrder]).toEqual([2]);
+  });
 });

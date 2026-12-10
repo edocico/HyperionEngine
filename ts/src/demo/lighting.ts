@@ -1,5 +1,6 @@
 // ts/src/demo/lighting.ts — Demo section: 2D lighting (Phase 17, backend 'lit')
 import type { Hyperion } from '../hyperion';
+import { DEFAULT_LIGHTING_QUALITY } from '../lighting-api';
 import type { DemoSection, TestReporter } from './types';
 import type { EntityHandle } from '../entity-handle';
 import type { HookFn } from '../game-loop';
@@ -7,6 +8,7 @@ import { pixelCheck, fmt, fitView, frames } from './probe-checks';
 import { checkDirectional } from './lighting-directional';
 import { checkMix } from './lighting-mix';
 import { checkSprite } from './lighting-sprite';
+import { checkOversize } from './lighting-oversize';
 
 const entities: EntityHandle[] = [];
 const hooks: HookFn[] = [];
@@ -185,6 +187,9 @@ const section: DemoSection = {
     // shadow. Skipped in Mode A, where no texture loads.
     await checkSprite(engine, reporter, entities, floor, () => fitView(engine, 0, 0, SCENE_HALF_WIDTH));
 
+    // ── 9. SDF oversize & off-screen point exit, West sub-scene ─────────
+    await checkOversize(engine, reporter, entities, floor, () => fitView(engine, 0, 0, SCENE_HALF_WIDTH));
+
     // ── Motion: the point light circles, the spot sweeps ──────────────
     let t = 0;
     const animate: HookFn = (dt) => {
@@ -207,6 +212,7 @@ const section: DemoSection = {
     panel?.remove();
     panel = null;
     engine.lighting.setBackend('off');
+    engine.lighting.setQuality({ sdfOversize: DEFAULT_LIGHTING_QUALITY.sdfOversize });
     engine.cam.zoom(1);
     for (const e of entities) e.destroy();
     entities.length = 0;

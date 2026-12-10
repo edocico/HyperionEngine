@@ -151,7 +151,10 @@ export class Hyperion implements Disposable {
     }
     this.lightingApi = new LightingAPI();
     this.lightingApi._init(bridge.commandBuffer, bridge, () => this.camera.viewProjection,
-      () => (this.renderer ? textureLayerCounts(this.renderer.textureManager) : undefined));
+      () => (this.renderer ? textureLayerCounts(this.renderer.textureManager) : undefined),
+      () => (this.config.canvas && this.config.canvas.width > 0 && this.config.canvas.height > 0
+        ? [this.config.canvas.width, this.config.canvas.height]
+        : undefined));
     this.prefabRegistry = new PrefabRegistry(this);
     this.loop = new GameLoop((dt) => this.tick(dt));
   }

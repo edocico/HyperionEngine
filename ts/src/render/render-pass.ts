@@ -38,6 +38,13 @@ export interface FrameState {
    */
   shadowSteps?: number;
   /**
+   * SDF oversize multiplier (`LightingQuality.sdfOversize`, default 1.0).
+   * Pads `light-seed` / `light-sdf-{a,b}` while keeping `light-buffer` at `halfResolution`.
+   */
+  sdfOversize?: number;
+  /** Device `maxTextureDimension2D` used to clamp padded SDF textures. */
+  maxTextureDimension2D?: number;
+  /**
    * Light layers (design 2026-09-26): the light groups and SDF sets of this
    * frame, from `deriveLightGroups`. Set by the renderer only while the live
    * graph is lit.

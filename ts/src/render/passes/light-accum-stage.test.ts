@@ -166,10 +166,12 @@ describe('LightAccumStage', () => {
     expect(entry.buffer?.minBindingSize).toBe(structSize(lightShaderSource, 'LightUniform'));
   });
 
-  it('binds slice g: offset g * 256, the 80 bytes of LightUniform', () => {
-    const { stage, device, frame, encode } = setUp();
-    stage.prepare(device, frame(), groups3, NO_LIGHTS);
-    expect(bindingOf(groupAt(encode(2, view('layer2'), view('sdf')), 0), 0)).toMatchObject({ offset: 2 * 256, size: 80 });
+  it('binds slice g: offset g * 256, the 96 bytes of LightUniform, and writes bufWidth/bufHeight/padX/padY at bytes 80..95', () => {
+    const { stage, device, frame, encode, writes, uniform } = setUp();
+    stage.prepare(device, frame({ canvasWidth: 1920, canvasHeight: 1080, sdfOversize: 1.2 }), groups3, NO_LIGHTS);
+    expect(bindingOf(groupAt(encode(2, view('layer2'), view('sdf')), 0), 0)).toMatchObject({ offset: 2 * 256, size: 96 });
+    const tail = writes.filter((w) => w.buffer === uniform()).at(-1)!;
+    expect([...new Float32Array(tail.data, 2 * 256 + 80, 4)]).toEqual([960, 540, 192, 108]);
   });
 
   // Round step 7: every light comes from deriveLightGroups' list, in its order
@@ -449,8 +451,8 @@ describe('LightAccumStage: the texture tiers, group 1 (round step 8)', () => {
 });
 
 describe('light-accum.wgsl: the group filter', () => {
-  it('LightUniform carries the group layers in its last scalar', () => {
-    expect(lightShaderSource).toMatch(/sourceFraction: f32,(?:\s|\/\/[^\n]*)*groupLayers: u32,\s*\};/);
+  it('LightUniform carries groupLayers, bufWidth, bufHeight, sdfPadX, sdfPadY in its tail', () => {
+    expect(lightShaderSource).toMatch(/sourceFraction: f32,(?:\s|\/\/[^\n]*)*groupLayers: u32,(?:\s|\/\/[^\n]*)*bufWidth: f32,(?:\s|\/\/[^\n]*)*bufHeight: f32,(?:\s|\/\/[^\n]*)*sdfPadX: f32,(?:\s|\/\/[^\n]*)*sdfPadY: f32,\s*\};/);
   });
 
   it('a light whose mask misses the group emits a degenerate triangle', () => {
@@ -496,8 +498,8 @@ describe('light-accum.wgsl', () => {
     expect(march).toMatch(/let\s+start\s*=\s*t\s*;/);
   });
 
-  it("caps a point, spot or sprite light's apparent size by its real one: min(1/k, sourceRadius / distance)", () => {
-    expect(body('pointShadow')).toMatch(/min\(\s*1\.0\s*\/\s*u\.shadowHardness\s*,\s*sourceRadius\s*\/\s*travel\s*\)/);
+  it("caps a point, spot or sprite light's apparent size by its real distance: min(1/k, sourceRadius / dist)", () => {
+    expect(body('pointShadow')).toMatch(/min\(\s*1\.0\s*\/\s*u\.shadowHardness\s*,\s*sourceRadius\s*\/\s*dist\s*\)/);
   });
 
   it('the march is shared: shadow(origin, dir, travel, angle, fadeReach, steps), and pointShadow hands it no fade and the plain budget', () => {
@@ -545,11 +547,7 @@ describe('light-accum.wgsl', () => {
     expect(callGraph(lightShaderSource).get('fs_main')!.has('lightFacing')).toBe(true);
   });
 
-  it('every binding an entry point reaches is in its group of the pipeline layout, visible to its stage: the SDF to vs_main too', () => {
-    // A binding the vertex stage uses but the layout hides fails
-    // createRenderPipeline; GPU validation then rejects the lit graph and
-    // lighting silently stays off. No mock device sees it. Keyed by group AND
-    // binding: group 1's bindings 0-8 are not group 0's (round step 8).
+  it('every binding an entry point reaches is in its group of the pipeline layout, visible to its stage (sdf is fragment-only)', () => {
     LightAccumStage.SHADER_SOURCE = lightShaderSource;
     const { pipelineLayouts } = setUp();
     const groups = [...pipelineLayouts[0].bindGroupLayouts].map((l) => descOf<GPUBindGroupLayoutDescriptor>(l));
@@ -561,7 +559,9 @@ describe('light-accum.wgsl', () => {
         expect(visibility(b.group, b.binding) & stage, `${entry} reaches ${b.name} (group ${b.group}, binding ${b.binding})`).not.toBe(0);
       }
     }
-    expect(reachableFrom(lightShaderSource, 'vs_main').has('sdf')).toBe(true);  // not vacuous
+    expect(reachableFrom(lightShaderSource, 'vs_main').has('sdf')).toBe(false);
+    expect(reachableFrom(lightShaderSource, 'fs_main').has('sdf')).toBe(true);
+    expect(visibility(0, 5)).toBe(GPUShaderStage.FRAGMENT);
   });
 
   it('a directional light carries its shadow ray to the fragment stage: flat, computed in vs_main (the same at every vertex of the light)', () => {
@@ -580,7 +580,7 @@ describe('light-accum.wgsl', () => {
     expect(ray).toMatch(/let\s+perUnit\s*=\s*vec2f\(\s*clip\.x\s*,\s*-clip\.y\s*\)\s*\*\s*0\.5\s*\*\s*size\s*;/);
     expect(ray).toMatch(/let\s+texels\s*=\s*length\(\s*perUnit\s*\)\s*;/);
     expect(ray).toMatch(/return\s+vec3f\(\s*perUnit\s*\/\s*texels\s*,\s*reach\s*\)\s*;/);
-    expect(ray).toMatch(/let\s+size\s*=\s*vec2f\(\s*textureDimensions\(\s*sdf\s*\)\s*\)\s*;/);
+    expect(ray).toMatch(/let\s+size\s*=\s*vec2f\(\s*u\.bufWidth\s*,\s*u\.bufHeight\s*\)\s*;/);
     // The PRODUCT range * texels stays finite, and is never computed first:
     // CameraAPI.zoom has no upper bound, so texels can be huge. It is the
     // whole reach, anchored at both ends: a `* 0.5` or `/ 2.0` after it would
@@ -624,8 +624,8 @@ describe('light-accum.wgsl', () => {
     expect(body('fs_main')).toMatch(/else if \(kind == DIRECTIONAL && shadowStrength > 0\.0\) \{\s*intensity \*= mix\(1\.0, sunShadow\(in\.screenUV, in\.sunRay\), shadowStrength\);/);
   });
 
-  it('LightUniform stays 80 bytes: step 6 adds no uniform', () => {
-    expect(structSize(lightShaderSource, 'LightUniform')).toBe(80);
+  it('LightUniform is 96 bytes (80 + bufWidth/bufHeight/sdfPadX/sdfPadY with zero padding gaps)', () => {
+    expect(structSize(lightShaderSource, 'LightUniform')).toBe(96);
   });
 });
 
@@ -838,10 +838,19 @@ describe('light-accum.wgsl: the sprite light (round step 8)', () => {
     expect(otherwise).not.toMatch(/\bpointShadow\(/);
   });
 
-  // The step-9 list's text guards on the march (round plan §4, step 6): the
-  // sprite light marches through pointShadow and shadow() too.
-  it('pointShadow: from the pixel toward the centre, the travel checked before it divides', () => {
-    expect(body('pointShadow')).toMatch(/let travel = distance\(origin, lightPos\);\s*if \(travel < 1\.0\) \{\s*return 1\.0;\s*\}\s*let dir = \(lightPos - origin\) \/ travel;/);
+  // Round step 8c: pointShadow maps UVs via toSdfTexel, keeps true dist for penumbra angle,
+  // and clamps march travel at exitDistance so off-screen centres stop cleanly at the SDF edge.
+  it('pointShadow: remaps via toSdfTexel, checks dist before dividing, uses dist for angle, and stops at exitDistance', () => {
+    const p = body('pointShadow');
+    expect(p).toMatch(/let origin = toSdfTexel\(fromUV\);\s*let lightPos = toSdfTexel\(toUV\);/);
+    expect(p).toMatch(/let dist = distance\(origin, lightPos\);\s*if \(dist < 1\.0\) \{\s*return 1\.0;\s*\}\s*let dir = \(lightPos - origin\) \/ dist;/);
+    expect(p).toMatch(/let angle = min\(1\.0 \/ u\.shadowHardness, sourceRadius \/ dist\);/);
+    expect(p).toMatch(/let travel = min\(dist, exitDistance\(origin, dir, fsize\)\);\s*if \(travel < 1\.0\) \{\s*return 1\.0;\s*\}/);
+  });
+
+  it('sunShadow remaps origin via toSdfTexel and fs_main sourceRadius uses bufWidth/bufHeight', () => {
+    expect(body('sunShadow')).toMatch(/let\s+origin\s*=\s*toSdfTexel\(\s*fromUV\s*\)\s*;/);
+    expect(body('fs_main')).toMatch(/let\s+bufSize\s*=\s*vec2f\(\s*u\.bufWidth\s*,\s*u\.bufHeight\s*\)\s*;/);
   });
 
   it("SHADOW_HARDNESS's JSDoc names every light type whose shadow goes through pointShadow", () => {

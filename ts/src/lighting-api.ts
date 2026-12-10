@@ -51,9 +51,8 @@ export interface LightingQuality {
    * 1.2 by default; Hyperion defaults to 1.0 and asks you to measure the edge
    * artifact before paying for it.
    *
-   * Not honoured yet: the lit backend adds no padding (the default 1.0).
-   * Another value is stored (and returned by `quality`) but changes nothing;
-   * the renderer warns once per key.
+   * Honoured by the lit backend (`LightGroupsPass` allocates padded SDF targets
+   * per frame with no graph rebuild); `light-buffer` remains at `halfResolution`.
    */
   sdfOversize: number;
   /**
@@ -104,6 +103,7 @@ export class LightingAPI {
   private bridge: EngineBridge | null = null;
   private viewProjection: (() => Float32Array) | null = null;
   private textureLayersUsed: (() => ArrayLike<number> | undefined) | null = null;
+  private canvasSize: (() => readonly [number, number] | undefined) | null = null;
   private _quality: LightingQuality = { ...DEFAULT_LIGHTING_QUALITY };
   private _qualityDirty = false;
 
@@ -112,12 +112,20 @@ export class LightingAPI {
    * @param viewProjection the main-thread camera, for {@link groups}.
    * @param textureLayersUsed the main-thread renderer's texture counts
    *   (`textureLayerCounts`), for {@link groups}; none in Mode A.
+   * @param canvasSize current `[canvasWidth, canvasHeight]` for quantized SDF oversize culling.
    */
-  _init(producer: BackpressuredProducer, bridge: EngineBridge, viewProjection?: () => Float32Array, textureLayersUsed?: () => ArrayLike<number> | undefined): void {
+  _init(
+    producer: BackpressuredProducer,
+    bridge: EngineBridge,
+    viewProjection?: () => Float32Array,
+    textureLayersUsed?: () => ArrayLike<number> | undefined,
+    canvasSize?: () => readonly [number, number] | undefined,
+  ): void {
     this.producer = producer;
     this.bridge = bridge;
     this.viewProjection = viewProjection ?? null;
     this.textureLayersUsed = textureLayersUsed ?? null;
+    this.canvasSize = canvasSize ?? null;
   }
 
   /**
@@ -158,7 +166,14 @@ export class LightingAPI {
   get groups(): LightGroups | null {
     const rs = this.bridge?.latestRenderState;
     if (!rs || !this.viewProjection) return null;
-    return deriveLightGroups({ ...rs, cameraViewProjection: this.viewProjection(), textureLayersUsed: this.textureLayersUsed?.() });
+    const size = this.canvasSize?.();
+    return deriveLightGroups({
+      ...rs,
+      cameraViewProjection: this.viewProjection(),
+      textureLayersUsed: this.textureLayersUsed?.(),
+      sdfOversize: this._quality.sdfOversize,
+      ...(size ? { canvasWidth: size[0], canvasHeight: size[1] } : {}),
+    });
   }
 
   /**
@@ -219,10 +234,10 @@ export class LightingAPI {
    *
    * Nothing is rebuilt: the next `tick()` hands the merged settings to the
    * renderer (in Mode A, by message to the render worker), so a change shows
-   * from the next frame the renderer draws. Only `shadowSteps` has an effect
-   * today. `bufferScale` and `sdfOversize` are stored and warned about (the
-   * lit backend fixes both), and `cascades` and `deterministic` belong to the
-   * `gi` backend. See {@link LightingQuality}.
+   * from the next frame the renderer draws. `shadowSteps` and `sdfOversize`
+   * are honoured by the lit backend; `bufferScale` is stored and warned about
+   * (light buffer stays at half resolution), and `cascades` and
+   * `deterministic` belong to the `gi` backend. See {@link LightingQuality}.
    */
   setQuality(quality: Partial<LightingQuality>): void {
     for (const [key, value] of Object.entries(quality)) {

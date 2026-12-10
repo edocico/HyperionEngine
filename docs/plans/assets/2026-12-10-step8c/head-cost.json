@@ -1,0 +1,1816 @@
+{
+  "format": "hyperion-step8c-bench/1",
+  "task": "cost",
+  "label": "2df8d6d",
+  "mode": "B",
+  "blocks": 6,
+  "canvasSize": [
+    1920,
+    1080
+  ],
+  "pair11": [
+    [
+      {
+        "oversize": 1,
+        "frameMs": 1.8144596333333334,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.004058983333333332,
+            "lastMs": 0.003927,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.004289450000000003,
+            "lastMs": 0.004128,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 0.7297935500000002,
+            "lastMs": 0.7265219999999999,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.22448923333333345,
+            "lastMs": 0.218691,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.4140602249999998,
+            "lastMs": 0.413136,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.36817852500000003,
+            "lastMs": 0.371417,
+            "sampleCount": 120
+          }
+        }
+      },
+      {
+        "oversize": 1.1,
+        "frameMs": 2.1850235666666666,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.003930333333333333,
+            "lastMs": 0.003928,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.0040903250000000006,
+            "lastMs": 0.003968,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 1.1086779249999998,
+            "lastMs": 1.0924880000000001,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.22581572500000005,
+            "lastMs": 0.225342,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.41433747499999996,
+            "lastMs": 0.41045,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.3586189333333333,
+            "lastMs": 0.364764,
+            "sampleCount": 120
+          }
+        }
+      },
+      {
+        "oversize": 1.1,
+        "frameMs": 2.183250908333334,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.003960433333333334,
+            "lastMs": 0.003847,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.004112691666666666,
+            "lastMs": 0.004008,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 1.1099366499999994,
+            "lastMs": 1.08796,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.2267084166666667,
+            "lastMs": 0.237365,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.4128857416666668,
+            "lastMs": 0.408326,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.35635737500000003,
+            "lastMs": 0.351099,
+            "sampleCount": 120
+          }
+        }
+      },
+      {
+        "oversize": 1,
+        "frameMs": 1.8297896750000002,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.003967825,
+            "lastMs": 0.003888,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.004106733333333334,
+            "lastMs": 0.004248,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 0.7393370083333334,
+            "lastMs": 0.754898,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.22068034999999997,
+            "lastMs": 0.208751,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.41881184166666685,
+            "lastMs": 0.422312,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.3727721583333333,
+            "lastMs": 0.38917,
+            "sampleCount": 120
+          }
+        }
+      }
+    ],
+    [
+      {
+        "oversize": 1,
+        "frameMs": 1.817785475,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.004062516666666666,
+            "lastMs": 0.003888,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.004235558333333333,
+            "lastMs": 0.004048,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 0.7364990249999998,
+            "lastMs": 0.863056,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.22118570000000007,
+            "lastMs": 0.216286,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.41560346666666687,
+            "lastMs": 0.417503,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.3667305416666668,
+            "lastMs": 0.410249,
+            "sampleCount": 120
+          }
+        }
+      },
+      {
+        "oversize": 1.1,
+        "frameMs": 2.178996583333333,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.0039511166666666665,
+            "lastMs": 0.003927,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.0040930416666666684,
+            "lastMs": 0.004128,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 1.1080981250000004,
+            "lastMs": 1.101507,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.22552489166666675,
+            "lastMs": 0.22342,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.4117532499999998,
+            "lastMs": 0.409408,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.3561061583333333,
+            "lastMs": 0.350778,
+            "sampleCount": 120
+          }
+        }
+      },
+      {
+        "oversize": 1.1,
+        "frameMs": 2.1914873333333333,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.0039657500000000005,
+            "lastMs": 0.004087,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.004093966666666666,
+            "lastMs": 0.004048,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 1.1182818500000002,
+            "lastMs": 1.112566,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.22496575,
+            "lastMs": 0.222859,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.4128312416666667,
+            "lastMs": 0.410049,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.3576143416666669,
+            "lastMs": 0.352581,
+            "sampleCount": 120
+          }
+        }
+      },
+      {
+        "oversize": 1,
+        "frameMs": 1.8241096750000005,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.005093875,
+            "lastMs": 0.003927,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.004144850000000001,
+            "lastMs": 0.004088,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 0.7428597499999999,
+            "lastMs": 0.725243,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.21993467499999994,
+            "lastMs": 0.216045,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.41648745833333334,
+            "lastMs": 0.407404,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.3652687,
+            "lastMs": 0.35206,
+            "sampleCount": 120
+          }
+        }
+      }
+    ],
+    [
+      {
+        "oversize": 1,
+        "frameMs": 1.8525413083333329,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.0045825000000000015,
+            "lastMs": 0.004128,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.0041313666666666655,
+            "lastMs": 0.004208,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 0.7646886083333333,
+            "lastMs": 0.7464000000000001,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.22109719166666675,
+            "lastMs": 0.220373,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.41892803333333334,
+            "lastMs": 0.416341,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.3683892500000001,
+            "lastMs": 0.369494,
+            "sampleCount": 120
+          }
+        }
+      },
+      {
+        "oversize": 1.1,
+        "frameMs": 2.2068925916666666,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.004149774999999998,
+            "lastMs": 0.003927,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.004129025000000001,
+            "lastMs": 0.004008,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 1.1343735000000001,
+            "lastMs": 1.087878,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.22664154999999994,
+            "lastMs": 0.225743,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.41176300833333346,
+            "lastMs": 0.409007,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.35621675833333316,
+            "lastMs": 0.350778,
+            "sampleCount": 120
+          }
+        }
+      },
+      {
+        "oversize": 1.1,
+        "frameMs": 2.229874683333333,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.0055454250000000005,
+            "lastMs": 0.003888,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.006312508333333333,
+            "lastMs": 0.004048,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 1.1511708583333333,
+            "lastMs": 1.1068369999999998,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.2254523916666667,
+            "lastMs": 0.221335,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.41395345000000006,
+            "lastMs": 0.414378,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.35773889999999997,
+            "lastMs": 0.35222,
+            "sampleCount": 120
+          }
+        }
+      },
+      {
+        "oversize": 1,
+        "frameMs": 1.8624536166666659,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.006637833333333338,
+            "lastMs": 0.003847,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.0041204416666666705,
+            "lastMs": 0.004168,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 0.7748064083333334,
+            "lastMs": 0.731493,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.22114525000000002,
+            "lastMs": 0.228549,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.41653223333333317,
+            "lastMs": 0.41554,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.36752792500000003,
+            "lastMs": 0.368532,
+            "sampleCount": 120
+          }
+        }
+      }
+    ],
+    [
+      {
+        "oversize": 1,
+        "frameMs": 1.8663091833333332,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.007469950000000001,
+            "lastMs": 0.004048,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.004116033333333333,
+            "lastMs": 0.003968,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 0.7743817166666667,
+            "lastMs": 0.7930499999999998,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.2241171916666666,
+            "lastMs": 0.215764,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.41820070000000015,
+            "lastMs": 0.417664,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.3662588999999999,
+            "lastMs": 0.370335,
+            "sampleCount": 120
+          }
+        }
+      },
+      {
+        "oversize": 1.1,
+        "frameMs": 2.2391383916666667,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.006086758333333335,
+            "lastMs": 0.004047,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.006224683333333333,
+            "lastMs": 0.003967,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 1.1593240416666666,
+            "lastMs": 1.1173769999999998,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.22639778333333327,
+            "lastMs": 0.233438,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.4139514083333333,
+            "lastMs": 0.408726,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.357159775,
+            "lastMs": 0.350057,
+            "sampleCount": 120
+          }
+        }
+      },
+      {
+        "oversize": 1.1,
+        "frameMs": 2.249218008333335,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.00709026666666667,
+            "lastMs": 0.003967,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.006395966666666665,
+            "lastMs": 0.004167,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 1.1734862666666672,
+            "lastMs": 1.1110049999999998,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.22532610833333333,
+            "lastMs": 0.221175,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.4119312416666668,
+            "lastMs": 0.411051,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.3557384916666665,
+            "lastMs": 0.35198,
+            "sampleCount": 120
+          }
+        }
+      },
+      {
+        "oversize": 1,
+        "frameMs": 1.8827413499999999,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.004527508333333335,
+            "lastMs": 0.003967,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.005311941666666667,
+            "lastMs": 0.004007,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 0.791310858333333,
+            "lastMs": 0.9285450000000001,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.22229444166666665,
+            "lastMs": 0.216086,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.41880919166666664,
+            "lastMs": 0.414538,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.3697253833333335,
+            "lastMs": 0.366888,
+            "sampleCount": 120
+          }
+        }
+      }
+    ],
+    [
+      {
+        "oversize": 1,
+        "frameMs": 1.8987106583333324,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.00937956666666667,
+            "lastMs": 0.004087,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.007407283333333333,
+            "lastMs": 0.004008,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 0.8037094083333335,
+            "lastMs": 0.734218,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.22294566666666665,
+            "lastMs": 0.219893,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.4183048999999999,
+            "lastMs": 0.413055,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.36711420833333336,
+            "lastMs": 0.369854,
+            "sampleCount": 120
+          }
+        }
+      },
+      {
+        "oversize": 1.1,
+        "frameMs": 2.2425321833333327,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.004160524999999997,
+            "lastMs": 0.003847,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.004149466666666668,
+            "lastMs": 0.004128,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 1.1720259166666664,
+            "lastMs": 1.1304409999999998,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.22596990833333327,
+            "lastMs": 0.223379,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.41238905,
+            "lastMs": 0.411172,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.3547086083333333,
+            "lastMs": 0.350938,
+            "sampleCount": 120
+          }
+        }
+      },
+      {
+        "oversize": 1.1,
+        "frameMs": 2.2644315333333336,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.0059928750000000025,
+            "lastMs": 0.003848,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.004133116666666666,
+            "lastMs": 0.004008,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 1.1898844583333337,
+            "lastMs": 1.120864,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.22640880833333324,
+            "lastMs": 0.222177,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.41199436666666683,
+            "lastMs": 0.413616,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.35707669166666683,
+            "lastMs": 0.353824,
+            "sampleCount": 120
+          }
+        }
+      },
+      {
+        "oversize": 1,
+        "frameMs": 1.891334833333333,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.005467275000000003,
+            "lastMs": 0.003967,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.004168158333333333,
+            "lastMs": 0.004208,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 0.7975778666666672,
+            "lastMs": 0.920565,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.2253164583333333,
+            "lastMs": 0.219051,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.4167696916666667,
+            "lastMs": 0.413736,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.36757364166666645,
+            "lastMs": 0.363402,
+            "sampleCount": 120
+          }
+        }
+      }
+    ],
+    [
+      {
+        "oversize": 1,
+        "frameMs": 1.8889744166666662,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.006115866666666668,
+            "lastMs": 0.003928,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.004144516666666666,
+            "lastMs": 0.004208,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 0.8016709999999997,
+            "lastMs": 0.8839810000000001,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.22200958333333334,
+            "lastMs": 0.233798,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.41667685833333323,
+            "lastMs": 0.41578,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.3671288249999998,
+            "lastMs": 0.36809,
+            "sampleCount": 120
+          }
+        }
+      },
+      {
+        "oversize": 1.1,
+        "frameMs": 2.2789992250000006,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.006195933333333335,
+            "lastMs": 0.003927,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.005218791666666667,
+            "lastMs": 0.004088,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 1.1995064166666665,
+            "lastMs": 1.2400080000000002,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.2286233333333332,
+            "lastMs": 0.23444,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.4130670583333334,
+            "lastMs": 0.412775,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.3563159583333334,
+            "lastMs": 0.355748,
+            "sampleCount": 120
+          }
+        }
+      },
+      {
+        "oversize": 1.1,
+        "frameMs": 2.2577476666666674,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.003951091666666667,
+            "lastMs": 0.004008,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.005216441666666665,
+            "lastMs": 0.004008,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 1.1861571916666664,
+            "lastMs": 1.097982,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.2263913999999999,
+            "lastMs": 0.233719,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.41250234166666655,
+            "lastMs": 0.406443,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.35459233333333334,
+            "lastMs": 0.352341,
+            "sampleCount": 120
+          }
+        }
+      },
+      {
+        "oversize": 1,
+        "frameMs": 1.9269750416666669,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.007034533333333335,
+            "lastMs": 0.003967,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.0062544333333333325,
+            "lastMs": 0.004168,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 0.827278408333333,
+            "lastMs": 0.7271249999999999,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.22459946666666666,
+            "lastMs": 0.214442,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.41918983333333354,
+            "lastMs": 0.414778,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.3693620583333334,
+            "lastMs": 0.360997,
+            "sampleCount": 120
+          }
+        }
+      }
+    ]
+  ],
+  "pair12": [
+    [
+      {
+        "oversize": 1,
+        "frameMs": 1.8903153416666671,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.005913875000000003,
+            "lastMs": 0.003927,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.004130825000000002,
+            "lastMs": 0.004048,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 0.7988343083333335,
+            "lastMs": 0.7515700000000001,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.22226468333333335,
+            "lastMs": 0.216326,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.41875409999999996,
+            "lastMs": 0.412534,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.36954344166666664,
+            "lastMs": 0.373501,
+            "sampleCount": 120
+          }
+        }
+      },
+      {
+        "oversize": 1.2,
+        "frameMs": 2.6808155166666676,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.005032808333333334,
+            "lastMs": 0.004008,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.004162158333333334,
+            "lastMs": 0.004008,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 1.5908496250000004,
+            "lastMs": 1.6383149999999997,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.23470106666666668,
+            "lastMs": 0.229471,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.41157591666666654,
+            "lastMs": 0.406122,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.3615584416666666,
+            "lastMs": 0.353423,
+            "sampleCount": 120
+          }
+        }
+      },
+      {
+        "oversize": 1.2,
+        "frameMs": 2.6575826083333336,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.005112641666666665,
+            "lastMs": 0.003887,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.004258341666666667,
+            "lastMs": 0.004087,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 1.5706932500000002,
+            "lastMs": 1.5731109999999997,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.23426556666666662,
+            "lastMs": 0.229792,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.41170349999999994,
+            "lastMs": 0.409288,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.35891580000000006,
+            "lastMs": 0.350257,
+            "sampleCount": 120
+          }
+        }
+      },
+      {
+        "oversize": 1,
+        "frameMs": 1.9244576666666662,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.007075283333333336,
+            "lastMs": 0.004008,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.004117333333333334,
+            "lastMs": 0.004128,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 0.8263197750000002,
+            "lastMs": 0.8843770000000002,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.22567979999999999,
+            "lastMs": 0.235803,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.41933216666666684,
+            "lastMs": 0.416141,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.36786252500000016,
+            "lastMs": 0.366006,
+            "sampleCount": 120
+          }
+        }
+      }
+    ],
+    [
+      {
+        "oversize": 1,
+        "frameMs": 1.8500900750000007,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.004454983333333333,
+            "lastMs": 0.004008,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.004724466666666666,
+            "lastMs": 0.004128,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 0.7626591583333332,
+            "lastMs": 0.8614550000000001,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.22334437499999993,
+            "lastMs": 0.23957,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.41758494166666693,
+            "lastMs": 0.420388,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.3671325249999999,
+            "lastMs": 0.366928,
+            "sampleCount": 120
+          }
+        }
+      },
+      {
+        "oversize": 1.2,
+        "frameMs": 2.6226265500000006,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.006216,
+            "lastMs": 0.003887,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.004641716666666666,
+            "lastMs": 0.004168,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 1.5327665416666674,
+            "lastMs": 1.4991729999999996,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.23479387499999999,
+            "lastMs": 0.230432,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.41123826666666674,
+            "lastMs": 0.408686,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.3596274000000001,
+            "lastMs": 0.355106,
+            "sampleCount": 120
+          }
+        }
+      },
+      {
+        "oversize": 1.2,
+        "frameMs": 2.6281166249999997,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.008192733333333337,
+            "lastMs": 0.003927,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.0052064166666666665,
+            "lastMs": 0.004008,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 1.5357046916666657,
+            "lastMs": 1.516765,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.2349351666666667,
+            "lastMs": 0.23456,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.4115542833333334,
+            "lastMs": 0.411733,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.35949619166666685,
+            "lastMs": 0.360717,
+            "sampleCount": 120
+          }
+        }
+      },
+      {
+        "oversize": 1,
+        "frameMs": 1.8725561666666668,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.0071110083333333325,
+            "lastMs": 0.003848,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.005326291666666671,
+            "lastMs": 0.004048,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 0.7821039666666665,
+            "lastMs": 0.736623,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.22255460833333343,
+            "lastMs": 0.212839,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.4179969666666669,
+            "lastMs": 0.413175,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.3669357583333334,
+            "lastMs": 0.36773,
+            "sampleCount": 120
+          }
+        }
+      }
+    ],
+    [
+      {
+        "oversize": 1,
+        "frameMs": 1.8760889500000004,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.007318516666666672,
+            "lastMs": 0.003928,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.005150000000000003,
+            "lastMs": 0.004048,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 0.7833286000000002,
+            "lastMs": 0.7350990000000001,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.22754424166666667,
+            "lastMs": 0.221175,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.4158456,
+            "lastMs": 0.409849,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.3670874333333333,
+            "lastMs": 0.365085,
+            "sampleCount": 120
+          }
+        }
+      },
+      {
+        "oversize": 1.2,
+        "frameMs": 2.6392441000000004,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.006825133333333336,
+            "lastMs": 0.003927,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.005728100000000003,
+            "lastMs": 0.003967,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 1.5506294916666679,
+            "lastMs": 1.5035409999999998,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.23479953333333328,
+            "lastMs": 0.235763,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.4105059166666667,
+            "lastMs": 0.414377,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.35765938333333325,
+            "lastMs": 0.35138,
+            "sampleCount": 120
+          }
+        }
+      },
+      {
+        "oversize": 1.2,
+        "frameMs": 2.6498310416666655,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.00832159166666667,
+            "lastMs": 0.004008,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.004136366666666665,
+            "lastMs": 0.003968,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 1.5559159249999996,
+            "lastMs": 1.7632280000000002,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.23455875,
+            "lastMs": 0.232837,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.4121700916666668,
+            "lastMs": 0.412895,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.36206771666666665,
+            "lastMs": 0.352261,
+            "sampleCount": 120
+          }
+        }
+      },
+      {
+        "oversize": 1,
+        "frameMs": 1.890747791666667,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.007175825000000001,
+            "lastMs": 0.003928,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.005254958333333332,
+            "lastMs": 0.004088,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 0.7971519499999998,
+            "lastMs": 0.865782,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.22226210000000007,
+            "lastMs": 0.225463,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.4178693916666666,
+            "lastMs": 0.414137,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.36952870833333334,
+            "lastMs": 0.365405,
+            "sampleCount": 120
+          }
+        }
+      }
+    ],
+    [
+      {
+        "oversize": 1,
+        "frameMs": 1.906848258333333,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.007434975000000006,
+            "lastMs": 0.003927,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.006321216666666663,
+            "lastMs": 0.004007,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 0.8149300583333331,
+            "lastMs": 0.7841100000000001,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.22309763333333332,
+            "lastMs": 0.243897,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.4183055583333333,
+            "lastMs": 0.423755,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.36591592500000003,
+            "lastMs": 0.393578,
+            "sampleCount": 120
+          }
+        }
+      },
+      {
+        "oversize": 1.2,
+        "frameMs": 2.6502812083333334,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.006258391666666669,
+            "lastMs": 0.003967,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.004159141666666668,
+            "lastMs": 0.004167,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 1.5613938916666663,
+            "lastMs": 1.5612499999999998,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.23416938333333334,
+            "lastMs": 0.244979,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.4112913916666666,
+            "lastMs": 0.41029,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.3603929583333333,
+            "lastMs": 0.349977,
+            "sampleCount": 120
+          }
+        }
+      },
+      {
+        "oversize": 1.2,
+        "frameMs": 2.6443398416666657,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.007243350000000009,
+            "lastMs": 0.004008,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.004407225,
+            "lastMs": 0.004088,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 1.555341133333333,
+            "lastMs": 1.512598,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.23487600833333344,
+            "lastMs": 0.237045,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.41056705833333335,
+            "lastMs": 0.408286,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.35941884166666677,
+            "lastMs": 0.357751,
+            "sampleCount": 120
+          }
+        }
+      },
+      {
+        "oversize": 1,
+        "frameMs": 1.892591525000001,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.005997908333333339,
+            "lastMs": 0.004047,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.007586258333333336,
+            "lastMs": 0.004088,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 0.7882467416666663,
+            "lastMs": 0.733374,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.22833153333333342,
+            "lastMs": 0.224902,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.4198424666666666,
+            "lastMs": 0.418705,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.37087093333333326,
+            "lastMs": 0.374903,
+            "sampleCount": 120
+          }
+        }
+      }
+    ],
+    [
+      {
+        "oversize": 1,
+        "frameMs": 1.8261678749999999,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.003965133333333332,
+            "lastMs": 0.004007,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.004122749999999998,
+            "lastMs": 0.004288,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 0.7413627166666666,
+            "lastMs": 0.7203099999999999,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.22194273333333334,
+            "lastMs": 0.219171,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.4163244166666666,
+            "lastMs": 0.4155,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.36825162500000014,
+            "lastMs": 0.360877,
+            "sampleCount": 120
+          }
+        }
+      },
+      {
+        "oversize": 1.2,
+        "frameMs": 2.5857867916666675,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.003950008333333332,
+            "lastMs": 0.003927,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.004099033333333333,
+            "lastMs": 0.004048,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 1.500896866666666,
+            "lastMs": 1.5083500000000003,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.23352243333333336,
+            "lastMs": 0.22895,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.41029981666666654,
+            "lastMs": 0.407965,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.3601056250000001,
+            "lastMs": 0.363362,
+            "sampleCount": 120
+          }
+        }
+      },
+      {
+        "oversize": 1.2,
+        "frameMs": 2.6023796250000006,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.004059924999999999,
+            "lastMs": 0.003888,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.004135083333333334,
+            "lastMs": 0.004048,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 1.5164460750000002,
+            "lastMs": 1.476571,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.23401608333333326,
+            "lastMs": 0.232636,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.41165246666666694,
+            "lastMs": 0.409568,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.35919629999999997,
+            "lastMs": 0.352782,
+            "sampleCount": 120
+          }
+        }
+      },
+      {
+        "oversize": 1,
+        "frameMs": 1.840066966666666,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.003957108333333332,
+            "lastMs": 0.003887,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.005305599999999999,
+            "lastMs": 0.004047,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 0.7519511666666667,
+            "lastMs": 0.727846,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.22136467500000007,
+            "lastMs": 0.217649,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.41842349166666665,
+            "lastMs": 0.414818,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.36906680833333333,
+            "lastMs": 0.365005,
+            "sampleCount": 120
+          }
+        }
+      }
+    ],
+    [
+      {
+        "oversize": 1,
+        "frameMs": 1.8275998166666672,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.003982408333333335,
+            "lastMs": 0.003887,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.004259349999999998,
+            "lastMs": 0.004127,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 0.7414649999999999,
+            "lastMs": 0.7474419999999999,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.2226801333333333,
+            "lastMs": 0.213841,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.41672626666666673,
+            "lastMs": 0.41546,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.36846065000000006,
+            "lastMs": 0.369453,
+            "sampleCount": 120
+          }
+        }
+      },
+      {
+        "oversize": 1.2,
+        "frameMs": 2.587074216666666,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.0039665,
+            "lastMs": 0.004128,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.004102783333333334,
+            "lastMs": 0.004208,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 1.5004039666666673,
+            "lastMs": 1.485544,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.23309438333333335,
+            "lastMs": 0.22899,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.41116345833333334,
+            "lastMs": 0.409007,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.3614601750000001,
+            "lastMs": 0.35703,
+            "sampleCount": 120
+          }
+        }
+      },
+      {
+        "oversize": 1.2,
+        "frameMs": 2.6227508916666675,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.00397175,
+            "lastMs": 0.003927,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.004107358333333333,
+            "lastMs": 0.004007,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 1.5184469166666676,
+            "lastMs": 1.488915,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.23514922500000013,
+            "lastMs": 0.230713,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.4166922083333333,
+            "lastMs": 0.406162,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.37035627499999996,
+            "lastMs": 0.353383,
+            "sampleCount": 120
+          }
+        }
+      },
+      {
+        "oversize": 1,
+        "frameMs": 1.8415655166666665,
+        "sampleCount": 120,
+        "passes": {
+          "cull": {
+            "averageMs": 0.0054649250000000016,
+            "lastMs": 0.003928,
+            "sampleCount": 120
+          },
+          "light-groups/seed": {
+            "averageMs": 0.004166133333333337,
+            "lastMs": 0.004128,
+            "sampleCount": 120
+          },
+          "light-groups/sdf": {
+            "averageMs": 0.7494595250000003,
+            "lastMs": 0.732815,
+            "sampleCount": 120
+          },
+          "light-groups/accum": {
+            "averageMs": 0.22214020833333328,
+            "lastMs": 0.217127,
+            "sampleCount": 120
+          },
+          "forward": {
+            "averageMs": 0.4190082166666667,
+            "lastMs": 0.41602,
+            "sampleCount": 120
+          },
+          "fxaa-tonemap": {
+            "averageMs": 0.36970045000000007,
+            "lastMs": 0.368692,
+            "sampleCount": 120
+          }
+        }
+      }
+    ]
+  ],
+  "adapterLog": null
+}

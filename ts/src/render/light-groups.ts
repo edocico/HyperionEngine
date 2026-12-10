@@ -1,4 +1,5 @@
 import { extractFrustumPlanes, isSphereInFrustum } from '../camera';
+import { computeSdfRect, widenViewProjection } from './sdf-geometry';
 import { PRIMITIVE_LIBRARIES } from './primitive-shaders';
 import { sortableZBits } from './passes/transparent-sort-constants';
 
@@ -86,6 +87,16 @@ export interface LightGroups {
    * `entityCount`.
    */
   lightIds: Uint32Array<ArrayBuffer>;
+  /**
+   * Slot indices of shadow-casting entities (`CASTS_SHADOW` on primitive types
+   * `0..5`) inside the widened SDF frustum, packed contiguously by `primType`.
+   */
+  occluderOrder: Uint32Array<ArrayBuffer>;
+  /**
+   * `[firstInstance, count]` slice inside `occluderOrder` for each primitive
+   * type `0..5` (used by `OccluderSeedStage` for direct `drawIndexed`).
+   */
+  occluderRanges: ReadonlyArray<readonly [number, number]>;
 }
 
 /** The SoA columns of `GPURenderState` / `FrameState` the grouping and the light list read. */
@@ -125,6 +136,12 @@ export interface LightGroupsInput {
    * untextured.
    */
   textureLayersUsed?: ArrayLike<number>;
+  /** SDF padding factor (>= 1.0). Values > 1 widen caster culling to cover the padded SDF rect. */
+  sdfOversize?: number;
+  /** Canvas pixel dimensions + device texture limit for exact quantized SDF frustum scaling. */
+  canvasWidth?: number;
+  canvasHeight?: number;
+  maxTextureDimension2D?: number;
 }
 
 /**
@@ -269,8 +286,25 @@ function orderLights(
 export function deriveLightGroups(input: LightGroupsInput): LightGroups {
   const { entityCount, renderMeta, primParams, bounds } = input;
   const planes = extractFrustumPlanes(input.cameraViewProjection);
+  const oversize = Number.isFinite(input.sdfOversize) && (input.sdfOversize as number) > 1 ? (input.sdfOversize as number) : 1;
+  let sdfPlanes = planes;
+  if (oversize > 1) {
+    let scaleX = 2 * oversize - 1;
+    let scaleY = scaleX;
+    if (input.canvasWidth && input.canvasHeight && input.canvasWidth > 0 && input.canvasHeight > 0) {
+      const rect = computeSdfRect(input.canvasWidth, input.canvasHeight, oversize, input.maxTextureDimension2D);
+      scaleX = rect.scaleX;
+      scaleY = rect.scaleY;
+    }
+    if (scaleX > 1 || scaleY > 1) {
+      sdfPlanes = extractFrustumPlanes(widenViewProjection(input.cameraViewProjection, scaleX, scaleY));
+    }
+  }
   const inView = (i: number): boolean => isSphereInFrustum(
     planes, bounds[i * 4], bounds[i * 4 + 1], bounds[i * 4 + 2], bounds[i * 4 + 3] * MARGIN_SCALE + MARGIN_ADD,
+  );
+  const inSdfView = (i: number): boolean => isSphereInFrustum(
+    sdfPlanes, bounds[i * 4], bounds[i * 4 + 1], bounds[i * 4 + 2], bounds[i * 4 + 3] * MARGIN_SCALE + MARGIN_ADD,
   );
   // All or nothing: a short column is a transport bug, and mixing ids with
   // slots as keys would compare two numberings.
@@ -279,6 +313,7 @@ export function deriveLightGroups(input: LightGroupsInput): LightGroups {
   // without a usable column every sprite light counts as textured.
   const untextured = untexturedPredicate(input);
   const listed: number[] = [];
+  const occludersByType: number[][] = Array.from({ length: LIGHT2D }, () => []);
 
   const lightMasks = new Set<number>();
   const occluderMasks = new Set<number>();
@@ -326,9 +361,12 @@ export function deriveLightGroups(input: LightGroupsInput): LightGroups {
       }
       continue;
     }
-    // The SDF is screen-space: an occluder out of view contributes nothing,
-    // and counting it could only split groups and add SDF floods.
-    if ((word & CASTS_SHADOW) !== 0 && inView(i)) occluderMasks.add(mask === 0 ? 0xffff : mask);
+    // Shadow casters use the widened SDF frustum (`inSdfView`) so off-screen
+    // occluders inside the oversize margin still split groups and enter `occluderOrder`.
+    if ((word & CASTS_SHADOW) !== 0 && inSdfView(i)) {
+      occluderMasks.add(mask === 0 ? 0xffff : mask);
+      occludersByType[primType].push(i);
+    }
     if ((word & RECEIVES_LIGHT) !== 0 && LIT[primType] === 1) {
       // A layer nobody on screen samples would still get a group, and its own
       // SDF set if the casters in view split it off. Same conservative test
@@ -384,6 +422,17 @@ export function deriveLightGroups(input: LightGroupsInput): LightGroups {
 
   if (groups.length === 0) groups.push({ layers: 1, sdfSet: -1 });
 
+  let totalOccluders = 0;
+  for (let t = 0; t < LIGHT2D; t++) totalOccluders += occludersByType[t].length;
+  const occluderOrder = new Uint32Array(totalOccluders);
+  const occluderRanges: Array<readonly [number, number]> = [];
+  let cursor = 0;
+  for (let t = 0; t < LIGHT2D; t++) {
+    const list = occludersByType[t];
+    occluderRanges.push([cursor, list.length] as const);
+    for (let k = 0; k < list.length; k++) occluderOrder[cursor++] = list[k];
+  }
+
   return {
     groups,
     sdfSets,
@@ -394,6 +443,8 @@ export function deriveLightGroups(input: LightGroupsInput): LightGroups {
     lightMasks: lights,
     occluderMasks: occluders,
     ...orderLights(listed, renderMeta, bounds, ids),
+    occluderOrder,
+    occluderRanges,
   };
 }
 

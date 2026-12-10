@@ -53,7 +53,7 @@ function setUp() {
   } as unknown as GPUDevice;
 
   const pool = new ResourcePool();
-  for (const name of ['entity-transforms', 'visible-indices', 'tex-indices', 'indirect-args', 'render-meta', 'prim-params']) {
+  for (const name of ['entity-transforms', 'tex-indices', 'render-meta', 'prim-params']) {
     pool.setBuffer(name, {} as GPUBuffer);
   }
   for (const name of ['tier0', 'tier1', 'tier2', 'tier3', 'ovf0', 'ovf1', 'ovf2', 'ovf3']) {
@@ -65,8 +65,8 @@ function setUp() {
   pass.setup(device, pool);
 
   /** Render one frame. Returns the events: one per render pass (its target) or stage name. */
-  const frame = (lightGroups: LightGroups | undefined, w = 128, h = 64, withStage = false) => {
-    const f = { canvasWidth: w, canvasHeight: h, cameraViewProjection: new Float32Array(16), lightGroups } as unknown as FrameState;
+  const frame = (lightGroups: LightGroups | undefined, w = 128, h = 64, withStage = false, sdfOversize = 1) => {
+    const f = { canvasWidth: w, canvasHeight: h, cameraViewProjection: new Float32Array(16), lightGroups, sdfOversize } as unknown as FrameState;
     const events: Array<{ kind: 'pass'; target: View; sdf?: View; tiers?: GPUBindGroupEntry[]; indexed: number[][]; indirect: number[] } | { kind: 'stage'; name: string }> = [];
     const encoder = {
       beginRenderPass: (desc: GPURenderPassDescriptor) => {
@@ -103,12 +103,14 @@ function setUp() {
 }
 
 /** A frame's LightGroups; `lightOrder`: the light list's slots, in draw order. */
-function groups(gs: Array<[number, number]>, sets: number[], lightOrder: number[] = []): LightGroups {
+function groups(gs: Array<[number, number]>, sets: number[], lightOrder: number[] = [], occluders: number[] = []): LightGroups {
   return {
     groups: gs.map(([layers, sdfSet]) => ({ layers, sdfSet })),
     sdfSets: sets.map((occluderLayers) => ({ occluderLayers })),
     layerToGroup: [0, 0], multiBitReceiver: false, shadowedGlobalLight: false, untexturedSpriteLight: false, lightMasks: [], occluderMasks: [],
     lightOrder: Uint32Array.from(lightOrder), lightIds: Uint32Array.from(lightOrder),
+    occluderOrder: Uint32Array.from(occluders),
+    occluderRanges: [[0, occluders.length], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0]],
   };
 }
 
@@ -118,14 +120,12 @@ describe('LightGroupsPass', () => {
     SdfChainStage.SHADER_SOURCE = sdfShaderSource;
   });
 
-  it('is the lit backend\'s one node: reads the scene columns, writes light-buffer, culled when unread', () => {
+  it('is the lit backend\'s one node: reads the scene columns (no cull buffers), writes light-buffer, culled when unread', () => {
     const pass = new LightGroupsPass({});
     expect(pass.name).toBe('light-groups');
     expect(pass.writes).toEqual(['light-buffer']);
     expect(pass.optional).toBe(true);
-    for (const r of ['visible-indices', 'entity-transforms', 'indirect-args', 'render-meta', 'tex-indices', 'prim-params']) {
-      expect(pass.reads).toContain(r);
-    }
+    expect(pass.reads).toEqual(['entity-transforms', 'render-meta', 'tex-indices', 'prim-params']);
   });
 
   it('runs set-major: seed, flood, then the groups of that set; the groups without a set last', () => {
@@ -287,5 +287,32 @@ describe('LightGroupsPass', () => {
     expect(checked.seed).toBe(2);
     expect(checked.accum).toBe(3);
     expect(checked.sdf).toBeGreaterThan(0);
+  });
+
+  it('decouples SDF size (1344x756, 12 JFA passes) from viewport light-buffer (960x540) at 1920x1080 sdfOversize 1.2 without recreating light-buffer', () => {
+    const { frame, textures, passes, label } = setUp();
+    const lg = groups([[1, 0]], [1], [0], [1]);
+
+    frame(lg, 1920, 1080, false, 1.0);
+    const lbInitial = textures.find((t) => t.desc.label === 'light-buffer')!;
+    const sdfInitial = textures.filter((t) => ['light-seed', 'light-sdf-a', 'light-sdf-b'].includes(t.desc.label!));
+    expect(lbInitial.desc.size).toMatchObject({ width: 960, height: 540 });
+    expect(sdfInitial[0].desc.size).toMatchObject({ width: 960, height: 540 });
+
+    const paddedEvents = passes(frame(lg, 1920, 1080, false, 1.2));
+    // Padded SDF is 1344x756 (maxDim 1344 -> 1 + 11 = 12 JFA passes)
+    expect(paddedEvents.filter((e) => label(e.target).startsWith('light-sdf-'))).toHaveLength(12);
+    // Old SDF textures were destroyed & recreated at 1344x756; light-buffer stayed alive at 960x540!
+    for (const t of sdfInitial) expect(t.destroyed).toBe(true);
+    expect(lbInitial.destroyed).toBe(false);
+    expect(textures.filter((t) => t.desc.label === 'light-buffer')).toHaveLength(1);
+    const seedPadded = textures.filter((t) => t.desc.label === 'light-seed').at(-1)!;
+    expect(seedPadded.desc.size).toMatchObject({ width: 1344, height: 756 });
+
+    // Switching back 1.2 -> 1.0 recreates SDF targets back to 960x540, still preserving light-buffer
+    frame(lg, 1920, 1080, false, 1.0);
+    expect(seedPadded.destroyed).toBe(true);
+    expect(lbInitial.destroyed).toBe(false);
+    expect(textures.filter((t) => t.desc.label === 'light-seed').at(-1)!.desc.size).toMatchObject({ width: 960, height: 540 });
   });
 });
