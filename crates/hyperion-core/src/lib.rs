@@ -650,16 +650,31 @@ pub fn engine_contact_force_events_count() -> u32 {
     }
 }
 
-/// Cast a ray and return the external entity ID of the closest hit, or -1.
+/// Cast a solid ray and return the external entity ID of the closest hit, or -1.
 /// After a hit, read toi+normal from engine_physics_raycast_result_ptr().
+///
+/// Trailing filter arguments: `flags` (`bit 0 = exclude sensors`,
+/// `bit 1 = use groups`, `bit 2 = exclude body of entity exclude`), `groups`
+/// (`(filter << 16) | membership`, matching `SetCollisionGroups`), and `exclude`
+/// (external entity ID whose rigid body is skipped when `bit 2` is set).
 #[cfg(feature = "physics-2d")]
 #[wasm_bindgen]
-pub fn engine_physics_raycast(ox: f32, oy: f32, dx: f32, dy: f32, max_toi: f32) -> i32 {
+#[allow(clippy::too_many_arguments)]
+pub fn engine_physics_raycast(
+    ox: f32,
+    oy: f32,
+    dx: f32,
+    dy: f32,
+    max_toi: f32,
+    flags: u32,
+    groups: u32,
+    exclude: u32,
+) -> i32 {
     // SAFETY: wasm32 is single-threaded.
     unsafe {
         (*addr_of_mut!(ENGINE))
             .as_ref()
-            .map_or(-1, |e| e.physics.raycast(ox, oy, dx, dy, max_toi))
+            .map_or(-1, |e| e.physics_raycast(ox, oy, dx, dy, max_toi, flags, groups, exclude))
     }
 }
 
@@ -671,29 +686,47 @@ pub fn engine_physics_raycast_result_ptr() -> *const f32 {
     addr_of_mut!(physics::RAYCAST_RESULT) as *const f32
 }
 
-/// Find all entities whose colliders overlap the given AABB.
-/// Returns the count. Read entity IDs from engine_physics_overlap_results_ptr().
+/// Find all entities whose colliders overlap the given AABB, filtered by
+/// `(flags, groups, exclude)`. Returns the count; read entity IDs from
+/// engine_physics_overlap_results_ptr().
 #[cfg(feature = "physics-2d")]
 #[wasm_bindgen]
-pub fn engine_physics_overlap_aabb(min_x: f32, min_y: f32, max_x: f32, max_y: f32) -> u32 {
+#[allow(clippy::too_many_arguments)]
+pub fn engine_physics_overlap_aabb(
+    min_x: f32,
+    min_y: f32,
+    max_x: f32,
+    max_y: f32,
+    flags: u32,
+    groups: u32,
+    exclude: u32,
+) -> u32 {
     // SAFETY: wasm32 is single-threaded.
     unsafe {
         (*addr_of_mut!(ENGINE))
             .as_ref()
-            .map_or(0, |e| e.physics.overlap_aabb(min_x, min_y, max_x, max_y))
+            .map_or(0, |e| e.physics_overlap_aabb(min_x, min_y, max_x, max_y, flags, groups, exclude))
     }
 }
 
-/// Find all entities whose colliders overlap a circle at (cx, cy) with radius.
-/// Returns the count. Read entity IDs from engine_physics_overlap_results_ptr().
+/// Find all entities whose colliders overlap a circle at (cx, cy) with radius,
+/// filtered by `(flags, groups, exclude)`. Returns the count; read entity IDs
+/// from engine_physics_overlap_results_ptr().
 #[cfg(feature = "physics-2d")]
 #[wasm_bindgen]
-pub fn engine_physics_overlap_circle(cx: f32, cy: f32, radius: f32) -> u32 {
+pub fn engine_physics_overlap_circle(
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    flags: u32,
+    groups: u32,
+    exclude: u32,
+) -> u32 {
     // SAFETY: wasm32 is single-threaded.
     unsafe {
         (*addr_of_mut!(ENGINE))
             .as_ref()
-            .map_or(0, |e| e.physics.overlap_circle(cx, cy, radius))
+            .map_or(0, |e| e.physics_overlap_circle(cx, cy, radius, flags, groups, exclude))
     }
 }
 
@@ -738,6 +771,31 @@ pub fn engine_character_sliding(entity_id: u32) -> u8 {
             None => 255,
         },
         None => 255,
+    }
+}
+
+/// Number of `[entity_id, state_bits]` pairs in the sorted character controller table.
+#[cfg(feature = "physics-2d")]
+#[wasm_bindgen]
+pub fn engine_character_states_count() -> u32 {
+    // SAFETY: wasm32 is single-threaded.
+    unsafe {
+        (*addr_of_mut!(ENGINE))
+            .as_ref()
+            .map_or(0, |e| (e.physics.frame_character_states.len() / 2) as u32)
+    }
+}
+
+/// Pointer to the sorted `[entity_id, grounded | (sliding << 1), ...]` u32 table
+/// refilled at the end of every `engine_update()`. Valid until the next `engine_update()`.
+#[cfg(feature = "physics-2d")]
+#[wasm_bindgen]
+pub fn engine_character_states_ptr() -> *const u32 {
+    // SAFETY: wasm32 is single-threaded.
+    unsafe {
+        (*addr_of_mut!(ENGINE))
+            .as_ref()
+            .map_or(std::ptr::null(), |e| e.physics.frame_character_states.as_ptr())
     }
 }
 
@@ -888,5 +946,18 @@ pub fn engine_state_hash() -> u64 {
         (*addr_of_mut!(ENGINE))
             .as_ref()
             .map_or(0, |e| e.state_hash())
+    }
+}
+
+#[cfg(all(test, feature = "physics-2d"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_controller_returns_255_and_states_table_starts_empty() {
+        assert_eq!(engine_character_grounded(999), 255);
+        assert_eq!(engine_character_sliding(999), 255);
+        assert_eq!(engine_character_states_count(), 0);
+        let _ptr = engine_character_states_ptr();
     }
 }

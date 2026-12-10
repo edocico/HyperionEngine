@@ -300,6 +300,12 @@ impl Engine {
             self.ids_generation = self.ids_generation.wrapping_add(1);
         }
 
+        // 4c. Sorted character controller states table for bulk WASM transfer.
+        #[cfg(feature = "physics-2d")]
+        {
+            self.physics.refill_character_states();
+        }
+
         // 5. Physics debug lines: once per FRAME, not per tick (I-1).
         #[cfg(feature = "physics-debug")]
         if self.debug_render_enabled {
@@ -516,6 +522,83 @@ impl Engine {
     /// accepted, `PhysicsConfig::default()` before any.
     pub fn physics_base(&self) -> crate::physics::PhysicsConfig {
         self.physics_base
+    }
+
+    fn resolve_query_filter(
+        &self,
+        flags: u32,
+        groups: u32,
+        exclude: u32,
+    ) -> rapier2d::prelude::QueryFilter<'static> {
+        let exclude_body = if flags & crate::physics::QUERY_USE_EXCLUDE != 0 {
+            self.entity_map.get(exclude).and_then(|ent| {
+                self.world
+                    .get::<&crate::physics::PhysicsBodyHandle>(ent)
+                    .ok()
+                    .map(|h| h.0)
+            })
+        } else {
+            None
+        };
+        crate::physics::build_query_filter(flags, groups, exclude_body)
+    }
+
+    /// Cast a solid ray filtered by `(flags, groups, exclude)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn physics_raycast(
+        &self,
+        ox: f32,
+        oy: f32,
+        dx: f32,
+        dy: f32,
+        max_toi: f32,
+        flags: u32,
+        groups: u32,
+        exclude: u32,
+    ) -> i32 {
+        let filter = self.resolve_query_filter(flags, groups, exclude);
+        self.physics.raycast_filtered(ox, oy, dx, dy, max_toi, filter)
+    }
+
+    /// Find entities overlapping `[min_x..max_x, min_y..max_y]` filtered by `(flags, groups, exclude)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn physics_overlap_aabb(
+        &self,
+        min_x: f32,
+        min_y: f32,
+        max_x: f32,
+        max_y: f32,
+        flags: u32,
+        groups: u32,
+        exclude: u32,
+    ) -> u32 {
+        let filter = self.resolve_query_filter(flags, groups, exclude);
+        self.physics.overlap_aabb_filtered(min_x, min_y, max_x, max_y, filter)
+    }
+
+    /// Find entities overlapping a circle filtered by `(flags, groups, exclude)`.
+    pub fn physics_overlap_circle(
+        &self,
+        cx: f32,
+        cy: f32,
+        radius: f32,
+        flags: u32,
+        groups: u32,
+        exclude: u32,
+    ) -> u32 {
+        let filter = self.resolve_query_filter(flags, groups, exclude);
+        self.physics.overlap_circle_filtered(cx, cy, radius, filter)
+    }
+
+    /// Copy the entity IDs collected by the most recent overlap query.
+    pub fn physics_overlap_results(&self) -> Vec<u32> {
+        // SAFETY: wasm32 is single-threaded (and tests run this synchronously).
+        unsafe { (&*std::ptr::addr_of!(crate::physics::OVERLAP_RESULTS)).clone() }
+    }
+
+    /// Sorted `[entity_id, grounded | (sliding << 1), ...]` pairs from the last `update()`.
+    pub fn character_states(&self) -> &[u32] {
+        &self.physics.frame_character_states
     }
 }
 

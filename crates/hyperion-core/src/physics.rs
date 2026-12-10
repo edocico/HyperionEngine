@@ -227,6 +227,40 @@ mod world {
         pub max_force_direction_y: f32,     // 4B
     }  // 20 bytes total, naturally aligned
 
+    pub const QUERY_EXCLUDE_SENSORS: u32 = 1 << 0;
+    pub const QUERY_USE_GROUPS: u32 = 1 << 1;
+    pub const QUERY_USE_EXCLUDE: u32 = 1 << 2;
+
+    /// Build a Rapier `QueryFilter` from the wire `(flags, groups, exclude_body)` tuple.
+    /// Bit 0 (`QUERY_EXCLUDE_SENSORS`) calls `.exclude_sensors()`.
+    /// Bit 1 (`QUERY_USE_GROUPS`) applies `InteractionGroups` with low 16 bits
+    /// membership and high 16 bits filter under `InteractionTestMode::And`
+    /// (matching `CommandType::SetCollisionGroups`).
+    /// Bit 2 (`QUERY_USE_EXCLUDE`) excludes `exclude_body` when resolved.
+    pub fn build_query_filter(
+        flags: u32,
+        groups: u32,
+        exclude_body: Option<RigidBodyHandle>,
+    ) -> QueryFilter<'static> {
+        let mut filter = QueryFilter::default();
+        if flags & QUERY_EXCLUDE_SENSORS != 0 {
+            filter = filter.exclude_sensors();
+        }
+        if flags & QUERY_USE_GROUPS != 0 {
+            filter = filter.groups(InteractionGroups::new(
+                Group::from_bits_truncate(groups & 0xFFFF),
+                Group::from_bits_truncate(groups >> 16),
+                InteractionTestMode::And,
+            ));
+        }
+        if flags & QUERY_USE_EXCLUDE != 0
+            && let Some(body_handle) = exclude_body
+        {
+            filter = filter.exclude_rigid_body(body_handle);
+        }
+        filter
+    }
+
     /// The physics world's scale and gravity (step 8b, decision 4 (iii)).
     ///
     /// `Engine::configure_physics` validates one, applies it and keeps it as
@@ -307,6 +341,9 @@ mod world {
         // Frame event buffers — cleared in Engine::update(), accumulated across N ticks
         pub frame_collision_events: Vec<HyperionCollisionEvent>,
         pub frame_contact_force_events: Vec<HyperionContactForceEvent>,
+        /// Sorted `[entity_id, grounded | (sliding << 1), ...]` pairs refilled at
+        /// the end of every `Engine::update` for bulk WASM transfer (step 8b).
+        pub frame_character_states: Vec<u32>,
 
         /// Reverse map: collider -> external entity ID, for event translation
         /// and the scene queries. Keyed by the WHOLE handle (index and
@@ -397,6 +434,7 @@ mod world {
                 force_recv,
                 frame_collision_events: Vec::new(),
                 frame_contact_force_events: Vec::new(),
+                frame_character_states: Vec::new(),
                 collider_to_entity: std::collections::HashMap::new(),
                 removed_colliders: Vec::new(),
                 joint_map: std::collections::HashMap::new(),
@@ -464,14 +502,47 @@ mod world {
             self.rigid_body_set.len() as u32
         }
 
+        /// Rebuild `frame_character_states` sorted by external entity id:
+        /// `[entity_id, grounded | (is_sliding_down_slope << 1), ...]`.
+        pub fn refill_character_states(&mut self) {
+            self.frame_character_states.clear();
+            let mut ids: Vec<u32> = self.character_map.keys().copied().collect();
+            ids.sort_unstable();
+            self.frame_character_states.reserve(ids.len() * 2);
+            for ext_id in ids {
+                let s = &self.character_map[&ext_id].state;
+                let bits = u32::from(s.grounded) | (u32::from(s.is_sliding_down_slope) << 1);
+                self.frame_character_states.push(ext_id);
+                self.frame_character_states.push(bits);
+            }
+        }
+
         /// Cast a ray and return the external entity ID of the closest hit, or -1.
         /// Results (toi, normal) written to RAYCAST_RESULT static buffer.
+        /// Uses `QueryFilter::default()` (unfiltered); see `raycast_filtered`.
         pub fn raycast(&self, ox: f32, oy: f32, dx: f32, dy: f32, max_toi: f32) -> i32 {
+            self.raycast_filtered(ox, oy, dx, dy, max_toi, QueryFilter::default())
+        }
+
+        /// Cast a ray with a caller-supplied `QueryFilter`.
+        ///
+        /// The ray stays solid (`solid = true`): a ray whose origin is inside
+        /// a collider hits that collider immediately at `toi = 0.0` unless it
+        /// is filtered out (for example via `QUERY_USE_EXCLUDE`).
+        pub fn raycast_filtered(
+            &self,
+            ox: f32,
+            oy: f32,
+            dx: f32,
+            dy: f32,
+            max_toi: f32,
+            filter: QueryFilter<'_>,
+        ) -> i32 {
             let qp = self.broad_phase.as_query_pipeline(
                 self.narrow_phase.query_dispatcher(),
                 &self.rigid_body_set,
                 &self.collider_set,
-                QueryFilter::default(),
+                filter,
             );
             // Normalise the direction so `max_toi` and the reported `toi` are
             // in world units regardless of what the caller passed. Before the
@@ -504,11 +575,23 @@ mod world {
         /// Find all entities whose colliders overlap the given AABB.
         /// Returns the count; entity IDs written to OVERLAP_RESULTS (deduplicated).
         pub fn overlap_aabb(&self, min_x: f32, min_y: f32, max_x: f32, max_y: f32) -> u32 {
+            self.overlap_aabb_filtered(min_x, min_y, max_x, max_y, QueryFilter::default())
+        }
+
+        /// Filtered AABB overlap query; see `overlap_aabb`.
+        pub fn overlap_aabb_filtered(
+            &self,
+            min_x: f32,
+            min_y: f32,
+            max_x: f32,
+            max_y: f32,
+            filter: QueryFilter<'_>,
+        ) -> u32 {
             let qp = self.broad_phase.as_query_pipeline(
                 self.narrow_phase.query_dispatcher(),
                 &self.rigid_body_set,
                 &self.collider_set,
-                QueryFilter::default(),
+                filter,
             );
             let aabb = Aabb::new(Vector::new(min_x, min_y), Vector::new(max_x, max_y));
             // SAFETY: wasm32 is single-threaded
@@ -533,11 +616,22 @@ mod world {
         /// Find all entities whose colliders overlap a circle at (cx, cy) with given radius.
         /// Returns the count; entity IDs written to OVERLAP_RESULTS (deduplicated, shared with overlap_aabb).
         pub fn overlap_circle(&self, cx: f32, cy: f32, radius: f32) -> u32 {
+            self.overlap_circle_filtered(cx, cy, radius, QueryFilter::default())
+        }
+
+        /// Filtered circle overlap query; see `overlap_circle`.
+        pub fn overlap_circle_filtered(
+            &self,
+            cx: f32,
+            cy: f32,
+            radius: f32,
+            filter: QueryFilter<'_>,
+        ) -> u32 {
             let qp = self.broad_phase.as_query_pipeline(
                 self.narrow_phase.query_dispatcher(),
                 &self.rigid_body_set,
                 &self.collider_set,
-                QueryFilter::default(),
+                filter,
             );
             let shape = Ball::new(radius);
             let pose = Pose::translation(cx, cy);

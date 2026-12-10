@@ -6,7 +6,10 @@
 
 use hyperion_core::components::*;
 use hyperion_core::engine::{Engine, FIXED_DT};
-use hyperion_core::physics::{HyperionCollisionEvent, PhysicsBodyHandle, PhysicsColliderHandle, PhysicsConfig};
+use hyperion_core::physics::{
+    HyperionCollisionEvent, PhysicsBodyHandle, PhysicsColliderHandle, PhysicsConfig,
+    QUERY_EXCLUDE_SENSORS, QUERY_USE_EXCLUDE, QUERY_USE_GROUPS,
+};
 use hyperion_core::rapier2d;
 use hyperion_core::ring_buffer::{Command, CommandType};
 
@@ -1774,4 +1777,188 @@ fn p49_snapshot_restore_rederives_character_up_from_restored_gravity() {
     assert!(dst.snapshot_restore(&snapshot));
     let up = dst.physics.character_map[&1].controller.up;
     assert_eq!((up.x, up.y), (0.0, -1.0), "restore must derive controller up from restored gravity");
+}
+
+// ─────────────────────────────────────────────────────────────────
+// Step 8b Task 6: sorted character table, query filters, contracts.
+// ─────────────────────────────────────────────────────────────────
+
+fn collision_groups(id: u32, membership: u16, filter: u16) -> Command {
+    let packed = u32::from(membership) | (u32::from(filter) << 16);
+    let mut p = [0u8; 16];
+    p[0..4].copy_from_slice(&packed.to_le_bytes());
+    cmd(CommandType::SetCollisionGroups, id, p)
+}
+
+#[test]
+fn p50_character_states_table_is_sorted_and_tracks_lifecycle() {
+    let mut e = world_of(0.0, -9.81, 1.0);
+    e.process_commands(&[
+        spawn2d(9), body(9, 2), collider(9, 0, 0.5, 0.0), cmd(CommandType::CreateCharacterController, 9, [0u8; 16]),
+        spawn2d(2), body(2, 2), collider(2, 0, 0.5, 0.0), cmd(CommandType::CreateCharacterController, 2, [0u8; 16]),
+        spawn2d(5), body(5, 2), collider(5, 0, 0.5, 0.0), cmd(CommandType::CreateCharacterController, 5, [0u8; 16]),
+        // Entity 10 has a body & collider, no controller: must never enter the table.
+        spawn2d(10), setpos(10, 50.0, 0.0), body(10, 1), collider(10, 0, 0.5, 0.0),
+    ]);
+    e.update(FIXED_DT);
+    assert_eq!(e.character_states(), &[2, 0, 5, 0, 9, 0], "table must be sorted by external id");
+
+    // Destroy controller 5 and despawn entity 9; update(0.0) (zero ticks) must still refill the table.
+    e.process_commands(&[
+        cmd(CommandType::DestroyCharacterController, 5, [0u8; 16]),
+        despawn(9),
+    ]);
+    e.update(0.0);
+    assert_eq!(e.character_states(), &[2, 0], "destroyed controller and despawned entity leave the table immediately");
+    assert!(!e.physics.character_map.contains_key(&10));
+}
+
+#[test]
+fn p51_character_states_table_encodes_grounded_and_sliding_bits() {
+    // Grounded = bit 0 (1), is_sliding_down_slope = bit 1 (2).
+    let mut e = world_of(0.0, -9.81, 1.0);
+    // Entity 1: floor at y = -2.0 (box 20x2 => top at y = -1.0).
+    // Entity 2: character ball r=0.5 at (0, 0) pushed down to floor -> grounded=true, sliding=false => bits=1.
+    e.process_commands(&[
+        spawn2d(1), setpos(1, 0.0, -2.0), body(1, 1), collider(1, 1, 20.0, 2.0),
+        spawn2d(2), setpos(2, 0.0, 0.0), body(2, 2), collider(2, 0, 0.5, 0.0),
+        cmd(CommandType::CreateCharacterController, 2, [0u8; 16]),
+        // Entity 3: tall vertical wall at x = 101.5 (box 1x20 => left face at x = 101.0), far from floor [-10, 10].
+        // Entity 4: airborne character ball r=0.5 at (100.0, 0.0) pushed diagonally (1.0, -1.0) into wall at x=101.0.
+        spawn2d(3), setpos(3, 101.5, 0.0), body(3, 1), collider(3, 1, 1.0, 20.0),
+        spawn2d(4), setpos(4, 100.0, 0.0), body(4, 2), collider(4, 0, 0.5, 0.0),
+        cmd(CommandType::CreateCharacterController, 4, [0u8; 16]),
+    ]);
+    e.update(FIXED_DT);
+
+    // Settle entity 2 onto the floor, then walk horizontally across it (grounded, not sliding -> bits 1).
+    e.process_commands(&[f2(CommandType::MoveCharacter, 2, 0.0, -0.6)]);
+    e.update(FIXED_DT);
+    e.process_commands(&[
+        f2(CommandType::MoveCharacter, 2, 0.2, 0.0),
+        f2(CommandType::MoveCharacter, 4, 1.0, -1.0),
+    ]);
+    e.update(FIXED_DT);
+    assert_eq!(e.character_states(), &[2, 1, 4, 2], "grounded -> bit0 (1); airborne push down wall -> bit1 (2)");
+}
+
+#[test]
+fn p52_query_filters_sensors_groups_and_exclude() {
+    let mut e = world_of(0.0, 0.0, 1.0);
+    let mut sensor_flag = [0u8; 16];
+    sensor_flag[0] = 1;
+    // Entity 1 (at x=5): sensor; Entity 2 (at x=10): solid with membership=0x0001, filter=0x0002;
+    // Entity 3 (at x=0): solid enclosing the ray origin (radius 2).
+    e.process_commands(&[
+        spawn2d(1), setpos(1, 5.0, 0.0), body(1, 1), collider(1, 1, 2.0, 2.0),
+        cmd(CommandType::SetColliderSensor, 1, sensor_flag),
+        spawn2d(2), setpos(2, 10.0, 0.0), body(2, 1), collider(2, 1, 2.0, 2.0),
+        collision_groups(2, 0x0001, 0x0002),
+        spawn2d(3), setpos(3, 0.0, 0.0), body(3, 1), collider(3, 0, 2.0, 0.0),
+    ]);
+    e.update(FIXED_DT);
+
+    // flags = 0 keeps QueryFilter::default() (hits sensor 1).
+    assert_eq!(e.physics_raycast(3.0, 0.0, 1.0, 0.0, 20.0, 0, 0, 0), 1);
+
+    // EXCLUDE_SENSORS skips sensor 1 and hits solid 2; overlaps skip sensor 1 too.
+    assert_eq!(e.physics_raycast(3.0, 0.0, 1.0, 0.0, 20.0, QUERY_EXCLUDE_SENSORS, 0, 0), 2);
+    assert_eq!(e.physics_overlap_aabb(3.0, -2.0, 12.0, 2.0, 0, 0, 0), 2);
+    assert_eq!(e.physics_overlap_results(), vec![1, 2]);
+    assert_eq!(e.physics_overlap_aabb(3.0, -2.0, 12.0, 2.0, QUERY_EXCLUDE_SENSORS, 0, 0), 1);
+    assert_eq!(e.physics_overlap_results(), vec![2]);
+    assert_eq!(e.physics_overlap_circle(7.5, 0.0, 5.0, QUERY_EXCLUDE_SENSORS, 0, 0), 1);
+    assert_eq!(e.physics_overlap_results(), vec![2]);
+
+    // USE_GROUPS (And mode): entity 2 is (membership=0x0001, filter=0x0002).
+    // Query matching it needs (membership=0x0002, filter=0x0001) -> packed (0x0001 << 16) | 0x0002 = 0x0001_0002.
+    let match_groups = 0x0001_0002u32;
+    let swapped_groups = 0x0002_0001u32;
+    assert_eq!(e.physics_raycast(7.0, 0.0, 1.0, 0.0, 10.0, QUERY_USE_GROUPS, match_groups, 0), 2);
+    assert_eq!(e.physics_raycast(7.0, 0.0, 1.0, 0.0, 10.0, QUERY_USE_GROUPS, swapped_groups, 0), -1, "swapped halves must miss");
+    assert_eq!(e.physics_overlap_aabb(8.0, -2.0, 12.0, 2.0, QUERY_USE_GROUPS, match_groups, 0), 1);
+    assert_eq!(e.physics_overlap_aabb(8.0, -2.0, 12.0, 2.0, QUERY_USE_GROUPS, swapped_groups, 0), 0);
+    assert_eq!(e.physics_overlap_circle(10.0, 0.0, 2.0, QUERY_USE_GROUPS, match_groups, 0), 1);
+    assert_eq!(e.physics_overlap_circle(10.0, 0.0, 2.0, QUERY_USE_GROUPS, swapped_groups, 0), 0);
+
+    // USE_EXCLUDE: solid ray starting inside entity 3 hits 3 at flags=0, skips 3 with exclude=3.
+    assert_eq!(e.physics_raycast(0.0, 0.0, 1.0, 0.0, 20.0, 0, 0, 0), 3);
+    assert_eq!(e.physics_raycast(0.0, 0.0, 1.0, 0.0, 20.0, QUERY_USE_EXCLUDE | QUERY_EXCLUDE_SENSORS, 0, 3), 2);
+    assert_eq!(e.physics_overlap_aabb(-3.0, -3.0, 12.0, 3.0, QUERY_USE_EXCLUDE | QUERY_EXCLUDE_SENSORS, 0, 3), 1);
+    assert_eq!(e.physics_overlap_results(), vec![2]);
+    assert_eq!(e.physics_overlap_circle(5.0, 0.0, 8.0, QUERY_USE_EXCLUDE | QUERY_EXCLUDE_SENSORS, 0, 3), 1);
+    assert_eq!(e.physics_overlap_results(), vec![2]);
+    // Excluding a non-existent id must not panic.
+    assert_eq!(e.physics_raycast(0.0, 0.0, 1.0, 0.0, 20.0, QUERY_USE_EXCLUDE, 0, 9999), 3);
+}
+
+#[test]
+fn p53_sensor_teleport_cycles_emit_exact_counts() {
+    let mut e = world_of(0.0, 0.0, 1.0);
+    let mut sensor_flag = [0u8; 16];
+    sensor_flag[0] = 1;
+    e.process_commands(&[
+        spawn2d(1), setpos(1, 0.0, 0.0), body(1, 1), collider(1, 1, 2.0, 2.0),
+        cmd(CommandType::SetColliderSensor, 1, sensor_flag), events(1, 1),
+        spawn2d(2), setpos(2, 20.0, 0.0), body(2, 0), collider(2, 0, 0.5, 0.0),
+        events(2, 1),
+    ]);
+    e.update(FIXED_DT);
+    assert!(e.physics.frame_collision_events.is_empty());
+
+    const K: usize = 4;
+    let mut started = 0;
+    let mut stopped = 0;
+    for _ in 0..K {
+        e.process_commands(&[teleport(2, 0.0, 0.0, 0.0)]);
+        e.update(FIXED_DT);
+        assert_eq!(e.physics.frame_collision_events.len(), 1);
+        let ev = e.physics.frame_collision_events[0];
+        assert_eq!((ev.event_type, ev.is_sensor, ev.removed), (0, 1, 0));
+        started += 1;
+
+        e.process_commands(&[teleport(2, 20.0, 0.0, 0.0)]);
+        e.update(FIXED_DT);
+        assert_eq!(e.physics.frame_collision_events.len(), 1);
+        let ev = e.physics.frame_collision_events[0];
+        assert_eq!((ev.event_type, ev.is_sensor, ev.removed), (1, 1, 0));
+        stopped += 1;
+    }
+    assert_eq!((started, stopped), (K, K));
+}
+
+#[test]
+fn p54_started_precedes_stopped_in_one_multi_tick_update() {
+    let mut e = world_of(0.0, 0.0, 1.0);
+    let mut sensor_flag = [0u8; 16];
+    sensor_flag[0] = 1;
+    // Thin sensor at x=0 (width 0.4 => [-0.2, 0.2]); dynamic ball at x=-2.0 accelerated via impulse across one 6-tick frame.
+    e.process_commands(&[
+        spawn2d(1), setpos(1, 0.0, 0.0), body(1, 1), collider(1, 1, 0.4, 4.0),
+        cmd(CommandType::SetColliderSensor, 1, sensor_flag), events(1, 1),
+        spawn2d(2), setpos(2, -2.0, 0.0), body(2, 0), collider(2, 0, 0.2, 0.0),
+        events(2, 1),
+    ]);
+    e.update(FIXED_DT); // create bodies at x=-2.0 first
+    e.process_commands(&[f2(CommandType::ApplyImpulse, 2, 4.0, 0.0)]);
+    e.update(FIXED_DT * 6.0);
+    let evs = &e.physics.frame_collision_events;
+    assert_eq!(evs.len(), 2, "must emit exactly Started and Stopped in one multi-tick update, got {:?}", evs);
+    assert_eq!(evs[0].event_type, 0, "Started must precede Stopped");
+    assert_eq!(evs[1].event_type, 1, "Stopped must follow Started");
+}
+
+#[test]
+fn p55_queries_are_blind_until_first_fixed_step_after_creation() {
+    let mut e = world_of(0.0, 0.0, 1.0);
+    e.process_commands(&[spawn2d(1), setpos(1, 0.0, 0.0), body(1, 1), collider(1, 1, 2.0, 2.0)]);
+    e.update(0.0); // 0 fixed steps -> PendingRigidBody/PendingCollider not flushed to Rapier yet!
+    assert_eq!(e.physics_raycast(-5.0, 0.0, 1.0, 0.0, 20.0, 0, 0, 0), -1);
+    assert_eq!(e.physics_overlap_aabb(-2.0, -2.0, 2.0, 2.0, 0, 0, 0), 0);
+    assert_eq!(e.physics_overlap_circle(0.0, 0.0, 3.0, 0, 0, 0), 0);
+
+    e.update(FIXED_DT); // first fixed step creates the Rapier body & collider and updates BroadPhase
+    assert_eq!(e.physics_raycast(-5.0, 0.0, 1.0, 0.0, 20.0, 0, 0, 0), 1);
+    assert_eq!(e.physics_overlap_aabb(-2.0, -2.0, 2.0, 2.0, 0, 0, 0), 1);
+    assert_eq!(e.physics_overlap_circle(0.0, 0.0, 3.0, 0, 0, 0), 1);
 }
