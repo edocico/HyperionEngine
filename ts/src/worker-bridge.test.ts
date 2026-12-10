@@ -2,6 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { createDirectBridge, createWorkerBridge, createFullIsolationBridge } from './worker-bridge';
 import { WasmBuildError, WorkerStartError, type InitializedWasm } from './wasm-loader';
 import { EMPTY_PHYSICS_FRAME } from './physics-wire';
+import { extractUnread } from './ring-buffer';
 
 // Phase 5b §4.2: `transparentCount` and `entityIdsGeneration` must reach
 // `latestRenderState` in every mode. The worker messages are untyped, so these
@@ -389,5 +390,76 @@ describe('Task 7 build options, ready features, error classes, and physicsConfig
     }
     expect(EMPTY_PHYSICS_FRAME.collisions.byteLength).toBe(0);
     coreBridge.destroy();
+  });
+
+  it('Task 9 Mode B & A: tick messages carry post-flush head so a lagging worker reads only each tick\'s commands', async () => {
+    vi.stubGlobal('Worker', FakeWorker);
+    vi.stubGlobal('MessageChannel', FakeChannel);
+    vi.stubGlobal('crossOriginIsolated', true);
+
+    const bridgeB = createWorkerBridge();
+    const wB = FakeWorker.all.at(-1)!;
+    const initB = wB.postMessage.mock.calls[0][0] as { type: string; commandBuffer: SharedArrayBuffer };
+    wB.deliver({ type: 'ready', features: { physics2d: false, devTools: false, physicsDebug: false } });
+    await bridgeB.ready();
+
+    // Flush tick 1 (entity 10) and tick 2 (entity 20) BEFORE worker processes tick 1.
+    bridgeB.commandBuffer.spawnEntity(10);
+    bridgeB.tick(1 / 60);
+    const tick1Msg = wB.postMessage.mock.calls.at(-1)![0] as { type: string; seq: number; head?: number };
+    expect(tick1Msg.head).toBeTypeOf('number');
+    expect(tick1Msg.head!).toBeGreaterThan(0);
+
+    bridgeB.commandBuffer.spawnEntity(20);
+    bridgeB.tick(1 / 60);
+    const tick2Msg = wB.postMessage.mock.calls.at(-1)![0] as { type: string; seq: number; head?: number };
+    expect(tick2Msg.head!).toBeGreaterThan(tick1Msg.head!);
+
+    // Lagging worker drains tick 1 up to tick1Msg.head, then tick 2 up to tick2Msg.head:
+    const bytes1 = extractUnread(initB.commandBuffer, tick1Msg.head).bytes;
+    expect(bytes1.length).toBe(6);
+    expect(new DataView(bytes1.buffer, bytes1.byteOffset).getUint32(1, true)).toBe(10);
+
+    const bytes2 = extractUnread(initB.commandBuffer, tick2Msg.head).bytes;
+    expect(bytes2.length).toBe(6);
+    expect(new DataView(bytes2.buffer, bytes2.byteOffset).getUint32(1, true)).toBe(20);
+    bridgeB.destroy();
+
+    // Mode A also stamps post-flush head on tick messages.
+    const canvas = { clientWidth: 100, clientHeight: 100, transferControlToOffscreen: () => ({}) } as unknown as HTMLCanvasElement;
+    vi.stubGlobal('window', { devicePixelRatio: 1 });
+    const bridgeA = createFullIsolationBridge(canvas);
+    const ecsWorker = FakeWorker.all[FakeWorker.all.length - 2];
+    const renderWorker = FakeWorker.all[FakeWorker.all.length - 1];
+    ecsWorker.deliver({ type: 'ready', features: { physics2d: false, devTools: false, physicsDebug: false } });
+    renderWorker.deliver({ type: 'ready' });
+    await bridgeA.ready();
+
+    bridgeA.commandBuffer.spawnEntity(33);
+    bridgeA.tick(1 / 60);
+    const tickA = ecsWorker.postMessage.mock.calls.at(-1)![0] as { type: string; head?: number };
+    expect(tickA.head).toBe(6);
+    bridgeA.destroy();
+  });
+
+  it('Task 9 Mode C: reads up to post-flush head on each tick', async () => {
+    vi.stubGlobal('crossOriginIsolated', true);
+    const pushed: number[] = [];
+    const base = fakeInitWasm(0);
+    const glue = {
+      ...base.glue,
+      engine_push_commands: (bytes: Uint8Array) => {
+        for (let off = 0; off + 6 <= bytes.length; off += 6) {
+          pushed.push(new DataView(bytes.buffer, bytes.byteOffset + off).getUint32(1, true));
+        }
+      },
+    };
+    const bridge = await createDirectBridge(async () => ({ glue, output: base.output }));
+    bridge.commandBuffer.spawnEntity(41);
+    bridge.tick(1 / 60);
+    bridge.commandBuffer.spawnEntity(42);
+    bridge.tick(1 / 60);
+    expect(pushed).toEqual([41, 42]);
+    bridge.destroy();
   });
 });

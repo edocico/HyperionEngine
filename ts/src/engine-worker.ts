@@ -41,6 +41,8 @@ interface TickMessage {
   dt: number;
   /** The bridge's number for this tick, echoed in `tick-done` (TickSequencer). */
   seq?: number;
+  /** Producer ring write head recorded right after this tick's flush. */
+  head?: number;
 }
 
 type WorkerMessage = InitMessage | TickMessage | StateHashMessage;
@@ -97,7 +99,7 @@ self.onmessage = async (event: MessageEvent<WorkerMessage>) => {
     case "tick": {
       if (!wasm || !commandBuffer) return;
 
-      const { bytes } = extractUnread(commandBuffer);
+      const { bytes } = extractUnread(commandBuffer, msg.head);
       if (bytes.length > 0) {
         wasm.engine_push_commands(bytes);
       }

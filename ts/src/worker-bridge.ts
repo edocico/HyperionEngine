@@ -249,7 +249,8 @@ export function createWorkerBridge(
     },
     tick(dt: number) {
       commandBuffer.flush();
-      worker.postMessage({ type: "tick", dt, seq: ticks.send() });
+      const head = producer.writeHead;
+      worker.postMessage({ type: "tick", dt, seq: ticks.send(), head });
     },
     get nextTickSeq() {
       return ticks.nextSeq;
@@ -466,7 +467,8 @@ export function createFullIsolationBridge(
     },
     tick(dt: number) {
       commandBuffer.flush();
-      ecsWorker.postMessage({ type: "tick", dt, seq: ticksA.send() });
+      const head = producer.writeHead;
+      ecsWorker.postMessage({ type: "tick", dt, seq: ticksA.send(), head });
     },
     get nextTickSeq() {
       return ticksA.nextSeq;
@@ -592,8 +594,9 @@ export async function createDirectBridge(
     },
     tick(dt: number) {
       commandBuffer.flush();
+      const head = producer.writeHead;
       const seq = ticksC.send();
-      const { bytes } = extractUnread(buffer as SharedArrayBuffer);
+      const { bytes } = extractUnread(buffer as SharedArrayBuffer, head);
       if (bytes.length > 0) {
         engine.engine_push_commands(bytes);
       }

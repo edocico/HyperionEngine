@@ -7,10 +7,11 @@
  *
  * The contract every bridge keeps: once the engine has processed tick `s`, it
  * has consumed every command written before tick `s` was sent. A flush happens
- * at the start of `tick()`, before `send()`, so a command written now is
- * consumed by the tick numbered `nextSeq` at the latest — earlier, when a
- * lagging worker handles an older tick after the write (it reads up to the
- * write head). `processed.seq >= nextSeq-at-write` therefore proves it consumed.
+ * at the start of `tick()`, before `send()` and before reading the post-flush
+ * `head` carried by that tick, so tick `s` consumes **only** up to `head_s`
+ * (never overtaking commands flushed for later ticks when a worker lags). A
+ * despawn stamped at `nextSeq` is flushed before `head_{nextSeq}`, so
+ * `processed.seq >= nextSeq-at-write` still proves it consumed.
  */
 export class TickSequencer {
   private sent = 0;
