@@ -863,3 +863,72 @@ describe('deriveLightGroups: the light list (round step 7)', () => {
     expect(renderer).toMatch(/frameState\.lightGroups = deriveLightGroups\(frameState\);/);
   });
 });
+
+describe('deriveLightGroups — SDF oversize and occluderOrder', () => {
+  it('widens culling ONLY for shadow casters when sdfOversize > 1, leaving lights and receivers on viewport planes', () => {
+    // At [-10, 10], x = -12.5 with r = 0.5 is outside viewport planes and inside 1.2 oversize [-14, 14].
+    const base = scene([
+      light(0xffff, 1),
+      drawable(RECV),
+      drawable(CAST, 0xffff, { x: -12.5, r: 0.5 }),
+    ]);
+
+    const atDefault = deriveLightGroups({ ...base, sdfOversize: 1.0, canvasWidth: 1920, canvasHeight: 1080 });
+    expect(atDefault.occluderMasks).toEqual([]);
+    expect(atDefault.sdfSets).toEqual([]);
+    expect([...atDefault.occluderOrder]).toEqual([]);
+
+    const padded = deriveLightGroups({ ...base, sdfOversize: 1.2, canvasWidth: 1920, canvasHeight: 1080 });
+    expect(padded.occluderMasks).toEqual([0xffff]);
+    expect(padded.sdfSets).toEqual([{ occluderLayers: 1 }]);
+    expect([...padded.occluderOrder]).toEqual([2]);
+
+    // Lights and receivers at x = -12.5 stay excluded from viewport lists even when sdfOversize = 1.2.
+    const offscreenLightRecv = deriveLightGroups({
+      ...scene([
+        light(0b01, 1, { x: -12.5, r: 0.5 }),
+        drawable(RECV, 0b01, { x: -12.5, r: 0.5 }),
+      ]),
+      sdfOversize: 1.2,
+      canvasWidth: 1920,
+      canvasHeight: 1080,
+    });
+    expect([...offscreenLightRecv.lightOrder]).toEqual([]);
+    expect(offscreenLightRecv.lightMasks).toEqual([]);
+  });
+
+  it('packs CASTS_SHADOW primitives 0..5 contiguously by primType in occluderOrder and records occluderRanges', () => {
+    const LINE = 1, BEZIER = 3, BOX_SHADOW = 5;
+    const s = scene([
+      light(0xffff, 1),                                    // slot 0: Light2D (never in occluderOrder)
+      drawable(RECV),                                      // slot 1: Quad receiver only
+      drawable(CAST | BOX_SHADOW, 0b01),                   // slot 2: BoxShadow caster
+      drawable(CAST | 0, 0b01),                            // slot 3: Quad caster
+      drawable(CAST | LINE, 0b10),                         // slot 4: Line caster
+      drawable(CAST | 0, 0b01),                            // slot 5: Quad caster
+      drawable(CAST | BEZIER, 0b01, { x: -12.5, r: 0.5 }), // slot 6: Bezier off-screen caster (in oversize margin)
+    ]);
+    const g = deriveLightGroups({ ...s, sdfOversize: 1.2, canvasWidth: 1920, canvasHeight: 1080 });
+    expect([...g.occluderOrder]).toEqual([3, 5, 4, 6, 2]);
+    expect(g.occluderRanges).toEqual([
+      [0, 2], // type 0 (Quad): slots 3, 5
+      [2, 1], // type 1 (Line): slot 4
+      [3, 0], // type 2 (SDFGlyph)
+      [3, 1], // type 3 (BezierPath): slot 6
+      [4, 0], // type 4 (Gradient)
+      [4, 1], // type 5 (BoxShadow): slot 2
+    ]);
+  });
+
+  it('uses quantized computeSdfRect scales when canvasWidth/Height are given and 2*oversize-1 fallback when omitted', () => {
+    // 20x20 canvas at oversize 1.001 => min pad 1 texel => buf=10, sdf=12 => scale 1.2 ([-12, 12]),
+    // whereas unquantized 2*1.001 - 1 = 1.002 ([-10.02, 10.02]).
+    const s = scene([
+      light(0xffff, 1),
+      drawable(RECV),
+      drawable(CAST, 0xffff, { x: -11.2, r: 0.2 }),
+    ]);
+    expect([...deriveLightGroups({ ...s, sdfOversize: 1.001 }).occluderOrder]).toEqual([]);
+    expect([...deriveLightGroups({ ...s, sdfOversize: 1.001, canvasWidth: 20, canvasHeight: 20 }).occluderOrder]).toEqual([2]);
+  });
+});

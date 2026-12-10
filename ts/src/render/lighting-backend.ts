@@ -35,11 +35,11 @@ export function followLightingBackend(
 
 /**
  * The quality settings the lit backend ignores when they differ from the
- * default: the light buffer and the SDF are fixed at `halfResolution`, without
- * padding. `shadowSteps` is honoured; `cascades` and `deterministic` belong to
- * `gi`.
+ * default: the light buffer stays at `halfResolution` (whereas `sdfOversize`
+ * pads the SDF target and `shadowSteps` is honoured); `cascades` and
+ * `deterministic` belong to `gi`.
  */
 export function unsupportedLightingQuality(quality: LightingQuality): Array<keyof LightingQuality> {
-  const fixed: Array<keyof LightingQuality> = ['bufferScale', 'sdfOversize'];
+  const fixed: Array<keyof LightingQuality> = ['bufferScale'];
   return fixed.filter((key) => quality[key] !== DEFAULT_LIGHTING_QUALITY[key]);
 }
