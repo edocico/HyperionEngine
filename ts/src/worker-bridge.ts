@@ -1,5 +1,17 @@
 import { ExecutionMode } from "./capabilities";
 import type { LightingQuality } from "./lighting-api";
+import type { ResolvedPhysicsConfig } from "./types";
+import {
+  BUILD_META,
+  EMPTY_WASM_FEATURES,
+  WasmBuildError,
+  WorkerStartError,
+  featuresOf,
+  loadEngineGlue,
+  type WasmBuild,
+  type WasmFeatures,
+  type WasmLoader,
+} from "./wasm-loader";
 import {
   createRingBuffer,
   RingBufferProducer,
@@ -8,6 +20,11 @@ import {
 import { BackpressuredProducer } from "./backpressure";
 import { WorkerSupervisor } from "./supervisor";
 import { TickSequencer } from "./tick-sequencer";
+
+export interface BridgeOptions {
+  build?: WasmBuild;
+  physicsConfig?: ResolvedPhysicsConfig;
+}
 
 const RING_BUFFER_CAPACITY = 64 * 1024; // 64KB command buffer
 
@@ -54,6 +71,8 @@ export interface GPURenderState {
 export interface EngineBridge {
   mode: ExecutionMode;
   commandBuffer: BackpressuredProducer;
+  /** Compile-time WASM features detected once the build is ready. */
+  readonly wasmFeatures?: WasmFeatures;
   /** Send a tick signal. In Mode C, this runs synchronously. */
   tick(dt: number): void;
   /** Wait for the engine to be ready. */
@@ -92,8 +111,9 @@ export interface EngineBridge {
  * Create the engine bridge for Mode B (Partial Isolation: Worker ECS + Main Thread Render).
  */
 export function createWorkerBridge(
-  mode: ExecutionMode.PartialIsolation
+  options: BridgeOptions = {},
 ): EngineBridge {
+  const build: WasmBuild = options.build ?? "core";
   const sab = createRingBuffer(RING_BUFFER_CAPACITY) as SharedArrayBuffer;
   const producer = new RingBufferProducer(sab);
   const commandBuffer = new BackpressuredProducer(producer);
@@ -115,21 +135,57 @@ export function createWorkerBridge(
   let nextHashRequestId = 1;
 
   let readyResolve: () => void;
-  const readyPromise = new Promise<void>((resolve) => {
+  let readyReject: (err: Error) => void;
+  let settled = false;
+  const readyPromise = new Promise<void>((resolve, reject) => {
     readyResolve = resolve;
+    readyReject = reject;
   });
 
+  let wasmFeatures: WasmFeatures = EMPTY_WASM_FEATURES;
   let latestRenderState: GPURenderState | null = null;
 
   const ticks = new TickSequencer();
+
+  function failReady(err: Error) {
+    if (!settled) {
+      settled = true;
+      readyReject(err);
+    }
+  }
+
+  worker.onerror = (event) => {
+    const message = (event as { message?: string } | undefined)?.message ?? "Engine Worker failed to load";
+    failReady(new WorkerStartError(`Engine Worker failed: ${message}`));
+  };
+  worker.onmessageerror = () => {
+    failReady(new WorkerStartError("Engine Worker message deserialization failed"));
+  };
 
   worker.onmessage = (event) => {
     const msg = event.data;
     if (msg.type === "tick-done") ticks.ack(msg.seq, msg.tickCount);
     if (msg.type === "ready") {
-      readyResolve();
+      wasmFeatures = (msg.features as WasmFeatures | undefined) ?? EMPTY_WASM_FEATURES;
+      if (!settled) {
+        settled = true;
+        readyResolve();
+      }
     } else if (msg.type === "error") {
       console.error("Engine Worker error:", msg.error);
+      if (msg.stage === "wasm-load") {
+        const errBuild = (msg.build as WasmBuild | undefined) ?? build;
+        const meta = BUILD_META[errBuild];
+        failReady(new WasmBuildError({
+          build: errBuild,
+          reason: "load",
+          specifier: (msg.specifier as string | undefined) ?? meta.specifier,
+          npmScript: (msg.npmScript as string | undefined) ?? meta.npmScript,
+          cause: msg.error,
+        }));
+      } else {
+        failReady(new WorkerStartError(`Engine Worker error: ${String(msg.error)}`));
+      }
     } else if (msg.type === "state-hash-result") {
       const pending = hashRequests.get(msg.requestId);
       if (pending) {
@@ -166,11 +222,19 @@ export function createWorkerBridge(
     }
   };
 
-  worker.postMessage({ type: "init", commandBuffer: sab });
+  worker.postMessage({
+    type: "init",
+    commandBuffer: sab,
+    build,
+    physicsConfig: options.physicsConfig,
+  });
 
   return {
-    mode,
+    mode: ExecutionMode.PartialIsolation,
     commandBuffer,
+    get wasmFeatures() {
+      return wasmFeatures;
+    },
     tick(dt: number) {
       commandBuffer.flush();
       worker.postMessage({ type: "tick", dt, seq: ticks.send() });
@@ -206,8 +270,10 @@ export function createWorkerBridge(
  * The canvas is transferred to the Render Worker via OffscreenCanvas.
  */
 export function createFullIsolationBridge(
-  canvas: HTMLCanvasElement
+  canvas: HTMLCanvasElement,
+  options: BridgeOptions = {},
 ): EngineBridge {
+  const build: WasmBuild = options.build ?? "core";
   const sab = createRingBuffer(RING_BUFFER_CAPACITY) as SharedArrayBuffer;
   const producer = new RingBufferProducer(sab);
   const commandBuffer = new BackpressuredProducer(producer);
@@ -239,30 +305,69 @@ export function createFullIsolationBridge(
 
   let readyResolve: () => void;
   let readyReject: (err: Error) => void;
+  let settledA = false;
   const readyPromise = new Promise<void>((resolve, reject) => {
     readyResolve = resolve;
     readyReject = reject;
   });
 
+  let wasmFeaturesA: WasmFeatures = EMPTY_WASM_FEATURES;
   let ecsReady = false;
   let renderReady = false;
   function checkBothReady() {
-    if (ecsReady && renderReady) readyResolve();
+    if (ecsReady && renderReady && !settledA) {
+      settledA = true;
+      readyResolve();
+    }
+  }
+  function failReadyA(err: Error) {
+    if (!settledA) {
+      settledA = true;
+      readyReject(err);
+    }
   }
 
   let latestRenderState: GPURenderState | null = null;
   const ticksA = new TickSequencer();
+
+  ecsWorker.onerror = (event) => {
+    const message = (event as { message?: string } | undefined)?.message ?? "ECS Worker failed to load";
+    failReadyA(new WorkerStartError(`ECS Worker failed: ${message}`));
+  };
+  ecsWorker.onmessageerror = () => {
+    failReadyA(new WorkerStartError("ECS Worker message deserialization failed"));
+  };
+  renderWorker.onerror = (event) => {
+    const message = (event as { message?: string } | undefined)?.message ?? "Render Worker failed to load";
+    failReadyA(new WorkerStartError(`Render Worker failed: ${message}`));
+  };
+  renderWorker.onmessageerror = () => {
+    failReadyA(new WorkerStartError("Render Worker message deserialization failed"));
+  };
 
   ecsWorker.onmessage = (event) => {
     const msg = event.data;
     // Before the entityCount filter below: an empty world still processed the tick.
     if (msg.type === "tick-done") ticksA.ack(msg.seq, msg.tickCount);
     if (msg.type === "ready") {
+      wasmFeaturesA = (msg.features as WasmFeatures | undefined) ?? EMPTY_WASM_FEATURES;
       ecsReady = true;
       checkBothReady();
     } else if (msg.type === "error") {
       console.error("ECS Worker error:", msg.error);
-      readyReject(new Error(`ECS Worker failed: ${msg.error}`));
+      if (msg.stage === "wasm-load") {
+        const errBuild = (msg.build as WasmBuild | undefined) ?? build;
+        const meta = BUILD_META[errBuild];
+        failReadyA(new WasmBuildError({
+          build: errBuild,
+          reason: "load",
+          specifier: (msg.specifier as string | undefined) ?? meta.specifier,
+          npmScript: (msg.npmScript as string | undefined) ?? meta.npmScript,
+          cause: msg.error,
+        }));
+      } else {
+        failReadyA(new WorkerStartError(`ECS Worker failed: ${msg.error}`));
+      }
     } else if (msg.type === "state-hash-result") {
       const pending = hashRequestsA.get(msg.requestId);
       if (pending) {
@@ -318,7 +423,7 @@ export function createFullIsolationBridge(
       checkBothReady();
     } else if (msg.type === "error") {
       console.error("Render Worker error:", msg.error);
-      readyReject(new Error(`Render Worker failed: ${msg.error}`));
+      failReadyA(new WorkerStartError(`Render Worker failed: ${msg.error}`));
     }
   };
 
@@ -334,11 +439,19 @@ export function createFullIsolationBridge(
     [offscreen, channel.port2]
   );
 
-  ecsWorker.postMessage({ type: "init", commandBuffer: sab });
+  ecsWorker.postMessage({
+    type: "init",
+    commandBuffer: sab,
+    build,
+    physicsConfig: options.physicsConfig,
+  });
 
   return {
     mode: ExecutionMode.FullIsolation,
     commandBuffer,
+    get wasmFeatures() {
+      return wasmFeaturesA;
+    },
     tick(dt: number) {
       commandBuffer.flush();
       ecsWorker.postMessage({ type: "tick", dt, seq: ticksA.send() });
@@ -380,27 +493,26 @@ export function createFullIsolationBridge(
  * Create the engine bridge for Mode C (single-thread, no Worker).
  */
 export async function createDirectBridge(
-  /** Loads the WASM module. A seam for tests, which cannot import the real one. */
-  loadWasm: () => Promise<unknown> = () => import("../wasm/hyperion_core.js"),
+  /** Loads an initialized WASM module. A seam for tests, which cannot import the real one. */
+  loadWasm: WasmLoader = loadEngineGlue,
+  options: BridgeOptions = {},
 ): Promise<EngineBridge> {
+  const build: WasmBuild = options.build ?? "core";
   const buffer = createRingBuffer(RING_BUFFER_CAPACITY);
   const producer = new RingBufferProducer(buffer as SharedArrayBuffer);
   const commandBuffer = new BackpressuredProducer(producer);
 
-  const wasm = (await loadWasm()) as { default(): Promise<unknown> };
-  await wasm.default();
+  const { glue } = await loadWasm(build);
+  const wasmFeatures = featuresOf(glue);
 
-  const engine = wasm as unknown as {
+  const engine = glue as unknown as {
     engine_init(): void;
     engine_push_commands(data: Uint8Array): void;
     /** Command bytes discarded because of an unknown opcode (protocol skew). */
     engine_dropped_command_bytes?(): number;
     /** Commands rejected for an out-of-range external entity id. */
     engine_rejected_command_count?(): number;
-  /** Command bytes discarded because of an unknown opcode (protocol skew). */
-  engine_dropped_command_bytes?(): number;
-  /** Commands rejected for an out-of-range external entity id. */
-  engine_rejected_command_count?(): number;
+    engine_physics_configure?(gravity_x: number, gravity_y: number, units_per_meter: number): boolean;
     engine_update(dt: number): void;
     engine_render_state_count(): number;
     engine_render_state_ptr(): number;
@@ -450,6 +562,10 @@ export async function createDirectBridge(
   };
 
   engine.engine_init();
+  if (wasmFeatures.physics2d && options.physicsConfig) {
+    const { gravity, unitsPerMeter } = options.physicsConfig;
+    engine.engine_physics_configure?.(gravity.x, gravity.y, unitsPerMeter);
+  }
 
   let latestRenderState: GPURenderState | null = null;
   const ticksC = new TickSequencer();
@@ -457,6 +573,7 @@ export async function createDirectBridge(
   return {
     mode: ExecutionMode.SingleThread,
     commandBuffer,
+    wasmFeatures,
     getStateHash() {
       return Promise.resolve(engine.engine_state_hash?.() ?? null);
     },

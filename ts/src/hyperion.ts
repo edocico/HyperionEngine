@@ -9,6 +9,13 @@ import {
   createDirectBridge,
   createFullIsolationBridge,
 } from './worker-bridge';
+import {
+  BUILD_META,
+  EMPTY_WASM_FEATURES,
+  WasmBuildError,
+  type WasmBuild,
+  type WasmFeatures,
+} from './wasm-loader';
 import type { Renderer, OutlineOptions } from './renderer';
 import type { GpuFrameTiming, PassTiming } from './render/gpu-profiler';
 import type { PixelProbeRequest, PixelProbeResult, TransformsProbeResult } from './render/debug-probe';
@@ -168,6 +175,9 @@ export class Hyperion implements Disposable {
       fallbackChain.push(ExecutionMode.SingleThread);
     }
 
+    const build: WasmBuild = config.physics === '2d' ? 'physics' : 'core';
+    const bridgeOptions = { build, physicsConfig: config.physicsConfig };
+
     let bridge: EngineBridge | null = null;
     let rendererOnMain = true;
 
@@ -181,30 +191,48 @@ export class Hyperion implements Disposable {
             console.warn('[Hyperion] No WebGPU adapter on main thread, skipping Mode A');
             continue;
           }
-          bridge = createFullIsolationBridge(config.canvas);
+          bridge = createFullIsolationBridge(config.canvas, bridgeOptions);
           rendererOnMain = false;
         } else if (mode === ExecutionMode.PartialIsolation && caps.sharedArrayBuffer) {
-          bridge = createWorkerBridge(mode);
+          bridge = createWorkerBridge(bridgeOptions);
           rendererOnMain = true;
         } else {
-          bridge = await createDirectBridge();
+          bridge = await createDirectBridge(undefined, bridgeOptions);
           rendererOnMain = true;
         }
         await bridge.ready();
         break;
       } catch (err) {
-        console.warn(`[Hyperion] Mode ${mode} failed, trying next fallback:`, err);
         bridge?.destroy();
         bridge = null;
         rendererOnMain = true;
+        if (err instanceof WasmBuildError) {
+          throw err;
+        }
+        console.warn(`[Hyperion] Mode ${mode} failed, trying next fallback:`, err);
       }
     }
 
     if (!bridge) {
       // Last resort: Mode C should always work
-      bridge = await createDirectBridge();
+      bridge = await createDirectBridge(undefined, bridgeOptions);
       await bridge.ready();
       rendererOnMain = true;
+    }
+
+    const features = bridge.wasmFeatures ?? EMPTY_WASM_FEATURES;
+    if (config.physics === '2d' && !features.physics2d) {
+      bridge.destroy();
+      const meta = BUILD_META.physics;
+      throw new WasmBuildError({
+        build: 'physics',
+        reason: 'missing-feature',
+        specifier: meta.specifier,
+        npmScript: meta.npmScript,
+      });
+    }
+    if (config.physics === false && features.physics2d) {
+      console.warn("[Hyperion] Loaded WASM build includes physics-2d even though config.physics is false");
     }
 
     let renderer: Renderer | null = null;
@@ -219,6 +247,11 @@ export class Hyperion implements Disposable {
     const instance = new Hyperion(config, bridge, renderer);
     instance.inputManager.attach(config.canvas);
     return instance;
+  }
+
+  /** Compile-time WASM features reported by the loaded engine build. */
+  get wasmFeatures(): WasmFeatures {
+    return this.bridge.wasmFeatures ?? EMPTY_WASM_FEATURES;
   }
 
   /** The execution mode label (e.g., "A", "B", "C"). */

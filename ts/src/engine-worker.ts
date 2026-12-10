@@ -8,14 +8,27 @@
  */
 
 import { extractUnread, HEARTBEAT_W1_OFFSET } from "./ring-buffer";
+import type { ResolvedPhysicsConfig } from "./types";
+import {
+  loadEngineGlue,
+  featuresOf,
+  WasmBuildError,
+  type WasmBuild,
+} from "./wasm-loader";
 import { captureRenderState, type WasmEngine } from "./worker-render-state";
 
-let wasm: WasmEngine | null = null;
+type PhysicsWasmEngine = WasmEngine & {
+  engine_physics_configure?: (gravity_x: number, gravity_y: number, units_per_meter: number) => boolean;
+};
+
+let wasm: PhysicsWasmEngine | null = null;
 let commandBuffer: SharedArrayBuffer | null = null;
 
 interface InitMessage {
   type: "init";
   commandBuffer: SharedArrayBuffer;
+  build?: WasmBuild;
+  physicsConfig?: ResolvedPhysicsConfig;
 }
 
 interface StateHashMessage {
@@ -37,17 +50,33 @@ self.onmessage = async (event: MessageEvent<WorkerMessage>) => {
 
   switch (msg.type) {
     case "init": {
+      const build: WasmBuild = msg.build ?? "core";
       try {
-        const wasmModule = await import("../wasm/hyperion_core.js");
-        await wasmModule.default();
-        wasm = wasmModule as unknown as WasmEngine;
+        const { glue } = await loadEngineGlue(build);
+        const features = featuresOf(glue);
+        wasm = glue as unknown as PhysicsWasmEngine;
         commandBuffer = msg.commandBuffer;
 
         wasm.engine_init();
+        if (features.physics2d && msg.physicsConfig) {
+          const { gravity, unitsPerMeter } = msg.physicsConfig;
+          wasm.engine_physics_configure?.(gravity.x, gravity.y, unitsPerMeter);
+        }
 
-        self.postMessage({ type: "ready" });
+        self.postMessage({ type: "ready", features });
       } catch (e) {
-        self.postMessage({ type: "error", error: String(e) });
+        if (e instanceof WasmBuildError) {
+          self.postMessage({
+            type: "error",
+            error: e.message,
+            stage: "wasm-load",
+            build: e.build,
+            specifier: e.specifier,
+            npmScript: e.npmScript,
+          });
+        } else {
+          self.postMessage({ type: "error", error: String(e) });
+        }
       }
       break;
     }

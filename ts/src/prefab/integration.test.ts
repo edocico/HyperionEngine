@@ -90,6 +90,7 @@ function defaultConfig(): ResolvedConfig {
     textureStreaming: false,
     streamingBudgetBytesPerFrame: 256 * 1024,
     physicsConfig: { unitsPerMeter: 1, gravity: { x: 0, y: -9.81 } },
+    physics: false,
   };
 }
 

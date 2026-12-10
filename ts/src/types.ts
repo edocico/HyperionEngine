@@ -26,6 +26,8 @@ export interface HyperionConfig {
    * validates it, in every build.
    */
   physicsConfig?: PhysicsConfigOptions;
+  /** Which WASM build to load: `false` (core, default) or `'2d'` (`ts/wasm-physics`). */
+  physics?: false | '2d';
 }
 
 /** The physics world's scale and gravity, both optional (`physicsConfig`). */
@@ -65,6 +67,7 @@ export interface ResolvedConfig {
   textureStreaming: boolean;
   streamingBudgetBytesPerFrame: number;
   physicsConfig: ResolvedPhysicsConfig;
+  physics: false | '2d';
 }
 
 /** Live engine statistics. */
@@ -148,6 +151,10 @@ export function validateConfig(config: HyperionConfig): ResolvedConfig {
   if (maxEntities > MAX_GPU_ENTITIES) {
     throw new Error(`maxEntities (${maxEntities}) exceeds MAX_GPU_ENTITIES (${MAX_GPU_ENTITIES}): the GPU buffers hold that many rows`);
   }
+  const physics = config.physics === undefined ? false : config.physics;
+  if (physics !== false && physics !== '2d') {
+    throw new Error(`Invalid physics option '${String(physics)}': expected false or '2d'`);
+  }
   return {
     canvas: config.canvas,
     maxEntities,
@@ -162,6 +169,7 @@ export function validateConfig(config: HyperionConfig): ResolvedConfig {
     textureStreaming: config.textureStreaming ?? false,
     streamingBudgetBytesPerFrame: config.streamingBudgetBytesPerFrame ?? 256 * 1024,
     physicsConfig: resolvePhysicsConfig(config.physicsConfig),
+    physics,
   };
 }
 

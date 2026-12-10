@@ -109,3 +109,19 @@ describe('physicsConfig (step 8b, decision 4 (iii-b), U2)', () => {
       .toEqual({ x: (gx / unitsPerMeter) * 100, y: (gy / unitsPerMeter) * 100 });
   });
 });
+
+describe('physics build option (step 8b, Task 7)', () => {
+  const canvas = {} as HTMLCanvasElement;
+
+  it('defaults physics to false and accepts false or 2d', () => {
+    expect(validateConfig({ canvas }).physics).toBe(false);
+    expect(validateConfig({ canvas, physics: false }).physics).toBe(false);
+    expect(validateConfig({ canvas, physics: '2d' }).physics).toBe('2d');
+  });
+
+  it('throws on any value other than false or 2d', () => {
+    for (const bad of ['3d', true, 'yes', 1, null] as unknown[]) {
+      expect(() => validateConfig({ canvas, physics: bad as never }), String(bad)).toThrow();
+    }
+  });
+});

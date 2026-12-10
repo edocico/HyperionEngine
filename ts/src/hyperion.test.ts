@@ -1,7 +1,22 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { MockInstance } from 'vitest';
+vi.mock('./worker-bridge', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./worker-bridge')>();
+  return {
+    ...actual,
+    createWorkerBridge: vi.fn(actual.createWorkerBridge),
+    createDirectBridge: vi.fn(actual.createDirectBridge),
+    createFullIsolationBridge: vi.fn(actual.createFullIsolationBridge),
+  };
+});
 import { Hyperion } from './hyperion';
-import type { EngineBridge } from './worker-bridge';
+import {
+  type EngineBridge,
+  createWorkerBridge,
+  createDirectBridge,
+  createFullIsolationBridge,
+} from './worker-bridge';
+import { WasmBuildError, WorkerStartError } from './wasm-loader';
 import type { Renderer } from './renderer';
 import type { ResolvedConfig } from './types';
 import { ExecutionMode } from './capabilities';
@@ -103,6 +118,7 @@ function defaultConfig(): ResolvedConfig {
     textureStreaming: false,
     streamingBudgetBytesPerFrame: 256 * 1024,
     physicsConfig: { unitsPerMeter: 1, gravity: { x: 0, y: -9.81 } },
+    physics: false,
   };
 }
 
@@ -1280,5 +1296,129 @@ describe('Hyperion entity id reuse (step 1b)', () => {
     parent.destroy();
     child.parent(parent.id);
     expect(setParent).toHaveLastReturnedWith(false);
+  });
+});
+
+describe('Hyperion.create build selection, fallback chain, and wasmFeatures (step 8b, Task 7, P3)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.mocked(createWorkerBridge).mockReset();
+    vi.mocked(createDirectBridge).mockReset();
+    vi.mocked(createFullIsolationBridge).mockReset();
+  });
+
+  function stubEnv() {
+    vi.stubGlobal('crossOriginIsolated', true);
+    vi.stubGlobal('SharedArrayBuffer', SharedArrayBuffer);
+  }
+
+  function fakeCanvas(): HTMLCanvasElement {
+    return {
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    } as unknown as HTMLCanvasElement;
+  }
+
+  function okBridge(mode: ExecutionMode, features = { physics2d: false, devTools: false, physicsDebug: false }): EngineBridge {
+    const b = mockBridge();
+    b.mode = mode;
+    (b as { wasmFeatures?: unknown }).wasmFeatures = features;
+    return b;
+  }
+
+  it('Mode B failing to start (WorkerStartError) falls back to Mode C with the same build and physicsConfig', async () => {
+    stubEnv();
+    const physicsConfig = { unitsPerMeter: 100, gravity: { x: 0, y: -981 } };
+    const bFail = okBridge(ExecutionMode.PartialIsolation);
+    bFail.ready = vi.fn(async () => { throw new WorkerStartError('worker dead'); });
+    const cOk = okBridge(ExecutionMode.SingleThread, { physics2d: true, devTools: false, physicsDebug: false });
+
+    vi.mocked(createWorkerBridge).mockReturnValueOnce(bFail);
+    vi.mocked(createDirectBridge).mockResolvedValueOnce(cOk);
+
+    const engine = await Hyperion.create({
+      canvas: fakeCanvas(),
+      preferredMode: 'B',
+      physics: '2d',
+      physicsConfig,
+    });
+    try {
+      expect(bFail.destroy).toHaveBeenCalledTimes(1);
+      expect(createWorkerBridge).toHaveBeenCalledWith({ build: 'physics', physicsConfig });
+      expect(createDirectBridge).toHaveBeenCalledWith(undefined, { build: 'physics', physicsConfig });
+      expect(engine.wasmFeatures).toEqual({ physics2d: true, devTools: false, physicsDebug: false });
+    } finally {
+      engine.destroy();
+    }
+  });
+
+  it('rethrows WasmBuildError from Mode B at once and never tries Mode C', async () => {
+    stubEnv();
+    const bFail = okBridge(ExecutionMode.PartialIsolation);
+    const buildErr = new WasmBuildError({
+      build: 'physics', reason: 'load', specifier: '../wasm-physics/hyperion_core.js', npmScript: 'build:wasm:physics',
+    });
+    bFail.ready = vi.fn(async () => { throw buildErr; });
+    vi.mocked(createWorkerBridge).mockReturnValueOnce(bFail);
+
+    await expect(
+      Hyperion.create({ canvas: fakeCanvas(), preferredMode: 'B', physics: '2d' }),
+    ).rejects.toBe(buildErr);
+    expect(bFail.destroy).toHaveBeenCalledTimes(1);
+    expect(createDirectBridge).not.toHaveBeenCalled();
+  });
+
+  it('passes { build, physicsConfig } to the last-resort Mode C bridge as well', async () => {
+    stubEnv();
+    const physicsConfig = { unitsPerMeter: 2, gravity: { x: 0, y: -19.62 } };
+    const bFail = okBridge(ExecutionMode.PartialIsolation);
+    bFail.ready = vi.fn(async () => { throw new WorkerStartError('B down'); });
+    const cChainFail = okBridge(ExecutionMode.SingleThread);
+    cChainFail.ready = vi.fn(async () => { throw new WorkerStartError('C chain down'); });
+    const cLast = okBridge(ExecutionMode.SingleThread, { physics2d: true, devTools: false, physicsDebug: false });
+
+    vi.mocked(createWorkerBridge).mockReturnValueOnce(bFail);
+    vi.mocked(createDirectBridge)
+      .mockResolvedValueOnce(cChainFail)
+      .mockResolvedValueOnce(cLast);
+
+    const engine = await Hyperion.create({
+      canvas: fakeCanvas(),
+      preferredMode: 'B',
+      physics: '2d',
+      physicsConfig,
+    });
+    try {
+      expect(createDirectBridge).toHaveBeenNthCalledWith(2, undefined, { build: 'physics', physicsConfig });
+    } finally {
+      engine.destroy();
+    }
+  });
+
+  it('rejects physics: 2d with WasmBuildError missing-feature when physics2d is false, and warns when physics2d loaded unrequested', async () => {
+    stubEnv();
+    const cCore = okBridge(ExecutionMode.SingleThread, { physics2d: false, devTools: false, physicsDebug: false });
+    vi.mocked(createDirectBridge).mockResolvedValueOnce(cCore);
+
+    await expect(
+      Hyperion.create({ canvas: fakeCanvas(), preferredMode: 'C', physics: '2d' }),
+    ).rejects.toMatchObject({
+      name: 'WasmBuildError',
+      build: 'physics',
+      reason: 'missing-feature',
+      npmScript: 'build:wasm:physics',
+    });
+    expect(cCore.destroy).toHaveBeenCalledTimes(1);
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const cPhys = okBridge(ExecutionMode.SingleThread, { physics2d: true, devTools: false, physicsDebug: false });
+    vi.mocked(createDirectBridge).mockResolvedValueOnce(cPhys);
+    const engine = await Hyperion.create({ canvas: fakeCanvas(), preferredMode: 'C', physics: false });
+    try {
+      expect(warn).toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+      engine.destroy();
+    }
   });
 });

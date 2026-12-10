@@ -1,5 +1,19 @@
 export { Hyperion } from './hyperion';
-export type { HyperionConfig, ResolvedConfig, HyperionStats, MemoryStats, CompactOptions, TextureHandle, SpawnOptions } from './types';
+export type { HyperionConfig, ResolvedConfig, HyperionStats, MemoryStats, CompactOptions, TextureHandle, SpawnOptions, PhysicsConfigOptions, ResolvedPhysicsConfig } from './types';
+export {
+  WasmBuildError,
+  WorkerStartError,
+  loadEngineGlue,
+  featuresOf,
+  PHYSICS_EXPORTS,
+} from './wasm-loader';
+export type {
+  WasmBuild,
+  WasmFeatures,
+  WasmBuildErrorReason,
+  InitializedWasm,
+  WasmLoader,
+} from './wasm-loader';
 export type { HyperionPlugin } from './plugin';
 export type { HookPhase, HookFn } from './game-loop';
 export type { SystemViews } from './system-views';
