@@ -125,10 +125,15 @@ async () => {
     if (ONLY.length && !ONLY.includes(name)) continue;
     tab.click();
     await wait(3500);
+    const activeTab = document.querySelector('.tab.active')?.textContent.trim() ?? null;
+    const wrongActiveTab = activeTab !== name && !tab.classList.contains('active');
     const leaves = [...document.querySelectorAll('*')].filter((n) => n.children.length === 0);
     out[name] = {
       summary: leaves.map((n) => n.textContent.trim()).filter((t) => /\d+\/\d+ passed/.test(t)).at(-1) ?? null,
-      failed: leaves.filter((n) => /^✕/.test(n.textContent.trim())).map((n) => n.parentElement.textContent.trim().slice(0, 100)),
+      failed: [
+        ...(wrongActiveTab ? [`wrong active tab: expected '${name}', got '${activeTab ?? 'none'}'`] : []),
+        ...leaves.filter((n) => /^✕/.test(n.textContent.trim())).map((n) => n.parentElement.textContent.trim().slice(0, 100)),
+      ],
       pending: leaves.filter((n) => /^⏳/.test(n.textContent.trim())).map((n) => n.parentElement.textContent.trim().slice(0, 60)),
     };
   }

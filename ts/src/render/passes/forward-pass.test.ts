@@ -399,9 +399,8 @@ describe('packed index 0: white in every tier-sampling primitive, no light in li
     expect(body(prelude, 'sampleTier'), 'sampleTier stays in texture coordinates').not.toMatch(/1\.0 - in\.uv/);
     // Once per composed module, in sampleTierOrWhite: a second turn-over in a library's <p>_shade or <p>_fs would
     // draw that library's images upside down again, and no other headless test sees it (on the GPU, 2D Twins reads
-    // a textured quad and a textured line only). No library computes 1.0 - in.uv.y for another purpose; one that had
-    // to would be named here.
-    const flips = (text: string): number => text.match(/1\.0\s*-\s*in\.uv\.y/g)?.length ?? 0;
+    // a textured quad and a textured line only). Match any `<ident>.uv.y` so a flip on a copy is caught too (5h).
+    const flips = (text: string): number => text.match(/1\.0\s*-\s*\w+\.uv\.y/g)?.length ?? 0;
     const composed: Array<[string, string]> = [...PRIMITIVE_LIBRARIES.map((l): [string, string] => [l.name, moduleOf(l.name)]), ['uber', uber]];
     // Every module at once (each count over the whole comment-stripped module, and the functions holding them).
     const found = composed.map(([name, src]) => ({

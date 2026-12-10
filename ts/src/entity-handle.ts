@@ -189,12 +189,14 @@ export interface LightOptions {
   /** Multiplier applied to `color` on the way to the GPU. Default 1. */
   energy?: number;
   /**
-   * World units. Default 100. Within ±3.4e38 (a finite f32), except on a
-   * directional light (which is clamped), and never NaN: `light()` does not
-   * check, a value past the f32 range reaches the wire as ±inf (the
-   * `Float32Array` write: 1e39 is finite in JS, not in f32), and Rust rejects
-   * a non-finite `SetPrimParams0` whole, so the light loses its colour too and
-   * lights nothing.
+   * World units. Default 100. Finite f32 (within ±3.4e38, though on `point`,
+   * `spot` and `sprite` lights quads stop rasterizing past ~3e7 NDC on real
+   * GPUs; keep practical world bounds well below that), except on a directional
+   * light (which is clamped), and never NaN: `light()` does not check, a
+   * value past the f32 range reaches the wire as ±inf (the `Float32Array` write:
+   * 1e39 is finite in JS, not in f32), and Rust rejects a non-finite
+   * `SetPrimParams0` whole, so the light loses its colour too and lights
+   * nothing.
    * - `point`, `spot`: the light's radius, which is also its culling radius:
    *   a light whose z is more than `range` outside the camera's near-far span
    *   lights nothing (see {@link EntityHandle.light}). 0 or less: the light
@@ -478,7 +480,7 @@ export class EntityHandle implements Disposable {
     return this;
   }
 
-  /** Mark entity as opaque (default, front-to-back sorting). Returns `this` for chaining. */
+  /** Mark entity as opaque (default: depth-write opaque pass bucketed by primitive type, drawn before transparents). Returns `this` for chaining. */
   opaque(): this {
     this.check();
     this._producer!.setTransparent(this._id, 0);

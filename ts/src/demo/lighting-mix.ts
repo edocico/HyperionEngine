@@ -396,7 +396,7 @@ const rowZText = (z: number): string => (Number.isNaN(z) ? 'none' : z.toFixed(3)
  * read is refused whatever its overlap, which was drawn at other depths than
  * the ones it is judged against; a light with no row (NaN) is only printed.
  * When P stays on top, its rule offers a swap that never reached the rows
- * only while the rows leave it open (one missing, the other at its depth). A
+ * only while the rows leave it open (both missing, or one missing and the other at its depth). A
  * cause found in several reads is named once, at the first, with the values
  * it judged there and how many reads show it. `ambient` is the light buffer's
  * clear: floor − ambient is what the tab's global light adds, which a broken
@@ -444,9 +444,11 @@ export function mixOrderVerdict(before: readonly OrderRead[], after: SwapRead, f
   else if (first === 'Q' && last === 'P') rule = 'the order is reversed: the nearer mix light is drawn first';
   else if (first === 'Q' && last === 'Q') rule = 'the overlap follows the ids or the slots, not the depths: Q has the higher id and the later slot';
   else if (first === 'P' && last === 'P') {
-    const stale = 'the light list is stale (its buffer rewritten only when the light count changes)';
-    rule = 'P stays on top whatever the depths: its .transparent() moves it after Q, '
-      + (undecided ? `${stale}, or the swap never reached the rows (${rowsAfter}; ${wantAfter})` : `or ${stale}`);
+    if (!unswapped) {
+      const stale = 'the light list is stale (its buffer rewritten only when the light count changes)';
+      rule = 'P stays on top whatever the depths: its .transparent() moves it after Q, '
+        + (undecided ? `${stale}, or the swap never reached the rows (${rowsAfter}; ${wantAfter})` : `or ${stale}`);
+    }
   } else if (!(first === 'P' && last === 'Q')) {
     rule = `the overlap is neither P nor Q in a phase: with P nearer ${before.length > 0 ? phase(first, before[0].overlap, 'P') : 'no read'}, `
       + `after the swap ${phase(last, after.overlap, 'Q')}`;
@@ -520,10 +522,10 @@ export function listVerdict(reads: ListReads, floor: Rgb, target: Rgb): Verdict 
       ? 'M is not drawn just inside its listed limit, the far plane + its range'
       : `M is drawn just inside its listed limit, but not at its target: ${ulpsOff(inside, target).toFixed(1)} fp16 ULP off`);
   }
-  if (!close(outside, floor)) {
-    if (Number.isFinite(mRowZ.outside) && Math.abs(mRowZ.outside + depths.outside) > M_ROW_Z_TOL) {
-      problems.push(`M's depth did not reach its row (row z ${rowZText(mRowZ.outside)}, set depth ${depths.outside.toFixed(3)})`);
-    } else if (mListed.outside) {
+  if (Number.isFinite(mRowZ.outside) && Math.abs(mRowZ.outside + depths.outside) > M_ROW_Z_TOL) {
+    problems.push(`M's depth did not reach its row (row z ${rowZText(mRowZ.outside)}, set depth ${depths.outside.toFixed(3)})`);
+  } else if (!close(outside, floor)) {
+    if (mListed.outside) {
       problems.push("M is still drawn just outside its listed limit, listed though outside: the list's test keeps it "
         + "(the grouping's margin instead of the cull's exact test, or a bounds z other than M's row z)");
     } else {

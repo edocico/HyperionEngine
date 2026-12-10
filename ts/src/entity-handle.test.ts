@@ -722,6 +722,13 @@ describe('EntityHandle — lighting (Phase 17)', () => {
       new EntityHandle(1, p).light({ type: 'global', shadowIntensity: 1 });
       expect((p.setPrimParams1 as any).mock.calls[0][4]).toBe(1);
       expect(warn).not.toHaveBeenCalled();
+
+      const p2 = mockProducer();
+      const h = new EntityHandle(2, p2).light({ type: 'global' });
+      (p2.setPrimParams1 as any).mockClear();
+      h.shadows(1);
+      expect((p2.setPrimParams1 as any).mock.calls[0][4]).toBe(1);
+      expect(warn).not.toHaveBeenCalled();
     } finally {
       warn.mockRestore();
     }

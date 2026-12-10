@@ -204,9 +204,14 @@ export function shadowLengthVerdict(profile: readonly Rgba[], lit: readonly numb
   const last = profile.length - 1;
   if (!close(profile[last], lit)) problems.push(`still shadowed ${LENGTH_DISTANCES[last]} past the caster: the shadow runs past its range`);
   // One part, without a ';' of its own: the tests strip it to compare the rest.
+  const densityText = texelsPerUnit !== undefined
+    && texelsPerUnit < VALIDATED_TEXELS_PER_UNIT
+    && fmt([texelsPerUnit]) === `${VALIDATED_TEXELS_PER_UNIT}.000`
+    ? texelsPerUnit.toFixed(5)
+    : texelsPerUnit !== undefined ? fmt([texelsPerUnit]) : '';
   const density = texelsPerUnit === undefined
     ? ''
-    : `; light buffer ${fmt([texelsPerUnit])} texels per world unit`
+    : `; light buffer ${densityText} texels per world unit`
       + (texelsPerUnit < VALIDATED_TEXELS_PER_UNIT
         ? `, below the window's validated domain (${VALIDATED_TEXELS_PER_UNIT} and up), where it can fail correct code or pass a wrong range`
         : '');

@@ -52,12 +52,26 @@ describe('directionalShadowVerdict', () => {
     const upwind = directionalShadowVerdict({ S: at(1), U: at(0), Rx: at(1), Ry: at(1) }, floor, sun, ONE_SET);
     expect(upwind.ok).toBe(false);
     expect(upwind.detail).toContain('upwind');
+    expect(upwind.detail).not.toContain('y-mirror');
+    expect(upwind.detail).not.toContain('x-mirror');
     const yMirror = directionalShadowVerdict({ S: at(1), U: at(1), Rx: at(1), Ry: at(0) }, floor, sun, ONE_SET);
     expect(yMirror.ok).toBe(false);
     expect(yMirror.detail).toContain('y-mirror');
+    expect(yMirror.detail).not.toContain('upwind');
+    expect(yMirror.detail).not.toContain('x-mirror');
     const xMirror = directionalShadowVerdict({ S: at(1), U: at(1), Rx: at(0), Ry: at(1) }, floor, sun, ONE_SET);
     expect(xMirror.ok).toBe(false);
     expect(xMirror.detail).toContain('x-mirror');
+    expect(xMirror.detail).not.toContain('upwind');
+    expect(xMirror.detail).not.toContain('y-mirror');
+  });
+
+  it('shadowLengthVerdict never formats a sub-8 density (e.g. 7.99994) as "8.000 ... below the window (8 and up)" (5d)', () => {
+    const profile = [at(0), at(0), at(0), at(0.5), at(1)];
+    const v = shadowLengthVerdict(profile, at(1), sun, 7.99994);
+    expect(v.detail).toContain('below the window');
+    expect(v.detail).not.toContain('8.000 texels per world unit');
+    expect(v.detail).toContain('7.99994 texels per world unit');
   });
 
   it('directionalShadowVerdict: no SDF set means the grouping does not count the sun as shadowed', () => {
@@ -378,6 +392,23 @@ describe('checkDirectional', () => {
     expect(reporter.results()[1].detail).not.toContain('below the window');
     expect(handles.every((h) => h.destroyed)).toBe(true);
     expect(restoreView).toHaveBeenCalledTimes(1);
+
+    // Wiring guard (5e): swapping groups and sdfSets length would go undetected if only {1, 1} was tested.
+    const answersNoSet = [
+      () => [at(1), at(1), at(1), at(1)],
+      () => [at(1), at(1), at(1), at(1), at(1), at(1)],
+      (n: number) => Array(3 * n + 1).fill(at(1)),
+    ];
+    let idxNoSet = 0;
+    const { engine: engineNoSet } = fakeEngine(
+      async (req) => ({ values: answersNoSet[idxNoSet++]((req.world.length - 1) / 3) }),
+      { groups: [{ layers: 1, sdfSet: -1 }], sdfSets: [], layerToGroup: [0, 0] },
+    );
+    const repNoSet = createTestReporter();
+    await checkDirectional(engineNoSet, repNoSet, [], floor, vi.fn());
+    const dirCheck = repNoSet.results().find((r) => r.name === 'Directional shadow');
+    expect(dirCheck?.status).toBe('fail');
+    expect(dirCheck?.detail).toContain("no SDF set for the sun's group: deriveLightGroups does not count the directional light as shadowed");
   });
 
   it("checkDirectional on a 290x580 canvas: 'Directional shadow length' prints 4.119 texels per world unit and marks the run below the window's domain, with the same verdict", async () => {
