@@ -20,6 +20,14 @@ import {
 import { BackpressuredProducer } from "./backpressure";
 import { WorkerSupervisor } from "./supervisor";
 import { TickSequencer } from "./tick-sequencer";
+import {
+  capturePhysicsFrame,
+  servePhysicsQuery,
+  type PhysicsFrame,
+  type PhysicsQueryRequest,
+  type PhysicsQueryResponse,
+  type PhysicsWireWasm,
+} from "./physics-wire";
 
 export interface BridgeOptions {
   build?: WasmBuild;
@@ -105,6 +113,10 @@ export interface EngineBridge {
   readonly nextTickSeq?: number;
   /** The latest tick the engine has fully processed, and its fixed-tick count after it. */
   readonly processed?: { readonly seq: number; readonly tickCount: number };
+  /** Drain FIFO physics frames captured since the last call. */
+  takePhysicsFrames?(): PhysicsFrame[];
+  /** Execute a spatial physics query against the simulation thread. */
+  physicsQuery?(query: PhysicsQueryRequest): Promise<PhysicsQueryResponse>;
 }
 
 /**
@@ -569,6 +581,7 @@ export async function createDirectBridge(
 
   let latestRenderState: GPURenderState | null = null;
   const ticksC = new TickSequencer();
+  const physicsFrames: PhysicsFrame[] = [];
 
   return {
     mode: ExecutionMode.SingleThread,
@@ -588,6 +601,9 @@ export async function createDirectBridge(
 
       const tickCount = Number(engine.engine_tick_count());
       ticksC.ack(seq, tickCount); // push and update are synchronous here
+      if (wasmFeatures.physics2d) {
+        physicsFrames.push(capturePhysicsFrame(engine as unknown as PhysicsWireWasm));
+      }
       const count = engine.engine_gpu_entity_count();
       // Read in both literals below, empty world included. NaN, never 0, when
       // the build lacks the export (render/frame-inputs.ts).
@@ -692,7 +708,19 @@ export async function createDirectBridge(
       // Already ready.
     },
     destroy() {
-      // Nothing to terminate.
+      physicsFrames.length = 0;
+    },
+    takePhysicsFrames() {
+      return physicsFrames.splice(0);
+    },
+    physicsQuery(query: PhysicsQueryRequest) {
+      if (!wasmFeatures.physics2d) {
+        return Promise.resolve({
+          ok: false as const,
+          error: `Physics query failed: loaded WASM build '${build}' lacks physics-2d. Pass physics: '2d' to Hyperion.create() (rebuild with: npm --prefix ts run build:wasm:physics).`,
+        });
+      }
+      return Promise.resolve(servePhysicsQuery(engine as unknown as PhysicsWireWasm, query));
     },
     get latestRenderState() {
       return latestRenderState;

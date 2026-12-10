@@ -27,7 +27,8 @@ import { MAX_EXTERNAL_ID } from './types';
 import { readFileSync } from 'node:fs';
 import { EntityIdAllocator } from './entity-id-allocator';
 import { BackpressuredProducer } from './backpressure';
-import { RingBufferProducer, extractUnread } from './ring-buffer';
+import { RingBufferProducer, CommandType, extractUnread } from './ring-buffer';
+import type { PhysicsFrame } from './physics-wire';
 import { TickSequencer } from './tick-sequencer';
 import { makeRenderState } from './render-state.fixture';
 
@@ -51,6 +52,7 @@ function mockBridge(): EngineBridge {
       setParent: vi.fn(() => true),
       setListenerPosition: vi.fn(() => true),
       writeCommand: vi.fn(() => true),
+      setAbsentPhysicsHook: vi.fn(),
       flush: vi.fn(),
       setRecordingTap: vi.fn((tap: any) => { recordingTap = tap; }),
       setDespawnWrittenListener: vi.fn(),
@@ -150,10 +152,15 @@ describe('Hyperion', () => {
     expect(engine).toBeInstanceOf(Hyperion);
   });
 
-  it('has physics property', () => {
-    const engine = Hyperion.fromParts(defaultConfig(), mockBridge(), mockRenderer());
-    expect(engine.physics).toBeDefined();
-    expect(engine.physics.raycast(0, 0, 1, 0, 100)).toBeNull();
+  it('has physics property', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const engine = Hyperion.fromParts(defaultConfig(), mockBridge(), mockRenderer());
+      expect(engine.physics).toBeDefined();
+      await expect(engine.physics.raycast(0, 0, 1, 0, 100)).rejects.toThrow(/core.*physics: '2d'/);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('spawn returns an EntityHandle', () => {
@@ -1419,6 +1426,212 @@ describe('Hyperion.create build selection, fallback chain, and wasmFeatures (ste
     } finally {
       warn.mockRestore();
       engine.destroy();
+    }
+  });
+});
+
+function makeSensorExitFrame(entityA: number, entityB: number, removed: number): PhysicsFrame {
+  const collisions = new ArrayBuffer(12);
+  const dv = new DataView(collisions);
+  dv.setUint32(0, entityA, true);
+  dv.setUint32(4, entityB, true);
+  dv.setUint8(8, 1); // stopped
+  dv.setUint8(9, 1); // is_sensor
+  dv.setUint8(10, removed);
+  return {
+    collisions,
+    contactForces: new ArrayBuffer(0),
+    characters: new ArrayBuffer(0),
+  };
+}
+
+describe('Hyperion physics wiring (Task 8)', () => {
+  it('ticks in exact order: drain -> bridge.tick -> drain -> ids.advance (sensor exit before entity:released)', () => {
+    const sab = new SharedArrayBuffer(32 + 64 * 1024);
+    const commandBuffer = new BackpressuredProducer(new RingBufferProducer(sab));
+    const ticks = new TickSequencer();
+    const order: string[] = [];
+    let pendingFrames: PhysicsFrame[] = [];
+    let tickCount = 0;
+
+    const bridge: any = {
+      mode: ExecutionMode.SingleThread,
+      commandBuffer,
+      wasmFeatures: { physics2d: true, devTools: false, physicsDebug: false },
+      latestRenderState: null,
+      ready: vi.fn(async () => {}),
+      destroy: vi.fn(),
+      get nextTickSeq() { return ticks.nextSeq; },
+      get processed() { return ticks.processed; },
+      takePhysicsFrames: vi.fn(() => {
+        const out = pendingFrames;
+        pendingFrames = [];
+        return out;
+      }),
+      tick: vi.fn(() => {
+        order.push('bridge.tick');
+        commandBuffer.flush();
+        const seq = ticks.send();
+        extractUnread(sab);
+        tickCount += 1;
+        ticks.ack(seq, tickCount);
+        // Enqueue post-tick frame produced on the tick that drains before ids.advance releases sensorId
+        if (tickCount === 2) {
+          pendingFrames.push(makeSensorExitFrame(0, 99, 1));
+        }
+      }),
+    };
+
+    const engine = Hyperion.fromParts(defaultConfig(), bridge, mockRenderer());
+    commandBuffer.setDespawnWrittenListener((id) =>
+      (engine as any).ids.written(id, ticks.nextSeq));
+    const sensor = engine.spawn();
+    const other = engine.spawn();
+    const sensorId = sensor.id;
+
+    engine.physics.onSensorExit(other.id, () => order.push('pre-drain:other'));
+    engine.physics.onSensorExit(sensorId, () => order.push('post-drain:sensor'));
+    (engine as unknown as { eventBus: { on(e: string, f: (d: unknown) => void): void } })
+      .eventBus.on('entity:released', (id) => order.push(`entity:released:${id}`));
+
+    sensor.destroy();
+    // Tick 1 consumes the despawn (sets quarantine target tickCount).
+    (engine as any).tick(1 / 60);
+    // Queue a pre-tick frame before Tick 2, and Tick 2 produces the post-tick sensor exit before ids.advance releases sensorId.
+    pendingFrames.push(makeSensorExitFrame(other.id, 77, 0));
+    (engine as any).tick(1 / 60);
+
+    expect(order).toEqual([
+      'bridge.tick',
+      'pre-drain:other',
+      'bridge.tick',
+      'post-drain:sensor',
+      `entity:released:${sensorId}`,
+    ]);
+  });
+
+  it('destroy() inside first drain stops before bridge.tick and renderer.render', () => {
+    const bridge = mockBridge() as any;
+    const renderer = mockRenderer();
+    bridge.wasmFeatures = { physics2d: true, devTools: false, physicsDebug: false };
+    bridge.latestRenderState = makeRenderState({ entityCount: 0 });
+    const pending = [makeSensorExitFrame(1, 2, 0)];
+    bridge.takePhysicsFrames = vi.fn(() => pending.splice(0));
+
+    const engine = Hyperion.fromParts(defaultConfig(), bridge, renderer);
+    engine.physics.onSensorExit(1, () => {
+      engine.destroy();
+    });
+
+    (engine as any).tick(1 / 60);
+    expect(bridge.tick).not.toHaveBeenCalled();
+    expect(renderer.render).not.toHaveBeenCalled();
+  });
+
+  it('destroy() inside second drain stops before ids.advance and renderer.render', () => {
+    const sab = new SharedArrayBuffer(32 + 64 * 1024);
+    const commandBuffer = new BackpressuredProducer(new RingBufferProducer(sab));
+    const renderer = mockRenderer();
+    const ticks = new TickSequencer();
+    const pending: PhysicsFrame[] = [];
+    let tickCount = 0;
+
+    const bridge: any = {
+      mode: ExecutionMode.SingleThread,
+      commandBuffer,
+      wasmFeatures: { physics2d: true, devTools: false, physicsDebug: false },
+      latestRenderState: makeRenderState({ entityCount: 0 }),
+      ready: vi.fn(async () => {}),
+      destroy: vi.fn(),
+      get nextTickSeq() { return ticks.nextSeq; },
+      get processed() { return ticks.processed; },
+      takePhysicsFrames: vi.fn(() => pending.splice(0)),
+      tick: vi.fn(() => {
+        commandBuffer.flush();
+        const seq = ticks.send();
+        extractUnread(sab);
+        tickCount += 1;
+        ticks.ack(seq, tickCount);
+        if (tickCount === 2) {
+          pending.push(makeSensorExitFrame(0, 99, 1));
+        }
+      }),
+    };
+
+    const engine = Hyperion.fromParts(defaultConfig(), bridge, renderer);
+    commandBuffer.setDespawnWrittenListener((id) =>
+      (engine as any).ids.written(id, ticks.nextSeq));
+    const s = engine.spawn();
+    const released = vi.fn();
+    (engine as unknown as { eventBus: { on(e: string, f: (d: unknown) => void): void } })
+      .eventBus.on('entity:released', released);
+    engine.physics.onSensorExit(s.id, () => {
+      engine.destroy();
+    });
+    s.destroy();
+
+    // Tick 1 processes despawn and renders normally.
+    (engine as any).tick(1 / 60);
+    expect(renderer.render).toHaveBeenCalledTimes(1);
+
+    // Tick 2 triggers post-tick sensor exit which calls destroy() before ids.advance and render.
+    (engine as any).tick(1 / 60);
+    expect(bridge.tick).toHaveBeenCalledTimes(2);
+    expect(released).not.toHaveBeenCalled();
+    expect(renderer.render).toHaveBeenCalledTimes(1);
+  });
+
+  it('P14: core build ignores SetPhysicsDebugRender (47) and emits one dev warning total across all physics uses', async () => {
+    const sab = new SharedArrayBuffer(128 + 1024);
+    const commandBuffer = new BackpressuredProducer(new RingBufferProducer(sab));
+    const bridge: EngineBridge = {
+      mode: ExecutionMode.SingleThread,
+      commandBuffer,
+      wasmFeatures: { physics2d: false, devTools: false, physicsDebug: false },
+      tick: vi.fn(),
+      ready: vi.fn(async () => {}),
+      destroy: vi.fn(),
+      latestRenderState: null,
+    };
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const engine = Hyperion.fromParts(defaultConfig(), bridge, mockRenderer());
+
+      // Opcode 47 (SetPhysicsDebugRender) and 50 (SetBoundingRadius) must NOT warn.
+      commandBuffer.writeCommand(CommandType.SetPhysicsDebugRender, 0, new Uint8Array([1]));
+      commandBuffer.writeCommand(CommandType.SetBoundingRadius, 1, new Float32Array([10]));
+      expect(warn).not.toHaveBeenCalled();
+
+      // First real physics use: write a PHYSICS_ONLY command -> warns once.
+      commandBuffer.writeCommand(CommandType.CreateRigidBody, 1, new Uint8Array([0]));
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0][0]).toMatch(/core.*physics: '2d'/);
+
+      // Subsequent physics uses of every kind must warn 0 additional times.
+      engine.physics.isGrounded(1);
+      engine.physics.isSlidingDownSlope(1);
+      engine.physics.onCollisionStart(vi.fn());
+      engine.physics.enableEvents(1, true, true);
+      engine.physics.setGravity(0, -10);
+      await expect(engine.physics.raycast(0, 0, 1, 0, 10)).rejects.toThrow(/core.*physics: '2d'/);
+      await expect(engine.physics.queryAABB(0, 0, 1, 1)).rejects.toThrow(/core.*physics: '2d'/);
+      await expect(engine.physics.queryCircle(0, 0, 1)).rejects.toThrow(/core.*physics: '2d'/);
+      expect(warn).toHaveBeenCalledTimes(1);
+
+      // Separate engine whose VERY FIRST use is a rejected query also warns once.
+      const sab2 = new SharedArrayBuffer(128 + 1024);
+      const bp2 = new BackpressuredProducer(new RingBufferProducer(sab2));
+      const engine2 = Hyperion.fromParts(
+        defaultConfig(),
+        { ...bridge, commandBuffer: bp2 },
+        mockRenderer(),
+      );
+      await expect(engine2.physics.queryCircle(0, 0, 5)).rejects.toThrow(/core.*physics: '2d'/);
+      bp2.writeCommand(CommandType.SetGravity, 0, new Float32Array([0, -10]));
+      expect(warn).toHaveBeenCalledTimes(2);
+    } finally {
+      warn.mockRestore();
     }
   });
 });

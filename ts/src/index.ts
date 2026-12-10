@@ -94,8 +94,10 @@ export type { HotSystemConfig } from './hmr/hot-system';
 
 // Physics API (Phase 15c)
 export { PhysicsAPI } from './physics-api';
-export type { CollisionEvent, ContactForceEvent, RaycastHit, JointHandle, CharacterControllerConfig } from './physics-api';
+export type { CollisionEvent, ContactForceEvent, RaycastHit, JointHandle, CharacterControllerConfig, PhysicsPort } from './physics-api';
 export { drainCollisionEvents, drainContactForceEvents } from './physics-api';
+export { EMPTY_PHYSICS_FRAME } from './physics-wire';
+export type { PhysicsFrame, PhysicsQueryOptions, PhysicsQueryRequest, PhysicsQueryResponse } from './physics-wire';
 
 // 2D lighting (Phase 17)
 export { LightingAPI, DEFAULT_LIGHTING_QUALITY } from './lighting-api';

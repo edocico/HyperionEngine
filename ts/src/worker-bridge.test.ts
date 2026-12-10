@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { createDirectBridge, createWorkerBridge, createFullIsolationBridge } from './worker-bridge';
 import { WasmBuildError, WorkerStartError, type InitializedWasm } from './wasm-loader';
+import { EMPTY_PHYSICS_FRAME } from './physics-wire';
 
 // Phase 5b §4.2: `transparentCount` and `entityIdsGeneration` must reach
 // `latestRenderState` in every mode. The worker messages are untyped, so these
@@ -276,5 +277,117 @@ describe('Task 7 build options, ready features, error classes, and physicsConfig
     expect(glue.engine_physics_configure).toHaveBeenCalledExactlyOnceWith(1, -981, 100);
     expect(bridge.wasmFeatures?.physics2d).toBe(true);
     bridge.destroy();
+  });
+
+  it('Mode C captures physics frames via engine_memory() (no .memory property) in both empty and non-empty count branches, and answers physicsQuery', async () => {
+    const mem = new WebAssembly.Memory({ initial: 1 });
+    const dv = new DataView(mem.buffer);
+    let entityCount = 0;
+
+    // 1 collision event at offset 512 (12 B): entityA=10, entityB=20, stopped=1, sensor=1, removed=1
+    dv.setUint32(512, 10, true);
+    dv.setUint32(516, 20, true);
+    dv.setUint8(520, 1);
+    dv.setUint8(521, 1);
+    dv.setUint8(522, 1);
+    // 1 character state at offset 640 (8 B): [entity=7, bits=3]
+    dv.setUint32(640, 7, true);
+    dv.setUint32(644, 3, true);
+    // Raycast hit [toi, nx, ny] at offset 768
+    dv.setFloat32(768, 4.5, true);
+    dv.setFloat32(772, 0, true);
+    dv.setFloat32(776, -1, true);
+
+    const glue: Record<string, unknown> = {
+      default: vi.fn(),
+      engine_init: () => {},
+      engine_push_commands: () => {},
+      engine_update: () => {},
+      engine_render_state_count: () => entityCount,
+      engine_render_state_ptr: () => 0,
+      engine_render_state_f32_len: () => 0,
+      engine_gpu_entity_count: () => entityCount,
+      engine_gpu_transforms_ptr: () => 0,
+      engine_gpu_transforms_f32_len: () => 0,
+      engine_gpu_bounds_ptr: () => 0,
+      engine_gpu_bounds_f32_len: () => 0,
+      engine_gpu_render_meta_ptr: () => 0,
+      engine_gpu_render_meta_len: () => 0,
+      engine_gpu_tex_indices_ptr: () => 0,
+      engine_gpu_tex_indices_len: () => 0,
+      engine_gpu_prim_params_ptr: () => 0,
+      engine_gpu_prim_params_f32_len: () => 0,
+      engine_gpu_entity_ids_ptr: () => 0,
+      engine_gpu_entity_ids_len: () => 0,
+      engine_listener_x: () => 0,
+      engine_listener_y: () => 0,
+      engine_listener_z: () => 0,
+      engine_tick_count: () => 1n,
+      engine_memory: () => mem, // NOTE: deliberately NO `.memory` property on glue!
+      engine_dirty_count: () => 0,
+      engine_dirty_ratio: () => 0,
+      engine_staging_ptr: () => 0,
+      engine_staging_u32_len: () => 0,
+      engine_staging_indices_ptr: () => 0,
+      engine_staging_indices_len: () => 0,
+      engine_physics_configure: (_gx: number, _gy: number, _upm: number) => true,
+      engine_collision_events_count: () => 1,
+      engine_collision_events_ptr: () => 512,
+      engine_contact_force_events_count: () => 0,
+      engine_contact_force_events_ptr: () => 0,
+      engine_physics_raycast: (_a: number, _b: number, _c: number, _d: number, _e: number, _f: number, _g: number, _h: number) => 10,
+      engine_physics_raycast_result_ptr: () => 768,
+      engine_physics_overlap_aabb: (_a: number, _b: number, _c: number, _d: number, _e: number, _f: number, _g: number) => 0,
+      engine_physics_overlap_circle: (_a: number, _b: number, _c: number, _d: number, _e: number, _f: number) => 0,
+      engine_physics_overlap_results_ptr: () => 0,
+      engine_character_states_count: () => 1,
+      engine_character_states_ptr: () => 640,
+    };
+
+    vi.stubGlobal('crossOriginIsolated', true);
+    const bridge = await createDirectBridge(async () => ({ glue, output: {} }), { build: 'physics' });
+
+    // Empty world (count === 0) still captures physics frames.
+    entityCount = 0;
+    bridge.tick(1 / 60);
+    // Non-empty world (count > 0) also captures physics frames, queued FIFO.
+    entityCount = 2;
+    bridge.tick(1 / 60);
+
+    const frames = bridge.takePhysicsFrames!();
+    expect(frames).toHaveLength(2);
+    expect(new DataView(frames[0].collisions).getUint32(0, true)).toBe(10);
+    expect(new Uint32Array(frames[1].characters)).toEqual(new Uint32Array([7, 3]));
+    expect(bridge.takePhysicsFrames!()).toEqual([]);
+
+    const qRes = await bridge.physicsQuery!({
+      type: 'raycast',
+      ox: 0, oy: 0, dx: 1, dy: 0, maxToi: 20,
+    });
+    expect(qRes).toEqual({
+      ok: true,
+      type: 'raycast',
+      hit: { entityId: 10, toi: 4.5, normalX: 0, normalY: -1 },
+    });
+
+    bridge.destroy();
+  });
+
+  it('Mode C plain core glue does not throw on tick, takePhysicsFrames, or physicsQuery', async () => {
+    vi.stubGlobal('crossOriginIsolated', true);
+    const coreBridge = await createDirectBridge(async () => fakeInitWasm(0));
+    expect(coreBridge.wasmFeatures?.physics2d).toBe(false);
+    expect(() => coreBridge.tick(1 / 60)).not.toThrow();
+    expect(coreBridge.takePhysicsFrames?.() ?? []).toEqual([]);
+    const qRes = await coreBridge.physicsQuery!({
+      type: 'raycast',
+      ox: 0, oy: 0, dx: 1, dy: 0, maxToi: 10,
+    });
+    expect(qRes.ok).toBe(false);
+    if (!qRes.ok) {
+      expect(qRes.error).toMatch(/core.*physics: '2d'/);
+    }
+    expect(EMPTY_PHYSICS_FRAME.collisions.byteLength).toBe(0);
+    coreBridge.destroy();
   });
 });

@@ -95,6 +95,7 @@ export class Hyperion implements Disposable {
   /** External entity ids, reused under quarantine (not readonly: tests shrink it). */
   private ids = new EntityIdAllocator();
   private warnedRawDespawn = false;
+  private warnedAbsentPhysics = false;
   private entityCount = 0;
   private destroyed = false;
   private profiler: ProfilerOverlay | null = null;
@@ -129,6 +130,25 @@ export class Hyperion implements Disposable {
     this.eventBus = new EventBus();
     this.physicsApi = new PhysicsAPI();
     this.physicsApi._initProducer(bridge.commandBuffer);
+    const hasPhysics = Boolean(bridge.wasmFeatures?.physics2d);
+    const loadedBuild: WasmBuild = config.physics === '2d' ? 'physics' : 'core';
+    const warnAbsentPhysics = (): void => {
+      if (this.warnedAbsentPhysics) return;
+      this.warnedAbsentPhysics = true;
+      if (typeof __DEV__ === 'undefined' || !__DEV__) return;
+      console.warn(
+        `[Hyperion] Physics API used on WASM build '${loadedBuild}' without physics-2d. Pass physics: '2d' to Hyperion.create() to enable 2D physics.`,
+      );
+    };
+    this.physicsApi._initPort({
+      hasPhysics,
+      build: loadedBuild,
+      query: hasPhysics && bridge.physicsQuery ? (q) => bridge.physicsQuery!(q) : undefined,
+      onAbsentPhysics: hasPhysics ? undefined : warnAbsentPhysics,
+    });
+    if (!hasPhysics) {
+      bridge.commandBuffer.setAbsentPhysicsHook?.(warnAbsentPhysics);
+    }
     this.lightingApi = new LightingAPI();
     this.lightingApi._init(bridge.commandBuffer, bridge, () => this.camera.viewProjection,
       () => (this.renderer ? textureLayerCounts(this.renderer.textureManager) : undefined));
@@ -905,14 +925,27 @@ export class Hyperion implements Disposable {
     // Send camera position to WASM before tick so it can extrapolate during simulation
     this.bridge.commandBuffer.setListenerPosition(this.cameraApi.x, this.cameraApi.y, 0);
 
+    const preFrames = this.bridge.takePhysicsFrames?.();
+    if (preFrames && preFrames.length > 0) {
+      this.physicsApi._dispatchFrames(preFrames);
+      if (this.destroyed) return;
+    }
+
     this.bridge.tick(dt);
-    this.physicsApi._dispatch();
-    // After the dispatch: a sensor's last exit event names the old entity.
+    if (this.destroyed) return;
+
+    const postFrames = this.bridge.takePhysicsFrames?.();
+    if (postFrames && postFrames.length > 0) {
+      this.physicsApi._dispatchFrames(postFrames);
+      if (this.destroyed) return;
+    }
+    // After the drain: a sensor's last exit event names the old entity.
     const processed = this.bridge.processed;
     if (processed) {
       for (const id of this.ids.advance(processed.seq, processed.tickCount)) {
         this.physicsApi._forgetEntity(id);
         this.eventBus.emit('entity:released', id);
+        if (this.destroyed) return;
       }
     }
     const state = this.bridge.latestRenderState;

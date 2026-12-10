@@ -41,6 +41,49 @@ const ENGINE_LEVEL_COMMANDS: ReadonlySet<number> = new Set<number>([
 ]);
 
 /**
+ * Commands handled exclusively by Rapier when compiled with `physics-2d`
+ * (pinned by test to the core no-op arm in `command_processor.rs`). Excludes
+ * engine-level `SetPhysicsDebugRender` (47) and core-handled `SetBoundingRadius` (50).
+ */
+export const PHYSICS_ONLY_COMMANDS: ReadonlySet<number> = new Set<number>([
+  CommandType.CreateRigidBody,
+  CommandType.DestroyRigidBody,
+  CommandType.CreateCollider,
+  CommandType.DestroyCollider,
+  CommandType.SetLinearDamping,
+  CommandType.SetAngularDamping,
+  CommandType.SetGravityScale,
+  CommandType.SetCCDEnabled,
+  CommandType.ApplyForce,
+  CommandType.ApplyImpulse,
+  CommandType.ApplyTorque,
+  CommandType.SetColliderSensor,
+  CommandType.SetColliderDensity,
+  CommandType.SetColliderRestitution,
+  CommandType.SetColliderFriction,
+  CommandType.SetCollisionGroups,
+  CommandType.CreateRevoluteJoint,
+  CommandType.CreatePrismaticJoint,
+  CommandType.CreateFixedJoint,
+  CommandType.CreateRopeJoint,
+  CommandType.RemoveJoint,
+  CommandType.SetJointMotor,
+  CommandType.SetJointLimits,
+  CommandType.CreateSpringJoint,
+  CommandType.SetSpringParams,
+  CommandType.SetJointAnchorB,
+  CommandType.SetJointAnchorA,
+  CommandType.CreateCharacterController,
+  CommandType.SetCharacterConfig,
+  CommandType.MoveCharacter,
+  CommandType.SetColliderEvents,
+  CommandType.TeleportBody,
+  CommandType.DestroyCharacterController,
+  CommandType.SetCharacterUp,
+  CommandType.SetGravity,
+]);
+
+/**
  * Returns true for commands that must NOT be coalesced (last-write-wins).
  * - Lifecycle: SpawnEntity, DespawnEntity
  * - Physics create/destroy: CreateRigidBody, DestroyRigidBody, CreateCollider, DestroyCollider
@@ -333,6 +376,7 @@ export class BackpressuredProducer {
   private recordingTap: ((type: number, entityId: number, payload: Uint8Array) => void) | null = null;
   private despawnWritten: ((entityId: number) => void) | null = null;
   private referenceGuard: ((entityId: number) => boolean) | null = null;
+  private absentPhysicsHook: (() => void) | null = null;
   /** True from a flush that left commands queued until one drains the queue (noteDeferral). */
   private deferring = false;
 
@@ -361,6 +405,14 @@ export class BackpressuredProducer {
    */
   setReferenceGuard(guard: ((entityId: number) => boolean) | null): void {
     this.referenceGuard = guard;
+  }
+
+  /**
+   * Called at `writeCommand` when a command in `PHYSICS_ONLY_COMMANDS` is
+   * written on a build without `physics-2d` (P14).
+   */
+  setAbsentPhysicsHook(hook: (() => void) | null): void {
+    this.absentPhysicsHook = hook;
   }
 
   get pendingCount(): number {
@@ -396,6 +448,9 @@ export class BackpressuredProducer {
   }
 
   writeCommand(cmd: CommandType, entityId: number, payload?: Float32Array | Uint8Array): boolean {
+    if (this.absentPhysicsHook && PHYSICS_ONLY_COMMANDS.has(cmd)) {
+      this.absentPhysicsHook();
+    }
     this.queue.enqueue(cmd, entityId, payload);
     return true;
   }
