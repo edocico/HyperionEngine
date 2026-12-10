@@ -1,0 +1,20 @@
+{
+  "format": "hyperion-step8b-wasm-requests/1",
+  "head": "605ad11",
+  "date": "2026-12-10T18:42:34.553Z",
+  "href": "http://localhost:4173/?mode=B",
+  "overlayMode": "B",
+  "resources": 5,
+  "wasm": [],
+  "glue": [],
+  "networkRequests": [
+    "reqid=2108 GET http://localhost:4173/?mode=B [200]",
+    "reqid=2109 GET http://localhost:4173/assets/index-CA8JryUB.js [200]",
+    "reqid=2110 GET http://localhost:4173/assets/engine-worker-CbY0MkJo.js [200]",
+    "reqid=2111 GET http://localhost:4173/favicon.ico [404]",
+    "reqid=2112 GET http://localhost:4173/assets/wasm-glue-core-RwIyCzzW.js [200]",
+    "reqid=2113 GET http://localhost:4173/assets/hyperion_core_bg-B3ZdEosh.wasm [200]",
+    "reqid=2114 GET http://localhost:4173/assets/primitives-Dhc4aVDn.js [200]",
+    "reqid=2115 GET http://localhost:4173/assets/probe-checks-BV1mo-r8.js [200]"
+  ]
+}

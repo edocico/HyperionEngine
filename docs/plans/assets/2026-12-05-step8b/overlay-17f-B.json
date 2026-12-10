@@ -1,0 +1,31 @@
+{
+  "format": "hyperion-step8b-overlay/1",
+  "head": "605ad11",
+  "date": "2026-12-10T18:44:35.633Z",
+  "href": "http://localhost:5173/?physics&mode=B",
+  "startedMs": 5312,
+  "reads": 1,
+  "sawError": true,
+  "firstSeenMs": 5312,
+  "seenAtFirstRead": true,
+  "overlay": "WasmBuildError [physics / load]: Failed to load WASM build 'physics' (../wasm-physics/hyperion_core.js). Rebuild with: npm --prefix ts run build:wasm:physics\nRebuild command: npm --prefix ts run build:wasm:physics",
+  "names": {
+    "WasmBuildError": true,
+    "physics": true,
+    "load": true,
+    "npmScript": true
+  },
+  "modeInOverlay": false,
+  "tabs": 0,
+  "hasEngine": false,
+  "hasAdapterLog": false,
+  "infraRootNotes": [
+    "note: <repo>/ts/wasm-physics/hyperion_core_bg.wasm is missing (required for ?physics pages): npm --prefix <repo>/ts run build:wasm:physics, then up again (SKILL.md section 1)"
+  ],
+  "consoleMessages": [
+    "msgid=105 [debug] [vite] connecting...",
+    "msgid=106 [debug] [vite] connected.",
+    "msgid=107 [error] Engine Worker error: Failed to load WASM build 'physics' (../wasm-physics/hyperion_core.js). Rebuild with: npm --prefix ts run build:wasm:physics",
+    "msgid=108 [error] [Hyperion] Failed to initialize harness: WasmBuildError: Failed to load WASM build 'physics' (../wasm-physics/hyperion_core.js). Rebuild with: npm --prefix ts run build:wasm:physics"
+  ]
+}

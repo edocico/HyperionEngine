@@ -1,0 +1,19 @@
+{
+  "format": "hyperion-step8b-wasm-requests/1",
+  "head": "605ad11",
+  "date": "2026-12-10T18:42:49.991Z",
+  "href": "http://localhost:4173/?physics&mode=B",
+  "overlayMode": "B",
+  "resources": 4,
+  "wasm": [],
+  "glue": [],
+  "networkRequests": [
+    "reqid=2116 GET http://localhost:4173/?physics&mode=B [200]",
+    "reqid=2117 GET http://localhost:4173/assets/index-CA8JryUB.js [304]",
+    "reqid=2118 GET http://localhost:4173/assets/engine-worker-CbY0MkJo.js [304]",
+    "reqid=2119 GET http://localhost:4173/assets/wasm-glue-physics-CAnT-R2b.js [200]",
+    "reqid=2120 GET http://localhost:4173/assets/hyperion_core_bg-BttrQ7IB.wasm [200]",
+    "reqid=2121 GET http://localhost:4173/assets/primitives-Dhc4aVDn.js [304]",
+    "reqid=2122 GET http://localhost:4173/assets/probe-checks-BV1mo-r8.js [304]"
+  ]
+}

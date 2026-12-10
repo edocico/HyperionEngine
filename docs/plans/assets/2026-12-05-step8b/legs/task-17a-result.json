@@ -1,0 +1,60 @@
+{
+  "title": "Task 17a: gamba default (/) su B, C, A + cattura M4 B/C",
+  "context": "run no evaluate_script, fetch or curl the steps do not give; a suspicion goes into anomalies; Vite's 304s under ignoreCache are expected",
+  "head": "605ad11",
+  "evidenceDir": "<repo>/docs/plans/assets/2026-12-05-step8b",
+  "sha256": {
+    "coreWasm": "23074f1d3faf97ccd4d390d599012e71ffd0919a8be635a5c2d083b8589d4bf5",
+    "physicsReleaseWasm": "256d7327aa0fef6d58e475186e8438d428fff9b619a769319f45d2fdbc0ebd4b",
+    "captureJs": "9912ecff9444998a1def7229a21e831bb866f2dacf7faad004a1620a19643bb5",
+    "compareMjs": "60bcb2371e78c054f538b2d86aa4b7995f7a9f778869c53046a58cce8063903d"
+  },
+  "wasmFeatures": {
+    "physics2d": false,
+    "devTools": false,
+    "physicsDebug": false
+  },
+  "adapterLine": "[Hyperion] WebGPU adapter: amd / rdna-3, subgroups 32-64",
+  "versions": "Google Chrome 159.0.8154.58; Linux CachyOS Wayland; AMD Phoenix1 (amd / rdna-3, subgroups 32-64)",
+  "leg": {
+    "status": "DONE",
+    "steps": [
+      {
+        "step": "1. tab-runner.js su ?mode={B,C,A}&bench",
+        "status": "PASS",
+        "evidence": "10 tab, 68 check, 0 failed: B 60/4/4, C 61/3/4, A 17/47/4. wasmFeatures { physics2d: false, devTools: false, physicsDebug: false }. step8b-compare.mjs tabs contro harness-m2-{B,C,A}.json: exit 0 (ok: true, compared: 10, missingInRun: [], extraRun: [])."
+      },
+      {
+        "step": "2. Cattura M4 capture.js in Mode B e C (?mode={B,C}&bench) e compare.mjs vs baseline Step 8",
+        "status": "PASS",
+        "evidence": "Catturati 10 tab + statuses in B e C (capture.js SHA-256 9912ecff..., canvas [1715, 1092], css [980, 624], dpr 1.75, __viteWsCloses [], console pulita tranne favicon.ico 404). m4-17a/compare-step8-{B,C}.txt: {B,C} statuses OK; framing differ rispetto alla base Mac M2 Metal (canvas 1960,1248 @ dpr 2 vs 1715,1092 @ dpr 1.75 su Linux Wayland; cross-host atteso e registrato senza ricattura della base)."
+      }
+    ],
+    "files": [
+      "<repo>/docs/plans/assets/2026-12-05-step8b/harness-17a-B.json",
+      "<repo>/docs/plans/assets/2026-12-05-step8b/harness-17a-C.json",
+      "<repo>/docs/plans/assets/2026-12-05-step8b/harness-17a-A.json",
+      "<repo>/docs/plans/assets/2026-12-05-step8b/m4-17a/B-*.json",
+      "<repo>/docs/plans/assets/2026-12-05-step8b/m4-17a/C-*.json",
+      "<repo>/docs/plans/assets/2026-12-05-step8b/m4-17a/statuses-B.json",
+      "<repo>/docs/plans/assets/2026-12-05-step8b/m4-17a/statuses-C.json",
+      "<repo>/docs/plans/assets/2026-12-05-step8b/m4-17a/compare-step8-B.txt",
+      "<repo>/docs/plans/assets/2026-12-05-step8b/m4-17a/compare-step8-C.txt"
+    ],
+    "anomalies": [
+      "Framing Linux Wayland (css [980, 624], dpr 1.75, canvas [1715, 1092]) differisce dalla base Step 8 Mac M2 Retina (dpr 2, canvas [1960, 1248]): compare-step8-{B,C}.txt registra framing differs con statuses OK; il gate M4 Mac M2 resta programmato secondo Opzione 2B.",
+      "Mode A su ?bench parte con canvas 300x150 fino al primo frame disegnato (comportamento atteso), poi passa a [1715, 1092] durante i tab."
+    ]
+  },
+  "verify": {
+    "verdict": "PASS",
+    "perExpectation": [
+      { "expectation": "1. Adapter AMD Phoenix1 e console pulita (al più favicon.ico 404), __viteWsCloses []", "pass": true },
+      { "expectation": "2. wasmFeatures { physics2d: false, devTools: false, physicsDebug: false } in B, C, A", "pass": true },
+      { "expectation": "3. harness-17a-{B,C,A}: 10 tab, 68 check (B 60/4/4, C 61/3/4, A 17/47/4), 0 failed", "pass": true },
+      { "expectation": "4. step8b-compare.mjs tabs vs harness-m2-{B,C,A}.json exit 0", "pass": true },
+      { "expectation": "5. M4 capture.js SHA-256 9912ecff... e compare-step8-{B,C}.txt registrati onestamente", "pass": true }
+    ]
+  },
+  "pass": true
+}
