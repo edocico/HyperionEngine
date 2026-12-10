@@ -1635,3 +1635,113 @@ describe('Hyperion physics wiring (Task 8)', () => {
     }
   });
 });
+
+describe('Hyperion Mode B Task 10 integration', () => {
+  it('destroy() settles pending stateHash with null and pending physics query with AbortError', async () => {
+    class LocalWorker {
+      static instances: LocalWorker[] = [];
+      onmessage: ((e: { data: unknown }) => void) | null = null;
+      onerror: ((e: unknown) => void) | null = null;
+      onmessageerror: ((e: unknown) => void) | null = null;
+      postMessage = vi.fn();
+      constructor(_u: URL, _o?: unknown) {
+        LocalWorker.instances.push(this);
+      }
+      terminate() {}
+      deliver(data: unknown) {
+        this.onmessage?.({ data });
+      }
+    }
+
+    vi.stubGlobal('Worker', LocalWorker);
+    vi.stubGlobal('crossOriginIsolated', true);
+    try {
+      const bridge = createWorkerBridge({ build: 'physics' });
+      const worker = LocalWorker.instances.at(-1)!;
+      worker.deliver({
+        type: 'ready',
+        features: { physics2d: true, devTools: true, physicsDebug: false },
+      });
+      await bridge.ready();
+
+      const engine = Hyperion.fromParts(
+        { ...defaultConfig(), physics: '2d' },
+        bridge,
+        null,
+      );
+
+      const pendingHash = engine.debug!.stateHash();
+      const pendingQuery = engine.physics.raycast(0, 0, 1, 0, 50);
+
+      engine.destroy();
+
+      await expect(pendingHash).resolves.toBeNull();
+      await expect(pendingQuery).rejects.toSatisfy(
+        (e: unknown) => e instanceof DOMException && e.name === 'AbortError',
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('dispatches multiple worker tick-done frames FIFO before the next bridge.tick', async () => {
+    class LocalWorker {
+      static instances: LocalWorker[] = [];
+      onmessage: ((e: { data: unknown }) => void) | null = null;
+      onerror: ((e: unknown) => void) | null = null;
+      onmessageerror: ((e: unknown) => void) | null = null;
+      postMessage = vi.fn();
+      constructor(_u: URL, _o?: unknown) {
+        LocalWorker.instances.push(this);
+      }
+      terminate() {}
+      deliver(data: unknown) {
+        this.onmessage?.({ data });
+      }
+    }
+
+    vi.stubGlobal('Worker', LocalWorker);
+    vi.stubGlobal('crossOriginIsolated', true);
+    try {
+      const bridge = createWorkerBridge({ build: 'physics' });
+      const worker = LocalWorker.instances.at(-1)!;
+      worker.deliver({
+        type: 'ready',
+        features: { physics2d: true, devTools: false, physicsDebug: false },
+      });
+      await bridge.ready();
+
+      const engine = Hyperion.fromParts(
+        { ...defaultConfig(), physics: '2d' },
+        bridge,
+        null,
+      );
+      const exits: number[] = [];
+      engine.physics.onCollisionEnd((a) => exits.push(a));
+
+      // Deliver two tick-done messages ahead of one facade tick
+      for (const a of [11, 22]) {
+        const buf = new ArrayBuffer(12);
+        const dv = new DataView(buf);
+        dv.setUint32(0, a, true);
+        dv.setUint32(4, 99, true);
+        dv.setUint8(8, 1);
+        dv.setUint8(9, 0);
+        worker.deliver({
+          type: 'tick-done',
+          dt: 1 / 60,
+          seq: a === 11 ? 1 : 2,
+          tickCount: a === 11 ? 1 : 2,
+          renderState: { entityCount: 0, listenerX: 0, listenerY: 0, listenerZ: 0, ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0, transparentCount: NaN, entityIdsGeneration: NaN },
+          physics: { collisions: buf, contactForces: new ArrayBuffer(0), characters: new ArrayBuffer(0) },
+        });
+      }
+
+      (engine as any).tick(1 / 60);
+      expect(exits).toEqual([11, 22]);
+      engine.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});

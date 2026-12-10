@@ -91,6 +91,27 @@ export type PhysicsQueryResponse =
   | { readonly ok: true; readonly type: 'aabb' | 'circle'; readonly entities: number[] }
   | { readonly ok: false; readonly error: string };
 
+/** One physics query tagged with a bridge request id inside a worker batch. */
+export interface BatchedPhysicsQuery {
+  readonly id: number;
+  readonly query: PhysicsQueryRequest;
+}
+
+/** One physics query reply tagged with its matching bridge request id. */
+export interface BatchedPhysicsQueryResult {
+  readonly id: number;
+  readonly response: PhysicsQueryResponse;
+}
+
+/** True when a `PhysicsFrame` carries zero events and zero character controller states. */
+export function isPhysicsFrameEmpty(frame: PhysicsFrame): boolean {
+  return (
+    frame.collisions.byteLength === 0 &&
+    frame.contactForces.byteLength === 0 &&
+    frame.characters.byteLength === 0
+  );
+}
+
 /** Minimal WASM export surface used to capture physics frames and serve queries. */
 export interface PhysicsWireWasm {
   engine_memory(): WebAssembly.Memory;

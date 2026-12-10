@@ -21,13 +21,17 @@ import { BackpressuredProducer } from "./backpressure";
 import { WorkerSupervisor } from "./supervisor";
 import { TickSequencer } from "./tick-sequencer";
 import {
+  EMPTY_PHYSICS_FRAME,
   capturePhysicsFrame,
   servePhysicsQuery,
+  type BatchedPhysicsQuery,
+  type BatchedPhysicsQueryResult,
   type PhysicsFrame,
   type PhysicsQueryRequest,
   type PhysicsQueryResponse,
   type PhysicsWireWasm,
 } from "./physics-wire";
+import { PendingRequests } from "./pending-requests";
 
 export interface BridgeOptions {
   build?: WasmBuild;
@@ -76,6 +80,14 @@ export interface GPURenderState {
   entityIdsGeneration: number;
 }
 
+/**
+ * Bridge between the main-thread `Hyperion` facade and the WASM simulation.
+ *
+ * Transport boundary (Mode A & B): renderer inputs travel *inside*
+ * `renderState`, whereas main-thread-only data (`seq`, `tickCount`, and the
+ * `physics` frame) travel *beside* `renderState` on `tick-done` so Mode A never
+ * forwards physics frames or buffers to the render worker.
+ */
 export interface EngineBridge {
   mode: ExecutionMode;
   commandBuffer: BackpressuredProducer;
@@ -119,6 +131,49 @@ export interface EngineBridge {
   physicsQuery?(query: PhysicsQueryRequest): Promise<PhysicsQueryResponse>;
 }
 
+function createQueryBatcher(worker: Worker, pending: PendingRequests) {
+  const queued: BatchedPhysicsQuery[] = [];
+  let microtaskScheduled = false;
+
+  const flush = (): void => {
+    microtaskScheduled = false;
+    if (queued.length === 0 || pending.isClosed) {
+      queued.length = 0;
+      return;
+    }
+    const batch = queued.splice(0);
+    worker.postMessage({ type: "physics-query", batch });
+  };
+
+  return {
+    enqueue(query: PhysicsQueryRequest): Promise<PhysicsQueryResponse> {
+      const { id, promise } = pending.addQuery();
+      if (!pending.isClosed) {
+        queued.push({ id, query });
+        if (!microtaskScheduled) {
+          microtaskScheduled = true;
+          queueMicrotask(flush);
+        }
+      }
+      return promise;
+    },
+    flush,
+    clear(): void {
+      queued.length = 0;
+    },
+  };
+}
+
+function settleQueryBatchResults(
+  pending: PendingRequests,
+  results: readonly BatchedPhysicsQueryResult[] | undefined,
+): void {
+  if (!results) return;
+  for (const item of results) {
+    pending.settleQuery(item.id, item.response);
+  }
+}
+
 /**
  * Create the engine bridge for Mode B (Partial Isolation: Worker ECS + Main Thread Render).
  */
@@ -143,8 +198,9 @@ export function createWorkerBridge(
     { type: "module" }
   );
 
-  const hashRequests = new Map<number, (hash: bigint | null) => void>();
-  let nextHashRequestId = 1;
+  const pending = new PendingRequests();
+  const queryBatcher = createQueryBatcher(worker, pending);
+  const physicsFrames: PhysicsFrame[] = [];
 
   let readyResolve: () => void;
   let readyReject: (err: Error) => void;
@@ -159,7 +215,9 @@ export function createWorkerBridge(
 
   const ticks = new TickSequencer();
 
-  function failReady(err: Error) {
+  function failWorker(err: Error) {
+    pending.fail(err.message);
+    queryBatcher.clear();
     if (!settled) {
       settled = true;
       readyReject(err);
@@ -168,15 +226,20 @@ export function createWorkerBridge(
 
   worker.onerror = (event) => {
     const message = (event as { message?: string } | undefined)?.message ?? "Engine Worker failed to load";
-    failReady(new WorkerStartError(`Engine Worker failed: ${message}`));
+    failWorker(new WorkerStartError(`Engine Worker failed: ${message}`));
   };
   worker.onmessageerror = () => {
-    failReady(new WorkerStartError("Engine Worker message deserialization failed"));
+    failWorker(new WorkerStartError("Engine Worker message deserialization failed"));
   };
 
   worker.onmessage = (event) => {
     const msg = event.data;
-    if (msg.type === "tick-done") ticks.ack(msg.seq, msg.tickCount);
+    if (msg.type === "tick-done") {
+      ticks.ack(msg.seq, msg.tickCount);
+      if (wasmFeatures.physics2d) {
+        physicsFrames.push((msg.physics as PhysicsFrame | undefined) ?? EMPTY_PHYSICS_FRAME);
+      }
+    }
     if (msg.type === "ready") {
       wasmFeatures = (msg.features as WasmFeatures | undefined) ?? EMPTY_WASM_FEATURES;
       if (!settled) {
@@ -188,7 +251,7 @@ export function createWorkerBridge(
       if (msg.stage === "wasm-load") {
         const errBuild = (msg.build as WasmBuild | undefined) ?? build;
         const meta = BUILD_META[errBuild];
-        failReady(new WasmBuildError({
+        failWorker(new WasmBuildError({
           build: errBuild,
           reason: "load",
           specifier: (msg.specifier as string | undefined) ?? meta.specifier,
@@ -196,14 +259,15 @@ export function createWorkerBridge(
           cause: msg.error,
         }));
       } else {
-        failReady(new WorkerStartError(`Engine Worker error: ${String(msg.error)}`));
+        failWorker(new WorkerStartError(`Engine Worker error: ${String(msg.error)}`));
       }
+    } else if (msg.type === "physics-query-result") {
+      settleQueryBatchResults(pending, msg.results as readonly BatchedPhysicsQueryResult[] | undefined);
     } else if (msg.type === "state-hash-result") {
-      const pending = hashRequests.get(msg.requestId);
-      if (pending) {
-        hashRequests.delete(msg.requestId);
-        pending(msg.hash === null || msg.hash === undefined ? null : BigInt(msg.hash));
-      }
+      pending.settleStateHash(
+        msg.requestId as number,
+        msg.hash === null || msg.hash === undefined ? null : BigInt(msg.hash),
+      );
     } else if (msg.type === "tick-done" && msg.renderState) {
       const rs = msg.renderState;
       latestRenderState = {
@@ -248,6 +312,7 @@ export function createWorkerBridge(
       return wasmFeatures;
     },
     tick(dt: number) {
+      queryBatcher.flush();
       commandBuffer.flush();
       const head = producer.writeHead;
       worker.postMessage({ type: "tick", dt, seq: ticks.send(), head });
@@ -262,18 +327,27 @@ export function createWorkerBridge(
       await readyPromise;
     },
     destroy() {
+      queryBatcher.clear();
+      physicsFrames.length = 0;
+      pending.destroy();
       clearInterval(supervisorInterval);
       worker.terminate();
     },
     get latestRenderState() {
       return latestRenderState;
     },
+    takePhysicsFrames() {
+      return physicsFrames.splice(0);
+    },
+    physicsQuery(query: PhysicsQueryRequest) {
+      return queryBatcher.enqueue(query);
+    },
     getStateHash() {
-      return new Promise<bigint | null>((resolve) => {
-        const requestId = nextHashRequestId++;
-        hashRequests.set(requestId, resolve);
-        worker.postMessage({ type: "state-hash", requestId });
-      });
+      const { id, promise } = pending.addStateHash();
+      if (!pending.isClosed) {
+        worker.postMessage({ type: "state-hash", requestId: id });
+      }
+      return promise;
     },
   };
 }
@@ -301,9 +375,6 @@ export function createFullIsolationBridge(
 
   const offscreen = canvas.transferControlToOffscreen();
 
-  const hashRequestsA = new Map<number, (hash: bigint | null) => void>();
-  let nextHashRequestIdA = 1;
-
   const ecsWorker = new Worker(
     new URL("./engine-worker.ts", import.meta.url),
     { type: "module" }
@@ -312,6 +383,10 @@ export function createFullIsolationBridge(
     new URL("./render-worker.ts", import.meta.url),
     { type: "module" }
   );
+
+  const pendingA = new PendingRequests();
+  const queryBatcherA = createQueryBatcher(ecsWorker, pendingA);
+  const physicsFramesA: PhysicsFrame[] = [];
 
   // MessageChannel: ECS Worker tick-done -> Render Worker.
   const channel = new MessageChannel();
@@ -333,7 +408,9 @@ export function createFullIsolationBridge(
       readyResolve();
     }
   }
-  function failReadyA(err: Error) {
+  function failWorkerA(err: Error) {
+    pendingA.fail(err.message);
+    queryBatcherA.clear();
     if (!settledA) {
       settledA = true;
       readyReject(err);
@@ -345,23 +422,29 @@ export function createFullIsolationBridge(
 
   ecsWorker.onerror = (event) => {
     const message = (event as { message?: string } | undefined)?.message ?? "ECS Worker failed to load";
-    failReadyA(new WorkerStartError(`ECS Worker failed: ${message}`));
+    failWorkerA(new WorkerStartError(`ECS Worker failed: ${message}`));
   };
   ecsWorker.onmessageerror = () => {
-    failReadyA(new WorkerStartError("ECS Worker message deserialization failed"));
+    failWorkerA(new WorkerStartError("ECS Worker message deserialization failed"));
   };
   renderWorker.onerror = (event) => {
     const message = (event as { message?: string } | undefined)?.message ?? "Render Worker failed to load";
-    failReadyA(new WorkerStartError(`Render Worker failed: ${message}`));
+    failWorkerA(new WorkerStartError(`Render Worker failed: ${message}`));
   };
   renderWorker.onmessageerror = () => {
-    failReadyA(new WorkerStartError("Render Worker message deserialization failed"));
+    failWorkerA(new WorkerStartError("Render Worker message deserialization failed"));
   };
 
   ecsWorker.onmessage = (event) => {
     const msg = event.data;
-    // Before the entityCount filter below: an empty world still processed the tick.
-    if (msg.type === "tick-done") ticksA.ack(msg.seq, msg.tickCount);
+    // Before the entityCount filter below: an empty world still processed the tick
+    // and still produces collision/sensor-exit/character events.
+    if (msg.type === "tick-done") {
+      ticksA.ack(msg.seq, msg.tickCount);
+      if (wasmFeaturesA.physics2d) {
+        physicsFramesA.push((msg.physics as PhysicsFrame | undefined) ?? EMPTY_PHYSICS_FRAME);
+      }
+    }
     if (msg.type === "ready") {
       wasmFeaturesA = (msg.features as WasmFeatures | undefined) ?? EMPTY_WASM_FEATURES;
       ecsReady = true;
@@ -371,7 +454,7 @@ export function createFullIsolationBridge(
       if (msg.stage === "wasm-load") {
         const errBuild = (msg.build as WasmBuild | undefined) ?? build;
         const meta = BUILD_META[errBuild];
-        failReadyA(new WasmBuildError({
+        failWorkerA(new WasmBuildError({
           build: errBuild,
           reason: "load",
           specifier: (msg.specifier as string | undefined) ?? meta.specifier,
@@ -379,14 +462,15 @@ export function createFullIsolationBridge(
           cause: msg.error,
         }));
       } else {
-        failReadyA(new WorkerStartError(`ECS Worker failed: ${msg.error}`));
+        failWorkerA(new WorkerStartError(`ECS Worker failed: ${msg.error}`));
       }
+    } else if (msg.type === "physics-query-result") {
+      settleQueryBatchResults(pendingA, msg.results as readonly BatchedPhysicsQueryResult[] | undefined);
     } else if (msg.type === "state-hash-result") {
-      const pending = hashRequestsA.get(msg.requestId);
-      if (pending) {
-        hashRequestsA.delete(msg.requestId);
-        pending(msg.hash === null || msg.hash === undefined ? null : BigInt(msg.hash));
-      }
+      pendingA.settleStateHash(
+        msg.requestId as number,
+        msg.hash === null || msg.hash === undefined ? null : BigInt(msg.hash),
+      );
     } else if (msg.type === "tick-done" && msg.renderState && msg.renderState.entityCount > 0) {
       const rs = msg.renderState;
 
@@ -436,7 +520,7 @@ export function createFullIsolationBridge(
       checkBothReady();
     } else if (msg.type === "error") {
       console.error("Render Worker error:", msg.error);
-      failReadyA(new WorkerStartError(`Render Worker failed: ${msg.error}`));
+      failWorkerA(new WorkerStartError(`Render Worker failed: ${msg.error}`));
     }
   };
 
@@ -466,6 +550,7 @@ export function createFullIsolationBridge(
       return wasmFeaturesA;
     },
     tick(dt: number) {
+      queryBatcherA.flush();
       commandBuffer.flush();
       const head = producer.writeHead;
       ecsWorker.postMessage({ type: "tick", dt, seq: ticksA.send(), head });
@@ -476,17 +561,26 @@ export function createFullIsolationBridge(
     get processed() {
       return ticksA.processed;
     },
+    takePhysicsFrames() {
+      return physicsFramesA.splice(0);
+    },
+    physicsQuery(query: PhysicsQueryRequest) {
+      return queryBatcherA.enqueue(query);
+    },
     getStateHash() {
-      return new Promise<bigint | null>((resolve) => {
-        const requestId = nextHashRequestIdA++;
-        hashRequestsA.set(requestId, resolve);
-        ecsWorker.postMessage({ type: "state-hash", requestId });
-      });
+      const { id, promise } = pendingA.addStateHash();
+      if (!pendingA.isClosed) {
+        ecsWorker.postMessage({ type: "state-hash", requestId: id });
+      }
+      return promise;
     },
     async ready() {
       await readyPromise;
     },
     destroy() {
+      queryBatcherA.clear();
+      physicsFramesA.length = 0;
+      pendingA.destroy();
       clearInterval(supervisorInterval);
       ecsWorker.terminate();
       renderWorker.terminate();

@@ -388,6 +388,9 @@ export class PhysicsAPI {
   }
 
   private _runQuery(request: PhysicsQueryRequest): Promise<PhysicsQueryResponse> {
+    if (this._destroyed) {
+      return Promise.reject(new DOMException('Engine destroyed', 'AbortError'));
+    }
     if (!this._port?.hasPhysics || !this._port.query) {
       this._notifyAbsentPhysics();
       return Promise.reject(new Error(this._absentPhysicsMessage()));

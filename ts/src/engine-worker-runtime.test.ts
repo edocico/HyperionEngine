@@ -1,0 +1,223 @@
+import { describe, it, expect, vi } from 'vitest';
+import { createEngineWorkerRuntime } from './engine-worker-runtime';
+import { WasmBuildError, type WasmLoader } from './wasm-loader';
+import { RingBufferProducer } from './ring-buffer';
+
+const HEADER_SIZE = 32;
+
+function makePhysicsWorkerGlue(opts: {
+  entityCount?: () => number;
+  collisionCount?: () => number;
+  charCount?: () => number;
+  onRaycast?: () => number;
+  onConfigure?: (gx: number, gy: number, upm: number) => void;
+  onInit?: () => void;
+  stateHash?: () => bigint;
+}) {
+  const mem = new WebAssembly.Memory({ initial: 1 });
+  const dv = new DataView(mem.buffer);
+  // One collision event at offset 256 (12B): [7, 8, stopped=1, sensor=1, removed=1]
+  dv.setUint32(256, 7, true);
+  dv.setUint32(260, 8, true);
+  dv.setUint8(264, 1);
+  dv.setUint8(265, 1);
+  dv.setUint8(266, 1);
+  // Raycast hit [toi, nx, ny] at offset 512
+  dv.setFloat32(512, 1.25, true);
+  dv.setFloat32(516, 0, true);
+  dv.setFloat32(520, 1, true);
+  // AABB entity [44] at offset 640
+  dv.setUint32(640, 44, true);
+
+  return {
+    mem,
+    glue: {
+      engine_init: () => opts.onInit?.(),
+      engine_push_commands: vi.fn(),
+      engine_update: vi.fn(),
+      engine_tick_count: () => 5n,
+      engine_render_state_count: () => opts.entityCount?.() ?? 0,
+      engine_render_state_ptr: () => 0,
+      engine_render_state_f32_len: () => 0,
+      engine_gpu_entity_count: () => opts.entityCount?.() ?? 0,
+      engine_gpu_transforms_ptr: () => 0,
+      engine_gpu_transforms_f32_len: () => 0,
+      engine_gpu_bounds_ptr: () => 0,
+      engine_gpu_bounds_f32_len: () => 0,
+      engine_gpu_render_meta_ptr: () => 0,
+      engine_gpu_render_meta_len: () => 0,
+      engine_gpu_tex_indices_ptr: () => 0,
+      engine_gpu_tex_indices_len: () => 0,
+      engine_gpu_prim_params_ptr: () => 0,
+      engine_gpu_prim_params_f32_len: () => 0,
+      engine_gpu_entity_ids_ptr: () => 0,
+      engine_gpu_entity_ids_len: () => 0,
+      engine_listener_x: () => 0,
+      engine_listener_y: () => 0,
+      engine_listener_z: () => 0,
+      engine_memory: () => mem,
+      engine_state_hash: opts.stateHash,
+      engine_physics_configure: (gx: number, gy: number, upm: number) => {
+        opts.onConfigure?.(gx, gy, upm);
+        return true;
+      },
+      engine_collision_events_count: () => opts.collisionCount?.() ?? 0,
+      engine_collision_events_ptr: () => 256,
+      engine_contact_force_events_count: () => 0,
+      engine_contact_force_events_ptr: () => 0,
+      engine_physics_raycast: (_a: number, _b: number, _c: number, _d: number, _e: number, _f: number, _g: number, _h: number) =>
+        opts.onRaycast ? opts.onRaycast() : 10,
+      engine_physics_raycast_result_ptr: () => 512,
+      engine_physics_overlap_aabb: (_a: number, _b: number, _c: number, _d: number, _e: number, _f: number, _g: number) => 1,
+      engine_physics_overlap_circle: (_a: number, _b: number, _c: number, _d: number, _e: number, _f: number) => 0,
+      engine_physics_overlap_results_ptr: () => 640,
+      engine_character_states_count: () => opts.charCount?.() ?? 0,
+      engine_character_states_ptr: () => 0,
+    },
+  };
+}
+
+describe('engine-worker-runtime', () => {
+  it('init applies physicsConfig before posting ready with detected features', async () => {
+    const events: string[] = [];
+    const { glue } = makePhysicsWorkerGlue({
+      onInit: () => events.push('init'),
+      onConfigure: (gx, gy, upm) => events.push(`configure(${gx},${gy},${upm})`),
+    });
+    const posted: unknown[] = [];
+    const runtime = createEngineWorkerRuntime({
+      post: (msg) => {
+        events.push(`post:${msg.type}`);
+        posted.push(msg);
+      },
+      loadWasm: async () => ({ glue, output: {} }),
+    });
+
+    const sab = new SharedArrayBuffer(HEADER_SIZE + 256);
+    await runtime.onMessage({
+      type: 'init',
+      commandBuffer: sab,
+      build: 'physics',
+      physicsConfig: { unitsPerMeter: 100, gravity: { x: 0, y: -981 } },
+    });
+
+    expect(events).toEqual(['init', 'configure(0,-981,100)', 'post:ready']);
+    expect(posted[0]).toEqual({
+      type: 'ready',
+      features: { physics2d: true, devTools: false, physicsDebug: false },
+    });
+  });
+
+  it('init load failure posts error with stage wasm-load', async () => {
+    const posted: unknown[] = [];
+    const loadWasm: WasmLoader = async () => {
+      throw new WasmBuildError({
+        build: 'physics',
+        reason: 'load',
+        specifier: '../wasm-physics/hyperion_core.js',
+        npmScript: 'build:wasm:physics',
+      });
+    };
+    const runtime = createEngineWorkerRuntime({
+      post: (msg) => posted.push(msg),
+      loadWasm,
+    });
+
+    await runtime.onMessage({
+      type: 'init',
+      commandBuffer: new SharedArrayBuffer(HEADER_SIZE + 64),
+      build: 'physics',
+    });
+
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toMatchObject({
+      type: 'error',
+      stage: 'wasm-load',
+      build: 'physics',
+      npmScript: 'build:wasm:physics',
+    });
+  });
+
+  it('tick carries physics beside renderState on empty world with events, with buffers in transfer list; omits when frame is empty', async () => {
+    let colCount = 1;
+    const { glue } = makePhysicsWorkerGlue({
+      entityCount: () => 0, // empty world!
+      collisionCount: () => colCount,
+    });
+    const posted: Array<{ msg: any; transfer: Transferable[] }> = [];
+    const runtime = createEngineWorkerRuntime({
+      post: (msg, transfer = []) => posted.push({ msg, transfer }),
+      loadWasm: async () => ({ glue, output: {} }),
+    });
+
+    const sab = new SharedArrayBuffer(HEADER_SIZE + 256);
+    const prod = new RingBufferProducer(sab);
+    await runtime.onMessage({ type: 'init', commandBuffer: sab, build: 'physics' });
+
+    prod.spawnEntity(1);
+    await runtime.onMessage({ type: 'tick', dt: 1 / 60, seq: 1, head: prod.writeHead });
+    expect(glue.engine_push_commands).toHaveBeenCalledTimes(1);
+
+    const tick1 = posted[1];
+    expect(tick1.msg.type).toBe('tick-done');
+    expect(tick1.msg.renderState.entityCount).toBe(0);
+    expect(tick1.msg.physics).toBeDefined();
+    expect(tick1.msg.physics.collisions.byteLength).toBe(12);
+    expect(tick1.transfer).toContain(tick1.msg.physics.collisions);
+
+    // Tick 2 with 0 events and 0 characters omits physics field.
+    colCount = 0;
+    await runtime.onMessage({ type: 'tick', dt: 1 / 60, seq: 2, head: prod.writeHead });
+    const tick2 = posted[2];
+    expect(tick2.msg.type).toBe('tick-done');
+    expect('physics' in tick2.msg && tick2.msg.physics !== undefined).toBe(false);
+    expect(tick2.transfer).toEqual([]);
+  });
+
+  it('physics-query batch returns one physics-query-result in order, isolates thrown export errors, and answers while paused', async () => {
+    let throwRaycast = false;
+    const { glue } = makePhysicsWorkerGlue({
+      onRaycast: () => {
+        if (throwRaycast) throw new Error('raycast exploded');
+        return 10;
+      },
+      stateHash: () => 0xabcdef123456n,
+    });
+    const posted: any[] = [];
+    const runtime = createEngineWorkerRuntime({
+      post: (msg) => posted.push(msg),
+      loadWasm: async () => ({ glue, output: {} }),
+    });
+
+    await runtime.onMessage({
+      type: 'init',
+      commandBuffer: new SharedArrayBuffer(HEADER_SIZE + 64),
+      build: 'physics',
+    });
+
+    // Trigger batch WITHOUT calling tick (paused) and with throwing raycast.
+    throwRaycast = true;
+    await runtime.onMessage({
+      type: 'physics-query',
+      batch: [
+        { id: 101, query: { type: 'raycast', ox: 0, oy: 0, dx: 1, dy: 0, maxToi: 10 } },
+        { id: 102, query: { type: 'aabb', minX: 0, minY: 0, maxX: 5, maxY: 5 } },
+      ],
+    });
+
+    expect(posted[1]).toEqual({
+      type: 'physics-query-result',
+      results: [
+        { id: 101, response: { ok: false, error: 'raycast exploded' } },
+        { id: 102, response: { ok: true, type: 'aabb', entities: [44] } },
+      ],
+    });
+
+    await runtime.onMessage({ type: 'state-hash', requestId: 7 });
+    expect(posted[2]).toEqual({
+      type: 'state-hash-result',
+      requestId: 7,
+      hash: BigInt('0xabcdef123456').toString(),
+    });
+  });
+});
