@@ -91,6 +91,8 @@ export const enum CommandType {
   SetAmbientLight = 55,
   /** Active lighting backend (0=off, 1=lit, 2=gi). Engine-level: entity_id = 0. */
   SetLightingBackend = 56,
+  /** Physics gravity at runtime (gx, gy). Engine-level: entity_id = 0. */
+  SetGravity = 57,
 }
 
 /** Payload sizes in bytes for each command type (excluding type + entity_id). */
@@ -166,6 +168,7 @@ export const PAYLOAD_SIZES: Record<CommandType, number> = {
   [CommandType.SetLightingFlags]: 1,           // flag bitmask (u8)
   [CommandType.SetAmbientLight]: 16,           // r + g + b + intensity (4 × f32)
   [CommandType.SetLightingBackend]: 1,         // backend id (u8)
+  [CommandType.SetGravity]: 8,                 // gx + gy (2 × f32)
 };
 
 export class RingBufferProducer {

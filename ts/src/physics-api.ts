@@ -186,6 +186,11 @@ export class PhysicsAPI {
     this._producer?.setJointAnchorB(joint, bx, by);
   }
 
+  /** Set runtime gravity `(gx, gy)` in world units/s². */
+  setGravity(gx: number, gy: number): void {
+    this._producer?.setGravity(gx, gy);
+  }
+
   // ── Character Controller queries ───────────────────────────
 
   /** Returns true if the character is touching the ground. */

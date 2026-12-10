@@ -113,6 +113,9 @@ pub mod types {
     pub struct CharacterEntry {
         pub controller: rapier2d::control::KinematicCharacterController,
         pub state: CharacterState,
+        /// True after `SetCharacterUp` gave this controller an explicit `up`.
+        /// Derived controllers follow runtime `SetGravity` changes; explicit ones keep theirs.
+        pub up_explicit: bool,
     }
 
     /// A live joint tracked in HyperionPhysicsWorld.joint_map.
@@ -1523,6 +1526,10 @@ pub mod snapshot {
         }
 
         // ── Character controllers ──
+        // HSNP v3 does not serialize per-controller `up` or `up_explicit`;
+        // controllers re-derive their `up` from the restored gravity (explicit
+        // SetCharacterUp overrides are lost across snapshot restore until HSNP v4).
+        let default_up = physics.default_character_up();
         let cc_count = read!(u32);
         for _ in 0..cc_count {
             let ext_id = read!(u32);
@@ -1564,6 +1571,7 @@ pub mod snapshot {
                 } else {
                     None
                 },
+                up: default_up,
                 ..Default::default()
             };
 
@@ -1575,6 +1583,7 @@ pub mod snapshot {
                         grounded: state & 1 != 0,
                         is_sliding_down_slope: state & 2 != 0,
                     },
+                    up_explicit: false,
                 },
             );
         }

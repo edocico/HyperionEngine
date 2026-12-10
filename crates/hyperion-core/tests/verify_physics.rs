@@ -1667,3 +1667,111 @@ fn p44_a_snapshot_with_an_invalid_world_fails_to_restore() {
     assert!(e.snapshot_restore(&snapshot), "premise: the snapshot as written restores");
     assert_eq!(live(&e), (0.0, -20.0, 2.0), "premise: with its world");
 }
+
+// ─────────────────────────────────────────────────────────────────
+// Step 8b Task 5: runtime SetGravity (57), up_explicit, state_hash.
+// ─────────────────────────────────────────────────────────────────
+
+#[test]
+fn p45_set_gravity_updates_gravity_and_wakes_sleeping_dynamic_bodies() {
+    let mut e = world_of(0.0, 0.0, 1.0);
+    e.process_commands(&[spawn2d(0), body(0, 0), collider(0, 0, 0.5, 0.0)]);
+    for _ in 0..300 {
+        e.update(FIXED_DT);
+    }
+    let h = e.world.get::<&PhysicsBodyHandle>(e.entity_map.get(0).unwrap()).unwrap().0;
+    assert!(e.physics.rigid_body_set[h].is_sleeping(), "premise: weightless dynamic body sleeps after rest");
+
+    // Same bit pattern leaves the body asleep.
+    e.process_commands(&[f2(CommandType::SetGravity, 0, 0.0, 0.0)]);
+    assert!(e.physics.rigid_body_set[h].is_sleeping(), "identical gravity bits must not wake sleeping bodies");
+
+    // Changing gravity bits wakes the dynamic body and pulls it in the new direction.
+    e.process_commands(&[f2(CommandType::SetGravity, 0, 0.0, 9.81)]);
+    assert_eq!((e.physics.gravity.x, e.physics.gravity.y), (0.0, 9.81));
+    assert!(!e.physics.rigid_body_set[h].is_sleeping(), "changed gravity must wake dynamic bodies");
+    for _ in 0..10 {
+        e.update(FIXED_DT);
+    }
+    assert!(pos_of(&e, 0).1 > 0.1, "woken body must move under new +y gravity, y={}", pos_of(&e, 0).1);
+}
+
+#[test]
+fn p46_set_gravity_rederives_derived_character_up_but_keeps_explicit_up() {
+    let mut e = world_of(0.0, -9.81, 1.0);
+    e.process_commands(&[
+        spawn2d(1), body(1, 2), collider(1, 0, 0.5, 0.0),
+        cmd(CommandType::CreateCharacterController, 1, [0u8; 16]),
+        spawn2d(2), body(2, 2), collider(2, 0, 0.5, 0.0),
+        cmd(CommandType::CreateCharacterController, 2, [0u8; 16]),
+        f2(CommandType::SetCharacterUp, 2, 1.0, 0.0),
+    ]);
+    e.update(FIXED_DT);
+
+    e.process_commands(&[f2(CommandType::SetGravity, 0, 0.0, 10.0)]);
+    let up1 = e.physics.character_map[&1].controller.up;
+    let up2 = e.physics.character_map[&2].controller.up;
+    assert_eq!((up1.x, up1.y), (0.0, -1.0), "derived controller up flips opposite +y gravity");
+    assert_eq!((up2.x, up2.y), (1.0, 0.0), "explicit SetCharacterUp survives SetGravity");
+
+    // Zero gravity falls back to +Y for derived controllers only.
+    e.process_commands(&[f2(CommandType::SetGravity, 0, 0.0, 0.0)]);
+    let up1_zero = e.physics.character_map[&1].controller.up;
+    let up2_zero = e.physics.character_map[&2].controller.up;
+    assert_eq!((up1_zero.x, up1_zero.y), (0.0, 1.0), "zero gravity falls back to +Y");
+    assert_eq!((up2_zero.x, up2_zero.y), (1.0, 0.0), "explicit up still preserved at zero gravity");
+    assert_eq!(e.physics_base(), config(0.0, -9.81, 1.0), "SetGravity never overwrites physics_base");
+}
+
+#[test]
+fn p47_non_finite_set_gravity_is_rejected_and_counted() {
+    let mut e = world_of(1.0, -9.81, 2.0);
+    let before = e.rejected_command_count();
+    e.process_commands(&[
+        f2(CommandType::SetGravity, 0, f32::NAN, -9.81),
+        f2(CommandType::SetGravity, 0, 0.0, f32::INFINITY),
+        f2(CommandType::SetGravity, 0, f32::NEG_INFINITY, 0.0),
+    ]);
+    assert_eq!(live(&e), (1.0, -9.81, 2.0), "non-finite SetGravity leaves gravity untouched");
+    assert_eq!(e.rejected_command_count(), before + 3, "each invalid SetGravity is counted");
+}
+
+#[cfg(feature = "dev-tools")]
+#[test]
+fn p48_state_hash_covers_gravity_length_unit_and_character_up() {
+    let a = world_of(0.0, -9.81, 1.0);
+    let b_grav = world_of(0.0, -20.0, 1.0);
+    let c_unit = world_of(0.0, -9.81, 2.0);
+    assert_ne!(a.state_hash(), b_grav.state_hash(), "state_hash must observe gravity");
+    assert_ne!(a.state_hash(), c_unit.state_hash(), "state_hash must observe length_unit");
+
+    let mut d1 = world_of(0.0, -9.81, 1.0);
+    d1.process_commands(&[
+        spawn2d(1), body(1, 2), collider(1, 0, 0.5, 0.0),
+        cmd(CommandType::CreateCharacterController, 1, [0u8; 16]),
+    ]);
+    let mut d2 = world_of(0.0, -9.81, 1.0);
+    d2.process_commands(&[
+        spawn2d(1), body(1, 2), collider(1, 0, 0.5, 0.0),
+        cmd(CommandType::CreateCharacterController, 1, [0u8; 16]),
+        f2(CommandType::SetCharacterUp, 1, 1.0, 0.0),
+    ]);
+    assert_ne!(d1.state_hash(), d2.state_hash(), "state_hash must observe controller up");
+}
+
+#[cfg(feature = "dev-tools")]
+#[test]
+fn p49_snapshot_restore_rederives_character_up_from_restored_gravity() {
+    let mut src = world_of(0.0, 980.0, 100.0);
+    src.process_commands(&[
+        spawn2d(1), body(1, 2), collider(1, 0, 5.0, 0.0),
+        cmd(CommandType::CreateCharacterController, 1, [0u8; 16]),
+    ]);
+    src.update(FIXED_DT);
+    let snapshot = src.snapshot_create();
+
+    let mut dst = world_of(0.0, -9.81, 1.0);
+    assert!(dst.snapshot_restore(&snapshot));
+    let up = dst.physics.character_map[&1].controller.up;
+    assert_eq!((up.x, up.y), (0.0, -1.0), "restore must derive controller up from restored gravity");
+}

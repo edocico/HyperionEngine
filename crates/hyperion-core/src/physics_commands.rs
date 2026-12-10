@@ -210,6 +210,7 @@ pub fn process_physics_commands(
                 let entry = physics.character_map.entry(cmd.entity_id).or_insert(CharacterEntry {
                     controller: rapier2d::control::KinematicCharacterController::default(),
                     state: CharacterState::default(),
+                    up_explicit: false,
                 });
                 // `KinematicCharacterController::default()` uses up = +Y, which
                 // with a gravity pulling toward +Y (the engine's default until
@@ -218,6 +219,7 @@ pub fn process_physics_commands(
                 // `grounded` was never true (audit 2026-07, P1-11). Derive it
                 // from gravity instead.
                 entry.controller.up = up;
+                entry.up_explicit = false;
                 continue;
             }
             CommandType::SetCharacterUp => {
@@ -229,6 +231,7 @@ pub fn process_physics_commands(
                 }
                 if let Some(entry) = physics.character_map.get_mut(&cmd.entity_id) {
                     entry.controller.up = rapier2d::math::Vector::new(ux / len, uy / len);
+                    entry.up_explicit = true;
                 }
                 continue;
             }

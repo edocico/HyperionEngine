@@ -177,6 +177,45 @@ impl Engine {
             }
         }
 
+        // Physics gravity: engine-level (`entity_id = 0` sentinel), validated
+        // and intercepted before ECS dispatch so non-finite values reject and
+        // bit changes wake dynamic bodies and re-derive controller `up`s.
+        #[cfg(feature = "physics-2d")]
+        for cmd in commands {
+            if cmd.cmd_type == CommandType::SetGravity {
+                let gx = f32::from_le_bytes(cmd.payload[0..4].try_into().unwrap());
+                let gy = f32::from_le_bytes(cmd.payload[4..8].try_into().unwrap());
+                if !(gx.is_finite() && gy.is_finite()) {
+                    self.entity_map.note_rejected_id();
+                    continue;
+                }
+                let changed = self.physics.gravity.x.to_bits() != gx.to_bits()
+                    || self.physics.gravity.y.to_bits() != gy.to_bits();
+                if changed {
+                    self.physics.gravity = rapier2d::math::Vector::new(gx, gy);
+                    let dynamic_handles: Vec<_> = self
+                        .physics
+                        .rigid_body_set
+                        .iter()
+                        .filter_map(|(h, b)| b.is_dynamic().then_some(h))
+                        .collect();
+                    for handle in dynamic_handles {
+                        self.physics.island_manager.wake_up(
+                            &mut self.physics.rigid_body_set,
+                            handle,
+                            true,
+                        );
+                    }
+                    let new_up = self.physics.default_character_up();
+                    for entry in self.physics.character_map.values_mut() {
+                        if !entry.up_explicit {
+                            entry.controller.up = new_up;
+                        }
+                    }
+                }
+            }
+        }
+
         // ECS command processing
         #[cfg(feature = "physics-2d")]
         {
@@ -402,7 +441,8 @@ impl Engine {
         self.dropped_command_bytes
     }
 
-    /// Commands rejected for an out-of-range external entity id
+    /// Commands rejected for an out-of-range external entity id, render
+    /// primitive, or non-finite `SetGravity` payload
     /// (see `command_processor::MAX_EXTERNAL_ID`).
     pub fn rejected_command_count(&self) -> u32 {
         self.entity_map.rejected_ids()
@@ -1217,6 +1257,10 @@ impl Engine {
         {
             use crate::physics::PhysicsBodyHandle;
 
+            h.f32(self.physics.gravity.x);
+            h.f32(self.physics.gravity.y);
+            h.f32(self.physics.integration_parameters.length_unit);
+
             let mut bodies: Vec<(u32, rapier2d::prelude::RigidBodyHandle)> = self
                 .world
                 .query::<(&ExternalId, &PhysicsBodyHandle)>()
@@ -1254,6 +1298,8 @@ impl Engine {
             for ext_id in cc_ids {
                 let entry = &self.physics.character_map[&ext_id];
                 h.u32(ext_id);
+                h.f32(entry.controller.up.x);
+                h.f32(entry.controller.up.y);
                 h.byte(u8::from(entry.state.grounded));
                 h.byte(u8::from(entry.state.is_sliding_down_slope));
             }
@@ -3338,5 +3384,31 @@ mod tests {
             e.update(FIXED_DT);
             assert_eq!(e.ids_generation(), g.wrapping_add(1), "the restore's slot flag was consumed");
         }
+    }
+
+    /// Runs without `physics-2d` too: the core build must recognise
+    /// `SetGravity` (57) in `from_u8` and handle it as a no-op rather than
+    /// aborting the rest of the command batch as an unknown opcode.
+    #[test]
+    fn set_gravity_before_spawn_keeps_the_batch_intact_in_every_build() {
+        let mut bytes = Vec::new();
+        // SetGravity (57) on entity 0, payload (0.0, -20.0)
+        bytes.push(CommandType::SetGravity as u8);
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&0.0f32.to_le_bytes());
+        bytes.extend_from_slice(&(-20.0f32).to_le_bytes());
+        // SpawnEntity (1) on entity 1, 2D flag 1
+        bytes.push(CommandType::SpawnEntity as u8);
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.push(1);
+
+        let parsed = crate::ring_buffer::parse_commands_checked(&bytes);
+        assert_eq!(parsed.dropped_bytes, 0, "SetGravity must frame cleanly");
+        assert_eq!(parsed.commands.len(), 2);
+
+        let mut engine = Engine::new();
+        engine.process_commands(&parsed.commands);
+        assert!(engine.entity_map.get(1).is_some(), "SpawnEntity after SetGravity must execute");
+        assert!(engine.entity_map.get(0).is_none(), "SetGravity is engine-level and must not touch entity 0");
     }
 }

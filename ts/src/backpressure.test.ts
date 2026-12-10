@@ -1162,6 +1162,32 @@ describe('phase 17 lighting commands (53-56)', () => {
     expect(kinds).not.toContain(CommandType.SetLightFlags);
   });
 
+  it('setGravity writes SetGravity (57) on entity 0, survives entity 0 despawn purge, and coalesces last-wins', () => {
+    const { bp, sab } = createProducer();
+    bp.setGravity(2, -15);
+    bp.setGravity(0, -30);
+    bp.despawnEntity(0);
+    bp.flush();
+
+    const { bytes } = extractUnread(sab);
+    const seen: Array<{ cmd: number; id: number; gx?: number; gy?: number }> = [];
+    let off = 0;
+    while (off < bytes.length) {
+      const cmd = bytes[off] as CommandType;
+      const dv = new DataView(bytes.buffer, bytes.byteOffset + off);
+      const id = dv.getUint32(1, true);
+      if (cmd === CommandType.SetGravity) {
+        seen.push({ cmd, id, gx: dv.getFloat32(5, true), gy: dv.getFloat32(9, true) });
+      } else {
+        seen.push({ cmd, id });
+      }
+      off += 5 + PAYLOAD_SIZES[cmd];
+    }
+
+    const gravs = seen.filter((e) => e.cmd === CommandType.SetGravity);
+    expect(gravs).toEqual([{ cmd: CommandType.SetGravity, id: 0, gx: 0, gy: -30 }]);
+  });
+
   // ── Partial updates through the real queue ──────────────────────────
   //
   // 53 and 54 carry "preserve" bits: a field marked preserved must keep what an

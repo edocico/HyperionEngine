@@ -22,7 +22,7 @@ export interface FlushStats {
  * Maximum command type value (exclusive). Used for despawn purge iteration.
  * Must be updated if new CommandType variants are added.
  */
-const MAX_COMMAND_TYPE = 57; // CommandType values: 0..56 — keep in sync with ring_buffer.rs MAX_COMMAND_TYPE
+const MAX_COMMAND_TYPE = 58; // CommandType values: 0..57 — keep in sync with ring_buffer.rs MAX_COMMAND_TYPE
 
 /**
  * Commands that address *engine* state through the `entity_id = 0` sentinel
@@ -37,6 +37,7 @@ const ENGINE_LEVEL_COMMANDS: ReadonlySet<number> = new Set<number>([
   CommandType.SetPhysicsDebugRender, // 47
   CommandType.SetAmbientLight,       // 55
   CommandType.SetLightingBackend,    // 56
+  CommandType.SetGravity,            // 57
 ]);
 
 /**
@@ -839,6 +840,15 @@ export class BackpressuredProducer {
       CommandType.SetLightingBackend,
       0,
       new Uint8Array([backend & 0xff]),
+    );
+  }
+
+  /** Set runtime physics gravity `(gx, gy)` in world units/s². Engine-level (`entity_id = 0`). */
+  setGravity(gx: number, gy: number): boolean {
+    return this.writeCommand(
+      CommandType.SetGravity,
+      0,
+      new Float32Array([gx, gy]),
     );
   }
 }

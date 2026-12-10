@@ -127,7 +127,7 @@ impl EntityMap {
         external_id <= MAX_EXTERNAL_ID
     }
 
-    /// Record a rejected command: an out-of-range id or render primitive.
+    /// Record a rejected command: an out-of-range id, render primitive, or non-finite SetGravity.
     pub(crate) fn note_rejected_id(&mut self) {
         self.rejected_ids = self.rejected_ids.saturating_add(1);
     }
@@ -964,8 +964,9 @@ fn process_single_command(
             }
         }
 
-        // Physics commands (17-41, 48-52) — handled in process_single_command_physics
-        // and process_physics_commands when physics-2d is enabled.
+        // Physics commands (17-46, 48-49, 51-52, 57) — handled in
+        // process_single_command_physics, process_physics_commands, or
+        // Engine::process_commands when physics-2d is enabled.
         // Without physics, they are no-ops.
         CommandType::CreateRigidBody
         | CommandType::DestroyRigidBody
@@ -1002,7 +1003,8 @@ fn process_single_command(
         | CommandType::SetColliderEvents
         | CommandType::TeleportBody
         | CommandType::DestroyCharacterController
-        | CommandType::SetCharacterUp => {}
+        | CommandType::SetCharacterUp
+        | CommandType::SetGravity => {}
 
         // Handled in Engine::process_commands (engine-level flag, Phase 16)
         CommandType::SetPhysicsDebugRender => {}

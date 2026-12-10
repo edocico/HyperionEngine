@@ -356,7 +356,7 @@ describe('audit 2026-07 command types', () => {
   // the last member every time a CommandType is added, or the new command is
   // silently excluded from both checks. Declared once so there is one place to
   // change rather than two to forget.
-  const LAST_COMMAND_TYPE = CommandType.SetLightingBackend;
+  const LAST_COMMAND_TYPE = CommandType.SetGravity;
 
   it('keeps every payload within the 16-byte wire limit', () => {
     for (let t = 0; t <= LAST_COMMAND_TYPE; t++) {
@@ -389,5 +389,24 @@ describe('phase 17 lighting command types', () => {
     expect(PAYLOAD_SIZES[CommandType.SetLightingFlags]).toBe(1);
     expect(PAYLOAD_SIZES[CommandType.SetAmbientLight]).toBe(16);
     expect(PAYLOAD_SIZES[CommandType.SetLightingBackend]).toBe(1);
+  });
+});
+
+// ── Step 8b: SetGravity (57) ───────────────────────────────────
+describe('step 8b SetGravity command type', () => {
+  it('declares SetGravity at 57 with an 8-byte payload and writes it on entity 0', () => {
+    expect(CommandType.SetGravity).toBe(57);
+    expect(PAYLOAD_SIZES[CommandType.SetGravity]).toBe(8);
+
+    const sab = makeBuffer();
+    const prod = new RingBufferProducer(sab);
+    expect(prod.writeCommand(CommandType.SetGravity, 0, new Float32Array([1.5, -20]))).toBe(true);
+    const { bytes } = extractUnread(sab);
+    expect(bytes.length).toBe(13);
+    expect(bytes[0]).toBe(CommandType.SetGravity);
+    const dv = new DataView(bytes.buffer, bytes.byteOffset);
+    expect(dv.getUint32(1, true)).toBe(0);
+    expect(dv.getFloat32(5, true)).toBeCloseTo(1.5);
+    expect(dv.getFloat32(9, true)).toBeCloseTo(-20);
   });
 });

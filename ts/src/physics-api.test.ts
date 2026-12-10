@@ -411,4 +411,14 @@ describe('PhysicsAPI entity forgetting', () => {
     expect(enter).not.toHaveBeenCalled();
     expect(exit).not.toHaveBeenCalled();
   });
+
+  it('setGravity delegates (x, y) to the producer and is safe when detached', () => {
+    const api = new PhysicsAPI();
+    expect(() => api.setGravity(0, -9.81)).not.toThrow();
+
+    const setGravity = vi.fn();
+    api._initProducer({ setGravity } as any);
+    api.setGravity(1.5, -20);
+    expect(setGravity).toHaveBeenCalledExactlyOnceWith(1.5, -20);
+  });
 });

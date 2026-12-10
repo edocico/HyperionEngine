@@ -117,11 +117,13 @@ pub enum CommandType {
     SetAmbientLight = 55,       // 16B: r(f32) + g(f32) + b(f32) + intensity(f32)
     /// Active lighting backend — engine-level, `entity_id = 0` sentinel.
     SetLightingBackend = 56,    // 1B: 0=off, 1=lit, 2=gi
+    /// Physics gravity at runtime — engine-level, `entity_id = 0` sentinel.
+    SetGravity = 57,            // 8B: gx(f32) + gy(f32)
 }
 
 /// One past the highest `CommandType` discriminant.
 /// Must stay in sync with `MAX_COMMAND_TYPE` in `ts/src/backpressure.ts`.
-pub const MAX_COMMAND_TYPE: u8 = 57;
+pub const MAX_COMMAND_TYPE: u8 = 58;
 
 impl CommandType {
     /// Try to convert a raw byte into a `CommandType`.
@@ -193,6 +195,7 @@ impl CommandType {
             54 => Some(Self::SetLightingFlags),
             55 => Some(Self::SetAmbientLight),
             56 => Some(Self::SetLightingBackend),
+            57 => Some(Self::SetGravity),
             _ => None,
         }
     }
@@ -249,6 +252,7 @@ impl CommandType {
             Self::SetLightingFlags => 1,           // flag bitmask (u8)
             Self::SetAmbientLight => 16,           // 4 × f32
             Self::SetLightingBackend => 1,         // backend id (u8)
+            Self::SetGravity => 8,                 // 2 × f32
         }
     }
 
@@ -1175,5 +1179,13 @@ mod tests {
             );
             assert_eq!(ct.message_size(), 5 + ct.payload_size());
         }
+    }
+
+    #[test]
+    fn set_gravity_protocol_entry_matches_wire_contract() {
+        assert_eq!(MAX_COMMAND_TYPE, 58);
+        assert_eq!(CommandType::from_u8(57), Some(CommandType::SetGravity));
+        assert_eq!(CommandType::SetGravity.payload_size(), 8);
+        assert_eq!(CommandType::SetGravity.message_size(), 13);
     }
 }
