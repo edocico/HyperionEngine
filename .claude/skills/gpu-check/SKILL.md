@@ -304,7 +304,7 @@ checks skip (`no main-thread renderer`), spawning nothing.
 ## Report
 
 One line per tab (`N/M passed`, pending, failed), the adapter, console errors, and any pixel
-measurements with the points used. For a full verification pass include the `?physics` pages (B `69/5/4`, C `70/4/4`, A `26/48/4` of 78) and `?physics&bench` M4 comparison; say explicitly `"physics NOT covered"` whenever `?physics` pages were skipped. On the Fedora box say `"did NOT cover Mode A"`. On the Mac Mode A is covered, by screenshots only for rendering (§7) plus CPU-side Physics tab checks on `?physics&mode=A`: write "Mode A: solo screenshot (rendering); Physics tab CPU-side" instead.
+measurements with the points used. For a full verification pass include the `?physics` pages (B `69/5/4`, C `70/4/4`, A `26/48/4` of 78) and `?physics&bench` M4 comparison; say explicitly `"physics NOT covered"` whenever `?physics` pages were skipped. On the dual-GPU Fedora box (where `initScript` cannot reach workers) say `"did NOT cover Mode A"`. On single-adapter Linux/Vulkan (e.g. AMD Phoenix1) or the Mac, Mode A is covered by screenshots only for rendering (§7) plus CPU-side Physics tab checks on `?physics&mode=A`: write "Mode A: solo screenshot (rendering); Physics tab CPU-side" instead.
 
 ## Bench session
 
