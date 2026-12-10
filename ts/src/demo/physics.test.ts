@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import {
+import { describe, expect, it, vi } from 'vitest';
+import physicsSection, {
   PHYSICS_CHECK_NAMES,
   buildVerdict,
   sensorVerdict,
@@ -100,6 +100,8 @@ describe('Physics pure verdicts', () => {
     expect(contactForceVerdict({ ...good, activeEvents: [{ force: 0, dirX: 0, dirY: 1 }] }).ok).toBe(false);
     expect(contactForceVerdict({ ...good, activeEvents: [{ force: Number.NaN, dirX: 0, dirY: 1 }] }).ok).toBe(false);
     expect(contactForceVerdict({ ...good, activeEvents: [{ force: 10, dirX: 1, dirY: 0 }] }).ok).toBe(false);
+    expect(contactForceVerdict({ ...good, activeEvents: [{ force: 10, dirX: 1, dirY: 1 }] }).ok).toBe(false);
+    expect(contactForceVerdict({ ...good, activeEvents: [{ force: 10, dirX: 0, dirY: 50 }] }).ok).toBe(false);
     expect(contactForceVerdict({ ...good, afterTeleportCount: 1 }).ok).toBe(false);
   });
 
@@ -117,12 +119,13 @@ describe('Physics pure verdicts', () => {
     expect(raycastVerdict({ ...good, missHit: { entityId: 5, toi: 1, normalX: 0, normalY: -1 } }).ok).toBe(false);
   });
 
-  it('regionQueryVerdict checks default sensor exclusion, includeSensors, exclude, groups, empty, and moved', () => {
+  it('regionQueryVerdict checks default sensor exclusion, includeSensors, exclude, groups, positive/empty circle, and moved', () => {
     const good = {
       defaultAabb: [1, 2],
       includeSensorsAabb: [1, 2, 3],
       excludeAabb: [2],
       groupsAabb: [2],
+      circleHit: [2],
       emptyCircle: [],
       movedAabb: [2],
       idA: 1,
@@ -134,6 +137,8 @@ describe('Physics pure verdicts', () => {
     expect(regionQueryVerdict({ ...good, includeSensorsAabb: [1, 2] }).ok).toBe(false);
     expect(regionQueryVerdict({ ...good, excludeAabb: [1, 2] }).ok).toBe(false);
     expect(regionQueryVerdict({ ...good, groupsAabb: [1, 2] }).ok).toBe(false);
+    expect(regionQueryVerdict({ ...good, circleHit: [] }).ok).toBe(false);
+    expect(regionQueryVerdict({ ...good, circleHit: [1, 2] }).ok).toBe(false);
     expect(regionQueryVerdict({ ...good, emptyCircle: [1] }).ok).toBe(false);
     expect(regionQueryVerdict({ ...good, movedAabb: [1, 2] }).ok).toBe(false);
   });
@@ -171,6 +176,7 @@ describe('Physics pure verdicts', () => {
     expect(debugLinesVerdict({ offBeforeCount: 1, onLines: boxLines, expectedBounds, offAfterCount: 0 }).ok).toBe(false);
     expect(debugLinesVerdict({ offBeforeCount: 0, onLines: null, expectedBounds, offAfterCount: 0 }).ok).toBe(false);
     expect(debugLinesVerdict({ offBeforeCount: 0, onLines: new Float32Array([-1, -1, 1, 1, 1, 1, 1, 1]), expectedBounds, offAfterCount: 0 }).ok).toBe(false);
+    expect(debugLinesVerdict({ offBeforeCount: 0, onLines: new Float32Array([-200, -100, 200, 100, 1, 1, 1, 1]), expectedBounds, offAfterCount: 0 }).ok).toBe(false);
     expect(debugLinesVerdict({ offBeforeCount: 0, onLines: boxLines, expectedBounds, offAfterCount: 1 }).ok).toBe(false);
   });
 
@@ -243,7 +249,8 @@ type PhysicsDefect =
   | 'wrongMode'
   | 'configNotApplied'
   | 'wrongGravitySign'
-  | 'runtimeGravityNotApplied';
+  | 'runtimeGravityNotApplied'
+  | 'circleBroken';
 
 interface ModelBody {
   id: number;
@@ -603,6 +610,7 @@ function createModelPhysicsEngine(defect: PhysicsDefect, opts: { physicsDebug?: 
         return out.sort((a, b) => a - b);
       },
       async queryCircle(cx: number, cy: number, radius: number, options?: PhysicsQueryOptions): Promise<number[]> {
+        if (defect === 'circleBroken') return [];
         return (await this.queryAABB(cx - radius, cy - radius, cx + radius, cy + radius, options));
       },
     },
@@ -647,6 +655,26 @@ describe('checkPhysics end-to-end on defect-injecting model engine', () => {
     expect(r2.results().every((x) => x.status === 'pass')).toBe(true);
   });
 
+  it('checkPhysics and section.teardown restore camera position (0, 0, 0) and zoom (1)', async () => {
+    const r = createTestReporter();
+    const model = createModelPhysicsEngine('none');
+    const posSpy = vi.spyOn(model.engine.cam, 'position');
+    const zoomSpy = vi.spyOn(model.engine.cam, 'zoom');
+    await checkPhysics(model.engine, r, [], {
+      requestedMode: model.requestedMode,
+      advance: model.stepTick,
+      maxWaitMs: 50,
+    });
+    expect(posSpy.mock.calls.at(-1)).toEqual([0, 0, 0]);
+    expect(zoomSpy.mock.calls.at(-1)).toEqual([1]);
+
+    posSpy.mockClear();
+    zoomSpy.mockClear();
+    physicsSection.teardown(model.engine);
+    expect(posSpy.mock.calls.at(-1)).toEqual([0, 0, 0]);
+    expect(zoomSpy.mock.calls.at(-1)).toEqual([1]);
+  });
+
   it('every defect class fails the check that names it', async () => {
     const cases: Array<[PhysicsDefect, string, Record<string, unknown>?]> = [
       ['physicsAbsent', PHYSICS_CHECK_NAMES[0]],
@@ -661,6 +689,7 @@ describe('checkPhysics end-to-end on defect-injecting model engine', () => {
       ['configNotApplied', PHYSICS_CHECK_NAMES[9]],
       ['wrongGravitySign', PHYSICS_CHECK_NAMES[9]],
       ['runtimeGravityNotApplied', PHYSICS_CHECK_NAMES[9]],
+      ['circleBroken', PHYSICS_CHECK_NAMES[5]],
     ];
     for (const [defect, expectedName, opts] of cases) {
       const reporter = createTestReporter();

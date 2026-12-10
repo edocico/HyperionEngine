@@ -128,9 +128,12 @@ export function contactForceVerdict(input: {
     if (!Number.isFinite(first.force) || first.force <= 0) {
       causes.push(`invalid force magnitude ${first.force}`);
     }
-    const dot = Math.abs(first.dirY);
-    if (!Number.isFinite(dot) || dot <= 0.99) {
-      causes.push(`force direction (${first.dirX.toFixed(3)}, ${first.dirY.toFixed(3)}) not aligned with vertical normal (|dir·n|=${dot.toFixed(3)})`);
+    const len = Math.hypot(first.dirX, first.dirY);
+    const dot = len > 0 ? Math.abs(first.dirY) / len : Number.NaN;
+    if (!Number.isFinite(len) || Math.abs(len - 1) > 0.01 || !Number.isFinite(dot) || dot <= 0.99) {
+      causes.push(
+        `force direction (${first.dirX.toFixed(3)}, ${first.dirY.toFixed(3)}) not unit vertical normal (|dir|=${len.toFixed(3)}, |dir·n|=${dot.toFixed(3)})`,
+      );
     }
   }
   if (input.afterTeleportCount !== 0) {
@@ -188,6 +191,7 @@ export function regionQueryVerdict(input: {
   includeSensorsAabb: readonly number[];
   excludeAabb: readonly number[];
   groupsAabb: readonly number[];
+  circleHit: readonly number[];
   emptyCircle: readonly number[];
   movedAabb: readonly number[];
   idA: number;
@@ -207,13 +211,16 @@ export function regionQueryVerdict(input: {
   if (!sameSet(input.groupsAabb, [input.idB])) {
     causes.push(`groups got [${input.groupsAabb.join(',')}] (want [${input.idB}])`);
   }
+  if (!sameSet(input.circleHit, [input.idB])) {
+    causes.push(`circle query got [${input.circleHit.join(',')}] (want [${input.idB}])`);
+  }
   if (input.emptyCircle.length !== 0) {
     causes.push(`empty circle returned [${input.emptyCircle.join(',')}]`);
   }
   if (!sameSet(input.movedAabb, [input.idB])) {
     causes.push(`moved body still reported in old AABB [${input.movedAabb.join(',')}] (want [${input.idB}])`);
   }
-  const detail = `default=${input.defaultAabb.length}, +sensors=${input.includeSensorsAabb.length}, exclude=${input.excludeAabb.length}, groups=${input.groupsAabb.length}`;
+  const detail = `default=${input.defaultAabb.length}, +sensors=${input.includeSensorsAabb.length}, exclude=${input.excludeAabb.length}, groups=${input.groupsAabb.length}, circle=${input.circleHit.length}`;
   return { ok: causes.length === 0, detail: causes.length === 0 ? detail : `${detail}; ${causes.join('; ')}` };
 }
 
@@ -227,6 +234,9 @@ export function characterVerdict(input: {
   if (input.air.grounded || input.air.sliding) {
     causes.push(`air state (${input.air.grounded}, ${input.air.sliding}), want (false, false)`);
   }
+  // Note: Rapier 0.34 `handle_slopes` sets `is_sliding_down_slope = true` in its
+  // unconstrained-slide `else` arm even on flat floors when `slide = true`, so
+  // `floor` checks `grounded` while `wall` checks `(grounded=false, sliding=true)`.
   if (!input.floor.grounded) {
     causes.push(`floor state grounded=${input.floor.grounded}, want true (stale table?)`);
   }
@@ -286,11 +296,18 @@ export function debugLinesVerdict(input: {
       maxY = Math.max(maxY, ay, by);
     }
     const tol = 0.05;
+    const outerTol = 0.5;
     const b = input.expectedBounds;
     if (minX > b.minX + tol || maxX < b.maxX - tol || minY > b.minY + tol || maxY < b.maxY - tol) {
       causes.push(
         `bounds [${minX.toFixed(2)},${maxX.toFixed(2)}]x[${minY.toFixed(2)},${maxY.toFixed(2)}] ` +
         `did not reach collider extremes [${b.minX},${b.maxX}]x[${b.minY},${b.maxY}]`,
+      );
+    }
+    if (minX < b.minX - outerTol || maxX > b.maxX + outerTol || minY < b.minY - outerTol || maxY > b.maxY + outerTol) {
+      causes.push(
+        `bounds [${minX.toFixed(2)},${maxX.toFixed(2)}]x[${minY.toFixed(2)},${maxY.toFixed(2)}] ` +
+        `exceeded expected collider bounds [${b.minX - outerTol},${b.maxX + outerTol}]x[${b.minY - outerTol},${b.maxY + outerTol}]`,
       );
     }
   }
@@ -806,6 +823,7 @@ export async function checkPhysics(
         const groupsAabb = await engine.physics.queryAABB(-1, -1, 3, 1, {
           groups: { membership: 0x0002, filter: 0x0002 },
         });
+        const circleHit = await engine.physics.queryCircle(2, 0, 0.4);
         const emptyCircle = await engine.physics.queryCircle(100, 100, 1);
         bodyA.teleport(50, 0);
         await waitTicks(2);
@@ -815,6 +833,7 @@ export async function checkPhysics(
           includeSensorsAabb,
           excludeAabb,
           groupsAabb,
+          circleHit,
           emptyCircle,
           movedAabb,
           idA: bodyA.id,
@@ -1004,6 +1023,8 @@ export async function checkPhysics(
       reporter.check(PHYSICS_CHECK_NAMES[9], v.ok, v.detail);
     }
   } finally {
+    engine.cam.position(0, 0, 0);
+    engine.cam.zoom(1);
     engine.removeHook('postTick', countTickHook);
     engine.unuse(observerPluginName);
   }
@@ -1026,7 +1047,9 @@ const section: DemoSection = {
     await checkPhysics(engine, reporter, sectionEntities, { requestedMode: modeArg });
   },
 
-  teardown() {
+  teardown(engine: Hyperion) {
+    engine.cam.position(0, 0, 0);
+    engine.cam.zoom(1);
     for (const h of sectionEntities) {
       if (h.alive) h.destroy();
     }
