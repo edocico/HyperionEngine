@@ -3,6 +3,7 @@ import type { ResourcePool } from '../resource-pool';
 import type { LightGroup } from '../light-groups';
 import { SCENE_HDR_FORMAT } from '../formats';
 import { TextureTierBinding, textureTierLayoutEntries } from '../primitive-bindings';
+import { computeSdfRect, type SdfRect } from '../sdf-geometry';
 import { DEFAULT_LIGHTING_QUALITY } from '../../lighting-api';
 
 /**
@@ -47,8 +48,8 @@ export const LIGHT_SOURCE_FRACTION = 0.02;
 /** Uniform slices are 256 bytes apart: the WebGPU minimum uniform-buffer offset alignment. */
 export const SLICE = 256;
 
-/** LightUniform: viewProjection (64) + shadowSteps, hardness, sourceFraction, groupLayers (16). */
-const LIGHT_UNIFORM_SIZE = 80;
+/** LightUniform: viewProjection (64) + shadowSteps, hardness, sourceFraction, groupLayers (16) + bufWidth, bufHeight, sdfPadX, sdfPadY (16). */
+const LIGHT_UNIFORM_SIZE = 96;
 
 /**
  * The largest step budget the uniform carries: a sun marches
@@ -142,7 +143,7 @@ export class LightAccumStage {
         { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage', minBindingSize: 4 } },
         { binding: 3, visibility: vsFs, buffer: { type: 'read-only-storage' } },  // primParams
         { binding: 4, visibility: vsFs, buffer: { type: 'read-only-storage' } },  // renderMeta
-        { binding: 5, visibility: vsFs, texture: { sampleType: 'unfilterable-float' } }, // signed SDF (vs_main reads its size: directionalRay)
+        { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } }, // signed SDF
         // The packed texture index of every slot, read by vs_main only (a
         // sprite light's cookie, round step 8). 4 bytes: one u32.
         { binding: 6, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage', minBindingSize: 4 } },
@@ -177,8 +178,14 @@ export class LightAccumStage {
    * one call. Both buffers grow, never shrink, and a growth drops the cached
    * bind groups. `lightOrder`: `LightGroups.lightOrder`, slots in draw order.
    */
-  prepare(device: GPUDevice, frame: FrameState, groups: readonly LightGroup[], lightOrder: Uint32Array<ArrayBuffer>): void {
+  prepare(device: GPUDevice, frame: FrameState, groups: readonly LightGroup[], lightOrder: Uint32Array<ArrayBuffer>, sdfRect?: SdfRect): void {
     if (!this.pipeline) return;
+    const rect = sdfRect ?? computeSdfRect(
+      frame.canvasWidth,
+      frame.canvasHeight,
+      frame.sdfOversize ?? 1,
+      frame.maxTextureDimension2D,
+    );
     const count = Math.max(1, groups.length);
     if (!this.uniformBuffer || count > this.slices) {
       this.uniformBuffer?.destroy();
@@ -197,6 +204,7 @@ export class LightAccumStage {
       new Float32Array(data, base + 68, 1)[0] = SHADOW_HARDNESS;
       new Float32Array(data, base + 72, 1)[0] = LIGHT_SOURCE_FRACTION;
       new Uint32Array(data, base + 76, 1)[0] = groups[g]?.layers ?? 0;
+      new Float32Array(data, base + 80, 4).set([rect.bufWidth, rect.bufHeight, rect.padX, rect.padY]);
     }
     device.queue.writeBuffer(this.uniformBuffer, 0, data);
 

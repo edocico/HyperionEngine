@@ -2,7 +2,8 @@ import type { RenderPass, FrameState } from '../render-pass';
 import type { ResourcePool } from '../resource-pool';
 import type { LightGroups } from '../light-groups';
 import { JFA_FORMAT, SCENE_HDR_FORMAT } from '../formats';
-import { OccluderSeedStage, halfResolution } from './occluder-seed-stage';
+import { computeSdfRect, DEFAULT_MAX_TEXTURE_DIM, type SdfRect } from '../sdf-geometry';
+import { OccluderSeedStage } from './occluder-seed-stage';
 import { SdfChainStage } from './sdf-chain-stage';
 import { LightAccumStage } from './light-accum-stage';
 
@@ -23,6 +24,8 @@ const EVERYTHING: LightGroups = {
   occluderMasks: [],
   lightOrder: new Uint32Array(0),
   lightIds: new Uint32Array(0),
+  occluderOrder: new Uint32Array(0),
+  occluderRanges: Array.from({ length: 6 }, () => [0, 0] as const),
 };
 
 /**
@@ -51,7 +54,7 @@ const EVERYTHING: LightGroups = {
  */
 export class LightGroupsPass implements RenderPass {
   readonly name = 'light-groups';
-  readonly reads = ['visible-indices', 'entity-transforms', 'indirect-args', 'render-meta', 'tex-indices', 'prim-params'];
+  readonly reads = ['entity-transforms', 'render-meta', 'tex-indices', 'prim-params'];
   readonly writes = ['light-buffer'];
   readonly optional = true;
 
@@ -69,8 +72,10 @@ export class LightGroupsPass implements RenderPass {
   private layerViews: GPUTextureView[] = [];
   private noOccluder: GPUTexture | null = null;
   private noOccluderView: GPUTextureView | null = null;
-  private width = 0;
-  private height = 0;
+  private bufWidth = 0;
+  private bufHeight = 0;
+  private sdfWidth = 0;
+  private sdfHeight = 0;
   private layers = 0;
   private device: GPUDevice | null = null;
 
@@ -94,12 +99,21 @@ export class LightGroupsPass implements RenderPass {
     this.noOccluderView = this.noOccluder.createView();
   }
 
+  private sdfRectFor(frame: FrameState): SdfRect {
+    return computeSdfRect(
+      frame.canvasWidth,
+      frame.canvasHeight,
+      frame.sdfOversize ?? 1,
+      frame.maxTextureDimension2D ?? this.device?.limits?.maxTextureDimension2D ?? DEFAULT_MAX_TEXTURE_DIM,
+    );
+  }
+
   prepare(device: GPUDevice, frame: FrameState): void {
     const lg = frame.lightGroups ?? EVERYTHING;
-    const [width, height] = halfResolution(frame.canvasWidth, frame.canvasHeight);
-    this.seed.prepare(device, frame, lg.sdfSets);
-    this.chain.prepare(device, width, height);
-    this.accum.prepare(device, frame, lg.groups, lg.lightOrder);
+    const rect = this.sdfRectFor(frame);
+    this.seed.prepare(device, frame, lg.sdfSets, lg.occluderOrder, lg.occluderRanges, rect);
+    this.chain.prepare(device, rect.sdfWidth, rect.sdfHeight);
+    this.accum.prepare(device, frame, lg.groups, lg.lightOrder, rect);
   }
 
   execute(encoder: GPUCommandEncoder, frame: FrameState, resources: ResourcePool, stage?: (name: string) => void): void {
@@ -126,15 +140,15 @@ export class LightGroupsPass implements RenderPass {
     }
   }
 
-  /** Seed and ping-pong at `halfResolution`, the light buffer with at least `groups` layers (grows between resizes). */
+  /** Light buffer at `halfResolution` (with at least `groups` layers); SDF targets at padded `[sdfWidth, sdfHeight]`. */
   private ensureTargets(frame: FrameState, resources: ResourcePool, groups: number): void {
     if (!this.device) return;
-    const [width, height] = halfResolution(frame.canvasWidth, frame.canvasHeight);
-    const resized = width !== this.width || height !== this.height;
-    if (resized || !this.seedTex) {
+    const { bufWidth, bufHeight, sdfWidth, sdfHeight } = this.sdfRectFor(frame);
+    const sdfResized = sdfWidth !== this.sdfWidth || sdfHeight !== this.sdfHeight;
+    if (sdfResized || !this.seedTex) {
       for (const t of [this.seedTex, this.sdfA, this.sdfB]) t?.destroy();
       const make = (label: string) => this.device!.createTexture({
-        size: { width, height },
+        size: { width: sdfWidth, height: sdfHeight },
         format: JFA_FORMAT,
         usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
         label,
@@ -146,12 +160,13 @@ export class LightGroupsPass implements RenderPass {
       this.aView = this.sdfA.createView();
       this.bView = this.sdfB.createView();
     }
+    const bufResized = bufWidth !== this.bufWidth || bufHeight !== this.bufHeight;
     const layers = Math.max(1, groups);
-    if (resized || !this.lightBuffer || layers > this.layers) {
+    if (bufResized || !this.lightBuffer || layers > this.layers) {
       this.lightBuffer?.destroy();
-      const count = Math.max(layers, resized ? 0 : this.layers);
+      const count = Math.max(layers, bufResized ? 0 : this.layers);
       this.lightBuffer = this.device.createTexture({
-        size: { width, height, depthOrArrayLayers: count },
+        size: { width: bufWidth, height: bufHeight, depthOrArrayLayers: count },
         format: SCENE_HDR_FORMAT,
         usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
         textureBindingViewDimension: '2d-array',
@@ -162,8 +177,10 @@ export class LightGroupsPass implements RenderPass {
       resources.setTextureView('light-buffer', this.lightBuffer.createView({ dimension: '2d-array' }));
       this.layers = count;
     }
-    this.width = width;
-    this.height = height;
+    this.bufWidth = bufWidth;
+    this.bufHeight = bufHeight;
+    this.sdfWidth = sdfWidth;
+    this.sdfHeight = sdfHeight;
   }
 
   resize(_width: number, _height: number): void {
@@ -178,7 +195,7 @@ export class LightGroupsPass implements RenderPass {
     this.seedTex = this.sdfA = this.sdfB = this.lightBuffer = this.noOccluder = null;
     this.seedView = this.aView = this.bView = this.noOccluderView = null;
     this.layerViews = [];
-    this.width = this.height = this.layers = 0;
+    this.bufWidth = this.bufHeight = this.sdfWidth = this.sdfHeight = this.layers = 0;
     this.device = null;
   }
 }

@@ -265,21 +265,9 @@ describe('CPU reference model for toSdfTexel, pointShadow SDF exit, and sunShado
     const lightUV = projectUv(cam.viewProjection, light.x, light.y);
     const lightTex = toSdfTexel(lightUV, rect);
 
-    // Q_clear = (xL + 1, 1): ray toward (xL - 6, 5) passes y = 1 + (7/7 -> wait: dx=-7, dy=4, at x=xL y=1 + 4/7 = 1.57, BELOW caster y in [2, 4]!),
-    // Wait: once ray exits xL at y=1.57, clamped sample hits y=1.57? Wait if caster goes to y=2, use caster center y=2.5 (y in [1.5, 3.5])? No:
-    // Let's trace Q_clear at (xL + 1, 1): dir toward (xL - 6, 5) exits x=xL at t_exit where y = 1 + 4/7 = 1.57.
-    // With caster at (xL, 2.5) 0.8x2 (y in [1.5, 3.5]), border texel at x=xL, y=1.57 IS INSIDE caster!
-    const borderCaster: RectBox = { cx: xL, cy: 2.2, hw: 0.4, hh: 1.0 }; // y in [1.2, 3.2]
-    // Q_clear = (xL + 1, 0.9): ray to (xL - 6, 5) reaches x=xL at y = 0.9 + 4.1/7 = 1.486 (inside borderCaster y=[1.2, 3.2] at x=xL!)
-    // Before exiting: at x > xL + 0.4 (wait at x = xL + 0.5, y = 0.9 + 0.5*4.1/7 = 1.19, OUTSIDE borderCaster hw=0.4!).
-    // Wait: let's check both! Actually at x=xL+0.4, dx=0.1? Let's place Q_clear = (xL + 2, 0.5), caster at (xL, 2.0) 0.6x2.4 (y in [0.8, 3.2]),
-    // Wait: at (xL + 2, 0.5) -> light (xL - 6, 5): dx=-8, dy=4.5. At x=xL (3/4 along? wait (2/8)*4.5 = 1.125): y = 1.625, which IS inside [0.8, 3.2] BEFORE xL! Wait we want ray to miss caster while in SDF, and hit clamped border outside SDF!
-    // Simple geometry: caster is at (xL, 3), scale (0.8, 2) => x in [xL-0.4, xL+0.4], y in [2, 4].
-    // Ray from Q_clear = (xL + 1.5, 1.5) toward (xL - 6, 5) crosses x=xL at y = 1.5 + (1.5/7.5)*3.5 = 2.2 (which IS inside x=[xL-0.4, xL+0.4], wait y at x=xL+0.4 is 1.5 + (1.1/7.5)*3.5 = 2.01).
-    // Even cleaner: caster right edge touches xL + 0.1 (x in [-0.7, +0.1]), y in [2, 4]! Wait: why does clamping hurt a light at (xL - 6, 5)?
-    // Because OUTSIDE xL (t > exit), the ray marches along the border column x=xL as y moves toward 5!
-    // So if Q_clear is at (xL + 1, 1) and light is at (xL - 6, 5), the ray leaves x=xL at y = 1.57 (OUTSIDE caster [2, 4]!),
-    // AND THEN outside the SDF clamping holds x = xL while y climbs from 1.57 -> 2.0 -> 3.0 -> 4.0 right THROUGH the clamped border at y in [2, 4]!
+    // Q_clear = (xL + 1, 1) -> light (xL - 6, 5): ray crosses x = xL at y = 1.57 (below
+    // caster y in [2, 4]). Without exitDistance clamping, clamped border reads along x = xL
+    // hit y in [2, 4] as y climbs toward 5, falsely darkening Q_clear.
     const qClearUV = projectUv(cam.viewProjection, xL + 1, 1);
     const qClearTex = toSdfTexel(qClearUV, rect);
     const distClear = Math.hypot(lightTex[0] - qClearTex[0], lightTex[1] - qClearTex[1]);

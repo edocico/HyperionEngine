@@ -2,26 +2,31 @@ import type { FrameState } from '../render-pass';
 import type { ResourcePool } from '../resource-pool';
 import { JFA_FORMAT } from '../formats';
 import {
-  PRIMITIVE_GROUP0_BUFFERS, TextureTierBinding, primitiveGroup0LayoutEntries, textureTierLayoutEntries,
+  TextureTierBinding, primitiveGroup0LayoutEntries, textureTierLayoutEntries,
 } from '../primitive-bindings';
-import { BUCKETS_PER_TYPE, TRANSPARENT_BUCKET_OFFSET } from './cull-pass';
+import { computeSdfRect, halfResolution, widenViewProjection, type SdfRect } from '../sdf-geometry';
 import { SLICE } from './light-accum-stage';
 
-/**
- * Size of the lighting targets (occluder seed, signed SDF, light buffer): half
- * the canvas, rounded down, at least 1×1. One function, because the SDF chain
- * steps in texels of the seed and the light buffer reads the SDF texel for
- * texel.
- */
-export function halfResolution(canvasWidth: number, canvasHeight: number): [number, number] {
-  return [Math.max(1, Math.floor(canvasWidth / 2)), Math.max(1, Math.floor(canvasHeight / 2))];
-}
+export { halfResolution };
 
 /** The fragment entry point a primitive shader exposes to cast shadows. */
 const OCCLUDER_ENTRY = 'fs_occluder';
 
 /** CameraUniform (the prelude of every composed primitive module): viewProjection + occluderLayers + viewport size + pad. */
 const CAMERA_UNIFORM_SIZE = 80;
+
+/** Minimum capacity of the stage-private `'occluder-order'` storage buffer (entries, 4 B each; grows by powers of two). */
+const MIN_OCCLUDER_ORDER_CAPACITY = 64;
+
+const OCCLUDER_COLUMNS: ReadonlyArray<readonly [number, string]> = [
+  [1, 'entity-transforms'],
+  [3, 'tex-indices'],
+  [4, 'render-meta'],
+  [5, 'prim-params'],
+];
+
+const NO_OCCLUDERS = new Uint32Array(0);
+const EMPTY_RANGES: ReadonlyArray<readonly [number, number]> = Array.from({ length: 6 }, () => [0, 0] as const);
 
 /**
  * Rasterises the occluders of ONE SDF set into a seed texture (light layers,
@@ -35,22 +40,26 @@ const CAMERA_UNIFORM_SIZE = 80;
  * casts no shadow or whose mask misses the set's layers (`castsInto`, in the
  * prelude). A module with no `fs_occluder` (the uber) casts nothing and is never given here.
  *
- * The set's layers ride in the camera uniform: one 256-byte slice per set, all
- * written once in `prepare()`. Opaque and transparent buckets alike. The target is cleared to
- * (0, 0, 0, 0) — "no occluder" — and gets (u, v, 1, 1) under an occluder.
+ * Since Step 8c (`sdfOversize`), instances come from a stage-private
+ * `'occluder-order'` storage buffer (built by `deriveLightGroups` against the
+ * widened SDF frustum) and draw directly per occupied type via `drawIndexed`.
+ * When `sdfOversize > 1`, `CameraUniform` carries the widened `viewProjection`
+ * and scaled `viewportWidth`/`viewportHeight` so `line_vs` preserves pixel stroke width.
  */
 export class OccluderSeedStage {
   /** Primitive type → occluder pipeline, for the types whose shader has `fs_occluder`. */
   private readonly pipelines = new Map<number, GPURenderPipeline>();
   private layout0: GPUBindGroupLayout | null = null;
   private tierBinding: TextureTierBinding | null = null;
-  private columns: GPUBuffer[] = [];
+  private columns: Array<readonly [number, GPUBuffer]> = [];
+  private orderBuffer: GPUBuffer | null = null;
+  private orderCapacity = 0;
+  private ranges: ReadonlyArray<readonly [number, number]> = EMPTY_RANGES;
   private cameraBuffer: GPUBuffer | null = null;
   private slices = 0;
   private readonly bindGroups = new Map<number, GPUBindGroup>();
   private vertexBuffer: GPUBuffer | null = null;
   private indexBuffer: GPUBuffer | null = null;
-  private indirectBuffer: GPUBuffer | null = null;
   private device: GPUDevice | null = null;
 
   /**
@@ -70,12 +79,17 @@ export class OccluderSeedStage {
     this.indexBuffer = device.createBuffer({ size: indices.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
     device.queue.writeBuffer(this.indexBuffer, 0, indices);
 
-    this.columns = PRIMITIVE_GROUP0_BUFFERS.map((name) => {
+    this.columns = OCCLUDER_COLUMNS.map(([binding, name]) => {
       const buffer = resources.getBuffer(name);
       if (!buffer) throw new Error(`OccluderSeedStage.setup: missing '${name}' in ResourcePool`);
-      return buffer;
+      return [binding, buffer] as const;
     });
-    this.indirectBuffer = resources.getBuffer('indirect-args') ?? null;
+    this.orderCapacity = MIN_OCCLUDER_ORDER_CAPACITY;
+    this.orderBuffer = device.createBuffer({
+      size: this.orderCapacity * 4,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      label: 'occluder-order',
+    });
 
     this.layout0 = device.createBindGroupLayout({ entries: primitiveGroup0LayoutEntries() });
     const layout1 = device.createBindGroupLayout({ entries: textureTierLayoutEntries() });
@@ -99,9 +113,22 @@ export class OccluderSeedStage {
     this.tierBinding = new TextureTierBinding(layout1);
   }
 
-  /** One camera slice per set, written in one call. Grow-only. */
-  prepare(device: GPUDevice, frame: FrameState, sets: ReadonlyArray<{ occluderLayers: number }>): void {
+  /** Write camera slices (widened for SDF oversize) and upload `occluderOrder`. */
+  prepare(
+    device: GPUDevice,
+    frame: FrameState,
+    sets: ReadonlyArray<{ occluderLayers: number }>,
+    occluderOrder: Uint32Array<ArrayBuffer> = NO_OCCLUDERS,
+    occluderRanges: ReadonlyArray<readonly [number, number]> = EMPTY_RANGES,
+    sdfRect?: SdfRect,
+  ): void {
     if (!this.layout0) return;
+    const rect = sdfRect ?? computeSdfRect(
+      frame.canvasWidth,
+      frame.canvasHeight,
+      frame.sdfOversize ?? 1,
+      frame.maxTextureDimension2D,
+    );
     const count = Math.max(1, sets.length);
     if (!this.cameraBuffer || count > this.slices) {
       this.cameraBuffer?.destroy();
@@ -109,20 +136,38 @@ export class OccluderSeedStage {
       this.slices = count;
       this.bindGroups.clear();
     }
+    const sdfVP = widenViewProjection(frame.cameraViewProjection, rect.scaleX, rect.scaleY);
+    const scaledW = frame.canvasWidth * rect.scaleX;
+    const scaledH = frame.canvasHeight * rect.scaleY;
     const data = new ArrayBuffer(count * SLICE);
     for (let s = 0; s < count; s++) {
-      new Float32Array(data, s * SLICE, 16).set(frame.cameraViewProjection);
+      new Float32Array(data, s * SLICE, 16).set(sdfVP);
       new Uint32Array(data, s * SLICE + 64, 1)[0] = sets[s]?.occluderLayers ?? 0;
-      // The FULL canvas size, not this stage's half-resolution target: a
-      // pixel-wide line (line_vs) keeps the NDC footprint it is drawn with.
-      new Float32Array(data, s * SLICE + 68, 2).set([frame.canvasWidth, frame.canvasHeight]);
+      new Float32Array(data, s * SLICE + 68, 2).set([scaledW, scaledH]);
     }
     device.queue.writeBuffer(this.cameraBuffer, 0, data);
+
+    this.ranges = occluderRanges;
+    if (!this.orderBuffer || occluderOrder.length > this.orderCapacity) {
+      let capacity = Math.max(this.orderCapacity, MIN_OCCLUDER_ORDER_CAPACITY);
+      while (capacity < occluderOrder.length) capacity *= 2;
+      this.orderBuffer?.destroy();
+      this.orderBuffer = device.createBuffer({
+        size: capacity * 4,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        label: 'occluder-order',
+      });
+      this.orderCapacity = capacity;
+      this.bindGroups.clear();
+    }
+    if (occluderOrder.length > 0) {
+      device.queue.writeBuffer(this.orderBuffer, 0, occluderOrder);
+    }
   }
 
   /** Clear `target` to "no occluder", then rasterise the occluders of set `s` into it. */
   encode(encoder: GPUCommandEncoder, s: number, target: GPUTextureView, resources: ResourcePool): void {
-    if (!this.device || !this.vertexBuffer || !this.indexBuffer || !this.indirectBuffer) return;
+    if (!this.device || !this.vertexBuffer || !this.indexBuffer || !this.orderBuffer) return;
     const group0 = this.bindGroupFor(s);
     const group1 = this.tierBinding?.current(this.device, resources);
     if (!group0 || !group1) return;
@@ -133,31 +178,28 @@ export class OccluderSeedStage {
       colorAttachments: [{ view: target, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 0 } }],
     });
     for (const [type, pipeline] of this.pipelines) {
+      const range = this.ranges[type];
+      if (!range || range[1] === 0) continue;
       pass.setPipeline(pipeline);
       pass.setVertexBuffer(0, this.vertexBuffer);
       pass.setIndexBuffer(this.indexBuffer, 'uint16');
       pass.setBindGroup(0, group0);
       pass.setBindGroup(1, group1);
-      // Both blend modes: `.transparent()` is a blending flag, and a caster
-      // still casts the coverage fs_occluder keeps (alpha >= 0.5).
-      for (const blend of [0, TRANSPARENT_BUCKET_OFFSET]) {
-        for (let bucket = 0; bucket < BUCKETS_PER_TYPE; bucket++) {
-          pass.drawIndexedIndirect(this.indirectBuffer, (blend + type * BUCKETS_PER_TYPE + bucket) * 20);
-        }
-      }
+      pass.drawIndexed(6, range[1], 0, 0, range[0]);
     }
     pass.end();
   }
 
   private bindGroupFor(s: number): GPUBindGroup | null {
-    if (!this.device || !this.layout0 || !this.cameraBuffer || s >= this.slices) return null;
+    if (!this.device || !this.layout0 || !this.cameraBuffer || !this.orderBuffer || s >= this.slices) return null;
     const cached = this.bindGroups.get(s);
     if (cached) return cached;
     const group = this.device.createBindGroup({
       layout: this.layout0,
       entries: [
         { binding: 0, resource: { buffer: this.cameraBuffer, offset: s * SLICE, size: CAMERA_UNIFORM_SIZE } },
-        ...this.columns.map((buffer, i) => ({ binding: i + 1, resource: { buffer } })),
+        ...this.columns.map(([binding, buffer]) => ({ binding, resource: { buffer } })),
+        { binding: 2, resource: { buffer: this.orderBuffer } },
       ],
     });
     this.bindGroups.set(s, group);
@@ -168,16 +210,19 @@ export class OccluderSeedStage {
     this.vertexBuffer?.destroy();
     this.indexBuffer?.destroy();
     this.cameraBuffer?.destroy();
+    this.orderBuffer?.destroy();
     this.vertexBuffer = null;
     this.indexBuffer = null;
     this.cameraBuffer = null;
+    this.orderBuffer = null;
+    this.orderCapacity = 0;
+    this.ranges = EMPTY_RANGES;
     this.slices = 0;
     this.bindGroups.clear();
     this.pipelines.clear();
     this.layout0 = null;
     this.tierBinding = null;
     this.columns = [];
-    this.indirectBuffer = null;
     this.device = null;
   }
 }

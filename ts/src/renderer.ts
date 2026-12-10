@@ -41,6 +41,7 @@ import { SdfChainStage } from './render/passes/sdf-chain-stage';
 import { LightAccumStage } from './render/passes/light-accum-stage';
 import { deriveLightGroups } from './render/light-groups';
 import { followLightingBackend, unsupportedLightingQuality } from './render/lighting-backend';
+import { computeSdfRect } from './render/sdf-geometry';
 import { DEFAULT_LIGHTING_QUALITY, type LightingQuality } from './lighting-api';
 import { SelectionManager } from './selection';
 import {
@@ -544,6 +545,7 @@ export async function createRenderer(
   const reportedQuality = new Set<keyof LightingQuality>();
   let warnedMultiBitReceiver = false;
   let warnedShadowedGlobalLight = false;
+  let warnedClampedOversize = false;
   // Round step 8: once per renderer, dev builds, when a listed sprite light
   // has stayed without a texture for UNTEXTURED_SPRITE_MS of lit time with no
   // texture load in flight, each light timed on its own (untexturedSpriteKeys):
@@ -875,13 +877,17 @@ export async function createRenderer(
     },
 
     setLightingQuality(quality: LightingQuality): void {
+      const oversizeChanged = quality.sdfOversize !== lightingQuality.sdfOversize;
       lightingQuality = { ...quality };
+      if (oversizeChanged && gpuProfilingEnabled) {
+        gpuProfiler?.reset();
+      }
       const fresh = unsupportedLightingQuality(quality).filter((key) => !reportedQuality.has(key));
       if (fresh.length > 0) {
         for (const key of fresh) reportedQuality.add(key);
         console.warn(
           `[Hyperion] Lighting quality ${fresh.join(', ')} not supported yet: ` +
-          'the light buffer and the SDF stay at half resolution, without padding.',
+          'the light buffer stays at half resolution.',
         );
       }
     },
@@ -1063,12 +1069,23 @@ export async function createRenderer(
         physicsDebugLines: state.physicsDebugLines ?? undefined,
         ambient: [state.ambientR, state.ambientG, state.ambientB, state.ambientIntensity],
         shadowSteps: lightingQuality.shadowSteps,
+        sdfOversize: lightingQuality.sdfOversize,
+        maxTextureDimension2D: device.limits?.maxTextureDimension2D,
         transparentCount: normalizeTransparentCount(state.transparentCount, state.entityCount),
         frameStamp,
         textureLayersUsed: textureLayerCounts(textureManager, textureLayersUsed),
       };
       // Light layers: which layers share a light buffer and an SDF, this frame.
       if (host.mode.lighting) {
+        if (dev && !warnedClampedOversize && lightingQuality.sdfOversize > 1) {
+          const rect = computeSdfRect(canvas.width, canvas.height, lightingQuality.sdfOversize, frameState.maxTextureDimension2D);
+          if (rect.clamped) {
+            warnedClampedOversize = true;
+            console.warn(
+              `[Hyperion] Lighting sdfOversize ${lightingQuality.sdfOversize} clamped to ${rect.sdfWidth}x${rect.sdfHeight} (maxTextureDimension2D=${frameState.maxTextureDimension2D}).`,
+            );
+          }
+        }
         frameState.lightGroups = deriveLightGroups(frameState);
         if (frameState.lightGroups.multiBitReceiver && !warnedMultiBitReceiver) {
           warnedMultiBitReceiver = true;

@@ -56,6 +56,11 @@ struct LightUniform {
     // The light group being accumulated (design 2026-09-26): a light draws only
     // if its mask (renderMeta bits 16-31) meets these layers.
     groupLayers: u32,
+    // Viewport light-buffer size and SDF oversize margin, in SDF texels (round step 8c).
+    bufWidth: f32,
+    bufHeight: f32,
+    sdfPadX: f32,
+    sdfPadY: f32,
 };
 
 @group(0) @binding(0) var<uniform> u: LightUniform;
@@ -67,7 +72,7 @@ struct LightUniform {
 @group(0) @binding(3) var<storage, read> primParams: array<f32>;
 @group(0) @binding(4) var<storage, read> renderMeta: array<u32>;
 // The signed SDF: (nearest-opposite u, v, valid, inside), see sdf-jfa.wgsl.
-// Visible to the vertex stage too: directionalRay reads its size.
+// Fragment-only since round step 8c (directionalRay uses bufWidth/bufHeight).
 @group(0) @binding(5) var sdf: texture_2d<f32>;
 // The packed texture index of every slot (the pool's tex-indices column):
 // overflow bit 31, tier bits 16-18, layer bits 0-15. vs_main reads it for a
@@ -174,7 +179,7 @@ fn spriteAxes(m: mat4x4f) -> mat2x2f {
 // finite: from a zoom of about 6.8e17, length(perUnit) overflows f32 and the
 // ray is NaN (0 * inf). Nothing guards that; no camera gets there.
 fn directionalRay(e: u32) -> vec3f {
-    let size = vec2f(textureDimensions(sdf));
+    let size = vec2f(u.bufWidth, u.bufHeight);
     let clip = (u.viewProjection * vec4f(-lightFacing(transforms[e]), 0.0, 0.0)).xy;
     let perUnit = vec2f(clip.x, -clip.y) * 0.5 * size;  // one world unit toward the light, in texels
     let texels = length(perUnit);
@@ -245,6 +250,12 @@ fn vs_main(
     }
     out.screenUV = toScreenUV(out.position);
     return out;
+}
+
+// Map viewport UV [0, 1] into padded SDF texel coordinates. When sdfOversize == 1.0,
+// sdfPadX == 0 and sdfPadY == 0, matching `uv * vec2f(textureDimensions(sdf))`.
+fn toSdfTexel(uv: vec2f) -> vec2f {
+    return uv * vec2f(u.bufWidth, u.bufHeight) + vec2f(u.sdfPadX, u.sdfPadY);
 }
 
 // Signed distance, in SDF texels, at `texel`: negative inside an occluder.
@@ -365,16 +376,19 @@ fn shadow(origin: vec2f, dir: vec2f, travel: f32, angle: f32, fadeReach: f32, st
 // measured that way (2026-09-26); a factor of 2 here would widen every point,
 // spot and sprite penumbra.
 fn pointShadow(fromUV: vec2f, toUV: vec2f, sourceRadius: f32) -> f32 {
-    let size = vec2i(textureDimensions(sdf));
-    let fsize = vec2f(size);
-    let origin = fromUV * fsize;
-    let lightPos = toUV * fsize;
-    let travel = distance(origin, lightPos);
+    let fsize = vec2f(textureDimensions(sdf));
+    let origin = toSdfTexel(fromUV);
+    let lightPos = toSdfTexel(toUV);
+    let dist = distance(origin, lightPos);
+    if (dist < 1.0) {
+        return 1.0;
+    }
+    let dir = (lightPos - origin) / dist;
+    let angle = min(1.0 / u.shadowHardness, sourceRadius / dist);
+    let travel = min(dist, exitDistance(origin, dir, fsize));
     if (travel < 1.0) {
         return 1.0;
     }
-    let dir = (lightPos - origin) / travel;
-    let angle = min(1.0 / u.shadowHardness, sourceRadius / travel);
     return shadow(origin, dir, travel, angle, 0.0, u.shadowSteps);
 }
 
@@ -408,7 +422,7 @@ fn exitDistance(origin: vec2f, dir: vec2f, size: vec2f) -> f32 {
 // step 6.
 fn sunShadow(fromUV: vec2f, ray: vec3f) -> f32 {
     let fsize = vec2f(textureDimensions(sdf));
-    let origin = fromUV * fsize;
+    let origin = toSdfTexel(fromUV);
     let travel = min(ray.z, exitDistance(origin, ray.xy, fsize));
     if (travel < 1.0) {
         return 1.0;
@@ -537,11 +551,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
         // From the light's centre, a sprite light's too.
         if (shadowStrength > 0.0 && intensity > 0.0) {
             let lightUV = toScreenUV(u.viewProjection * vec4f(center, 0.0, 1.0));
-            // The source radius in SDF texels: a fraction of the range, so it
-            // follows the light's size and the zoom like the rest of the world.
-            let size = vec2f(textureDimensions(sdf));
+            // The source radius in SDF texels: a fraction of the range in viewport
+            // buffer scale (invariant to sdfOversize padding).
+            let bufSize = vec2f(u.bufWidth, u.bufHeight);
             let edgeUV = toScreenUV(u.viewProjection * vec4f(center + vec2f(range, 0.0), 0.0, 1.0));
-            let sourceRadius = max(1.0, distance(lightUV * size, edgeUV * size) * u.sourceFraction);
+            let sourceRadius = max(1.0, distance(lightUV * bufSize, edgeUV * bufSize) * u.sourceFraction);
             intensity *= mix(1.0, pointShadow(in.screenUV, lightUV, sourceRadius), shadowStrength);
         }
     } else if (kind == DIRECTIONAL && shadowStrength > 0.0) {

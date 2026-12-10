@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { OccluderSeedStage, halfResolution } from './occluder-seed-stage';
+import { computeSdfRect } from '../sdf-geometry';
 import { ResourcePool } from '../resource-pool';
 import { JFA_FORMAT } from '../formats';
 import type { FrameState } from '../render-pass';
@@ -12,7 +13,9 @@ import { callGraph, functionBody, reachableFrom, stripComments } from '../../sha
 // texture (light layers, design 2026-09-26). It runs each primitive's own
 // module through `fs_occluder`, so a caster shadows its real coverage. The
 // set's layers ride in the camera uniform (CameraUniform.occluderLayers), one
-// 256-byte slice per set, all written once per frame.
+// 256-byte slice per set, all written once per frame. Step 8c replaces
+// viewport-culled indirect draws with a stage-private `'occluder-order'`
+// buffer + direct instanced draw per occupied type, widened when sdfOversize > 1.
 
 const OCCLUDER_SHADER = 'fn fs_occluder(in: VertexOutput) -> @location(0) vec4f { return vec4f(0.0); }';
 
@@ -44,8 +47,9 @@ function setUp(sources: Record<number, string>) {
   } as unknown as GPUDevice;
 
   const pool = new ResourcePool();
-  for (const name of ['entity-transforms', 'visible-indices', 'tex-indices', 'indirect-args', 'render-meta', 'prim-params']) {
-    pool.setBuffer(name, {} as GPUBuffer);
+  // Does NOT register visible-indices or indirect-args: OccluderSeedStage uses its own occluder-order buffer.
+  for (const name of ['entity-transforms', 'tex-indices', 'render-meta', 'prim-params']) {
+    pool.setBuffer(name, { name } as unknown as GPUBuffer);
   }
   for (const name of ['tier0', 'tier1', 'tier2', 'tier3', 'ovf0', 'ovf1', 'ovf2', 'ovf3']) {
     pool.setTextureView(name, { name } as unknown as GPUTextureView);
@@ -54,25 +58,36 @@ function setUp(sources: Record<number, string>) {
 
   const stage = new OccluderSeedStage(sources);
   stage.setup(device, pool);
-  const frame = { cameraViewProjection: new Float32Array(16).fill(2) } as unknown as FrameState;
+  const frame = {
+    canvasWidth: 800,
+    canvasHeight: 600,
+    cameraViewProjection: new Float32Array(16).fill(2),
+  } as unknown as FrameState;
   const camera = () => buffers.filter((b) => (b.usage & GPUBufferUsage.UNIFORM) !== 0 && !b.destroyed).at(-1)!;
+  const orderBuffer = () => buffers.filter((b) => (b.usage & GPUBufferUsage.STORAGE) !== 0 && !b.destroyed).at(-1)!;
 
   const encode = (s: number, target: GPUTextureView) => {
-    const rec = { desc: null as GPURenderPassDescriptor | null, draws: [] as number[], group0: [] as Array<{ entries: GPUBindGroupEntry[] }> };
+    const rec = {
+      desc: null as GPURenderPassDescriptor | null,
+      indexed: [] as number[][],
+      indirect: [] as number[],
+      group0: [] as Array<{ entries: GPUBindGroupEntry[] }>,
+    };
     const encoder = {
       beginRenderPass: (desc: GPURenderPassDescriptor) => {
         rec.desc = desc;
         return {
           setPipeline() {}, setVertexBuffer() {}, setIndexBuffer() {}, end() {},
           setBindGroup: (i: number, bg: { entries: GPUBindGroupEntry[] }) => { if (i === 0) rec.group0.push(bg); },
-          drawIndexedIndirect: (_b: GPUBuffer, offset: number) => { rec.draws.push(offset); },
+          drawIndexed: (...args: number[]) => { rec.indexed.push(args); },
+          drawIndexedIndirect: (_b: GPUBuffer, offset: number) => { rec.indirect.push(offset); },
         };
       },
     } as unknown as GPUCommandEncoder;
     stage.encode(encoder, s, target, pool);
     return rec;
   };
-  return { stage, device, pipelines, bindGroups, writes, frame, camera, encode };
+  return { stage, device, pipelines, buffers, bindGroups, writes, frame, camera, orderBuffer, encode };
 }
 
 const view = (name: string) => ({ name }) as unknown as GPUTextureView;
@@ -89,12 +104,20 @@ describe('OccluderSeedStage', () => {
     }
   });
 
-  it('writes the FULL canvas size into every slice at byte 68, so a pixel-wide line casts what it draws', () => {
+  it('writes the FULL canvas size at byte 68 at 1.0, and scales viewProjection + viewport size when padded', () => {
     const { stage, device, writes, camera } = setUp({ 0: OCCLUDER_SHADER });
-    const frame = { cameraViewProjection: new Float32Array(16), canvasWidth: 1600, canvasHeight: 900 } as unknown as FrameState;
+    const vp = new Float32Array([0.1, 0, 0, 0, 0, 0.2, 0, 0, 0, 0, 1, 0, 0.5, -0.5, 0, 1]);
+    const frame = { cameraViewProjection: vp, canvasWidth: 1600, canvasHeight: 900 } as unknown as FrameState;
     stage.prepare(device, frame, sets);
     const mine = writes.filter((w) => w.buffer === camera()).at(-1)!;
     sets.forEach((_, i) => expect([...new Float32Array(mine.data, i * 256 + 68, 2)]).toEqual([1600, 900]));
+
+    const paddedRect = computeSdfRect(1600, 900, 1.2); // scale 1.4 both axes
+    stage.prepare(device, frame, sets, new Uint32Array([4]), [[0, 1], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0]], paddedRect);
+    const paddedWrite = writes.filter((w) => w.buffer === camera()).at(-1)!;
+    expect(new Float32Array(paddedWrite.data, 0, 1)[0]).toBeCloseTo(0.1 / paddedRect.scaleX, 6);
+    expect(new Float32Array(paddedWrite.data, 5 * 4, 1)[0]).toBeCloseTo(0.2 / paddedRect.scaleY, 6);
+    expect([...new Float32Array(paddedWrite.data, 68, 2)]).toEqual([1600 * paddedRect.scaleX, 900 * paddedRect.scaleY]);
   });
 
   it('writes one 256-byte camera slice per set, once, with its occluder layers at byte 64', () => {
@@ -109,37 +132,49 @@ describe('OccluderSeedStage', () => {
     });
   });
 
-  it('encode(s) binds camera slice s: offset s * 256, the 80 bytes of CameraUniform', () => {
-    const { stage, device, frame, encode } = setUp({ 0: OCCLUDER_SHADER });
-    stage.prepare(device, frame, sets);
+  it('encode(s) binds camera slice s (80B) and private occluder-order at binding 2', () => {
+    const { stage, device, frame, encode, orderBuffer } = setUp({ 0: OCCLUDER_SHADER });
+    stage.prepare(device, frame, sets, new Uint32Array([7]), [[0, 1], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0]]);
     const rec = encode(1, view('seed'));
     const cameraEntry = rec.group0[0].entries.find((e) => e.binding === 0)!;
     expect(cameraEntry.resource).toMatchObject({ offset: 256, size: 80 });
+    const orderEntry = rec.group0[0].entries.find((e) => e.binding === 2)!;
+    expect(orderEntry.resource).toEqual({ buffer: orderBuffer() });
   });
 
-  // Review 2026-09-26: a caster marked `.transparent()` sits in the
-  // transparent buckets (14-27), which the seed never drew, so it cast nothing
-  // while the grouping counted it (and could pay a flood for an empty seed).
-  // fs_occluder casts the coverage above alpha 0.5 whatever the blend mode.
-  it('clears the target to "no occluder" and draws both blend modes of each occluder type', () => {
-    const { stage, device, frame, encode } = setUp({ 0: OCCLUDER_SHADER, 3: OCCLUDER_SHADER });
-    stage.prepare(device, frame, sets);
+  it('clears target even with zero occluders, and draws only occupied types via direct drawIndexed', () => {
+    const { stage, device, frame, encode } = setUp({ 0: OCCLUDER_SHADER, 1: OCCLUDER_SHADER, 3: OCCLUDER_SHADER });
     const target = view('seed');
-    const rec = encode(0, target);
-    const attachment = [...rec.desc!.colorAttachments][0]!;
+
+    // Empty occluder list still clears target and issues zero draw calls.
+    stage.prepare(device, frame, sets, new Uint32Array(0), [[0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0]]);
+    const emptyRec = encode(0, target);
+    const attachment = [...emptyRec.desc!.colorAttachments][0]!;
     expect(attachment.view).toBe(target);
     expect(attachment.clearValue).toEqual({ r: 0, g: 0, b: 0, a: 0 });
-    // Types 0 and 3: opaque (type*2+b)*20, transparent (14+type*2+b)*20.
-    expect([...rec.draws].sort((a, b) => a - b)).toEqual([0, 20, 120, 140, 280, 300, 400, 420]);
+    expect(emptyRec.indexed).toEqual([]);
+    expect(emptyRec.indirect).toEqual([]);
+
+    // Types 0 (count 2 @ 0) and 3 (count 1 @ 2) draw; type 1 (count 0) is skipped.
+    stage.prepare(device, frame, sets, new Uint32Array([10, 20, 30]), [[0, 2], [0, 0], [0, 0], [2, 1], [0, 0], [0, 0]]);
+    const rec = encode(0, target);
+    expect(rec.indirect).toEqual([]);
+    expect(rec.indexed).toEqual([[6, 2, 0, 0, 0], [6, 1, 0, 0, 2]]);
   });
 
-  it('reuses the per-set bind group, and rebuilds it when the camera buffer grows', () => {
+  it('reuses per-set bind groups and invalidates them when camera or occluder-order buffers grow', () => {
     const { stage, device, frame, encode } = setUp({ 0: OCCLUDER_SHADER });
-    stage.prepare(device, frame, sets.slice(0, 1));
+    stage.prepare(device, frame, sets.slice(0, 1), new Uint32Array([1]), [[0, 1], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0]]);
     const a = encode(0, view('seed')).group0[0];
     expect(encode(0, view('seed')).group0[0]).toBe(a);
-    stage.prepare(device, frame, sets);
-    expect(encode(0, view('seed')).group0[0]).not.toBe(a);
+    // Grow camera buffer (more sets)
+    stage.prepare(device, frame, sets, new Uint32Array([1]), [[0, 1], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0]]);
+    const b = encode(0, view('seed')).group0[0];
+    expect(b).not.toBe(a);
+    // Grow order buffer (> 64 occluders)
+    const many = Uint32Array.from({ length: 100 }, (_, i) => i);
+    stage.prepare(device, frame, sets, many, [[0, 100], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0]]);
+    expect(encode(0, view('seed')).group0[0]).not.toBe(b);
   });
 });
 
