@@ -205,7 +205,7 @@ describe('edgePopVerdict', () => {
     // Padding (step 8c): W_out's shadow reaches into the view too.
     const offScreen = edgePopVerdict({ ...rows(), out: ds.map(() => at(0)) }, ds, sun, meta);
     expect(offScreen.ok).toBe(false);
-    expect(offScreen.detail).toMatch(/off-screen caster already casts .*step 8c/);
+    expect(offScreen.detail).toMatch(/off-screen caster already casts .*unexpected sdfOversize/);
     const nothing = edgePopVerdict({ ...rows(), inn: ds.map(() => at(1)) }, ds, sun, meta);
     expect(nothing.ok).toBe(false);
     expect(nothing.detail).toContain('casts nothing');

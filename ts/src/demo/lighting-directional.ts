@@ -275,7 +275,7 @@ export function edgePopVerdict(rows: EdgeRows, ds: readonly number[], sun: Rgb, 
   } else {
     const casting = ds.filter((_, i) => [0, 1, 2].some((c) => rows.out[i][c] < rows.ref[i][c] - TOL));
     if (casting.length > 0) {
-      problems.push(`an off-screen caster already casts (d = ${casting.join(', ')}): padding? update this check in step 8c`);
+      problems.push(`an off-screen caster already casts (d = ${casting.join(', ')}): unexpected sdfOversize > 1?`);
     }
   }
   if (!(pop[0] >= 0.5)) problems.push('the caster in view casts nothing');
