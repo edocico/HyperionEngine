@@ -204,6 +204,16 @@ mod world {
     }  // 12 bytes total, 4-byte aligned
 
     /// Contact force event translated to external entity IDs.
+    ///
+    /// Rapier reports a pair when its summed contact force is ABOVE the
+    /// threshold of its colliders with `CONTACT_FORCE_EVENTS`, and Hyperion
+    /// leaves that threshold at Rapier's 0: a pair in contact that pushes (a
+    /// ball pressed on a wall) reports once per fixed step, every step kept,
+    /// so an update of N ticks gives N events, for as long as its dynamic
+    /// bodies are awake. A pair touching without pushing reports nothing, and
+    /// so does a sleeping one (2 s below 0.4 × length_unit units/s; a
+    /// persistent force does not keep a body awake). Callers filter by
+    /// magnitude.
     #[repr(C)]
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub struct HyperionContactForceEvent {
@@ -819,6 +829,33 @@ pub fn physics_sync_pre(
     }
 }
 
+/// The rigid-body pairs a collider is tested against, from whether it is a
+/// sensor.
+///
+/// Rapier's default (dynamic-dynamic, dynamic-kinematic, dynamic-fixed) drops
+/// the kinematic-fixed and kinematic-kinematic pairs, so a kinematic character
+/// walking into a fixed trigger zone fired nothing. A sensor takes those two
+/// pairs too. Rapier drops a pair only when BOTH colliders reject it, so the
+/// sensor's side is enough, and a sensor pair is an intersection test: no
+/// contacts, no forces. Solids keep the default: kinematic-fixed and
+/// kinematic-kinematic contacts would fire contact events within the
+/// prediction distance for pairs no solver ever pushes apart.
+///
+/// Applied wherever a collider gets its type: `build_collider_shape`, the live
+/// `SetColliderSensor` and the snapshot restore. The types derive from
+/// `is_sensor`, which the snapshot already carries.
+#[cfg(feature = "physics-2d")]
+pub(crate) fn collision_types_for(is_sensor: bool) -> rapier2d::prelude::ActiveCollisionTypes {
+    use rapier2d::prelude::ActiveCollisionTypes;
+    if is_sensor {
+        ActiveCollisionTypes::default()
+            | ActiveCollisionTypes::KINEMATIC_FIXED
+            | ActiveCollisionTypes::KINEMATIC_KINEMATIC
+    } else {
+        ActiveCollisionTypes::default()
+    }
+}
+
 #[cfg(feature = "physics-2d")]
 fn build_collider_shape(pending: &PendingCollider) -> Option<rapier2d::prelude::ColliderBuilder> {
     use rapier2d::prelude::*;
@@ -864,6 +901,7 @@ fn build_collider_shape(pending: &PendingCollider) -> Option<rapier2d::prelude::
         .restitution(pending.restitution)
         .friction(pending.friction)
         .sensor(pending.is_sensor)
+        .active_collision_types(collision_types_for(pending.is_sensor))
         .collision_groups(InteractionGroups::new(
             Group::from_bits_truncate(pending.groups & 0xFFFF),
             Group::from_bits_truncate(pending.groups >> 16),
@@ -1342,6 +1380,7 @@ pub mod snapshot {
             };
             let collider = builder
                 .sensor(is_sensor != 0)
+                .active_collision_types(collision_types_for(is_sensor != 0))
                 .density(density)
                 .friction(friction)
                 .restitution(restitution)

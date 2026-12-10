@@ -5,7 +5,7 @@
 #[cfg(feature = "physics-2d")]
 use crate::command_processor::EntityMap;
 #[cfg(feature = "physics-2d")]
-use crate::physics::{HyperionPhysicsWorld, PhysicsBodyHandle};
+use crate::physics::{collision_types_for, HyperionPhysicsWorld, PhysicsBodyHandle};
 #[cfg(feature = "physics-2d")]
 use crate::physics::types::{CharacterEntry, CharacterState};
 #[cfg(feature = "physics-2d")]
@@ -424,7 +424,13 @@ fn apply_collider_override(
 
     match live {
         Some(collider) => match cmd.cmd_type {
-            CommandType::SetColliderSensor => collider.set_sensor(cmd.payload[0] != 0),
+            CommandType::SetColliderSensor => {
+                // The types follow the sensor flag both ways: a solid again
+                // gets Rapier's default back (`collision_types_for`).
+                let is_sensor = cmd.payload[0] != 0;
+                collider.set_sensor(is_sensor);
+                collider.set_active_collision_types(collision_types_for(is_sensor));
+            }
             CommandType::SetColliderDensity => {
                 let v = f32::from_le_bytes(cmd.payload[0..4].try_into().unwrap());
                 if v.is_finite() && v >= 0.0 {
