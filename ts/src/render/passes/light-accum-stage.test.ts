@@ -883,6 +883,17 @@ describe('light-accum.wgsl: the sprite light (round step 8)', () => {
     for (const kind of kinds) {
       expect(doc!, `the JSDoc names ${kind.toLowerCase()} lights`).toMatch(new RegExp(`\\b${kind.toLowerCase()}\\b`, 'i'));
     }
+
+    // Verify premise (Step 9 / 5i): pointShadow is the sole function referencing shadowHardness.
+    const readers = [...lightShaderSource.matchAll(/\bfn\s+([A-Za-z0-9_]+)/g)]
+      .map((m) => m[1])
+      .filter((name) => /\bshadowHardness\b/.test(body(name)));
+    expect(readers).toEqual(['pointShadow']);
+  });
+
+  it('fs_main point/spot attenuation guards pow() against falloff <= 0 and t <= 0 to prevent rim NaN (Step 9)', () => {
+    const fs = body('fs_main');
+    expect(fs).toMatch(/let falloff = max\(primParams\[p \+ 6u\], 0\.0\);\s*if \(falloff > 0\.0\) \{\s*let t = 1\.0 - d \/ range;\s*if \(t <= 0\.0\) \{\s*intensity = 0\.0;\s*\} else \{\s*intensity = pow\(t, falloff\);\s*\}\s*\}/);
   });
 
   it("shadow(): a pixel inside an occluder leaves it from its first read on; res starts lit and leaves clamped", () => {

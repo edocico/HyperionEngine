@@ -1137,11 +1137,13 @@ export async function createRenderer(
           warnedShadowedGlobalLight = true;
           console.warn("[Hyperion] A global light has shadowIntensity > 0: global lights cast no shadows in the lit backend (no position, no direction), so it is ignored. Use type 'directional' for a sun.");
         }
-        if (dev) {
-          const due = untexturedSpriteWarning.update(untexturedSpriteKeys(frameState.lightGroups, frameState), textureManager.pendingLoads > 0, performance.now());
+        if (dev && !untexturedSpriteWarning.done) {
+          const paused = textureManager.pendingLoads > 0;
+          const keys = paused ? [] : untexturedSpriteKeys(frameState.lightGroups, frameState);
+          const due = untexturedSpriteWarning.update(keys, paused, performance.now());
           if (due.length > 0) console.warn(untexturedSpriteMessage(due));
         }
-      } else if (dev) {
+      } else if (dev && !untexturedSpriteWarning.done) {
         // The untextured-sprite count is lit time: a frame without the lit
         // graph pauses it as a load in flight does (it neither adds nor
         // resets), so the next lit frame does not bridge the unlit stretch.

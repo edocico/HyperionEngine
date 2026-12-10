@@ -534,7 +534,15 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
             if (d >= range) {
                 discard;
             }
-            intensity = pow(1.0 - d / range, max(primParams[p + 6u], 0.0));
+            let falloff = max(primParams[p + 6u], 0.0);
+            if (falloff > 0.0) {
+                let t = 1.0 - d / range;
+                if (t <= 0.0) {
+                    intensity = 0.0;
+                } else {
+                    intensity = pow(t, falloff);
+                }
+            }
 
             if (kind == SPOT) {
                 let facing = lightFacing(m);

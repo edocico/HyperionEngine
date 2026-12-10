@@ -344,7 +344,13 @@ export class Hyperion implements Disposable {
       },
       startRecording(config?: { maxEntries?: number }): void {
         if (self.recorder) return;
-        self.recorder = new CommandTapeRecorder(config);
+        const features = self.wasmFeatures;
+        self.recorder = new CommandTapeRecorder({
+          ...config,
+          tickRate: self.config.fixedTimestep,
+          wasmFeatures: features,
+          ...(features.physics2d ? { physicsConfig: self.config.physicsConfig } : {}),
+        });
         self.bridge.commandBuffer.setRecordingTap((type, entityId, payload) => {
           const tick = self.bridge.latestRenderState?.tickCount ?? 0;
           self.recorder?.record({

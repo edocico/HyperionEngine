@@ -1100,6 +1100,35 @@ describe('debug API', () => {
     engine.destroy();
   });
 
+  it('startRecording stamps fixedTimestep, wasmFeatures, and physicsConfig only when physics2d is enabled (U4)', () => {
+    const coreBridge = {
+      ...mockBridge(),
+      wasmFeatures: { physics2d: false, devTools: true, physicsDebug: false },
+    };
+    const coreEngine = Hyperion.fromParts({ ...defaultConfig(), fixedTimestep: 1 / 120 }, coreBridge, null);
+    coreEngine.debug!.startRecording();
+    const coreTape = coreEngine.debug!.stopRecording()!;
+    expect(coreTape.tickRate).toBeCloseTo(1 / 120);
+    expect(coreTape.wasmFeatures).toEqual({ physics2d: false, devTools: true, physicsDebug: false });
+    expect('physicsConfig' in coreTape).toBe(false);
+    coreEngine.destroy();
+
+    const physBridge = {
+      ...mockBridge(),
+      wasmFeatures: { physics2d: true, devTools: true, physicsDebug: true },
+    };
+    const physEngine = Hyperion.fromParts(
+      { ...defaultConfig(), fixedTimestep: 1 / 60, physics: '2d', physicsConfig: { unitsPerMeter: 10, gravity: { x: 1, y: -20 } } },
+      physBridge,
+      null,
+    );
+    physEngine.debug!.startRecording();
+    const physTape = physEngine.debug!.stopRecording()!;
+    expect(physTape.wasmFeatures).toEqual({ physics2d: true, devTools: true, physicsDebug: true });
+    expect(physTape.physicsConfig).toEqual({ unitsPerMeter: 10, gravity: { x: 1, y: -20 } });
+    physEngine.destroy();
+  });
+
   describe('GPU profiling', () => {
     it('delegates to the renderer when one is present', () => {
       const renderer = mockRenderer();

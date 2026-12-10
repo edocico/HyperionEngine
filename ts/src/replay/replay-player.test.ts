@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { ReplayPlayer } from './replay-player';
+import { ReplayPlayer, checkTapeCompatibility } from './replay-player';
 import type { CommandTape, TapeEntry } from './command-tape';
 
 function entry(tick: number, type: number, entityId: number, payloadBytes?: number[]): TapeEntry {
@@ -85,5 +85,82 @@ describe('ReplayPlayer', () => {
     const player = new ReplayPlayer(tape, { reset: vi.fn(), update, pushCommands: vi.fn() });
     player.replayAll();
     expect(update).toHaveBeenCalledTimes(6);
+  });
+
+  it('checkTapeCompatibility detects wasmFeatures and physicsConfig mismatches and accepts legacy unstamped tapes (U4)', () => {
+    const legacy = makeTape([]);
+    expect(
+      checkTapeCompatibility(legacy, {
+        wasmFeatures: { physics2d: true, devTools: true, physicsDebug: false },
+        physicsConfig: { unitsPerMeter: 1, gravity: { x: 0, y: -9.81 } },
+      }),
+    ).toEqual([]);
+
+    const stamped: CommandTape = {
+      version: 1,
+      tickRate: 1 / 60,
+      entries: [],
+      wasmFeatures: { physics2d: true, devTools: true, physicsDebug: false },
+      physicsConfig: { unitsPerMeter: 1, gravity: { x: 0, y: -9.81 } },
+    };
+
+    expect(
+      checkTapeCompatibility(stamped, {
+        wasmFeatures: { physics2d: true, devTools: true, physicsDebug: false },
+        physicsConfig: { unitsPerMeter: 1, gravity: { x: 0, y: -9.81 } },
+      }),
+    ).toEqual([]);
+
+    const mismatches = checkTapeCompatibility(stamped, {
+      wasmFeatures: { physics2d: false, devTools: true, physicsDebug: true },
+      physicsConfig: { unitsPerMeter: 100, gravity: { x: 0, y: -981 } },
+    });
+    expect(mismatches.map((m) => m.field)).toEqual([
+      'wasmFeatures.physics2d',
+      'wasmFeatures.physicsDebug',
+      'physicsConfig.unitsPerMeter',
+      'physicsConfig.gravity.y',
+    ]);
+  });
+
+  it('ReplayPlayer notifies onMismatch or warns via console.warn when replaying against incompatible config (U4)', () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const tape: CommandTape = {
+        version: 1,
+        tickRate: 1 / 60,
+        entries: [entry(0, 1, 0, [0])],
+        wasmFeatures: { physics2d: true, devTools: false, physicsDebug: false },
+        physicsConfig: { unitsPerMeter: 1, gravity: { x: 0, y: -9.81 } },
+      };
+
+      const onMismatch = vi.fn();
+      const player1 = new ReplayPlayer(
+        tape,
+        { reset: vi.fn(), update: vi.fn(), pushCommands: vi.fn() },
+        {
+          wasmFeatures: { physics2d: false, devTools: false, physicsDebug: false },
+          onMismatch,
+        },
+      );
+      player1.replayAll();
+      expect(onMismatch).toHaveBeenCalledTimes(1);
+      expect(onMismatch.mock.calls[0][0][0].field).toBe('wasmFeatures.physics2d');
+      expect(warnSpy).not.toHaveBeenCalled();
+
+      const player2 = new ReplayPlayer(
+        tape,
+        { reset: vi.fn(), update: vi.fn(), pushCommands: vi.fn() },
+        {
+          wasmFeatures: { physics2d: true, devTools: false, physicsDebug: false },
+          physicsConfig: { unitsPerMeter: 100, gravity: { x: 0, y: -9.81 } },
+        },
+      );
+      player2.replayAll();
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy.mock.calls[0][0]).toContain('physicsConfig.unitsPerMeter');
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });
