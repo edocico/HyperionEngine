@@ -15,12 +15,13 @@ function makeDeferred<T = void>() {
 }
 
 function makeFakeEngine(overrides?: {
+  load?: () => Promise<SoundHandle>;
   suspend?: () => Promise<void>;
   resume?: () => Promise<void>;
 }): Hyperion {
   return {
     audio: {
-      load: vi.fn(async () => 7 as SoundHandle),
+      load: vi.fn(overrides?.load ?? (async () => 7 as SoundHandle)),
       play: vi.fn(() => 11 as PlaybackId),
       setSoundPosition: vi.fn(),
       suspend: vi.fn(overrides?.suspend ?? (async () => {})),
@@ -108,5 +109,20 @@ describe('demo/audio (A.1 local fix)', () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(rep2.results().find((r) => r.name === 'Suspend/resume')?.status).toBe('pass');
     audioSection.teardown?.(staleEngine);
+  });
+
+  it('ignores stale audio.load() completion after teardown (L4-3)', async () => {
+    const deferredLoad = makeDeferred<SoundHandle>();
+    const engine = makeFakeEngine({ load: () => deferredLoad.promise });
+    const reporter = createTestReporter();
+
+    const setupPromise = audioSection.setup(engine, reporter);
+    audioSection.teardown?.(engine);
+    deferredLoad.resolve(7 as SoundHandle);
+    await setupPromise;
+
+    expect(engine.audio.play).not.toHaveBeenCalled();
+    expect(engine.audio.suspend).not.toHaveBeenCalled();
+    expect(reporter.results()).toHaveLength(0);
   });
 });

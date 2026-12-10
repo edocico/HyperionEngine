@@ -176,6 +176,22 @@ const SUPERSEDES: Partial<Record<number, readonly number[]>> = {
   [CommandType.SetRotation]: [CommandType.SetRotation2D],
   [CommandType.SetRotation2D]: [CommandType.SetRotation],
   [CommandType.TeleportBody]: [CommandType.SetPosition, CommandType.SetRotation, CommandType.SetRotation2D],
+  [CommandType.CreateCollider]: [
+    CommandType.SetColliderSensor,
+    CommandType.SetColliderDensity,
+    CommandType.SetColliderRestitution,
+    CommandType.SetColliderFriction,
+    CommandType.SetCollisionGroups,
+    CommandType.SetColliderEvents,
+  ],
+  [CommandType.DestroyCollider]: [
+    CommandType.SetColliderSensor,
+    CommandType.SetColliderDensity,
+    CommandType.SetColliderRestitution,
+    CommandType.SetColliderFriction,
+    CommandType.SetCollisionGroups,
+    CommandType.SetColliderEvents,
+  ],
 };
 
 // Hot-path command ids as module constants: under a per-file transform (vitest,

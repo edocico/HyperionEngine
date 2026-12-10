@@ -274,6 +274,12 @@ export interface EdgeMeta {
 export function edgePopVerdict(rows: EdgeRows, ds: readonly number[], sun: Rgb, meta: EdgeMeta): Verdict & { pop: number[] } {
   const pop = ds.map((_, i) => (lum(rows.out[i]) - lum(rows.inn[i])) / lum(sun));
   const problems: string[] = [];
+  const allFinite = [rows.e, ...rows.out, ...rows.inn, ...rows.ref].every(
+    (rgba) => rgba.length >= 3 && Number.isFinite(rgba[0]) && Number.isFinite(rgba[1]) && Number.isFinite(rgba[2]),
+  );
+  if (!allFinite) {
+    problems.push('non-finite probe sample in edge-pop read');
+  }
   const pastSdf = !close(rows.e, rows.ref[0]);
   if (pastSdf) {
     problems.push('the march reads past the SDF: E, beside the caster at the edge, is darker than the open row');

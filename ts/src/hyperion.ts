@@ -102,6 +102,8 @@ export class Hyperion implements Disposable {
   private profiler: ProfilerOverlay | null = null;
   private profilerHook: ((dt: number) => void) | null = null;
   private recorder: CommandTapeRecorder | null = null;
+  private viewportWidth = 0;
+  private viewportHeight = 0;
 
   private constructor(
     config: ResolvedConfig,
@@ -111,6 +113,10 @@ export class Hyperion implements Disposable {
     this.config = config;
     this.bridge = bridge;
     this.renderer = renderer;
+    const cw = config.canvas?.width ?? 0;
+    const ch = config.canvas?.height ?? 0;
+    this.viewportWidth = cw > 0 ? cw : 0;
+    this.viewportHeight = ch > 0 ? ch : 0;
     this.camera = new Camera();
     this.cameraApi = new CameraAPI(this.camera);
     this.leakDetector = new LeakDetector();
@@ -153,9 +159,16 @@ export class Hyperion implements Disposable {
     this.lightingApi = new LightingAPI();
     this.lightingApi._init(bridge.commandBuffer, bridge, () => this.camera.viewProjection,
       () => (this.renderer ? textureLayerCounts(this.renderer.textureManager) : undefined),
-      () => (this.config.canvas && this.config.canvas.width > 0 && this.config.canvas.height > 0
-        ? [this.config.canvas.width, this.config.canvas.height]
-        : undefined));
+      () => {
+        if (this.renderer) {
+          const w = this.config.canvas?.width ?? 0;
+          const h = this.config.canvas?.height ?? 0;
+          return w > 0 && h > 0 ? [w, h] : undefined;
+        }
+        return this.viewportWidth > 0 && this.viewportHeight > 0
+          ? [this.viewportWidth, this.viewportHeight]
+          : undefined;
+      });
     this.prefabRegistry = new PrefabRegistry(this);
     this.loop = new GameLoop((dt) => this.tick(dt));
   }
@@ -685,6 +698,11 @@ export class Hyperion implements Disposable {
    */
   resize(width: number, height: number): void {
     this.checkDestroyed();
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+      return;
+    }
+    this.viewportWidth = width;
+    this.viewportHeight = height;
     const aspect = width / height;
     this.cameraApi.setOrthographic(20 * aspect, 20);
     // In Mode A the canvas is owned by the render worker — forward resize there.

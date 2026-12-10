@@ -1095,4 +1095,42 @@ describe('Mode A Step 10: empty world, device-lost forwarding, and P16 two-phase
     expect((err4 as WorkerStartError).canvasTransferred).toBe(true);
     b4.destroy();
   });
+
+  it('Mode A rejects physics build without physics2d BEFORE transferring canvas, settles destroy() before ready(), and ignores post-destroy ecsWorker messages (L2-1, L2-3, L2-4)', async () => {
+    vi.stubGlobal('Worker', FakeWorker);
+    vi.stubGlobal('MessageChannel', FakeChannel);
+    vi.stubGlobal('crossOriginIsolated', true);
+    vi.stubGlobal('window', { devicePixelRatio: 2 });
+    FakeWorker.all = [];
+    const { canvas, transferControlToOffscreen } = createMockCanvas();
+    const b1 = createFullIsolationBridge(canvas, { build: 'physics' });
+    const ecs1 = FakeWorker.all.find((w) => w.url.href.includes('engine-worker'))!;
+    const rnd1 = FakeWorker.all.find((w) => w.url.href.includes('render-worker'))!;
+    rnd1.deliver({ type: 'prepared' });
+    // Even if ecsWorker posts 'ready' with physics2d: false, Mode A must NOT transfer canvas
+    ecs1.deliver({ type: 'ready', features: { physics2d: false, devTools: false, physicsDebug: false } });
+    const err1 = await b1.ready().catch((e) => e);
+    expect(err1).toBeInstanceOf(WasmBuildError);
+    expect((err1 as WasmBuildError).reason).toBe('missing-feature');
+    expect(transferControlToOffscreen).not.toHaveBeenCalled();
+    b1.destroy();
+
+    // L2-3: destroy() before ready() settles ready() in both Mode A and Mode B
+    FakeWorker.all = [];
+    const cA = createMockCanvas();
+    const bA = createFullIsolationBridge(cA.canvas);
+    const pA = bA.ready();
+    bA.destroy();
+    await expect(pA).rejects.toThrow();
+    // L2-4: post-destroy ecsWorker message must not update latestRenderState or throw
+    const ecsA = FakeWorker.all.find((w) => w.url.href.includes('engine-worker'))!;
+    ecsA.deliver({ type: 'tick-done', seq: 1, tickCount: 1, dt: 1 / 60, renderState: { entityCount: 1 } });
+    expect(bA.latestRenderState).toBeNull();
+
+    FakeWorker.all = [];
+    const bB = createWorkerBridge();
+    const pB = bB.ready();
+    bB.destroy();
+    await expect(pB).rejects.toThrow();
+  });
 });

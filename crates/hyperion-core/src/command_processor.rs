@@ -1173,6 +1173,10 @@ fn process_single_command_physics(
             let entity_b_ext = u32::from_le_bytes(cmd.payload[4..8].try_into().unwrap());
             let anchor_ax = f32::from_le_bytes(cmd.payload[8..12].try_into().unwrap());
             let anchor_ay = f32::from_le_bytes(cmd.payload[12..16].try_into().unwrap());
+            if !anchor_ax.is_finite() || !anchor_ay.is_finite() {
+                return;
+            }
+            physics.pending_joint_overrides.remove(&joint_id);
             physics.pending_joints.push(crate::physics::PendingJoint {
                 joint_id,
                 entity_a_ext: cmd.entity_id,
@@ -1190,6 +1194,7 @@ fn process_single_command_physics(
             let entity_b_ext = u32::from_le_bytes(cmd.payload[4..8].try_into().unwrap());
             let axis_x = f32::from_le_bytes(cmd.payload[8..12].try_into().unwrap());
             let axis_y = f32::from_le_bytes(cmd.payload[12..16].try_into().unwrap());
+            physics.pending_joint_overrides.remove(&joint_id);
             physics.pending_joints.push(crate::physics::PendingJoint {
                 joint_id,
                 entity_a_ext: cmd.entity_id,
@@ -1205,6 +1210,7 @@ fn process_single_command_physics(
             }
             let joint_id = u32::from_le_bytes(cmd.payload[0..4].try_into().unwrap());
             let entity_b_ext = u32::from_le_bytes(cmd.payload[4..8].try_into().unwrap());
+            physics.pending_joint_overrides.remove(&joint_id);
             physics.pending_joints.push(crate::physics::PendingJoint {
                 joint_id,
                 entity_a_ext: cmd.entity_id,
@@ -1221,6 +1227,10 @@ fn process_single_command_physics(
             let joint_id = u32::from_le_bytes(cmd.payload[0..4].try_into().unwrap());
             let entity_b_ext = u32::from_le_bytes(cmd.payload[4..8].try_into().unwrap());
             let max_dist = f32::from_le_bytes(cmd.payload[8..12].try_into().unwrap());
+            if !max_dist.is_finite() || max_dist < 0.0 {
+                return;
+            }
+            physics.pending_joint_overrides.remove(&joint_id);
             physics.pending_joints.push(crate::physics::PendingJoint {
                 joint_id,
                 entity_a_ext: cmd.entity_id,
@@ -1237,6 +1247,10 @@ fn process_single_command_physics(
             let joint_id = u32::from_le_bytes(cmd.payload[0..4].try_into().unwrap());
             let entity_b_ext = u32::from_le_bytes(cmd.payload[4..8].try_into().unwrap());
             let rest_length = f32::from_le_bytes(cmd.payload[8..12].try_into().unwrap());
+            if !rest_length.is_finite() || rest_length < 0.0 {
+                return;
+            }
+            physics.pending_joint_overrides.remove(&joint_id);
             physics.pending_joints.push(crate::physics::PendingJoint {
                 joint_id,
                 entity_a_ext: cmd.entity_id,
@@ -1382,8 +1396,7 @@ pub fn despawn_physics_cleanup(
     if let Ok(ext_id) = world.get::<&ExternalId>(entity) {
         let eid = ext_id.0;
         drop(ext_id);
-        physics.joint_map.retain(|_, entry| entry.entity_a != eid && entry.entity_b != eid);
-        physics.pending_joints.retain(|p| p.entity_a_ext != eid && p.entity_b_ext != eid);
+        physics.clear_joints_for_entity(eid);
         physics.character_map.remove(&eid);
         physics.pending_moves.retain(|(id, _, _)| *id != eid);
         physics.pending_teleports.retain(|t| t.ext_id != eid);
@@ -1404,8 +1417,7 @@ fn physics_detach_body(
     if let Ok(ext_id) = world.get::<&ExternalId>(entity) {
         let eid = ext_id.0;
         drop(ext_id);
-        physics.joint_map.retain(|_, entry| entry.entity_a != eid && entry.entity_b != eid);
-        physics.pending_joints.retain(|p| p.entity_a_ext != eid && p.entity_b_ext != eid);
+        physics.clear_joints_for_entity(eid);
     }
     let removed = remove_body_and_colliders(world, entity, physics);
     let _ = world.remove_one::<crate::physics::PhysicsBodyHandle>(entity);

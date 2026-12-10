@@ -117,6 +117,7 @@ export function ecsInspectorPlugin(options?: EcsInspectorOptions): HyperionPlugi
           row.addEventListener('click', () => {
             selectedEntityId = id;
             engine.selection?.select(id);
+            lastEntityIds = null;
           });
           entityListEl!.appendChild(row);
         }

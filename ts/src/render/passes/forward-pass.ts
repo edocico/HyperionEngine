@@ -420,16 +420,18 @@ export class ForwardPass implements RenderPass {
   }
 
   private ensureDepthTexture(width: number, height: number): void {
-    if (this.depthTexture && this.depthWidth === width && this.depthHeight === height) return;
+    const w = Math.max(1, Math.floor(width));
+    const h = Math.max(1, Math.floor(height));
+    if (this.depthTexture && this.depthWidth === w && this.depthHeight === h) return;
     this.depthTexture?.destroy();
     if (!this.device) return;
     this.depthTexture = this.device.createTexture({
-      size: { width, height },
+      size: { width: w, height: h },
       format: 'depth24plus',
       usage: GPUTextureUsage.RENDER_ATTACHMENT,
     });
-    this.depthWidth = width;
-    this.depthHeight = height;
+    this.depthWidth = w;
+    this.depthHeight = h;
   }
 
   destroy(): void {

@@ -539,6 +539,12 @@ describe('light-accum.wgsl', () => {
     expect(fade).toMatch(/1\.0\s*-\s*smoothstep\(\s*SUN_FADE_START\s*\*\s*reach\s*,\s*reach\s*,\s*t\s*\)/);
   });
 
+  it('spot cone guards smoothstep behind if/else instead of eager select() when outerCos >= innerCos', () => {
+    const fs = body('fs_main');
+    expect(fs).not.toMatch(/select\([^;]*smoothstep\(\s*outerCos\s*,\s*innerCos\s*,\s*cosAngle\s*\)/);
+    expect(fs).toMatch(/if\s*\(\s*innerCos\s*>\s*outerCos\s*\+\s*1e-5\s*\)\s*\{[^}]*smoothstep\(\s*outerCos\s*,\s*innerCos\s*,\s*cosAngle\s*\)/s);
+  });
+
   it('spot and directional lights share one facing rule: lightFacing is the only reader of the world matrix column 0', () => {
     expect(stripComments(lightShaderSource).match(/\[0\]\.xy/g)).toHaveLength(1);
     const facing = body('lightFacing');

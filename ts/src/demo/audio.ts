@@ -15,13 +15,16 @@ const section: DemoSection = {
     const token = ++runToken;
     // ── 1. Load sound ──────────────────────────────────────────────────────
     try {
-      loadedHandle = await engine.audio.load('sfx/click.wav');
+      const handle = await engine.audio.load('sfx/click.wav');
+      if (token !== runToken) return;
+      loadedHandle = handle;
       reporter.check(
         'Load sound',
         true,
         `loaded handle=${loadedHandle as number}`,
       );
     } catch (err) {
+      if (token !== runToken) return;
       loadedHandle = null;
       reporter.skip(
         'Load sound',

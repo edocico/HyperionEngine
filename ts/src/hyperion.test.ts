@@ -1851,4 +1851,44 @@ describe('Hyperion.create Mode A onDeviceLost & P16 fallback rules (step 10)', (
     expect(createWorkerBridge).not.toHaveBeenCalled();
     expect(createDirectBridge).not.toHaveBeenCalled();
   });
+
+  it('resize() ignores non-positive/non-finite dimensions and updates Mode A lighting.groups canvasSize', () => {
+    const resizeSpy = vi.fn();
+    const bridge: EngineBridge = {
+      ...makeBridge(ExecutionMode.FullIsolation),
+      latestRenderState: makeRenderState(),
+      resize: resizeSpy,
+    };
+    const canvas = { width: 10, height: 5, addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as HTMLCanvasElement;
+    const cfg = { ...defaultConfig(), canvas };
+    const engine = Hyperion.fromParts(
+      cfg,
+      bridge,
+      null,
+    );
+    try {
+      engine.resize(0, 600);
+      engine.resize(800, 0);
+      engine.resize(NaN, 600);
+      expect(resizeSpy).not.toHaveBeenCalled();
+      expect([...engine.cam.viewProjection].every(Number.isFinite)).toBe(true);
+
+      // Same 2:1 aspect so viewProjection stays unchanged, while canvasWidth changes
+      // sdfOversize quantization: 10x5 (bufW=5, padX=1 => scaleX=1.4) vs 1000x500 (bufW=500, padX=25 => scaleX=1.1).
+      const halfWidth = 1 / engine.cam.viewProjection[0];
+      bridge.latestRenderState = makeRenderState({
+        entityCount: 1,
+        bounds: new Float32Array([1.25 * halfWidth, 0, 0, 0.05]),
+        renderMeta: new Uint32Array([0, 1 << 9]),
+      });
+      engine.lighting.setQuality({ sdfOversize: 1.05 });
+      expect(engine.lighting.groups?.occluderMasks).toEqual([0xffff]);
+
+      engine.resize(1000, 500);
+      expect(resizeSpy).toHaveBeenCalledWith(1000, 500);
+      expect(engine.lighting.groups?.occluderMasks).toEqual([]);
+    } finally {
+      engine.destroy();
+    }
+  });
 });

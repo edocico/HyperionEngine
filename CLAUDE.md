@@ -21,19 +21,19 @@ node scripts/determinism-cross-version.mjs <wasmDir> <scenario>   # wasm-vs-wasm
 ### Rust
 
 ```bash
-cargo test -p hyperion-core                  # lib tests 225 (270 with integration); 307/428 physics-2d, 256/306 dev-tools, 353/491 all features
-cargo test -p hyperion-core --all-features   # + 138 integration tests across 8 files (353 lib + 138 = 491 total)
+cargo test -p hyperion-core                  # lib tests 226 (271 with integration); 308/432 physics-2d, 257/307 dev-tools, 354/495 all features
+cargo test -p hyperion-core --all-features   # + 141 integration tests across 8 files (354 lib + 141 = 495 total)
 cargo clippy -p hyperion-core                # Lint check (treat warnings as errors)
 cargo build -p hyperion-core                 # Build crate (native, not WASM)
 cargo doc -p hyperion-core --open            # Generate and open API docs
 
 # Run specific test groups
-cargo test -p hyperion-core ring_buffer      # Ring buffer tests only (43 tests)
-cargo test -p hyperion-core engine           # Engine tests only (23 tests, 32 with physics-2d, 73 with physics-2d+dev-tools, 78 all features)
-cargo test -p hyperion-core render_state     # Render state tests only (63 tests)
-cargo test -p hyperion-core command_proc     # Command processor tests only (40 tests, 41 with physics-2d)
-cargo test -p hyperion-core systems          # Systems tests only (30 tests, 32 with physics-2d)
-cargo test -p hyperion-core components       # Component tests only (28 tests, 29 with dev-tools)
+cargo test -p hyperion-core --lib ring_buffer      # Ring buffer tests only (43 tests)
+cargo test -p hyperion-core --lib engine           # Engine tests only (24 tests, 33 with physics-2d, 74 with physics-2d+dev-tools, 79 all features)
+cargo test -p hyperion-core --lib render_state     # Render state tests only (63 tests)
+cargo test -p hyperion-core --lib command_proc     # Command processor tests only (40 tests, 41 with physics-2d)
+cargo test -p hyperion-core --lib systems          # Systems tests only (30 tests, 32 with physics-2d)
+cargo test -p hyperion-core --lib components       # Component tests only (28 tests, 29 with dev-tools)
 
 # Run a single test by full path
 cargo test -p hyperion-core engine::tests::spiral_of_death_capped
@@ -70,7 +70,7 @@ cat ts/wasm/hyperion_core.d.ts
 ### TypeScript
 
 ```bash
-cd ts && npm test                            # All vitest tests (2398 passed + 7 skipped = 2405 across 129 files; 2399 + 7 = 2406 with HYPERION_REQUIRE_REAL_WASM=1)
+cd ts && npm test                            # All vitest tests (2407 passed + 7 skipped = 2414 across 129 files; 2408 + 7 = 2415 with HYPERION_REQUIRE_REAL_WASM=1)
 cd ts && npm run test:watch                  # Watch mode (re-runs on file change)
 cd ts && npx tsc --noEmit                    # Type-check only (no output files)
 cd ts && npm run build                       # Production build (tsc + vite build)
@@ -78,23 +78,23 @@ cd ts && npm run dev                         # Vite dev server with COOP/COEP he
 
 # Run a specific test file (pattern: npx vitest run src/<path>.test.ts)
 # 129 test files colocated with source across src/, src/asset-pipeline/, src/debug/, src/demo/, src/hmr/, src/plugins/, src/prefab/, src/replay/, src/render/, src/render/passes/, src/shaders/, src/text/
-cd ts && npx vitest run src/hyperion.test.ts                  # e.g. Hyperion facade (123 tests)
-cd ts && npx vitest run src/backpressure.test.ts              # e.g. Backpressure queue (105 tests)
+cd ts && npx vitest run src/hyperion.test.ts                  # e.g. Hyperion facade (125 tests)
+cd ts && npx vitest run src/backpressure.test.ts              # e.g. Backpressure queue (106 tests)
 cd ts && npx vitest run src/entity-handle.test.ts             # e.g. EntityHandle fluent API (91 tests)
 cd ts && npx vitest run src/render/passes/cull-pass.test.ts   # e.g. CullPass (44 tests)
 cd ts && npx vitest run src/physics-api.test.ts               # e.g. PhysicsAPI events + queries (22 tests)
-cd ts && npx vitest run src/lighting-api.test.ts              # e.g. LightingAPI backend/ambient/quality/groups (26 tests)
+cd ts && npx vitest run src/lighting-api.test.ts              # e.g. LightingAPI backend/ambient/quality/groups (27 tests)
 
 # Physics tests (requires feature flag)
-cargo test -p hyperion-core --features physics-2d  # Includes physics simulation tests (307 lib tests, 428 with integration)
+cargo test -p hyperion-core --features physics-2d  # Includes physics simulation tests (308 lib tests, 432 with integration)
 cargo clippy -p hyperion-core --features physics-2d
 
 # Physics debug rendering (requires physics-debug feature, implies physics-2d)
-cargo test -p hyperion-core --features "physics-debug dev-tools"   # 353 lib tests (491 with integration)
+cargo test -p hyperion-core --features "physics-debug dev-tools"   # 354 lib tests (495 with integration)
 cd ts && npm run build:wasm:physics:dev            # dev WASM build with physics-2d + dev-tools + physics-debug
 
 # Debug/dev-tools (requires feature flag)
-cargo test -p hyperion-core --features dev-tools   # Includes dev-tools gated tests (256 lib tests, 306 with integration)
+cargo test -p hyperion-core --features dev-tools   # Includes dev-tools gated tests (257 lib tests, 307 with integration)
 ```
 
 ### Development Workflow
@@ -162,7 +162,7 @@ TS: RingBufferProducer.spawnEntity(id)  →  SharedArrayBuffer  →  Rust: RingB
                                                                        ↓
                                                                   transform_system()  →  ModelMatrix (GPU-ready)
                                                                        ↓
-                                                                  RenderState::mark_post_system_dirty() → collect() → collect_and_cache_dirty()  →  SoA buffers (retained-slot scatter/SoA; collect_gpu() is legacy-only)
+                                                                  RenderState::mark_post_system_dirty() → collect_and_cache_dirty() → SoA buffers (retained-slot scatter/SoA; collect()/collect_gpu() are legacy)
                                                                        ↓
                                                                   TS: GPU compute cull  →  visibleIndices  →  drawIndexedIndirect
 ```
@@ -197,7 +197,7 @@ Commands flow through a lock-free SPSC ring buffer on SharedArrayBuffer. The rin
 
 | Module | Role |
 |---|---|
-| `hyperion.ts` | `Hyperion` — public facade: `create({ physics, physicsConfig })` (detects/loads `core` or `physics` WASM, propagates `WasmBuildError` without mode fallback), `wasmFeatures`, `mode`, `cam`, `raw`, `plugins`, `prefabs`, `input`, `picking`, `audio`, `physics` (PhysicsAPI wired to FIFO `takePhysicsFrames()` + `bridge.physicsQuery()` in Modes A/B/C), `lighting` (LightingAPI), `stats`, `memoryStats`, `spawn(options?)` (`{ mode: '2d' }` = Transform2D entity), `batch()`, `start/pause/resume/destroy`, `use()/unuse()`, `addHook/removeHook`, `loadTexture/loadTextures`, `compact()`, `resize()`, `selection`, `enableOutlines/disableOutlines`, `enableBloom/disableBloom`, `enablePostProcessing` (stub), `createParticleEmitter/destroyParticleEmitter`, `enableProfiler/disableProfiler`, `gpuProfilingSupported`/`enableGpuProfiling`/`disableGpuProfiling`/`getGpuTimings`/`getGpuFrameTiming`, `recompileShader` (for a primitive name the source is a PIECE, not a module), `compressionFormat`, `debug` (recording tap: `startRecording` stamps `tickRate`, `wasmFeatures`, and when `physics2d` `physicsConfig` onto `CommandTape` [Step 9 U4]; `stopRecording()` returns `CommandTape | null`; dev builds: `probe`, `readEntityTransforms`, `readTransparentSort`, `textureTiers` (round step 8: per tier, the layers used, the reserved layer 0 included, and allocated, primary and rgba8 overflow; `null` without a main-thread renderer)). `fromParts()` test factory |
+| `hyperion.ts` | `Hyperion` — public facade: `create({ physics, physicsConfig })` (detects/loads `core` or `physics` WASM, propagates `WasmBuildError` without mode fallback), `wasmFeatures`, `mode`, `cam`, `raw`, `plugins`, `prefabs`, `input`, `picking`, `audio`, `physics` (PhysicsAPI wired to FIFO `takePhysicsFrames()` + `bridge.physicsQuery()` in Modes A/B/C), `lighting` (LightingAPI), `stats`, `memoryStats`, `spawn(options?)` (`{ mode: '2d' }` = Transform2D entity), `batch()`, `start/pause/resume/destroy`, `use()/unuse()`, `addHook/removeHook`, `loadTexture/loadTextures`, `compact()`, `resize()`, `selection`, `enableOutlines/disableOutlines`, `enableBloom/disableBloom`, `enablePostProcessing` (stub), `createParticleEmitter/destroyParticleEmitter`, `enableProfiler/disableProfiler`, `gpuProfilingSupported`/`enableGpuProfiling`/`disableGpuProfiling`/`getGpuTimings`/`getGpuFrameTiming`, `recompileShader` (for a primitive name the source is a PIECE, not a module), `compressionFormat`, `debug` (recording tap: `startRecording` stamps `tickRate`, `wasmFeatures`, and when `physics2d` `physicsConfig` onto `CommandTape` [Step 9 U4]; `stopRecording()` returns `CommandTape | null`; `setPhysicsDebugRender`, `stateHash`; dev builds: `probe`, `readEntityTransforms`, `readTransparentSort`, `textureTiers` (round step 8: per tier, the layers used, the reserved layer 0 included, and allocated, primary and rgba8 overflow; `null` without a main-thread renderer)). `fromParts()` test factory |
 | `entity-handle.ts` | `EntityHandle` — fluent builder (`id`, `is2D`, `alive`, `.destroy()`, `.position/.velocity/.rotation/.scale/.teleport/.boundingRadius/.texture/.mesh/.primitive/.transparent/.opaque/.parent/.unparent/.line/.gradient/.boxShadow/.bezier/.data/.positionImmediate/.clearImmediate`). Physics: `.rigidBody()/.collider()/.colliderEvents()/.gravityScale()/.linearDamping()/.applyForce()/.applyImpulse()`. Joints: `.revoluteJoint()/.prismaticJoint()/.fixedJoint()/.ropeJoint()/.springJoint()` (return `JointHandle`). Character controller: `.characterController()/.characterConfig()/.moveCharacter()/.characterUp()/.destroyCharacterController()`. Lighting: `.light()/.shadows()/.castsShadow()/.receivesLight()/.lightLayers()` + the `LightOptions`/`LightType`/`LightBlendMode` types. `.texture(handle)` shows a tier image upright (round step 8: on a quad or a bezier its first row along local +y, its first column along local −x; on a line its first row on the left of start→end) and, on a sprite light, sets its cookie, the light's shape: await the handle before the spawn chain (`const cookie = await engine.loadTexture(url)`), then `.texture(cookie)` and `.light({ type: 'sprite', … })` in either order, in the same turn. `RenderPrimitiveType` enum (0-6, 6 = Light2D). z is optional (`position`/`velocity` default 0, `scale` sz 1); `is2D` for a `spawn({ mode: '2d' })` handle, which warns once in dev when a 3D-only argument (z, sz, vz, a tilted quaternion) reaches it and its `positionImmediate` shadow patches x and y only (the row's z, -depth with the parent's composed in, stays the engine's). `.depth(d)` is 2D-only (on a 3D handle: the same one-time warning). `range` JSDoc notes the `~3e7` NDC quad rasterization ceiling (`opaque()` disables transparent sorting without sorting front-to-back). Implements `Disposable` |
 | `raw-api.ts` | `RawAPI` — low-level numeric ID entity management bypassing EntityHandle overhead. Takes `RawIdHooks` (allocate/release/isLive) from the facade: `despawn` of a non-live id is a no-op (dev warning), of an EntityHandle's id throws; setters to a non-live id are dropped. A bare allocator function still works (no checks). `spawn(options?)` takes `SpawnOptions`; z optional in the setters |
 | `entity-id-allocator.ts` | `EntityIdAllocator` — external ids, fresh first, then released ids FIFO after a quarantine (`free` → `written(id, seq)` → `advance(processedSeq, tickCount)`); a live-state byte per id, so a double free is a no-op; owner `handle`/`raw` |
@@ -441,7 +441,7 @@ Commands flow through a lock-free SPSC ring buffer on SharedArrayBuffer. The rin
 | `sdf-jfa.wgsl` | Signed jump flood (Phase 17): `(nearest-opposite u, v, valid, inside)`, Godot single-chain, `override LOAD_PASS` converts the raw occluder seed in the first (step-1) pass. `textureLoad` only |
 | `light-accum.wgsl` | Light accumulation (Phase 17): per-light quad of its range (full screen for global/directional), attenuation (`if (falloff > 0.0)` + `t <= 0.0` guard since Step 9 preventing `pow(0, 0)` NaN at `d == range`) + spot cone, the shared `lightFacing` (+x), the sun's ray (`directionalRay`, in `vs_main`, computed from `u.bufWidth`/`u.bufHeight`) and march (`sunShadow`: min(range, SDF exit), fade), sphere-marched soft shadows on the signed SDF (`toSdfTexel(uv)` maps light-buffer UV into padded SDF texel space; `pointShadow` stops at `min(dist, exitDistance(origin, dir, fsize))`, returning `1.0` when `travel < 1.0` or beyond the SDF rect: round step 8c; see the shadow-march gotcha), drawn from `lightOrder` (binding 2; `vs_main` reads `lightOrder[instanceIdx]`, the `instance_index` builtin; binding 5 SDF is FRAGMENT-only) under ONE premultiplied over blend: add (c, 0), sub (−c, 0), mix (color·w, w), w = `clamp(intensity, 0, 1)` (`BLEND_MIX` 2, tied by text tests to Rust and `light-groups.ts`). `LightUniform` is 96 bytes (`bufWidth, bufHeight, sdfPadX, sdfPadY` appended at 80..95) with `groupLayers`: `vs_main` drops a light whose mask misses the group being accumulated. Sprite lights (round step 8): the square of half-side range turned with the light (`spriteAxes`); binding 6, `texLayerIndices`, is read by `vs_main` only, which drops a sprite light at layer 0 or with range ≤ 0; group 1 is declared as the prelude declares it, `sampleTier` is a copy of the prelude's (LOD 0) and `cookieLayers` counts the layers of its arms: `fs_main` discards a layer at or past `cookieLayers`, turns v over with the two lines copied from the prelude's `sampleTierOrWhite`, then samples the cookie (`light-accum-stage.test.ts` ties the copies to the prelude); `SPRITE` is in `shadowedLightType` |
 | `pixel-probe.wgsl` | Dev-only readback for `DebugProbe`: `probe_2d` / `probe_array` `textureLoad` at UV points into a storage buffer, the texture size in the last element |
-| `shaders/uniform-layout.ts` (TS, tests only) | WGSL host-shareable struct layout calculator (`structs`, `structLayout`, `structSize`), enforcing zero implicit interior padding (`uniform-layout.test.ts`) and pinning `minBindingSize` (`forward-pass.test.ts`) |
+| `uniform-layout.ts` (TS, tests only) | WGSL host-shareable struct layout calculator (`structs`, `structLayout`, `structSize`), enforcing zero implicit interior padding (`uniform-layout.test.ts`) and pinning `minBindingSize` (`forward-pass.test.ts`) |
 | `wgsl-analysis.ts` (TS, tests only) | WGSL text analysis for the headless tests: `stripComments`, `topLevelDecls`, `functionBody`, `functionParams`, `callGraph`, `reachableFrom`, `bindingDecls`, `localNames`, `directives`. The reachability checks (group 2 only from a lit `fs_main`, bindings against layouts and stage visibility) run on the COMPOSED modules |
 
 `vite-env.d.ts` — Type declarations for WGSL `?raw` imports, Vite client, and vendored Basis Universal WASM module.
@@ -459,7 +459,7 @@ Commands flow through a lock-free SPSC ring buffer on SharedArrayBuffer. The rin
 - **`.claude/agents/*.md` require YAML frontmatter (`name`, `description`)** or the agent is silently never registered — it simply does not appear as invokable.
 - **`--all-targets` matters for clippy, not for `cargo test`** — `cargo test` already compiles and runs `tests/`. Plain `cargo clippy` lints only the lib target, leaving all test code unlinted. Always pair it (`cargo clippy -p hyperion-core --all-features --all-targets`; clean across every feature combination under rustc 1.97.1).
 - **`--all-features` and `--features "physics-debug dev-tools"` are the same build** — `physics-debug` implies `physics-2d`, so cargo emits identical binary hashes. Document one number for both, not two.
-- **Per-module test counts need `--lib`** — `cargo test -p hyperion-core engine` runs 9 test binaries (the lib + the 8 `tests/verify_*.rs`) and prints 9 result lines; `--lib engine` prints one. And `--all-features` is NOT the same as `--features "physics-2d dev-tools"` per module (engine: 77 vs 72 — `physics-debug` adds 5). Match the exact config CLAUDE.md names before refreshing a number. A configuration's total over all test binaries: `cargo test -p hyperion-core --all-features 2>&1 | grep -oE 'ok. [0-9]+ passed' | awk '{s+=$2} END {print s}'`.
+- **Per-module test counts need `--lib`** — `cargo test -p hyperion-core engine` runs 9 test binaries (the lib + the 8 `tests/verify_*.rs`) and prints 9 result lines; `--lib engine` prints one. And `--all-features` is NOT the same as `--features "physics-2d dev-tools"` per module (engine: 79 vs 74 — `physics-debug` adds 5). Match the exact config CLAUDE.md names before refreshing a number. A configuration's total over all test binaries: `cargo test -p hyperion-core --all-features 2>&1 | grep -oE 'ok. [0-9]+ passed' | awk '{s+=$2} END {print s}'`.
 - **hecs 0.11 `query_mut`** returns component tuples directly, NOT `(Entity, components)`. Use `for (pos, vel) in world.query_mut::<(&mut Position, &Velocity)>()`.
 - **Rust `u64` → JS `BigInt`** via wasm-bindgen. Wrap with `Number()` on TS side (safe for values < 2^53).
 - **`wasm-bindgen` can't export `unsafe fn`** — use `#[allow(clippy::not_unsafe_ptr_arg_deref)]` for functions taking raw pointers.
@@ -611,7 +611,7 @@ Commands flow through a lock-free SPSC ring buffer on SharedArrayBuffer. The rin
 - **`move_shape()` uses `FIXED_DT`, not frame dt** — User controls movement magnitude via `desired_translation`. Controller's internal dt is always the fixed physics timestep.
 - **CC shape from first collider, no-collider = no-op** — `body.colliders()[0]` is the main collider. Entity without collider silently skips `MoveCharacter`.
 - **CC only valid on kinematic bodies** — Pass 5 guards with `body.is_kinematic()`. Non-kinematic bodies silently ignored.
-- **`MoveCharacter` is coalescable (last-write-wins)** — Unlike `ApplyForce` (accumulates), `MoveCharacter` replaces. Two calls in one frame = only last desired translation matters.
+- **`MoveCharacter` is coalescable (last-write-wins)** — Unlike `ApplyForce` (accumulates), `MoveCharacter` replaces. Two calls in one frame = only last desired translation matters. `[NOTE (L3-4 pre-existing contradiction, pending owner decision): Rust physics_commands.rs:306-316 & verify_physics.rs p7c accumulate multiple MoveCharacter commands per batch, whereas BackpressuredProducer (backpressure.test.ts:909) still coalesces them.]`
 - **`DestroyCharacterController` is CommandType 51 (0-byte payload)** — explicit teardown added by audit 2026-07, handled in `physics_commands.rs` and non-coalescable. Despawn also still cascades cleanup via `character_map.remove(&ext_id)`.
 - **`MAX_COMMAND_TYPE` is 58** — defined in both `ring_buffer.rs` and `backpressure.ts`, and this bullet is the single place that states it: it used to be repeated four times, which is exactly how it went stale. A Rust test asserts it is one past the last discriminant (`SetGravity = 57`), and `guard-protocol-drift.sh` blocks a commit where the two files disagree.
 - **Borrow checker: copy shape+pos before QueryPipeline** — `as_query_pipeline()` borrows `rigid_body_set` + `collider_set`. Shape and position must be copied out first to avoid overlapping borrows.
@@ -706,7 +706,7 @@ Commands flow through a lock-free SPSC ring buffer on SharedArrayBuffer. The rin
 ## Conventions
 
 - GPU-uploaded ECS components use `#[repr(C)]` with `bytemuck::Pod` + `Zeroable` (auto-derived on `Position`, `Velocity`, `Rotation`, `Scale`, `ModelMatrix`, `BoundingRadius`, `TextureLayerIndex`, `MeshHandle`, `RenderPrimitive`, `Transform2D`, `Depth`, `Transparent`, `LightFlags`; manual `unsafe impl` on `PrimitiveParams` and `ExternalId`). Plain Rust-only components (`Active`, `BoundsOverride`, `Parent`, `Children`, `LocalMatrix`, `OverflowChildren`) are NOT `#[repr(C)]`/Pod.
-- Rust unit tests live in inline `#[cfg(test)] mod tests` blocks inside each source file under `crates/hyperion-core/src/`, complemented by `138` integration tests across `8` files under `crates/hyperion-core/tests/verify_*.rs`. TypeScript tests are `*.test.ts` colocated in `ts/src/`.
+- Rust unit tests live in inline `#[cfg(test)] mod tests` blocks inside each source file under `crates/hyperion-core/src/`, complemented by `141` integration tests across `8` files under `crates/hyperion-core/tests/verify_*.rs`. TypeScript tests are `*.test.ts` colocated in `ts/src/`.
 - `CommandType` enum values must stay synchronized between Rust (`ring_buffer.rs`) and TypeScript (`ring-buffer.ts`).
 - Little-endian byte order everywhere for cross-architecture safety (ring buffer uses `DataView` on TS side).
 - WASM singletons (`static mut ENGINE/RING_BUFFER`) are safe because wasm32 is single-threaded; all `unsafe` blocks in `lib.rs` (68/68) and `ring_buffer.rs` carry `// SAFETY:` comments.
@@ -806,7 +806,7 @@ A full logic review of `crates/hyperion-core/src` found 39 defects, all reproduc
 | Hierarchy | one level deep only; despawn left dangling links; cycles accepted | multi-level propagation; full unlink on despawn; cycle/self guards |
 | Robustness | `snapshot_restore` could panic or abort on hostile bytes; NaN/Inf flowed to the GPU; an unknown opcode killed the stream silently | bounds/`checked_*` everywhere, HSNP v3 40-byte frame/listener trailer, input validation, error counters |
 
-Regression coverage: 100 tests originally in `crates/hyperion-core/tests/verify_*.rs` (verify_findings 19, verify_physics 37 → expanded to 74 in Step 8b, verify_ring 8, verify_hier 8, verify_snapshot 5 → 6 in Step 8b, verify_determinism 4, verify_reuse 10, verify_2d 9; 138 total across the 8 files under `--all-features`) — each asserts the corrected behaviour of a defect. P16/P17/P18-P18h/P19-P19d and H6-H8 (2026-09-26) are later than the audit, and so are `verify_reuse` (2026-09-27, id reuse R1-R6) and `verify_2d` (2026-09-27: a 2D entity and its 3D twin share their GPU row, still and moving; a Light2D on Transform2D culls against its range in format 0; D4-D7: depth is the z of a 2D row, relative in children, ignored on 3D; D8-D9, round step 8: a sprite light culls on its half-diagonal, range·√2, in both archetypes, and its texture index reaches the GPU when it is set frames before the light, cleared or changed alone). `verify_determinism` is newer (2026-08-02, rapier 0.34 upgrade) and guards the narrowphase deltas rather than an audit finding; it needs `physics-2d` and `dev-tools`, so it runs under both `--features "physics-2d dev-tools"` and `--all-features`.
+Regression coverage: 100 tests originally in `crates/hyperion-core/tests/verify_*.rs` (verify_findings 19, verify_physics 37 → expanded to 77 in Step 8b/9, verify_ring 8, verify_hier 8, verify_snapshot 5 → 6 in Step 8b, verify_determinism 4, verify_reuse 10, verify_2d 9; 141 total across the 8 files under `--all-features`) — each asserts the corrected behaviour of a defect. P16/P17/P18-P18h/P19-P19d and H6-H8 (2026-09-26) are later than the audit, and so are `verify_reuse` (2026-09-27, id reuse R1-R6) and `verify_2d` (2026-09-27: a 2D entity and its 3D twin share their GPU row, still and moving; a Light2D on Transform2D culls against its range in format 0; D4-D7: depth is the z of a 2D row, relative in children, ignored on 3D; D8-D9, round step 8: a sprite light culls on its half-diagonal, range·√2, in both archetypes, and its texture index reaches the GPU when it is set frames before the light, cleared or changed alone). `verify_determinism` is newer (2026-08-02, rapier 0.34 upgrade) and guards the narrowphase deltas rather than an audit finding; it needs `physics-2d` and `dev-tools`, so it runs under both `--features "physics-2d dev-tools"` and `--all-features`.
 
 | Phase | Name | Key Additions |
 |-------|------|---------------|

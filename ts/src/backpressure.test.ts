@@ -1434,4 +1434,22 @@ describe('PHYSICS_ONLY_COMMANDS and setAbsentPhysicsHook (P14)', () => {
     bp.setGravity(0, -10);
     expect(hook).toHaveBeenCalledTimes(2);
   });
+
+  it('CreateCollider and DestroyCollider supersede earlier pending collider overrides on the same entity (L3-6a)', () => {
+    const q = new PrioritizedCommandQueue();
+    q.enqueue(CommandType.CreateCollider, 5, new Float32Array([0, 1, 0, 0]));
+    q.enqueue(CommandType.SetColliderSensor, 5, new Uint8Array([1]));
+    q.enqueue(CommandType.SetColliderEvents, 5, new Uint8Array([1]));
+    q.enqueue(CommandType.SetColliderDensity, 5, new Float32Array([9]));
+    expect(q.overwriteCount).toBe(3);
+
+    // Chaining a second .collider() replaces the collider; old overrides must not leak after critical CreateCollider
+    q.enqueue(CommandType.CreateCollider, 5, new Float32Array([1, 2, 2, 0]));
+    expect(q.overwriteCount).toBe(0);
+    expect(q.criticalCount).toBe(2);
+
+    q.enqueue(CommandType.SetColliderSensor, 5, new Uint8Array([1]));
+    q.enqueue(CommandType.DestroyCollider, 5);
+    expect(q.overwriteCount).toBe(0);
+  });
 });

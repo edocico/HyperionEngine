@@ -9,9 +9,22 @@ import {
   featuresOf,
   loadEngineGlue,
   type WasmBuild,
+  type WasmBuildErrorReason,
   type WasmFeatures,
   type WasmLoader,
 } from "./wasm-loader";
+
+function wasmBuildErrorFromMsg(msg: Record<string, unknown>, fallbackBuild: WasmBuild): WasmBuildError {
+  const errBuild = (msg.build as WasmBuild | undefined) ?? fallbackBuild;
+  const meta = BUILD_META[errBuild];
+  return new WasmBuildError({
+    build: errBuild,
+    reason: (msg.reason as WasmBuildErrorReason | undefined) ?? "load",
+    specifier: (msg.specifier as string | undefined) ?? meta.specifier,
+    npmScript: (msg.npmScript as string | undefined) ?? meta.npmScript,
+    cause: msg.error,
+  });
+}
 import {
   createRingBuffer,
   RingBufferProducer,
@@ -219,10 +232,12 @@ export function createWorkerBridge(
   let readyResolve: () => void;
   let readyReject: (err: Error) => void;
   let settled = false;
+  let destroyed = false;
   const readyPromise = new Promise<void>((resolve, reject) => {
     readyResolve = resolve;
     readyReject = reject;
   });
+  readyPromise.catch(() => {});
 
   let wasmFeatures: WasmFeatures = EMPTY_WASM_FEATURES;
   let latestRenderState: GPURenderState | null = null;
@@ -239,14 +254,17 @@ export function createWorkerBridge(
   }
 
   worker.onerror = (event) => {
+    if (destroyed) return;
     const message = (event as { message?: string } | undefined)?.message ?? "Engine Worker failed to load";
     failWorker(new WorkerStartError(`Engine Worker failed: ${message}`));
   };
   worker.onmessageerror = () => {
+    if (destroyed) return;
     failWorker(new WorkerStartError("Engine Worker message deserialization failed"));
   };
 
   worker.onmessage = (event) => {
+    if (destroyed) return;
     const msg = event.data;
     if (msg.type === "tick-done") {
       ticks.ack(msg.seq, msg.tickCount);
@@ -263,15 +281,7 @@ export function createWorkerBridge(
     } else if (msg.type === "error") {
       console.error("Engine Worker error:", msg.error);
       if (msg.stage === "wasm-load") {
-        const errBuild = (msg.build as WasmBuild | undefined) ?? build;
-        const meta = BUILD_META[errBuild];
-        failWorker(new WasmBuildError({
-          build: errBuild,
-          reason: "load",
-          specifier: (msg.specifier as string | undefined) ?? meta.specifier,
-          npmScript: (msg.npmScript as string | undefined) ?? meta.npmScript,
-          cause: msg.error,
-        }));
+        failWorker(wasmBuildErrorFromMsg(msg, build));
       } else {
         failWorker(new WorkerStartError(`Engine Worker error: ${String(msg.error)}`));
       }
@@ -345,11 +355,16 @@ export function createWorkerBridge(
       await readyPromise;
     },
     destroy() {
+      destroyed = true;
       queryBatcher.clear();
       physicsFrames.length = 0;
       pending.destroy();
       clearInterval(supervisorInterval);
       worker.terminate();
+      if (!settled) {
+        settled = true;
+        readyReject(new DOMException("Engine destroyed", "AbortError"));
+      }
     },
     get latestRenderState() {
       return latestRenderState;
@@ -417,6 +432,7 @@ export function createFullIsolationBridge(
     readyResolve = resolve;
     readyReject = reject;
   });
+  readyPromise.catch(() => {});
 
   let wasmFeaturesA: WasmFeatures = EMPTY_WASM_FEATURES;
   let ecsReady = false;
@@ -456,8 +472,8 @@ export function createFullIsolationBridge(
         {
           type: "attach-canvas",
           canvas: offscreen,
-          width: Math.floor(canvas.clientWidth * dpr),
-          height: Math.floor(canvas.clientHeight * dpr),
+          width: Math.max(1, Math.floor(canvas.clientWidth * dpr)),
+          height: Math.max(1, Math.floor(canvas.clientHeight * dpr)),
           ecsPort: channel.port2,
         },
         [offscreen, channel.port2],
@@ -474,21 +490,26 @@ export function createFullIsolationBridge(
   const ticksA = new TickSequencer();
 
   ecsWorker.onerror = (event) => {
+    if (destroyedA) return;
     const message = (event as { message?: string } | undefined)?.message ?? "ECS Worker failed to load";
     failWorkerA(new WorkerStartError(`ECS Worker failed: ${message}`, { canvasTransferred }));
   };
   ecsWorker.onmessageerror = () => {
+    if (destroyedA) return;
     failWorkerA(new WorkerStartError("ECS Worker message deserialization failed", { canvasTransferred }));
   };
   renderWorker.onerror = (event) => {
+    if (destroyedA) return;
     const message = (event as { message?: string } | undefined)?.message ?? "Render Worker failed to load";
     failWorkerA(new WorkerStartError(`Render Worker failed: ${message}`, { canvasTransferred }));
   };
   renderWorker.onmessageerror = () => {
+    if (destroyedA) return;
     failWorkerA(new WorkerStartError("Render Worker message deserialization failed", { canvasTransferred }));
   };
 
   ecsWorker.onmessage = (event) => {
+    if (destroyedA) return;
     const msg = event.data;
     // Before state forwarding: an empty world still processed the tick
     // and still produces collision/sensor-exit/character events.
@@ -500,20 +521,21 @@ export function createFullIsolationBridge(
     }
     if (msg.type === "ready") {
       wasmFeaturesA = (msg.features as WasmFeatures | undefined) ?? EMPTY_WASM_FEATURES;
+      if (build === "physics" && !wasmFeaturesA.physics2d) {
+        failWorkerA(new WasmBuildError({
+          build: "physics",
+          reason: "missing-feature",
+          specifier: BUILD_META.physics.specifier,
+          npmScript: BUILD_META.physics.npmScript,
+        }));
+        return;
+      }
       ecsReady = true;
       tryAttachCanvas();
     } else if (msg.type === "error") {
       console.error("ECS Worker error:", msg.error);
       if (msg.stage === "wasm-load") {
-        const errBuild = (msg.build as WasmBuild | undefined) ?? build;
-        const meta = BUILD_META[errBuild];
-        failWorkerA(new WasmBuildError({
-          build: errBuild,
-          reason: "load",
-          specifier: (msg.specifier as string | undefined) ?? meta.specifier,
-          npmScript: (msg.npmScript as string | undefined) ?? meta.npmScript,
-          cause: msg.error,
-        }));
+        failWorkerA(wasmBuildErrorFromMsg(msg, build));
       } else {
         failWorkerA(new WorkerStartError(`ECS Worker failed: ${msg.error}`, { canvasTransferred }));
       }
@@ -576,6 +598,7 @@ export function createFullIsolationBridge(
   };
 
   renderWorker.onmessage = (event) => {
+    if (destroyedA) return;
     const msg = event.data;
     if (msg.type === "prepared") {
       renderPrepared = true;
@@ -647,6 +670,10 @@ export function createFullIsolationBridge(
       try { channel.port2.close?.(); } catch {}
       ecsWorker.terminate();
       renderWorker.terminate();
+      if (!settledA) {
+        settledA = true;
+        readyReject(new DOMException("Engine destroyed", "AbortError"));
+      }
     },
     get latestRenderState() {
       return latestRenderState;

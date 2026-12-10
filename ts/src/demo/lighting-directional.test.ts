@@ -437,4 +437,21 @@ describe('checkDirectional', () => {
     ]);
     expect(reporter.results()[1].detail).toContain("light buffer 4.119 texels per world unit, below the window's validated domain");
   });
+
+  it('edgePopVerdict fails on NaN in out[1..], inn[1..], or ref[1..] (L4-2)', () => {
+    const cleanRows = {
+      e: at(1),
+      inn: [at(0), at(1)],
+      out: [at(1), at(1)],
+      ref: [at(1), at(1)],
+    };
+    expect(edgePopVerdict(cleanRows, [0, 5], sun, { viewWidth: 35, zoom: 1, canvas: [1920, 1080] }).ok).toBe(true);
+
+    const nanSample: Rgba = [NaN, 1, 1, 1];
+    const nanOut = { ...cleanRows, out: [at(1), nanSample] };
+    expect(edgePopVerdict(nanOut, [0, 5], sun, { viewWidth: 35, zoom: 1, canvas: [1920, 1080] }).ok).toBe(false);
+
+    const nanRef = { ...cleanRows, ref: [at(1), nanSample] };
+    expect(edgePopVerdict(nanRef, [0, 5], sun, { viewWidth: 35, zoom: 1, canvas: [1920, 1080] }).ok).toBe(false);
+  });
 });

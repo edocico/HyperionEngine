@@ -199,4 +199,14 @@ describe('physics-wire', () => {
     expect(lookupCharacterState(table, 10)).toBe(0);
     expect(lookupCharacterState(table, 99)).toBe(0);
   });
+
+  it('encodeQueryFilter ignores non-integer / NaN / out-of-range exclude IDs instead of aliasing entity 0 (L3-6b)', () => {
+    expect(encodeQueryFilter({ exclude: NaN }).flags & 4).toBe(0);
+    expect(encodeQueryFilter({ exclude: -1 }).flags & 4).toBe(0);
+    expect(encodeQueryFilter({ exclude: 1.5 }).flags & 4).toBe(0);
+    expect(encodeQueryFilter({ exclude: 0x1_0000_0000 }).flags & 4).toBe(0);
+    const validZero = encodeQueryFilter({ exclude: 0 });
+    expect(validZero.flags & 4).toBe(4);
+    expect(validZero.exclude).toBe(0);
+  });
 });

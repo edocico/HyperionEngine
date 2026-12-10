@@ -551,7 +551,13 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
                 let innerCos = primParams[p + 4u];
                 let outerCos = primParams[p + 5u];
                 // smoothstep is undefined when its edges meet: a hard cone then.
-                let cone = select(step(outerCos, cosAngle), smoothstep(outerCos, innerCos, cosAngle), innerCos > outerCos + 1e-5);
+                // Guard with if/else so smoothstep never executes when outerCos >= innerCos.
+                var cone: f32;
+                if (innerCos > outerCos + 1e-5) {
+                    cone = smoothstep(outerCos, innerCos, cosAngle);
+                } else {
+                    cone = step(outerCos, cosAngle);
+                }
                 intensity *= cone;
             }
         }

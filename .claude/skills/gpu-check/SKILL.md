@@ -124,6 +124,8 @@ async () => {
     const name = tab.textContent.trim();
     if (ONLY.length && !ONLY.includes(name)) continue;
     tab.click();
+    // Quick snippet waits a fixed 3500 ms; slow async tabs (Lighting, Rendering FX,
+    // Lifecycle, 2D Twins) may still be settling — prefer `scripts/tab-runner.js`.
     await wait(3500);
     const activeTab = document.querySelector('.tab.active')?.textContent.trim() ?? null;
     const wrongActiveTab = activeTab !== name && !tab.classList.contains('active');
@@ -153,21 +155,7 @@ edited since the server started waits the full 60 s and says `timedOut: true` (i
 read right). A setup that really runs past 60 s says `timedOut: true` too, and its checks may not
 be finished when they are read: rerun that tab alone.
 
-Expected today (2026-09-27, the checks read pixels through the probe): every tab green except
-**Input at 2/6** — its 4 checks wait for real keyboard/click/pointer/scroll input (⏳), which is
-not a regression. Primitives (MSDF), Rendering FX (Tonemap stub) and Debug Tools each skip one
-check. In Mode A most checks skip: §7 has the list. Lighting, Rendering FX and
-Lifecycle take a few seconds: wait ~7 s on them. Lighting loads its sprite cookie and up to 64
-filler textures of 1 px per entry, which double the cookie's tier while a sprite light draws: 15,
-16, 32 and 64 fillers at entries 1-4 of a fresh page. Nothing unloads them, so from the fifth
-entry the tier is at its 256-layer cap and 'Cookie tier grows while the light draws' skips: reload
-the page to run it again. **2D Twins** (7 checks) holds the one check of scatter format 0, the
-transparent-sort checks and 'Textured quad and line show their image upright' (a textured quad and
-a textured line read upright, round step 8): run it with `?mode=C` too, where its row check
-must report scatter frames (Mode B uploads every row, so there it reports 0) and 'Transparent sort
-under churn' runs (in Mode B it skips: 6/7 passed · 1 skipped). Its setup takes several seconds
-(texture load, 10-frame reads): wait for it. `window.__hyperion` is the live facade for anything
-the tabs do not check.
+Expected today (10 tabs, 70 checks default; the checks read pixels through the probe): every tab green except **Input at 2/6** — its 4 checks wait for real keyboard/click/pointer/scroll input (⏳), which is not a regression (Primitives MSDF, Rendering FX Tonemap stub, and Debug Tools each skip 1 check: `62/4/4` in B, `63/3/4` in C). In Mode A most checks skip (`17/49/4`): §7 has the list. Lighting, Rendering FX and Lifecycle take several seconds (`scripts/tab-runner.js` awaits setup completion). Lighting (18 checks since Step 8c) loads its sprite cookie and up to 64 filler textures of 1 px per entry, which double the cookie's tier while a sprite light draws: 15, 16, 32 and 64 fillers at entries 1-4 of a fresh page. Nothing unloads them, so from the fifth entry the tier is at its 256-layer cap and 'Cookie tier grows while the light draws' skips: reload the page to run it again. **2D Twins** (7 checks) holds the one check of scatter format 0, the transparent-sort checks and 'Textured quad and line show their image upright' (a textured quad and a textured line read upright, round step 8): run it with `?mode=C` too, where its row check must report scatter frames (Mode B uploads every row, so there it reports 0) and 'Transparent sort under churn' runs (in Mode B it skips: 6/7 passed · 1 skipped). Its setup takes several seconds (texture load, 10-frame reads). `window.__hyperion` is the live facade for anything the tabs do not check.
 
 **`?physics` and `?physics&bench` (Step 8b / 8c):** default pages keep 10 tabs and 70 checks (B `62/4/4`, C `63/3/4`, A `17/49/4`). A `?physics` page loads `ts/wasm-physics` and appends the 11th tab **Physics** (10 checks: 9 pass + 1 skip `'Physics debug lines'` on `build:wasm:physics:release`, or 10/10 pass on `build:wasm:physics:dev`), giving 80 checks total across Modes B (`71/5/4`), C (`72/4/4`) and A (`26/50/4`). Run `?physics` in B, C and A plus `?physics&bench` (10 tabs on the physics build, captured/compared against the M4 baseline with `capture.js`/`compare.mjs`) on a full verification pass.
 

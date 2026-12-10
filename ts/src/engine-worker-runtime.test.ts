@@ -274,4 +274,53 @@ describe('engine-worker-runtime', () => {
 
     expect(postedBad.map((m) => m.type)).toEqual(['error']);
   });
+
+  it('rejects build physics lacking physics2d with stage=wasm-load, reason=missing-feature and surfaces post-init runtime errors (L2-1, L2-2)', async () => {
+    const coreGlue = {
+      engine_init: vi.fn(),
+      engine_update: vi.fn(),
+      engine_tick_count: vi.fn(() => 0n),
+      engine_push_commands: vi.fn(),
+      engine_gpu_entity_count: vi.fn(() => 0),
+    };
+    const postedMissing: any[] = [];
+    const rtMissing = createEngineWorkerRuntime({
+      post: (msg) => postedMissing.push(msg),
+      loadWasm: async () => ({ glue: coreGlue, output: {} }),
+    });
+    const sab = new SharedArrayBuffer(128);
+    await rtMissing.onMessage({ type: 'init', commandBuffer: sab, build: 'physics' });
+    expect(coreGlue.engine_init).not.toHaveBeenCalled();
+    expect(postedMissing).toHaveLength(1);
+    expect(postedMissing[0]).toMatchObject({
+      type: 'error',
+      stage: 'wasm-load',
+      reason: 'missing-feature',
+      build: 'physics',
+    });
+
+    // physics-query before init must post an error instead of dropping silently
+    await rtMissing.onMessage({ type: 'physics-query', batch: [{ id: 1, query: { type: 'raycast', ox: 0, oy: 0, dx: 1, dy: 0, maxToi: 10 } }] });
+    expect(postedMissing[1]).toMatchObject({ type: 'error' });
+
+    // Runtime throws in tick / state-hash must post { type: 'error' } instead of rejecting unhandled
+    const postedCrash: any[] = [];
+    const crashRt = createEngineWorkerRuntime({
+      post: (msg) => postedCrash.push(msg),
+      loadWasm: async () => ({
+        glue: {
+          ...coreGlue,
+          engine_update: () => { throw new Error('wasm unreachable'); },
+          engine_state_hash: () => { throw new Error('hash trap'); },
+        },
+        output: {},
+      }),
+    });
+    await crashRt.onMessage({ type: 'init', commandBuffer: sab, build: 'core' });
+    await crashRt.onMessage({ type: 'tick', dt: 1 / 60, seq: 1, head: 0 });
+    await crashRt.onMessage({ type: 'state-hash', requestId: 7 });
+    expect(postedCrash.map((m) => m.type)).toEqual(['ready', 'error', 'error']);
+    expect(postedCrash[1].error).toContain('wasm unreachable');
+    expect(postedCrash[2].error).toContain('hash trap');
+  });
 });

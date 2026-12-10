@@ -95,6 +95,12 @@ describe('ECS Inspector Plugin', () => {
     expect(unselectedRow?.style.cssText).not.toContain('background:#335;');
     unselectedRow?.clickHandler?.();
     expect(selection.isSelected(9)).toBe(true);
+    // Selection highlight updates even while views.entityIds is unchanged (L4-1)
+    postTickCb!(1 / 60, views);
+    const refreshedRow7 = rows.filter((r) => r.textContent === 'Entity #7').at(-1);
+    const refreshedRow9 = rows.filter((r) => r.textContent === 'Entity #9').at(-1);
+    expect(refreshedRow9?.style.cssText).toContain('background:#335;');
+    expect(refreshedRow7?.style.cssText).toContain('background:#335;');
 
     // Also survives Mode A / headless where selection is null
     const nullSelectionCtx = {
@@ -117,7 +123,7 @@ function mockCtx() {
   return {
     engine: {
       input: { onKey: vi.fn(() => () => {}) },
-      selection: { select: vi.fn(), deselect: vi.fn(), selectedIds: vi.fn(() => new Set()) },
+      selection: { select: vi.fn(), deselect: vi.fn(), isSelected: vi.fn(() => false), get selectedIds() { return new Set<number>().values(); } },
     },
     systems: {
       addPreTick: vi.fn(), removePreTick: vi.fn(),
