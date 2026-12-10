@@ -62,17 +62,23 @@ run "Rust — tutte le feature"       "cargo test -p hyperion-core --all-feature
 run "Clippy — zero warning" \
     "cargo clippy -p hyperion-core --all-features --all-targets -- -D warnings"
 
+# ── WASM (--full: prima di tsc e vitest per i test L2 e il bundle) ─
+if [ "$FULL" = 1 ]; then
+  run "WASM — build standard (release)"     "cd ts && npm run build:wasm:release"
+  run "WASM — gate dimensione <200KB"       "cd ts && npm run check:wasm-size"
+  run "WASM — build fisica (release)"       "cd ts && npm run build:wasm:physics:release"
+  run "WASM — gate dimensione fisica <400KiB" "cd ts && npm run check:wasm-size:physics"
+  run "WASM — gate export core vs physics"  "cd ts && npm run check:wasm-exports"
+fi
+
 # ── TypeScript ─────────────────────────────────────────────────
 run "TypeScript — type check"       "cd ts && npx tsc --noEmit"
-run "TypeScript — vitest"           "cd ts && npm test"
-
-# ── WASM (solo --full: sono ~1 minuto di build) ────────────────
 if [ "$FULL" = 1 ]; then
-  run "WASM — build standard (release)"  "cd ts && npm run build:wasm:release"
-  run "WASM — gate dimensione <200KB"    "cd ts && npm run check:wasm-size"
-  run "WASM — build fisica (release)"    "cd ts && npm run build:wasm:physics:release"
-  run "WASM — dimensione build fisica" \
-      "cd ts && node -e \"const z=require('zlib').gzipSync(require('fs').readFileSync('wasm-physics/hyperion_core_bg.wasm')).length;console.log('Physics gzipped:',z,'('+Math.round(z/1024)+'KB)')\""
+  run "TypeScript — vitest (L2 obbligatorio)" "cd ts && HYPERION_REQUIRE_REAL_WASM=1 npm test"
+  run "TypeScript — bundle vite build + due .wasm in dist" \
+      "cd ts && npm run build && node -e \"const fs=require('fs');const w=fs.readdirSync('dist/assets').filter(f=>f.endsWith('.wasm'));const coreSz=fs.statSync('wasm/hyperion_core_bg.wasm').size;const physSz=fs.statSync('wasm-physics/hyperion_core_bg.wasm').size;const sizes=new Set(w.map(f=>fs.statSync('dist/assets/'+f).size));console.log('dist .wasm:',w);if(!sizes.has(coreSz)||!sizes.has(physSz)){console.error('Expected both core ('+coreSz+') and physics ('+physSz+') wasm assets in ts/dist/assets');process.exit(1)}\""
+else
+  run "TypeScript — vitest"         "cd ts && npm test"
 fi
 
 # ── Coerenza del protocollo Rust <-> TypeScript ────────────────

@@ -356,7 +356,7 @@ describe('audit 2026-07 command types', () => {
   // the last member every time a CommandType is added, or the new command is
   // silently excluded from both checks. Declared once so there is one place to
   // change rather than two to forget.
-  const LAST_COMMAND_TYPE = CommandType.SetLightingBackend;
+  const LAST_COMMAND_TYPE = CommandType.SetGravity;
 
   it('keeps every payload within the 16-byte wire limit', () => {
     for (let t = 0; t <= LAST_COMMAND_TYPE; t++) {
@@ -389,5 +389,103 @@ describe('phase 17 lighting command types', () => {
     expect(PAYLOAD_SIZES[CommandType.SetLightingFlags]).toBe(1);
     expect(PAYLOAD_SIZES[CommandType.SetAmbientLight]).toBe(16);
     expect(PAYLOAD_SIZES[CommandType.SetLightingBackend]).toBe(1);
+  });
+});
+
+// ── Step 8b: SetGravity (57) ───────────────────────────────────
+describe('step 8b SetGravity command type', () => {
+  it('declares SetGravity at 57 with an 8-byte payload and writes it on entity 0', () => {
+    expect(CommandType.SetGravity).toBe(57);
+    expect(PAYLOAD_SIZES[CommandType.SetGravity]).toBe(8);
+
+    const sab = makeBuffer();
+    const prod = new RingBufferProducer(sab);
+    expect(prod.writeCommand(CommandType.SetGravity, 0, new Float32Array([1.5, -20]))).toBe(true);
+    const { bytes } = extractUnread(sab);
+    expect(bytes.length).toBe(13);
+    expect(bytes[0]).toBe(CommandType.SetGravity);
+    const dv = new DataView(bytes.buffer, bytes.byteOffset);
+    expect(dv.getUint32(1, true)).toBe(0);
+    expect(dv.getFloat32(5, true)).toBeCloseTo(1.5);
+    expect(dv.getFloat32(9, true)).toBeCloseTo(-20);
+  });
+});
+
+// ── Step 8b Task 9: extractUnread(sab, limit) ──────────────────
+describe('step 8b task 9 extractUnread(sab, limit)', () => {
+  it('stops at limit when newer commands were flushed, and returns empty when limit === readHead', () => {
+    const sab = new SharedArrayBuffer(HEADER_SIZE + 256);
+    const prod = new RingBufferProducer(sab);
+
+    expect(extractUnread(sab, 0).bytes.length).toBe(0);
+
+    // Frame 1 flush: one SpawnEntity(10) -> 6 bytes
+    expect(prod.spawnEntity(10)).toBe(true);
+    const head1 = (prod as unknown as { writeHead: number }).writeHead;
+    expect(head1).toBe(6);
+
+    // Frame 2 flush happens before lagging worker processes tick 1: SpawnEntity(20) -> +6 bytes
+    expect(prod.spawnEntity(20)).toBe(true);
+
+    const frame1 = extractUnread(sab, head1);
+    expect(frame1.bytes.length).toBe(6);
+    expect(new DataView(frame1.bytes.buffer, frame1.bytes.byteOffset).getUint32(1, true)).toBe(10);
+
+    // Calling again with limit === current readHead (head1) yields 0 bytes.
+    expect(extractUnread(sab, head1).bytes.length).toBe(0);
+
+    // Next extract reads Frame 2's 6 bytes cleanly.
+    const frame2 = extractUnread(sab);
+    expect(frame2.bytes.length).toBe(6);
+    expect(new DataView(frame2.bytes.buffer, frame2.bytes.byteOffset).getUint32(1, true)).toBe(20);
+  });
+
+  it('extracts exact span across wrap-around, including limit === 0 and wrapping past 0', () => {
+    // capacity = 60 (multiple of 4), SpawnEntity = 6 bytes, SetGravity = 13 bytes
+    const sab = new SharedArrayBuffer(HEADER_SIZE + 60);
+    const prod = new RingBufferProducer(sab);
+
+    // Advance readHead to 48 (8 * 6 = 48)
+    for (let i = 0; i < 8; i++) expect(prod.spawnEntity(i)).toBe(true);
+    expect(extractUnread(sab).bytes.length).toBe(48);
+
+    // Case A: 2 * SpawnEntity = 12 bytes wraps writeHead cleanly to 0; then Frame 2 writes SetGravity (13 B -> 13).
+    expect(prod.spawnEntity(101)).toBe(true);
+    expect(prod.spawnEntity(102)).toBe(true);
+    const limitZero = (prod as unknown as { writeHead: number }).writeHead;
+    expect(limitZero).toBe(0);
+
+    expect(prod.writeCommand(CommandType.SetGravity, 0, new Float32Array([0, -20]))).toBe(true);
+
+    const wrapZero = extractUnread(sab, limitZero);
+    expect(wrapZero.bytes.length).toBe(12);
+    expect(new DataView(wrapZero.bytes.buffer, wrapZero.bytes.byteOffset).getUint32(1, true)).toBe(101);
+    expect(new DataView(wrapZero.bytes.buffer, wrapZero.bytes.byteOffset + 6).getUint32(1, true)).toBe(102);
+
+    const restA = extractUnread(sab);
+    expect(restA.bytes.length).toBe(13);
+    expect(restA.bytes[0]).toBe(CommandType.SetGravity);
+
+    // Re-position readHead to 48 (head 13 + 35 = 48: 29 + 6 -> use capacity cleanly)
+    // Current head = 13; 48 - 13 = 35 = 7 * 5 (DespawnEntity = 5 bytes)
+    for (let i = 0; i < 7; i++) expect(prod.despawnEntity(i)).toBe(true);
+    expect(extractUnread(sab).bytes.length).toBe(35);
+
+    // Case B: readHead = 48; 3 * SpawnEntity = 18 bytes wraps past 0 to head 6; Frame 2 writes SetGravity (13 B -> 19).
+    expect(prod.spawnEntity(201)).toBe(true);
+    expect(prod.spawnEntity(202)).toBe(true);
+    expect(prod.spawnEntity(203)).toBe(true);
+    const limitSix = (prod as unknown as { writeHead: number }).writeHead;
+    expect(limitSix).toBe(6);
+
+    expect(prod.writeCommand(CommandType.SetGravity, 0, new Float32Array([8, 0]))).toBe(true);
+
+    const wrapPast = extractUnread(sab, limitSix);
+    expect(wrapPast.bytes.length).toBe(18);
+    expect(new DataView(wrapPast.bytes.buffer, wrapPast.bytes.byteOffset + 12).getUint32(1, true)).toBe(203);
+
+    const restB = extractUnread(sab);
+    expect(restB.bytes.length).toBe(13);
+    expect(restB.bytes[0]).toBe(CommandType.SetGravity);
   });
 });

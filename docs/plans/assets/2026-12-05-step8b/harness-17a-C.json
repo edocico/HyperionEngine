@@ -1,0 +1,113 @@
+{
+  "format": "hyperion-step8b-harness/1",
+  "head": "605ad11",
+  "adapterLine": "[Hyperion] WebGPU adapter: amd / rdna-3, subgroups 32-64",
+  "date": "2026-12-10T18:36:00.000Z",
+  "mode": "C",
+  "search": "?mode=C&bench",
+  "wasmFeatures": {
+    "physics2d": false,
+    "devTools": false,
+    "physicsDebug": false
+  },
+  "adapter": {
+    "vendor": "amd",
+    "architecture": "rdna-3",
+    "description": ""
+  },
+  "chrome": [
+    {
+      "brand": "Google Chrome",
+      "version": "159.0.8154.58"
+    },
+    {
+      "brand": "Not/A)Brand",
+      "version": "8.0.0.0"
+    },
+    {
+      "brand": "Chromium",
+      "version": "159.0.8154.58"
+    }
+  ],
+  "canvas": [1715, 1092],
+  "css": [980, 624],
+  "dpr": 1.75,
+  "viteWsCloses": [],
+  "tabs": {
+    "Primitives": {
+      "summary": "8/9 passed · 1 skipped",
+      "failed": [],
+      "pending": [],
+      "setupMs": 1123,
+      "timedOut": false
+    },
+    "Scene Graph": {
+      "summary": "5/5 passed",
+      "failed": [],
+      "pending": [],
+      "setupMs": 650,
+      "timedOut": false
+    },
+    "Input": {
+      "summary": "2/6 passed",
+      "failed": [],
+      "pending": [
+        "⏳Keyboard callback",
+        "⏳Click callback",
+        "⏳Pointer move callback",
+        "⏳Scroll callback"
+      ],
+      "setupMs": 601,
+      "timedOut": false
+    },
+    "Audio": {
+      "summary": "4/4 passed",
+      "failed": [],
+      "pending": [],
+      "setupMs": 615,
+      "timedOut": false
+    },
+    "Particles": {
+      "summary": "4/4 passed",
+      "failed": [],
+      "pending": [],
+      "setupMs": 601,
+      "timedOut": false
+    },
+    "Rendering FX": {
+      "summary": "3/4 passed · 1 skipped",
+      "failed": [],
+      "pending": [],
+      "setupMs": 870,
+      "timedOut": false
+    },
+    "Lighting": {
+      "summary": "16/16 passed",
+      "failed": [],
+      "pending": [],
+      "setupMs": 1626,
+      "timedOut": false
+    },
+    "Debug Tools": {
+      "summary": "6/7 passed · 1 skipped",
+      "failed": [],
+      "pending": [],
+      "setupMs": 805,
+      "timedOut": false
+    },
+    "Lifecycle": {
+      "summary": "6/6 passed",
+      "failed": [],
+      "pending": [],
+      "setupMs": 811,
+      "timedOut": false
+    },
+    "2D Twins": {
+      "summary": "7/7 passed",
+      "failed": [],
+      "pending": [],
+      "setupMs": 1387,
+      "timedOut": false
+    }
+  }
+}

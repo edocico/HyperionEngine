@@ -1,5 +1,19 @@
 export { Hyperion } from './hyperion';
-export type { HyperionConfig, ResolvedConfig, HyperionStats, MemoryStats, CompactOptions, TextureHandle, SpawnOptions } from './types';
+export type { HyperionConfig, ResolvedConfig, HyperionStats, MemoryStats, CompactOptions, TextureHandle, SpawnOptions, PhysicsConfigOptions, ResolvedPhysicsConfig } from './types';
+export {
+  WasmBuildError,
+  WorkerStartError,
+  loadEngineGlue,
+  featuresOf,
+  PHYSICS_EXPORTS,
+} from './wasm-loader';
+export type {
+  WasmBuild,
+  WasmFeatures,
+  WasmBuildErrorReason,
+  InitializedWasm,
+  WasmLoader,
+} from './wasm-loader';
 export type { HyperionPlugin } from './plugin';
 export type { HookPhase, HookFn } from './game-loop';
 export type { SystemViews } from './system-views';
@@ -80,8 +94,10 @@ export type { HotSystemConfig } from './hmr/hot-system';
 
 // Physics API (Phase 15c)
 export { PhysicsAPI } from './physics-api';
-export type { CollisionEvent, ContactForceEvent, RaycastHit, JointHandle, CharacterControllerConfig } from './physics-api';
+export type { CollisionEvent, ContactForceEvent, RaycastHit, JointHandle, CharacterControllerConfig, PhysicsPort } from './physics-api';
 export { drainCollisionEvents, drainContactForceEvents } from './physics-api';
+export { EMPTY_PHYSICS_FRAME } from './physics-wire';
+export type { PhysicsFrame, PhysicsQueryOptions, PhysicsQueryRequest, PhysicsQueryResponse } from './physics-wire';
 
 // 2D lighting (Phase 17)
 export { LightingAPI, DEFAULT_LIGHTING_QUALITY } from './lighting-api';

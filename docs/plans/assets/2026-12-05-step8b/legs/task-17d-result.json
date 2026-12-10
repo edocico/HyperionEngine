@@ -1,0 +1,53 @@
+{
+  "title": "Task 17d: gamba ?physics&bench in B e C (invarianza M4)",
+  "context": "run no evaluate_script, fetch or curl the steps do not give; a suspicion goes into anomalies; Vite's 304s under ignoreCache are expected",
+  "head": "605ad11",
+  "evidenceDir": "<repo>/docs/plans/assets/2026-12-05-step8b",
+  "sha256": {
+    "coreWasm": "23074f1d3faf97ccd4d390d599012e71ffd0919a8be635a5c2d083b8589d4bf5",
+    "physicsReleaseWasm": "256d7327aa0fef6d58e475186e8438d428fff9b619a769319f45d2fdbc0ebd4b",
+    "captureJs": "9912ecff9444998a1def7229a21e831bb866f2dacf7faad004a1620a19643bb5",
+    "compareMjs": "60bcb2371e78c054f538b2d86aa4b7995f7a9f778869c53046a58cce8063903d"
+  },
+  "wasmFeatures": {
+    "physics2d": true,
+    "devTools": false,
+    "physicsDebug": false
+  },
+  "adapterLine": "[Hyperion] WebGPU adapter: amd / rdna-3, subgroups 32-64",
+  "versions": "Google Chrome 159.0.8154.58; Linux CachyOS Wayland; AMD Phoenix1 (amd / rdna-3, subgroups 32-64)",
+  "leg": {
+    "status": "DONE",
+    "steps": [
+      {
+        "step": "1. Cattura M4 capture.js su ?physics&mode={B,C}&bench + confronti compare.mjs --step 0",
+        "status": "PASS",
+        "evidence": "10 tab visibili (zero 'Physics'), wasmFeatures.physics2d = true, capture.js SHA-256 9912ecff..., canvas [1715, 1092], dpr 1.75, __viteWsCloses [], console pulita (solo favicon.ico 404). Same-host compare.mjs --step 0 (m4-17d vs m4-17a): PASS exit 0 in B e in C (0 pixel diff, 0 mover id diff, {B,C} statuses OK). Cross-host compare-vs-step8-{B,C}.txt: {B,C} statuses OK, framing differs (canvas 1960,1248 vs 1715,1092)."
+      }
+    ],
+    "files": [
+      "<repo>/docs/plans/assets/2026-12-05-step8b/m4-17d/B-*.json",
+      "<repo>/docs/plans/assets/2026-12-05-step8b/m4-17d/C-*.json",
+      "<repo>/docs/plans/assets/2026-12-05-step8b/m4-17d/statuses-B.json",
+      "<repo>/docs/plans/assets/2026-12-05-step8b/m4-17d/statuses-C.json",
+      "<repo>/docs/plans/assets/2026-12-05-step8b/m4-17d/compare-vs-17a-B.txt",
+      "<repo>/docs/plans/assets/2026-12-05-step8b/m4-17d/compare-vs-17a-C.txt",
+      "<repo>/docs/plans/assets/2026-12-05-step8b/m4-17d/compare-vs-step8-B.txt",
+      "<repo>/docs/plans/assets/2026-12-05-step8b/m4-17d/compare-vs-step8-C.txt"
+    ],
+    "anomalies": [
+      "Confronto cross-host contro docs/plans/assets/2026-10-14-step8/baseline/ riporta framing differs per diverso canvas/dpr tra Mac M2 (1960x1248 @ dpr 2) e Linux Wayland (1715x1092 @ dpr 1.75), con statuses OK; invarianza bit-a-bit dimostrata same-host tra 17d e 17a su AMD Phoenix1 (exit 0 in B e C)."
+    ]
+  },
+  "verify": {
+    "verdict": "PASS",
+    "perExpectation": [
+      { "expectation": "1. Adapter AMD Phoenix1, __viteWsCloses [], console pulita (al più favicon.ico 404)", "pass": true },
+      { "expectation": "2. wasmFeatures.physics2d === true, 10 tab, nessun tab 'Physics'", "pass": true },
+      { "expectation": "3. capture.js SHA-256 9912ecff..., 10 tab catturati in B e C", "pass": true },
+      { "expectation": "4. Same-host m4-17d vs m4-17a compare.mjs --step 0 exit 0 (PASS) in B e C; vs step8 registrato onestamente", "pass": true },
+      { "expectation": "5. Daemon / infra chiusi pulitamente al termine", "pass": true }
+    ]
+  },
+  "pass": true
+}

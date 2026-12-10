@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { createDirectBridge, createWorkerBridge, createFullIsolationBridge } from './worker-bridge';
-import { ExecutionMode } from './capabilities';
+import { WasmBuildError, WorkerStartError, type InitializedWasm } from './wasm-loader';
+import { EMPTY_PHYSICS_FRAME } from './physics-wire';
+import { extractUnread } from './ring-buffer';
 
 // Phase 5b §4.2: `transparentCount` and `entityIdsGeneration` must reach
 // `latestRenderState` in every mode. The worker messages are untyped, so these
@@ -10,13 +12,29 @@ import { ExecutionMode } from './capabilities';
 class FakeWorker {
   static all: FakeWorker[] = [];
   onmessage: ((event: { data: unknown }) => void) | null = null;
+  onerror: ((event: unknown) => void) | null = null;
+  onmessageerror: ((event: unknown) => void) | null = null;
+  readonly postMessage = vi.fn((msg: unknown, transfer?: unknown) => {
+    const abTransfer = Array.isArray(transfer)
+      ? transfer.filter((t): t is ArrayBuffer => t instanceof ArrayBuffer)
+      : [];
+    if (abTransfer.length > 0) {
+      structuredClone(msg, { transfer: abTransfer });
+    } else if (typeof msg === 'object' && msg !== null && !('offscreen' in msg)) {
+      structuredClone(msg);
+    }
+  });
   constructor(readonly url: URL, _options?: unknown) {
     FakeWorker.all.push(this);
   }
-  postMessage(_msg: unknown, _transfer?: unknown): void {}
   terminate(): void {}
-  deliver(data: unknown): void {
-    this.onmessage?.({ data });
+  deliver(data: unknown, transfer: Transferable[] = []): void {
+    const abTransfer = transfer.filter((t): t is ArrayBuffer => t instanceof ArrayBuffer);
+    const cloned =
+      abTransfer.length > 0
+        ? structuredClone(data, { transfer: abTransfer })
+        : structuredClone(data);
+    this.onmessage?.({ data: cloned });
   }
 }
 
@@ -57,7 +75,7 @@ function fakeWasmModule(count: number, sort?: { transparent: number; generation:
   const memory = new WebAssembly.Memory({ initial: 1 });
   const zero = () => 0;
   const m: Record<string, unknown> = {
-    default: async () => undefined,
+    default: vi.fn(async () => ({ memory })),
     engine_init: () => {},
     engine_push_commands: () => {},
     engine_update: () => {},
@@ -84,11 +102,16 @@ function fakeWasmModule(count: number, sort?: { transparent: number; generation:
   return m;
 }
 
+function fakeInitWasm(count: number, sort?: { transparent: number; generation: number }): InitializedWasm {
+  const glue = fakeWasmModule(count, sort);
+  return { glue, output: {} };
+}
+
 describe('Mode C bridge carries the transparent sort inputs', () => {
   it('reads both exports into the non-empty and the empty-world state', async () => {
     vi.stubGlobal('crossOriginIsolated', true);
     for (const count of [3, 0]) {
-      const bridge = await createDirectBridge(async () => fakeWasmModule(count, { transparent: 2, generation: 17 }));
+      const bridge = await createDirectBridge(async () => fakeInitWasm(count, { transparent: 2, generation: 17 }));
       bridge.tick(1 / 60);
       expect(bridge.latestRenderState?.entityCount).toBe(count);
       expect(bridge.latestRenderState?.transparentCount, `count ${count}`).toBe(2);
@@ -99,7 +122,7 @@ describe('Mode C bridge carries the transparent sort inputs', () => {
   it('turns missing exports into NaN, never 0', async () => {
     vi.stubGlobal('crossOriginIsolated', true);
     for (const count of [3, 0]) {
-      const bridge = await createDirectBridge(async () => fakeWasmModule(count));
+      const bridge = await createDirectBridge(async () => fakeInitWasm(count));
       bridge.tick(1 / 60);
       expect(bridge.latestRenderState?.transparentCount, `count ${count}`).toBeNaN();
       expect(bridge.latestRenderState?.entityIdsGeneration, `count ${count}`).toBeNaN();
@@ -111,7 +134,7 @@ describe('Mode B bridge carries the transparent sort inputs', () => {
   it('copies them from the tick-done renderState', () => {
     vi.stubGlobal('crossOriginIsolated', true);
     vi.stubGlobal('Worker', FakeWorker);
-    const bridge = createWorkerBridge(ExecutionMode.PartialIsolation);
+    const bridge = createWorkerBridge();
     FakeWorker.all[0].deliver({
       type: 'tick-done', seq: 1, tickCount: 1,
       renderState: wireState({ transparentCount: 7, entityIdsGeneration: 3 }),
@@ -124,7 +147,7 @@ describe('Mode B bridge carries the transparent sort inputs', () => {
   it('turns fields an older engine worker never sent into NaN', () => {
     vi.stubGlobal('crossOriginIsolated', true);
     vi.stubGlobal('Worker', FakeWorker);
-    const bridge = createWorkerBridge(ExecutionMode.PartialIsolation);
+    const bridge = createWorkerBridge();
     FakeWorker.all[0].deliver({ type: 'tick-done', seq: 1, tickCount: 1, renderState: wireState({}) });
     expect(bridge.latestRenderState?.transparentCount).toBeNaN();
     expect(bridge.latestRenderState?.entityIdsGeneration).toBeNaN();
@@ -169,5 +192,614 @@ describe('Mode A bridge carries the transparent sort inputs to both threads', ()
     expect(bridge.latestRenderState?.transparentCount).toBeNaN();
     expect(bridge.latestRenderState?.entityIdsGeneration).toBeNaN();
     bridge.destroy();
+  });
+});
+
+describe('Task 7 build options, ready features, error classes, and physicsConfig', () => {
+  const physicsConfig = { unitsPerMeter: 100, gravity: { x: 1, y: -981 } };
+
+  it('Mode B sends { build, physicsConfig }, sets wasmFeatures, and splits WasmBuildError from WorkerStartError', async () => {
+    vi.stubGlobal('crossOriginIsolated', true);
+    vi.stubGlobal('Worker', FakeWorker);
+
+    const b1 = createWorkerBridge({ build: 'physics', physicsConfig });
+    const [initMsg] = FakeWorker.all[0].postMessage.mock.calls[0] as [Record<string, unknown>];
+    expect(initMsg).toMatchObject({ type: 'init', build: 'physics', physicsConfig });
+    const features = { physics2d: true, devTools: false, physicsDebug: false };
+    FakeWorker.all[0].deliver({ type: 'ready', features });
+    await b1.ready();
+    expect(b1.wasmFeatures).toEqual(features);
+    b1.destroy();
+
+    const b2 = createWorkerBridge({ build: 'physics', physicsConfig });
+    FakeWorker.all[1].deliver({
+      type: 'error', stage: 'wasm-load', build: 'physics',
+      specifier: '../wasm-physics/hyperion_core.js', npmScript: 'build:wasm:physics',
+      error: 'missing',
+    });
+    await expect(b2.ready()).rejects.toBeInstanceOf(WasmBuildError);
+    b2.destroy();
+
+    const b3 = createWorkerBridge({ build: 'core', physicsConfig });
+    FakeWorker.all[2].onerror?.({ message: 'script error' });
+    await expect(b3.ready()).rejects.toBeInstanceOf(WorkerStartError);
+    b3.destroy();
+  });
+
+  it('Mode A sends { build, physicsConfig }, sets wasmFeatures, and rejects both error classes', async () => {
+    vi.stubGlobal('crossOriginIsolated', true);
+    vi.stubGlobal('Worker', FakeWorker);
+    vi.stubGlobal('MessageChannel', FakeChannel);
+    vi.stubGlobal('window', { devicePixelRatio: 1 });
+    const canvas = {
+      clientWidth: 800, clientHeight: 600,
+      transferControlToOffscreen: () => ({}),
+    } as unknown as HTMLCanvasElement;
+
+    const a1 = createFullIsolationBridge(canvas, { build: 'physics', physicsConfig });
+    const ecs1 = FakeWorker.all.find((w) => w.url.href.includes('engine-worker'))!;
+    const render1 = FakeWorker.all.find((w) => w.url.href.includes('render-worker'))!;
+    const [initMsg] = ecs1.postMessage.mock.calls[0] as [Record<string, unknown>];
+    expect(initMsg).toMatchObject({ type: 'init', build: 'physics', physicsConfig });
+    const features = { physics2d: true, devTools: false, physicsDebug: false };
+    ecs1.deliver({ type: 'ready', features });
+    render1.deliver({ type: 'ready' });
+    await a1.ready();
+    expect(a1.wasmFeatures).toEqual(features);
+    a1.destroy();
+
+    FakeWorker.all = [];
+    const a2 = createFullIsolationBridge(canvas, { build: 'physics', physicsConfig });
+    const ecs2 = FakeWorker.all.find((w) => w.url.href.includes('engine-worker'))!;
+    ecs2.deliver({ type: 'error', stage: 'wasm-load', build: 'physics', error: '404' });
+    await expect(a2.ready()).rejects.toBeInstanceOf(WasmBuildError);
+    a2.destroy();
+
+    FakeWorker.all = [];
+    const a3 = createFullIsolationBridge(canvas, { build: 'core', physicsConfig });
+    const render3 = FakeWorker.all.find((w) => w.url.href.includes('render-worker'))!;
+    render3.onerror?.({ message: 'render crash' });
+    await expect(a3.ready()).rejects.toBeInstanceOf(WorkerStartError);
+    a3.destroy();
+  });
+
+  it('Mode C never re-calls default() and applies physicsConfig after engine_init before ready', async () => {
+    vi.stubGlobal('crossOriginIsolated', true);
+    const order: string[] = [];
+    const glue = fakeWasmModule(0);
+    glue.engine_init = () => { order.push('init'); };
+    glue.engine_physics_configure = vi.fn((_gx: number, _gy: number, _upm: number) => {
+      order.push('configure');
+      return true;
+    });
+    glue.engine_collision_events_count = () => 0;
+    glue.engine_collision_events_ptr = () => 0;
+    glue.engine_contact_force_events_count = () => 0;
+    glue.engine_contact_force_events_ptr = () => 0;
+    glue.engine_physics_raycast = (_a: number, _b: number, _c: number, _d: number, _e: number, _f: number, _g: number, _h: number) => -1;
+    glue.engine_physics_raycast_result_ptr = () => 0;
+    glue.engine_physics_overlap_aabb = (_a: number, _b: number, _c: number, _d: number, _e: number, _f: number, _g: number) => 0;
+    glue.engine_physics_overlap_circle = (_a: number, _b: number, _c: number, _d: number, _e: number, _f: number) => 0;
+    glue.engine_physics_overlap_results_ptr = () => 0;
+    glue.engine_character_states_count = () => 0;
+    glue.engine_character_states_ptr = () => 0;
+
+    const loadWasm = vi.fn(async () => ({ glue, output: {} }));
+    const bridge = await createDirectBridge(loadWasm, { build: 'physics', physicsConfig });
+    expect(loadWasm).toHaveBeenCalledWith('physics');
+    expect(glue.default).not.toHaveBeenCalled();
+    expect(order).toEqual(['init', 'configure']);
+    expect(glue.engine_physics_configure).toHaveBeenCalledExactlyOnceWith(1, -981, 100);
+    expect(bridge.wasmFeatures?.physics2d).toBe(true);
+    bridge.destroy();
+  });
+
+  it('Mode C captures physics frames via engine_memory() (no .memory property) in both empty and non-empty count branches, and answers physicsQuery', async () => {
+    const mem = new WebAssembly.Memory({ initial: 1 });
+    const dv = new DataView(mem.buffer);
+    let entityCount = 0;
+
+    // 1 collision event at offset 512 (12 B): entityA=10, entityB=20, stopped=1, sensor=1, removed=1
+    dv.setUint32(512, 10, true);
+    dv.setUint32(516, 20, true);
+    dv.setUint8(520, 1);
+    dv.setUint8(521, 1);
+    dv.setUint8(522, 1);
+    // 1 character state at offset 640 (8 B): [entity=7, bits=3]
+    dv.setUint32(640, 7, true);
+    dv.setUint32(644, 3, true);
+    // Raycast hit [toi, nx, ny] at offset 768
+    dv.setFloat32(768, 4.5, true);
+    dv.setFloat32(772, 0, true);
+    dv.setFloat32(776, -1, true);
+
+    const glue: Record<string, unknown> = {
+      default: vi.fn(),
+      engine_init: () => {},
+      engine_push_commands: () => {},
+      engine_update: () => {},
+      engine_render_state_count: () => entityCount,
+      engine_render_state_ptr: () => 0,
+      engine_render_state_f32_len: () => 0,
+      engine_gpu_entity_count: () => entityCount,
+      engine_gpu_transforms_ptr: () => 0,
+      engine_gpu_transforms_f32_len: () => 0,
+      engine_gpu_bounds_ptr: () => 0,
+      engine_gpu_bounds_f32_len: () => 0,
+      engine_gpu_render_meta_ptr: () => 0,
+      engine_gpu_render_meta_len: () => 0,
+      engine_gpu_tex_indices_ptr: () => 0,
+      engine_gpu_tex_indices_len: () => 0,
+      engine_gpu_prim_params_ptr: () => 0,
+      engine_gpu_prim_params_f32_len: () => 0,
+      engine_gpu_entity_ids_ptr: () => 0,
+      engine_gpu_entity_ids_len: () => 0,
+      engine_listener_x: () => 0,
+      engine_listener_y: () => 0,
+      engine_listener_z: () => 0,
+      engine_tick_count: () => 1n,
+      engine_memory: () => mem, // NOTE: deliberately NO `.memory` property on glue!
+      engine_dirty_count: () => 0,
+      engine_dirty_ratio: () => 0,
+      engine_staging_ptr: () => 0,
+      engine_staging_u32_len: () => 0,
+      engine_staging_indices_ptr: () => 0,
+      engine_staging_indices_len: () => 0,
+      engine_physics_configure: (_gx: number, _gy: number, _upm: number) => true,
+      engine_collision_events_count: () => 1,
+      engine_collision_events_ptr: () => 512,
+      engine_contact_force_events_count: () => 0,
+      engine_contact_force_events_ptr: () => 0,
+      engine_physics_raycast: (_a: number, _b: number, _c: number, _d: number, _e: number, _f: number, _g: number, _h: number) => 10,
+      engine_physics_raycast_result_ptr: () => 768,
+      engine_physics_overlap_aabb: (_a: number, _b: number, _c: number, _d: number, _e: number, _f: number, _g: number) => 0,
+      engine_physics_overlap_circle: (_a: number, _b: number, _c: number, _d: number, _e: number, _f: number) => 0,
+      engine_physics_overlap_results_ptr: () => 0,
+      engine_character_states_count: () => 1,
+      engine_character_states_ptr: () => 640,
+    };
+
+    vi.stubGlobal('crossOriginIsolated', true);
+    const bridge = await createDirectBridge(async () => ({ glue, output: {} }), { build: 'physics' });
+
+    // Empty world (count === 0) still captures physics frames.
+    entityCount = 0;
+    bridge.tick(1 / 60);
+    // Non-empty world (count > 0) also captures physics frames, queued FIFO.
+    entityCount = 2;
+    bridge.tick(1 / 60);
+
+    const frames = bridge.takePhysicsFrames!();
+    expect(frames).toHaveLength(2);
+    expect(new DataView(frames[0].collisions).getUint32(0, true)).toBe(10);
+    expect(new Uint32Array(frames[1].characters)).toEqual(new Uint32Array([7, 3]));
+    expect(bridge.takePhysicsFrames!()).toEqual([]);
+
+    const qRes = await bridge.physicsQuery!({
+      type: 'raycast',
+      ox: 0, oy: 0, dx: 1, dy: 0, maxToi: 20,
+    });
+    expect(qRes).toEqual({
+      ok: true,
+      type: 'raycast',
+      hit: { entityId: 10, toi: 4.5, normalX: 0, normalY: -1 },
+    });
+
+    bridge.destroy();
+  });
+
+  it('Mode C plain core glue does not throw on tick, takePhysicsFrames, or physicsQuery', async () => {
+    vi.stubGlobal('crossOriginIsolated', true);
+    const coreBridge = await createDirectBridge(async () => fakeInitWasm(0));
+    expect(coreBridge.wasmFeatures?.physics2d).toBe(false);
+    expect(() => coreBridge.tick(1 / 60)).not.toThrow();
+    expect(coreBridge.takePhysicsFrames?.() ?? []).toEqual([]);
+    const qRes = await coreBridge.physicsQuery!({
+      type: 'raycast',
+      ox: 0, oy: 0, dx: 1, dy: 0, maxToi: 10,
+    });
+    expect(qRes.ok).toBe(false);
+    if (!qRes.ok) {
+      expect(qRes.error).toMatch(/core.*physics: '2d'/);
+    }
+    expect(EMPTY_PHYSICS_FRAME.collisions.byteLength).toBe(0);
+    coreBridge.destroy();
+  });
+
+  it('Task 9 Mode B & A: tick messages carry post-flush head so a lagging worker reads only each tick\'s commands', async () => {
+    vi.stubGlobal('Worker', FakeWorker);
+    vi.stubGlobal('MessageChannel', FakeChannel);
+    vi.stubGlobal('crossOriginIsolated', true);
+
+    const bridgeB = createWorkerBridge();
+    const wB = FakeWorker.all.at(-1)!;
+    const initB = wB.postMessage.mock.calls[0][0] as { type: string; commandBuffer: SharedArrayBuffer };
+    wB.deliver({ type: 'ready', features: { physics2d: false, devTools: false, physicsDebug: false } });
+    await bridgeB.ready();
+
+    // Flush tick 1 (entity 10) and tick 2 (entity 20) BEFORE worker processes tick 1.
+    bridgeB.commandBuffer.spawnEntity(10);
+    bridgeB.tick(1 / 60);
+    const tick1Msg = wB.postMessage.mock.calls.at(-1)![0] as { type: string; seq: number; head?: number };
+    expect(tick1Msg.head).toBeTypeOf('number');
+    expect(tick1Msg.head!).toBeGreaterThan(0);
+
+    bridgeB.commandBuffer.spawnEntity(20);
+    bridgeB.tick(1 / 60);
+    const tick2Msg = wB.postMessage.mock.calls.at(-1)![0] as { type: string; seq: number; head?: number };
+    expect(tick2Msg.head!).toBeGreaterThan(tick1Msg.head!);
+
+    // Lagging worker drains tick 1 up to tick1Msg.head, then tick 2 up to tick2Msg.head:
+    const bytes1 = extractUnread(initB.commandBuffer, tick1Msg.head).bytes;
+    expect(bytes1.length).toBe(6);
+    expect(new DataView(bytes1.buffer, bytes1.byteOffset).getUint32(1, true)).toBe(10);
+
+    const bytes2 = extractUnread(initB.commandBuffer, tick2Msg.head).bytes;
+    expect(bytes2.length).toBe(6);
+    expect(new DataView(bytes2.buffer, bytes2.byteOffset).getUint32(1, true)).toBe(20);
+    bridgeB.destroy();
+
+    // Mode A also stamps post-flush head on tick messages.
+    const canvas = { clientWidth: 100, clientHeight: 100, transferControlToOffscreen: () => ({}) } as unknown as HTMLCanvasElement;
+    vi.stubGlobal('window', { devicePixelRatio: 1 });
+    const bridgeA = createFullIsolationBridge(canvas);
+    const ecsWorker = FakeWorker.all[FakeWorker.all.length - 2];
+    const renderWorker = FakeWorker.all[FakeWorker.all.length - 1];
+    ecsWorker.deliver({ type: 'ready', features: { physics2d: false, devTools: false, physicsDebug: false } });
+    renderWorker.deliver({ type: 'ready' });
+    await bridgeA.ready();
+
+    bridgeA.commandBuffer.spawnEntity(33);
+    bridgeA.tick(1 / 60);
+    const tickA = ecsWorker.postMessage.mock.calls.at(-1)![0] as { type: string; head?: number };
+    expect(tickA.head).toBe(6);
+    bridgeA.destroy();
+  });
+
+  it('Task 9 Mode C: reads up to post-flush head on each tick', async () => {
+    vi.stubGlobal('crossOriginIsolated', true);
+    const pushed: number[] = [];
+    const base = fakeInitWasm(0);
+    const glue = {
+      ...base.glue,
+      engine_push_commands: (bytes: Uint8Array) => {
+        for (let off = 0; off + 6 <= bytes.length; off += 6) {
+          pushed.push(new DataView(bytes.buffer, bytes.byteOffset + off).getUint32(1, true));
+        }
+      },
+    };
+    const bridge = await createDirectBridge(async () => ({ glue, output: base.output }));
+    bridge.commandBuffer.spawnEntity(41);
+    bridge.tick(1 / 60);
+    bridge.commandBuffer.spawnEntity(42);
+    bridge.tick(1 / 60);
+    expect(pushed).toEqual([41, 42]);
+    bridge.destroy();
+  });
+});
+
+describe('Task 10 Mode B & A worker protocol', () => {
+  const physicsFeatures = { physics2d: true, devTools: false, physicsDebug: false };
+
+  function makeCollisionArrayBuffer(entityA: number, entityB: number, removed = 0): ArrayBuffer {
+    const buf = new ArrayBuffer(12);
+    const dv = new DataView(buf);
+    dv.setUint32(0, entityA, true);
+    dv.setUint32(4, entityB, true);
+    dv.setUint8(8, 1); // stopped
+    dv.setUint8(9, 1); // sensor
+    dv.setUint8(10, removed);
+    return buf;
+  }
+
+  it('Mode B: two tick-done messages queue physics frames FIFO, fill omitted physics with EMPTY_PHYSICS_FRAME, and ack before dispatch', async () => {
+    vi.stubGlobal('Worker', FakeWorker);
+    vi.stubGlobal('crossOriginIsolated', true);
+
+    const bridge = createWorkerBridge({ build: 'physics' });
+    const w = FakeWorker.all.at(-1)!;
+    w.deliver({ type: 'ready', features: physicsFeatures });
+    await bridge.ready();
+
+    bridge.tick(1 / 60);
+    bridge.tick(1 / 60);
+    const col1 = makeCollisionArrayBuffer(10, 20, 0);
+    const col2 = makeCollisionArrayBuffer(30, 40, 1);
+
+    // Two tick-done messages before takePhysicsFrames(): BOTH must be kept FIFO,
+    // while renderState stays latest-wins (seq 2).
+    w.deliver(
+      {
+        type: 'tick-done',
+        dt: 1 / 60,
+        seq: 1,
+        tickCount: 1,
+        renderState: wireState({ transparentCount: 1 }),
+        physics: { collisions: col1, contactForces: new ArrayBuffer(0), characters: new ArrayBuffer(0) },
+      },
+      [col1],
+    );
+    w.deliver(
+      {
+        type: 'tick-done',
+        dt: 1 / 60,
+        seq: 2,
+        tickCount: 2,
+        renderState: wireState({ transparentCount: 5 }),
+        physics: { collisions: col2, contactForces: new ArrayBuffer(0), characters: new ArrayBuffer(0) },
+      },
+      [col2],
+    );
+    // Third tick-done on physics build with omitted physics pushes EMPTY_PHYSICS_FRAME
+    w.deliver({
+      type: 'tick-done',
+      dt: 1 / 60,
+      seq: 3,
+      tickCount: 3,
+      renderState: { entityCount: 0, listenerX: 0, listenerY: 0, listenerZ: 0, ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0, transparentCount: NaN, entityIdsGeneration: NaN },
+    });
+
+    expect(bridge.processed).toEqual({ seq: 3, tickCount: 3 });
+    expect(bridge.latestRenderState?.entityCount).toBe(0);
+
+    const frames = bridge.takePhysicsFrames!();
+    expect(frames).toHaveLength(3);
+    expect(new DataView(frames[0].collisions).getUint32(0, true)).toBe(10);
+    expect(new DataView(frames[1].collisions).getUint32(0, true)).toBe(30);
+    expect(frames[2].collisions.byteLength).toBe(0);
+    expect(bridge.takePhysicsFrames!()).toEqual([]);
+
+    bridge.destroy();
+  });
+
+  it('Mode A (P17): empty-world physics frames reach takePhysicsFrames, and render-worker forwards never carry physics or frame buffers', async () => {
+    vi.stubGlobal('Worker', FakeWorker);
+    vi.stubGlobal('MessageChannel', FakeChannel);
+    vi.stubGlobal('crossOriginIsolated', true);
+    vi.stubGlobal('window', { devicePixelRatio: 1 });
+
+    const canvas = { clientWidth: 100, clientHeight: 100, transferControlToOffscreen: () => ({}) } as unknown as HTMLCanvasElement;
+    const bridge = createFullIsolationBridge(canvas, { build: 'physics' });
+    const ecsWorker = FakeWorker.all[FakeWorker.all.length - 2];
+    const renderWorker = FakeWorker.all[FakeWorker.all.length - 1];
+    ecsWorker.deliver({ type: 'ready', features: physicsFeatures });
+    renderWorker.deliver({ type: 'ready' });
+    await bridge.ready();
+
+    // Non-empty tick with physics frame: forwarded to render worker WITHOUT physics field or buffers.
+    const colNonEmpty = makeCollisionArrayBuffer(1, 2, 0);
+    const charNonEmpty = new Uint32Array([7, 1]).buffer;
+    const rsNonEmpty = wireState({});
+    ecsWorker.deliver(
+      {
+        type: 'tick-done',
+        dt: 1 / 60,
+        seq: 1,
+        tickCount: 1,
+        renderState: rsNonEmpty,
+        physics: { collisions: colNonEmpty, contactForces: new ArrayBuffer(0), characters: charNonEmpty },
+      },
+      [colNonEmpty, charNonEmpty],
+    );
+
+    const fwdCalls = FakeChannel.last!.port1.postMessage.mock.calls;
+    expect(fwdCalls).toHaveLength(1);
+    const [fwdMsg, fwdTransfer] = fwdCalls[0] as [Record<string, unknown>, Transferable[]];
+    expect('physics' in fwdMsg).toBe(false);
+    expect('physics' in (fwdMsg.renderState as Record<string, unknown>)).toBe(false);
+
+    // Empty-world tick (entityCount: 0) with physics frame: NOT forwarded to render worker, STILL reaches takePhysicsFrames!
+    const colEmpty = makeCollisionArrayBuffer(5, 6, 1);
+    ecsWorker.deliver(
+      {
+        type: 'tick-done',
+        dt: 1 / 60,
+        seq: 2,
+        tickCount: 2,
+        renderState: { entityCount: 0, listenerX: 0, listenerY: 0, listenerZ: 0, ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0, transparentCount: NaN, entityIdsGeneration: NaN },
+        physics: { collisions: colEmpty, contactForces: new ArrayBuffer(0), characters: new ArrayBuffer(0) },
+      },
+      [colEmpty],
+    );
+
+    expect(FakeChannel.last!.port1.postMessage).toHaveBeenCalledTimes(1);
+    const frames = bridge.takePhysicsFrames!();
+    expect(frames).toHaveLength(2);
+    expect(new DataView(frames[0].collisions).getUint32(0, true)).toBe(1);
+    expect(new Uint32Array(frames[0].characters)).toEqual(new Uint32Array([7, 1]));
+    expect(fwdTransfer).not.toContain(frames[0].collisions);
+    expect(fwdTransfer).not.toContain(frames[0].characters);
+    expect(new DataView(frames[1].collisions).getUint32(0, true)).toBe(5);
+
+    bridge.destroy();
+  });
+
+  it('Mode B & A query batching: pre-tick queries flush in one batch ahead of tick; paused queries flush on microtask', async () => {
+    vi.stubGlobal('Worker', FakeWorker);
+    vi.stubGlobal('crossOriginIsolated', true);
+
+    const bridge = createWorkerBridge({ build: 'physics' });
+    const w = FakeWorker.all.at(-1)!;
+    w.deliver({ type: 'ready', features: physicsFeatures });
+    await bridge.ready();
+
+    // Two queries before tick() -> one physics-query message ahead of tick message.
+    const p1 = bridge.physicsQuery!({ type: 'raycast', ox: 0, oy: 0, dx: 1, dy: 0, maxToi: 10 });
+    const p2 = bridge.physicsQuery!({ type: 'circle', cx: 1, cy: 2, radius: 3 });
+    bridge.tick(1 / 60);
+
+    const sentTypes = w.postMessage.mock.calls.map((c) => (c[0] as { type: string }).type);
+    expect(sentTypes).toEqual(['init', 'physics-query', 'tick']);
+    const queryMsg = w.postMessage.mock.calls[1][0] as { type: string; batch: Array<{ id: number; query: unknown }> };
+    expect(queryMsg.batch).toHaveLength(2);
+
+    w.deliver({
+      type: 'physics-query-result',
+      results: [
+        { id: queryMsg.batch[0].id, response: { ok: true, type: 'raycast', hit: null } },
+        { id: queryMsg.batch[1].id, response: { ok: true, type: 'circle', entities: [8, 9] } },
+      ],
+    });
+    await expect(p1).resolves.toEqual({ ok: true, type: 'raycast', hit: null });
+    await expect(p2).resolves.toEqual({ ok: true, type: 'circle', entities: [8, 9] });
+
+    // Paused query (no tick call) flushes via microtask.
+    const pPaused = bridge.physicsQuery!({ type: 'aabb', minX: 0, minY: 0, maxX: 1, maxY: 1 });
+    await Promise.resolve();
+    const pausedCall = w.postMessage.mock.calls.at(-1)![0] as { type: string; batch: Array<{ id: number }> };
+    expect(pausedCall.type).toBe('physics-query');
+    w.deliver({
+      type: 'physics-query-result',
+      results: [{ id: pausedCall.batch[0].id, response: { ok: true, type: 'aabb', entities: [42] } }],
+    });
+    await expect(pPaused).resolves.toEqual({ ok: true, type: 'aabb', entities: [42] });
+
+    bridge.destroy();
+  });
+
+  it('Mode B & A close policies: destroy rejects queries with AbortError and resolves state-hash with null; post-ready fail rejects queries with Error and resolves state-hash with null', async () => {
+    vi.stubGlobal('Worker', FakeWorker);
+    vi.stubGlobal('MessageChannel', FakeChannel);
+    vi.stubGlobal('crossOriginIsolated', true);
+    vi.stubGlobal('window', { devicePixelRatio: 1 });
+
+    // Destroy policy on Mode B
+    const b1 = createWorkerBridge({ build: 'physics' });
+    const w1 = FakeWorker.all.at(-1)!;
+    w1.deliver({ type: 'ready', features: physicsFeatures });
+    await b1.ready();
+    const qDestroy = b1.physicsQuery!({ type: 'raycast', ox: 0, oy: 0, dx: 1, dy: 0, maxToi: 10 });
+    const hDestroy = b1.getStateHash!();
+    b1.destroy();
+    await expect(qDestroy).rejects.toSatisfy(
+      (e: unknown) => e instanceof DOMException && e.name === 'AbortError',
+    );
+    await expect(hDestroy).resolves.toBeNull();
+
+    // Fail-after-ready policy on Mode A (ecsWorker onerror)
+    const canvas = { clientWidth: 100, clientHeight: 100, transferControlToOffscreen: () => ({}) } as unknown as HTMLCanvasElement;
+    const bA = createFullIsolationBridge(canvas, { build: 'physics' });
+    const ecsW = FakeWorker.all[FakeWorker.all.length - 2];
+    const rndW = FakeWorker.all[FakeWorker.all.length - 1];
+    ecsW.deliver({ type: 'ready', features: physicsFeatures });
+    rndW.deliver({ type: 'ready' });
+    await bA.ready();
+
+    const qFail = bA.physicsQuery!({ type: 'circle', cx: 0, cy: 0, radius: 5 });
+    const hFail = bA.getStateHash!();
+    ecsW.onerror?.({ message: 'worker died' });
+    await expect(qFail).rejects.toThrow(/worker died/);
+    await expect(hFail).resolves.toBeNull();
+    bA.destroy();
+  });
+
+  it('Mode C throws when engine_physics_configure returns false; Mode B & A settle missing query batch entries instead of leaking', async () => {
+    vi.stubGlobal('Worker', FakeWorker);
+    vi.stubGlobal('MessageChannel', FakeChannel);
+    vi.stubGlobal('crossOriginIsolated', false);
+    vi.stubGlobal('window', { devicePixelRatio: 1 });
+
+    const { glue } = (() => {
+      const mem = new WebAssembly.Memory({ initial: 1 });
+      return {
+        glue: {
+          default: vi.fn(),
+          engine_init: () => {},
+          engine_push_commands: () => {},
+          engine_update: () => {},
+          engine_render_state_count: () => 0,
+          engine_render_state_ptr: () => 0,
+          engine_render_state_f32_len: () => 0,
+          engine_gpu_entity_count: () => 0,
+          engine_gpu_transforms_ptr: () => 0,
+          engine_gpu_transforms_f32_len: () => 0,
+          engine_gpu_bounds_ptr: () => 0,
+          engine_gpu_bounds_f32_len: () => 0,
+          engine_gpu_render_meta_ptr: () => 0,
+          engine_gpu_render_meta_len: () => 0,
+          engine_gpu_tex_indices_ptr: () => 0,
+          engine_gpu_tex_indices_len: () => 0,
+          engine_gpu_prim_params_ptr: () => 0,
+          engine_gpu_prim_params_f32_len: () => 0,
+          engine_gpu_entity_ids_ptr: () => 0,
+          engine_gpu_entity_ids_len: () => 0,
+          engine_listener_x: () => 0,
+          engine_listener_y: () => 0,
+          engine_listener_z: () => 0,
+          engine_tick_count: () => 0n,
+          engine_memory: () => mem,
+          engine_dirty_count: () => 0,
+          engine_dirty_ratio: () => 0,
+          engine_staging_ptr: () => 0,
+          engine_staging_u32_len: () => 0,
+          engine_staging_indices_ptr: () => 0,
+          engine_staging_indices_len: () => 0,
+          engine_physics_configure: (_gx: number, _gy: number, _upm: number) => false,
+          engine_collision_events_count: () => 0,
+          engine_collision_events_ptr: () => 0,
+          engine_contact_force_events_count: () => 0,
+          engine_contact_force_events_ptr: () => 0,
+          engine_physics_raycast: (_a: number, _b: number, _c: number, _d: number, _e: number, _f: number, _g: number, _h: number) => -1,
+          engine_physics_raycast_result_ptr: () => 0,
+          engine_physics_overlap_aabb: (_a: number, _b: number, _c: number, _d: number, _e: number, _f: number, _g: number) => 0,
+          engine_physics_overlap_circle: (_a: number, _b: number, _c: number, _d: number, _e: number, _f: number) => 0,
+          engine_physics_overlap_results_ptr: () => 0,
+          engine_character_states_count: () => 0,
+          engine_character_states_ptr: () => 0,
+        },
+      };
+    })();
+
+    await expect(
+      createDirectBridge(async () => ({ glue, output: {} }), {
+        build: 'physics',
+        physicsConfig: { gravity: { x: 0, y: -9.81 }, unitsPerMeter: 1 },
+      }),
+    ).rejects.toThrow(/configure/i);
+
+    vi.stubGlobal('crossOriginIsolated', true);
+
+    // Mode B partial / undefined batch reply settles missing IDs instead of hanging.
+    const b = createWorkerBridge({ build: 'physics' });
+    const w = FakeWorker.all.at(-1)!;
+    w.deliver({ type: 'ready', features: physicsFeatures });
+    await b.ready();
+
+    const q1 = b.physicsQuery!({ type: 'raycast', ox: 0, oy: 0, dx: 1, dy: 0, maxToi: 5 });
+    const q2 = b.physicsQuery!({ type: 'circle', cx: 0, cy: 0, radius: 1 });
+    b.tick(1 / 60);
+    const queryCall = w.postMessage.mock.calls.find((c) => (c[0] as { type: string }).type === 'physics-query')!;
+    const queryMsg = queryCall[0] as { type: string; batch: Array<{ id: number }> };
+    expect(queryMsg.batch).toHaveLength(2);
+    w.deliver({
+      type: 'physics-query-result',
+      results: [{ id: queryMsg.batch[0].id, response: { ok: true, type: 'raycast', hit: null } }],
+    });
+
+    await expect(q1).resolves.toEqual({ ok: true, type: 'raycast', hit: null });
+    await expect(q2).resolves.toEqual({
+      ok: false,
+      error: expect.stringMatching(/Missing physics query result/i),
+    });
+
+    // Mode A undefined results also settles the batch entry.
+    const canvas = { clientWidth: 100, clientHeight: 100, transferControlToOffscreen: () => ({}) } as unknown as HTMLCanvasElement;
+    const bA = createFullIsolationBridge(canvas, { build: 'physics' });
+    const ecsW = FakeWorker.all[FakeWorker.all.length - 2];
+    const rndW = FakeWorker.all[FakeWorker.all.length - 1];
+    ecsW.deliver({ type: 'ready', features: physicsFeatures });
+    rndW.deliver({ type: 'ready' });
+    await bA.ready();
+
+    const qA = bA.physicsQuery!({ type: 'aabb', minX: 0, minY: 0, maxX: 1, maxY: 1 });
+    bA.tick(1 / 60);
+    ecsW.deliver({ type: 'physics-query-result', results: undefined });
+    await expect(qA).resolves.toEqual({
+      ok: false,
+      error: expect.stringMatching(/Missing physics query result/i),
+    });
+
+    b.destroy();
+    bA.destroy();
   });
 });

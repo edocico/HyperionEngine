@@ -113,6 +113,9 @@ pub mod types {
     pub struct CharacterEntry {
         pub controller: rapier2d::control::KinematicCharacterController,
         pub state: CharacterState,
+        /// True after `SetCharacterUp` gave this controller an explicit `up`.
+        /// Derived controllers follow runtime `SetGravity` changes; explicit ones keep theirs.
+        pub up_explicit: bool,
     }
 
     /// A live joint tracked in HyperionPhysicsWorld.joint_map.
@@ -185,6 +188,13 @@ mod world {
     pub(crate) static mut OVERLAP_RESULTS: Vec<u32> = Vec::new();
 
     /// Collision event translated to external entity IDs.
+    ///
+    /// `removed` is Rapier's REMOVED flag: 1 on the `Stopped` of a pair one of
+    /// whose colliders left the collider set (its entity despawned or spawned
+    /// again on a live id, its collider or body destroyed or replaced), 0 on a
+    /// separation and on every `Started`. It is pair-level: it does not say
+    /// which side left. Rapier also reports a disabled collider as removed;
+    /// Hyperion never disables one.
     #[repr(C)]
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub struct HyperionCollisionEvent {
@@ -192,10 +202,21 @@ mod world {
         pub entity_b: u32,       // 4B
         pub event_type: u8,      // 1B (0=started, 1=stopped)
         pub is_sensor: u8,       // 1B
-        pub _pad: [u8; 2],       // 2B alignment
+        pub removed: u8,         // 1B, byte 10 (1 = a collider of the pair left the simulation)
+        pub _pad: u8,            // 1B alignment
     }  // 12 bytes total, 4-byte aligned
 
     /// Contact force event translated to external entity IDs.
+    ///
+    /// Rapier reports a pair when its summed contact force is ABOVE the
+    /// threshold of its colliders with `CONTACT_FORCE_EVENTS`, and Hyperion
+    /// leaves that threshold at Rapier's 0: a pair in contact that pushes (a
+    /// ball pressed on a wall) reports once per fixed step, every step kept,
+    /// so an update of N ticks gives N events, for as long as its dynamic
+    /// bodies are awake. A pair touching without pushing reports nothing, and
+    /// so does a sleeping one (2 s below 0.4 × length_unit units/s; a
+    /// persistent force does not keep a body awake). Callers filter by
+    /// magnitude.
     #[repr(C)]
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub struct HyperionContactForceEvent {
@@ -205,6 +226,76 @@ mod world {
         pub max_force_direction_x: f32,     // 4B
         pub max_force_direction_y: f32,     // 4B
     }  // 20 bytes total, naturally aligned
+
+    pub const QUERY_EXCLUDE_SENSORS: u32 = 1 << 0;
+    pub const QUERY_USE_GROUPS: u32 = 1 << 1;
+    pub const QUERY_USE_EXCLUDE: u32 = 1 << 2;
+
+    /// Build a Rapier `QueryFilter` from the wire `(flags, groups, exclude_body)` tuple.
+    /// Bit 0 (`QUERY_EXCLUDE_SENSORS`) calls `.exclude_sensors()`.
+    /// Bit 1 (`QUERY_USE_GROUPS`) applies `InteractionGroups` with low 16 bits
+    /// membership and high 16 bits filter under `InteractionTestMode::And`
+    /// (matching `CommandType::SetCollisionGroups`).
+    /// Bit 2 (`QUERY_USE_EXCLUDE`) excludes `exclude_body` when resolved.
+    pub fn build_query_filter(
+        flags: u32,
+        groups: u32,
+        exclude_body: Option<RigidBodyHandle>,
+    ) -> QueryFilter<'static> {
+        let mut filter = QueryFilter::default();
+        if flags & QUERY_EXCLUDE_SENSORS != 0 {
+            filter = filter.exclude_sensors();
+        }
+        if flags & QUERY_USE_GROUPS != 0 {
+            filter = filter.groups(InteractionGroups::new(
+                Group::from_bits_truncate(groups & 0xFFFF),
+                Group::from_bits_truncate(groups >> 16),
+                InteractionTestMode::And,
+            ));
+        }
+        if flags & QUERY_USE_EXCLUDE != 0
+            && let Some(body_handle) = exclude_body
+        {
+            filter = filter.exclude_rigid_body(body_handle);
+        }
+        filter
+    }
+
+    /// The physics world's scale and gravity (step 8b, decision 4 (iii)).
+    ///
+    /// `Engine::configure_physics` validates one, applies it and keeps it as
+    /// the engine's base: `reset` rebuilds the world from the base, and so
+    /// does `snapshot_restore`, before the snapshot's own gravity and length
+    /// unit replace it.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct PhysicsConfig {
+        /// World units per meter: Rapier's `length_unit`. Rapier scales its
+        /// tolerances with it (a prediction distance of 0.002 × it) and its
+        /// sleep threshold (0.4 × it units/s, held for 2 s).
+        pub units_per_meter: f32,
+        /// Gravity, in world units per second squared.
+        pub gravity: Vector,
+    }
+
+    impl Default for PhysicsConfig {
+        /// y-up at one world unit per meter, under standard gravity: the unit
+        /// world of the default camera, 20 units tall. A pixel world passes
+        /// `units_per_meter` 100 and gravity (0, -981). `validateConfig`
+        /// (`ts/src/types.ts`) resolves the same defaults, and `types.test.ts`
+        /// reads this literal to pin them.
+        fn default() -> Self {
+            Self { units_per_meter: 1.0, gravity: Vector::new(0.0, -9.81) }
+        }
+    }
+
+    impl PhysicsConfig {
+        /// A finite gravity, and a `units_per_meter` that is a finite number
+        /// above 0: what `Engine::configure_physics` accepts, and what the
+        /// snapshot restore accepts from a snapshot.
+        pub fn is_valid(&self) -> bool {
+            self.gravity.is_finite() && self.units_per_meter.is_finite() && self.units_per_meter > 0.0
+        }
+    }
 
     /// Wraps the complete Rapier2D simulation state.
     ///
@@ -250,9 +341,23 @@ mod world {
         // Frame event buffers — cleared in Engine::update(), accumulated across N ticks
         pub frame_collision_events: Vec<HyperionCollisionEvent>,
         pub frame_contact_force_events: Vec<HyperionContactForceEvent>,
+        /// Sorted `[entity_id, grounded | (sliding << 1), ...]` pairs refilled at
+        /// the end of every `Engine::update` for bulk WASM transfer (step 8b).
+        pub frame_character_states: Vec<u32>,
 
-        // Reverse map: ColliderHandle index -> external entity ID (for event translation)
-        pub collider_to_entity: Vec<Option<u32>>,
+        /// Reverse map: collider -> external entity ID, for event translation
+        /// and the scene queries. Keyed by the WHOLE handle (index and
+        /// generation): Rapier hands a removed collider's arena index to the
+        /// next insert at once (LIFO), while the removal's `Stopped` arrives
+        /// at the next step under the OLD handle, so an index-only key named
+        /// whichever entity had taken the index (step 8b). Never iterate it
+        /// unsorted (Invariant I-2): only `get`, `insert` and `remove` touch it.
+        pub collider_to_entity: std::collections::HashMap<ColliderHandle, u32>,
+        /// Colliders removed since the last step. Filled only by the two
+        /// removal helpers of `command_processor.rs` (`remove_live_collider`,
+        /// `remove_body_and_colliders`); `step` drains it, and drops their
+        /// map entries, once it has translated that step's events.
+        pub removed_colliders: Vec<ColliderHandle>,
 
         // Joint tracking
         pub joint_map: std::collections::HashMap<u32, super::types::JointEntry>,
@@ -277,10 +382,11 @@ mod world {
         /// The "up" axis a character controller should use, derived from gravity.
         ///
         /// `KinematicCharacterController::default()` hardcodes +Y, which points
-        /// the same way as this engine's default gravity (0, +980 = down in
-        /// pixel coordinates). With up == gravity direction every floor normal
-        /// reads as a ceiling, so `grounded` was permanently false and
-        /// `is_sliding_down_slope` permanently true (audit 2026-07, P1-11).
+        /// the same way as a gravity pulling toward +Y (the engine's default
+        /// until step 8b: (0, +980), down in pixel coordinates). With up ==
+        /// gravity direction every floor normal reads as a ceiling, so
+        /// `grounded` was permanently false and `is_sliding_down_slope`
+        /// permanently true (audit 2026-07, P1-11).
         ///
         /// Falls back to +Y for zero (top-down) gravity, matching the previous
         /// behaviour for scenes that never relied on ground detection.
@@ -293,18 +399,24 @@ mod world {
             Vector::new(-g.x / len, -g.y / len)
         }
 
-        /// Create a new physics world with pixel-space defaults.
-        ///
-        /// - `gravity`: (0, 980) — down in pixel coordinates
-        /// - `length_unit`: 100.0 — 100 pixels per physics meter
+        /// Create a physics world with the default config
+        /// (`PhysicsConfig::default()`): y-up, one world unit per meter,
+        /// gravity (0, -9.81).
         pub fn new() -> Self {
+            Self::with_config(PhysicsConfig::default())
+        }
+
+        /// Create a physics world with `config`'s gravity and length unit.
+        /// `config` must be valid (`PhysicsConfig::is_valid`): the engine
+        /// builds worlds only from its validated base.
+        pub fn with_config(config: PhysicsConfig) -> Self {
             let (collision_send, collision_recv) = std::sync::mpsc::channel();
             let (force_send, force_recv) = std::sync::mpsc::channel();
 
             Self {
-                gravity: Vector::new(0.0, 980.0),
+                gravity: config.gravity,
                 integration_parameters: IntegrationParameters {
-                    length_unit: 100.0,
+                    length_unit: config.units_per_meter,
                     ..Default::default()
                 },
                 physics_pipeline: PhysicsPipeline::new(),
@@ -322,7 +434,9 @@ mod world {
                 force_recv,
                 frame_collision_events: Vec::new(),
                 frame_contact_force_events: Vec::new(),
-                collider_to_entity: Vec::new(),
+                frame_character_states: Vec::new(),
+                collider_to_entity: std::collections::HashMap::new(),
+                removed_colliders: Vec::new(),
                 joint_map: std::collections::HashMap::new(),
                 pending_joints: Vec::new(),
                 #[cfg(feature = "physics-debug")]
@@ -339,6 +453,12 @@ mod world {
         /// into external entity IDs via `collider_to_entity`. Events are
         /// **accumulated** into `frame_collision_events` /
         /// `frame_contact_force_events` (caller clears per frame).
+        ///
+        /// Then drops the map entries of `removed_colliders`: Rapier takes
+        /// every removal queued before the step at its start and reports it
+        /// within the step, so their last `Stopped` has just been translated.
+        /// Here and nowhere else: an `update` can run no tick, and a purge at
+        /// the end of a frame would drop the Stopped of that frame's removals.
         pub fn step(&mut self) {
             let event_handler = ChannelEventCollector::new(
                 self.collision_send.clone(),
@@ -369,6 +489,12 @@ mod world {
             while let Ok(event) = self.force_recv.try_recv() {
                 self.translate_contact_force(event);
             }
+
+            // Every removal queued before this step was reported in it (Rapier
+            // takes them at the step's start): their entries can go.
+            for handle in self.removed_colliders.drain(..) {
+                self.collider_to_entity.remove(&handle);
+            }
         }
 
         /// Number of rigid bodies currently in the simulation.
@@ -376,14 +502,47 @@ mod world {
             self.rigid_body_set.len() as u32
         }
 
+        /// Rebuild `frame_character_states` sorted by external entity id:
+        /// `[entity_id, grounded | (is_sliding_down_slope << 1), ...]`.
+        pub fn refill_character_states(&mut self) {
+            self.frame_character_states.clear();
+            let mut ids: Vec<u32> = self.character_map.keys().copied().collect();
+            ids.sort_unstable();
+            self.frame_character_states.reserve(ids.len() * 2);
+            for ext_id in ids {
+                let s = &self.character_map[&ext_id].state;
+                let bits = u32::from(s.grounded) | (u32::from(s.is_sliding_down_slope) << 1);
+                self.frame_character_states.push(ext_id);
+                self.frame_character_states.push(bits);
+            }
+        }
+
         /// Cast a ray and return the external entity ID of the closest hit, or -1.
         /// Results (toi, normal) written to RAYCAST_RESULT static buffer.
+        /// Uses `QueryFilter::default()` (unfiltered); see `raycast_filtered`.
         pub fn raycast(&self, ox: f32, oy: f32, dx: f32, dy: f32, max_toi: f32) -> i32 {
+            self.raycast_filtered(ox, oy, dx, dy, max_toi, QueryFilter::default())
+        }
+
+        /// Cast a ray with a caller-supplied `QueryFilter`.
+        ///
+        /// The ray stays solid (`solid = true`): a ray whose origin is inside
+        /// a collider hits that collider immediately at `toi = 0.0` unless it
+        /// is filtered out (for example via `QUERY_USE_EXCLUDE`).
+        pub fn raycast_filtered(
+            &self,
+            ox: f32,
+            oy: f32,
+            dx: f32,
+            dy: f32,
+            max_toi: f32,
+            filter: QueryFilter<'_>,
+        ) -> i32 {
             let qp = self.broad_phase.as_query_pipeline(
                 self.narrow_phase.query_dispatcher(),
                 &self.rigid_body_set,
                 &self.collider_set,
-                QueryFilter::default(),
+                filter,
             );
             // Normalise the direction so `max_toi` and the reported `toi` are
             // in world units regardless of what the caller passed. Before the
@@ -416,11 +575,23 @@ mod world {
         /// Find all entities whose colliders overlap the given AABB.
         /// Returns the count; entity IDs written to OVERLAP_RESULTS (deduplicated).
         pub fn overlap_aabb(&self, min_x: f32, min_y: f32, max_x: f32, max_y: f32) -> u32 {
+            self.overlap_aabb_filtered(min_x, min_y, max_x, max_y, QueryFilter::default())
+        }
+
+        /// Filtered AABB overlap query; see `overlap_aabb`.
+        pub fn overlap_aabb_filtered(
+            &self,
+            min_x: f32,
+            min_y: f32,
+            max_x: f32,
+            max_y: f32,
+            filter: QueryFilter<'_>,
+        ) -> u32 {
             let qp = self.broad_phase.as_query_pipeline(
                 self.narrow_phase.query_dispatcher(),
                 &self.rigid_body_set,
                 &self.collider_set,
-                QueryFilter::default(),
+                filter,
             );
             let aabb = Aabb::new(Vector::new(min_x, min_y), Vector::new(max_x, max_y));
             // SAFETY: wasm32 is single-threaded
@@ -445,11 +616,22 @@ mod world {
         /// Find all entities whose colliders overlap a circle at (cx, cy) with given radius.
         /// Returns the count; entity IDs written to OVERLAP_RESULTS (deduplicated, shared with overlap_aabb).
         pub fn overlap_circle(&self, cx: f32, cy: f32, radius: f32) -> u32 {
+            self.overlap_circle_filtered(cx, cy, radius, QueryFilter::default())
+        }
+
+        /// Filtered circle overlap query; see `overlap_circle`.
+        pub fn overlap_circle_filtered(
+            &self,
+            cx: f32,
+            cy: f32,
+            radius: f32,
+            filter: QueryFilter<'_>,
+        ) -> u32 {
             let qp = self.broad_phase.as_query_pipeline(
                 self.narrow_phase.query_dispatcher(),
                 &self.rigid_body_set,
                 &self.collider_set,
-                QueryFilter::default(),
+                filter,
             );
             let shape = Ball::new(radius);
             let pose = Pose::translation(cx, cy);
@@ -469,8 +651,7 @@ mod world {
         // --- Private event translation helpers ---
 
         fn collider_handle_to_entity(&self, handle: ColliderHandle) -> Option<u32> {
-            let idx = handle.0.into_raw_parts().0 as usize;
-            self.collider_to_entity.get(idx).copied().flatten()
+            self.collider_to_entity.get(&handle).copied()
         }
 
         fn translate_collision(&mut self, event: CollisionEvent) {
@@ -485,7 +666,8 @@ mod world {
                     entity_b,
                     event_type: if event.started() { 0 } else { 1 },
                     is_sensor: if event.sensor() { 1 } else { 0 },
-                    _pad: [0; 2],
+                    removed: if event.removed() { 1 } else { 0 },
+                    _pad: 0,
                 });
             }
         }
@@ -601,15 +783,15 @@ pub fn physics_sync_pre(
                 &mut physics.rigid_body_set,
             );
 
-            // Reverse map for event translation
-            let idx = col_handle.0.into_raw_parts().0 as usize;
-            if idx >= physics.collider_to_entity.len() {
-                physics.collider_to_entity.resize(idx + 1, None);
+            // Reverse map for event translation, keyed by the full handle. A
+            // recycled arena index comes back with a new generation, so the
+            // previous owner's entry (kept until the step that reports its
+            // removal) stays apart, and no stale entry can ever match this
+            // handle: an entity without an ExternalId needs no entry (the
+            // index-keyed slot had to be overwritten with None, P3-5).
+            if let Some(e) = ext_id {
+                physics.collider_to_entity.insert(col_handle, e.0);
             }
-            // Always write the slot: Rapier recycles arena indices, so leaving a
-            // stale entry behind mis-attributed the previous owner's collisions
-            // (audit 2026-07, P3-5).
-            physics.collider_to_entity[idx] = ext_id.map(|e| e.0);
 
             cmd2.insert_one(entity, PhysicsColliderHandle(col_handle));
         }
@@ -787,6 +969,33 @@ pub fn physics_sync_pre(
     }
 }
 
+/// The rigid-body pairs a collider is tested against, from whether it is a
+/// sensor.
+///
+/// Rapier's default (dynamic-dynamic, dynamic-kinematic, dynamic-fixed) drops
+/// the kinematic-fixed and kinematic-kinematic pairs, so a kinematic character
+/// walking into a fixed trigger zone fired nothing. A sensor takes those two
+/// pairs too. Rapier drops a pair only when BOTH colliders reject it, so the
+/// sensor's side is enough, and a sensor pair is an intersection test: no
+/// contacts, no forces. Solids keep the default: kinematic-fixed and
+/// kinematic-kinematic contacts would fire contact events within the
+/// prediction distance for pairs no solver ever pushes apart.
+///
+/// Applied wherever a collider gets its type: `build_collider_shape`, the live
+/// `SetColliderSensor` and the snapshot restore. The types derive from
+/// `is_sensor`, which the snapshot already carries.
+#[cfg(feature = "physics-2d")]
+pub(crate) fn collision_types_for(is_sensor: bool) -> rapier2d::prelude::ActiveCollisionTypes {
+    use rapier2d::prelude::ActiveCollisionTypes;
+    if is_sensor {
+        ActiveCollisionTypes::default()
+            | ActiveCollisionTypes::KINEMATIC_FIXED
+            | ActiveCollisionTypes::KINEMATIC_KINEMATIC
+    } else {
+        ActiveCollisionTypes::default()
+    }
+}
+
 #[cfg(feature = "physics-2d")]
 fn build_collider_shape(pending: &PendingCollider) -> Option<rapier2d::prelude::ColliderBuilder> {
     use rapier2d::prelude::*;
@@ -832,6 +1041,7 @@ fn build_collider_shape(pending: &PendingCollider) -> Option<rapier2d::prelude::
         .restitution(pending.restitution)
         .friction(pending.friction)
         .sensor(pending.is_sensor)
+        .active_collision_types(collision_types_for(pending.is_sensor))
         .collision_groups(InteractionGroups::new(
             Group::from_bits_truncate(pending.groups & 0xFFFF),
             Group::from_bits_truncate(pending.groups >> 16),
@@ -1208,9 +1418,13 @@ pub mod snapshot {
     /// Rebuild a fresh `HyperionPhysicsWorld` from a serialized physics section and
     /// re-insert handle components on the restored entities.
     ///
-    /// Returns `false` on malformed data. `physics` must be a fresh
-    /// `HyperionPhysicsWorld::new()` (the caller replaces the old one wholesale —
-    /// this is what fixes the pre-Phase-16 orphan-body bug).
+    /// Returns `false` on malformed data, and on a world that is not valid
+    /// (`PhysicsConfig::is_valid`: a non-finite gravity, a length unit that
+    /// is not a finite number above 0). `physics` must be a fresh world built
+    /// from the engine's base (`HyperionPhysicsWorld::with_config`), whose
+    /// gravity and length unit the section's replace (the caller replaces the
+    /// old world wholesale — this is what fixes the pre-Phase-16 orphan-body
+    /// bug).
     pub fn restore_physics(
         section: &[u8],
         world: &mut World,
@@ -1231,8 +1445,12 @@ pub mod snapshot {
         let gx = read!(f32);
         let gy = read!(f32);
         let length_unit = read!(f32);
-        physics.gravity = Vector::new(gx, gy);
-        physics.integration_parameters.length_unit = length_unit;
+        let config = PhysicsConfig { units_per_meter: length_unit, gravity: Vector::new(gx, gy) };
+        if !config.is_valid() {
+            return false;
+        }
+        physics.gravity = config.gravity;
+        physics.integration_parameters.length_unit = config.units_per_meter;
 
         // ── Bodies ──
         let body_count = read!(u32);
@@ -1310,6 +1528,7 @@ pub mod snapshot {
             };
             let collider = builder
                 .sensor(is_sensor != 0)
+                .active_collision_types(collision_types_for(is_sensor != 0))
                 .density(density)
                 .friction(friction)
                 .restitution(restitution)
@@ -1328,11 +1547,7 @@ pub mod snapshot {
             );
 
             // Reverse map for event translation (mirrors physics_sync_pre).
-            let idx = col_handle.0.into_raw_parts().0 as usize;
-            if idx >= physics.collider_to_entity.len() {
-                physics.collider_to_entity.resize(idx + 1, None);
-            }
-            physics.collider_to_entity[idx] = Some(ext_id);
+            physics.collider_to_entity.insert(col_handle, ext_id);
 
             let _ = world.insert_one(entity, PhysicsColliderHandle(col_handle));
         }
@@ -1405,6 +1620,10 @@ pub mod snapshot {
         }
 
         // ── Character controllers ──
+        // HSNP v3 does not serialize per-controller `up` or `up_explicit`;
+        // controllers re-derive their `up` from the restored gravity (explicit
+        // SetCharacterUp overrides are lost across snapshot restore until HSNP v4).
+        let default_up = physics.default_character_up();
         let cc_count = read!(u32);
         for _ in 0..cc_count {
             let ext_id = read!(u32);
@@ -1446,6 +1665,7 @@ pub mod snapshot {
                 } else {
                     None
                 },
+                up: default_up,
                 ..Default::default()
             };
 
@@ -1457,6 +1677,7 @@ pub mod snapshot {
                         grounded: state & 1 != 0,
                         is_sliding_down_slope: state & 2 != 0,
                     },
+                    up_explicit: false,
                 },
             );
         }
@@ -1521,17 +1742,64 @@ mod tests {
 
     // --- HyperionPhysicsWorld tests ---
 
+    /// Step 8b (decision 4 (iii-b), P1): the default world is y-up at one
+    /// world unit per meter, under standard gravity.
+    #[test]
+    fn physics_config_default_is_a_y_up_unit_world() {
+        let cfg = PhysicsConfig::default();
+        assert_eq!(cfg.units_per_meter, 1.0, "one world unit per meter");
+        assert_eq!((cfg.gravity.x, cfg.gravity.y), (0.0, -9.81), "y-up: gravity pulls toward -y");
+        assert!(cfg.is_valid());
+    }
+
+    /// A world is valid with a finite gravity (zero included) and a
+    /// units_per_meter that is a finite number above 0.
+    #[test]
+    fn physics_config_validity() {
+        use rapier2d::prelude::Vector;
+        let ok = PhysicsConfig { units_per_meter: 100.0, gravity: Vector::new(0.0, 980.0) };
+        assert!(ok.is_valid());
+        assert!(PhysicsConfig { gravity: Vector::new(0.0, 0.0), ..ok }.is_valid(), "zero gravity is a world");
+        for (name, bad) in [
+            ("NaN gravity x", PhysicsConfig { gravity: Vector::new(f32::NAN, 0.0), ..ok }),
+            ("infinite gravity y", PhysicsConfig { gravity: Vector::new(0.0, f32::INFINITY), ..ok }),
+            ("NaN units_per_meter", PhysicsConfig { units_per_meter: f32::NAN, ..ok }),
+            ("infinite units_per_meter", PhysicsConfig { units_per_meter: f32::INFINITY, ..ok }),
+            ("units_per_meter 0", PhysicsConfig { units_per_meter: 0.0, ..ok }),
+            ("units_per_meter -0", PhysicsConfig { units_per_meter: -0.0, ..ok }),
+            ("units_per_meter -1", PhysicsConfig { units_per_meter: -1.0, ..ok }),
+        ] {
+            assert!(!bad.is_valid(), "{name} is not a world");
+        }
+    }
+
     #[test]
     fn physics_world_default_gravity() {
         let pw = HyperionPhysicsWorld::new();
-        assert!((pw.gravity.x - 0.0).abs() < f32::EPSILON);
-        assert!((pw.gravity.y - 980.0).abs() < f32::EPSILON);
+        assert_eq!((pw.gravity.x, pw.gravity.y), (0.0, -9.81), "y-up: the default world pulls toward -y");
     }
 
     #[test]
     fn physics_world_default_length_unit() {
         let pw = HyperionPhysicsWorld::new();
-        assert!((pw.integration_parameters.length_unit - 100.0).abs() < f32::EPSILON);
+        assert_eq!(pw.integration_parameters.length_unit, 1.0, "one world unit per meter");
+    }
+
+    /// with_config builds the world it is given; new() is with_config of the default.
+    #[test]
+    fn physics_world_with_config() {
+        use rapier2d::prelude::Vector;
+        let pw = HyperionPhysicsWorld::with_config(PhysicsConfig {
+            units_per_meter: 100.0,
+            gravity: Vector::new(3.0, 980.0),
+        });
+        assert_eq!((pw.gravity.x, pw.gravity.y, pw.integration_parameters.length_unit), (3.0, 980.0, 100.0));
+        let (new, default) = (HyperionPhysicsWorld::new(), HyperionPhysicsWorld::with_config(PhysicsConfig::default()));
+        assert_eq!(
+            (new.gravity, new.integration_parameters.length_unit),
+            (default.gravity, default.integration_parameters.length_unit),
+            "new() is with_config(PhysicsConfig::default())"
+        );
     }
 
     #[test]
@@ -1568,7 +1836,7 @@ mod tests {
     #[test]
     fn physics_world_default_trait() {
         let pw = HyperionPhysicsWorld::default();
-        assert!((pw.gravity.y - 980.0).abs() < f32::EPSILON);
+        assert_eq!((pw.gravity.x, pw.gravity.y), (0.0, -9.81));
         assert_eq!(pw.body_count(), 0);
     }
 
@@ -1576,7 +1844,7 @@ mod tests {
     fn physics_world_step_moves_dynamic_body() {
         use rapier2d::prelude::*;
         let mut pw = HyperionPhysicsWorld::new();
-        // Gravity is (0, 980) — body should fall (y increases)
+        // The default world: gravity (0, -9.81), the body falls toward -y.
         let rb = RigidBodyBuilder::dynamic()
             .translation(Vector::new(0.0, 0.0))
             .build();
@@ -1590,8 +1858,8 @@ mod tests {
         }
         let body = &pw.rigid_body_set[handle];
         assert!(
-            body.translation().y > 0.0,
-            "body should have moved under gravity; y = {}",
+            (-0.2..-0.1).contains(&body.translation().y),
+            "10 steps at 9.81 units/s^2 toward -y: y = {}",
             body.translation().y
         );
     }
@@ -1637,12 +1905,8 @@ mod tests {
         );
 
         // Register reverse mapping
-        let idx_a = col_handle_a.0.into_raw_parts().0 as usize;
-        let idx_b = col_handle_b.0.into_raw_parts().0 as usize;
-        let max_idx = idx_a.max(idx_b);
-        pw.collider_to_entity.resize(max_idx + 1, None);
-        pw.collider_to_entity[idx_a] = Some(100); // external entity id
-        pw.collider_to_entity[idx_b] = Some(200);
+        pw.collider_to_entity.insert(col_handle_a, 100); // external entity id
+        pw.collider_to_entity.insert(col_handle_b, 200);
 
         // Step should generate a collision Started event
         pw.step();
@@ -1732,12 +1996,8 @@ mod tests {
         );
 
         // Register mapping
-        let idx_a = col_handle_a.0.into_raw_parts().0 as usize;
-        let idx_b = col_handle_b.0.into_raw_parts().0 as usize;
-        let max_idx = idx_a.max(idx_b);
-        pw.collider_to_entity.resize(max_idx + 1, None);
-        pw.collider_to_entity[idx_a] = Some(10);
-        pw.collider_to_entity[idx_b] = Some(20);
+        pw.collider_to_entity.insert(col_handle_a, 10);
+        pw.collider_to_entity.insert(col_handle_b, 20);
 
         // Step twice — events should accumulate
         pw.step();
@@ -1839,12 +2099,22 @@ mod tests {
 
     // --- physics_sync_post tests ---
 
+    /// The world the test below was written for, the default until step 8b:
+    /// gravity (0, +980), down in a y-down pixel space, at length_unit 100
+    /// (rule P2).
+    fn pixel_world() -> HyperionPhysicsWorld {
+        HyperionPhysicsWorld::with_config(PhysicsConfig {
+            units_per_meter: 100.0,
+            gravity: rapier2d::prelude::Vector::new(0.0, 980.0),
+        })
+    }
+
     #[test]
     fn physics_sync_post_writes_back_transform2d() {
         use hecs::World;
         use crate::components::*;
         let mut world = World::new();
-        let mut physics = HyperionPhysicsWorld::new();
+        let mut physics = pixel_world();
         let entity_map = crate::command_processor::EntityMap::new();
 
         // Create entity with pending body + collider (collider gives mass)
@@ -1907,7 +2177,8 @@ mod tests {
             entity_b: 2,
             event_type: 0,
             is_sensor: 1,
-            _pad: [0; 2],
+            removed: 0,
+            _pad: 0,
         };
         assert_eq!(evt.is_sensor, 1);
         assert_eq!(evt.event_type, 0);
@@ -1950,12 +2221,8 @@ mod tests {
         );
 
         // Register reverse mapping
-        let idx_a = col_handle_a.0.into_raw_parts().0 as usize;
-        let idx_b = col_handle_b.0.into_raw_parts().0 as usize;
-        let max_idx = idx_a.max(idx_b);
-        pw.collider_to_entity.resize(max_idx + 1, None);
-        pw.collider_to_entity[idx_a] = Some(10);
-        pw.collider_to_entity[idx_b] = Some(20);
+        pw.collider_to_entity.insert(col_handle_a, 10);
+        pw.collider_to_entity.insert(col_handle_b, 20);
 
         pw.step();
 
@@ -1985,9 +2252,7 @@ mod tests {
         let col_handle = pw.collider_set.insert_with_parent(
             col, handle, &mut pw.rigid_body_set,
         );
-        let idx = col_handle.0.into_raw_parts().0 as usize;
-        pw.collider_to_entity.resize(idx + 1, None);
-        pw.collider_to_entity[idx] = Some(42);
+        pw.collider_to_entity.insert(col_handle, 42);
 
         // Step once so BVH is built
         pw.step();
@@ -2026,11 +2291,7 @@ mod tests {
             let col_handle = pw.collider_set.insert_with_parent(
                 col, handle, &mut pw.rigid_body_set,
             );
-            let idx = col_handle.0.into_raw_parts().0 as usize;
-            if idx >= pw.collider_to_entity.len() {
-                pw.collider_to_entity.resize(idx + 1, None);
-            }
-            pw.collider_to_entity[idx] = Some(ext_id);
+            pw.collider_to_entity.insert(col_handle, ext_id);
         }
 
         pw.step();
@@ -2060,11 +2321,7 @@ mod tests {
         let ch2 = pw.collider_set.insert_with_parent(col2, handle, &mut pw.rigid_body_set);
 
         for ch in [ch1, ch2] {
-            let idx = ch.0.into_raw_parts().0 as usize;
-            if idx >= pw.collider_to_entity.len() {
-                pw.collider_to_entity.resize(idx + 1, None);
-            }
-            pw.collider_to_entity[idx] = Some(99);
+            pw.collider_to_entity.insert(ch, 99);
         }
 
         pw.step();
@@ -2092,9 +2349,7 @@ mod tests {
         let col_handle = pw.collider_set.insert_with_parent(
             col, handle, &mut pw.rigid_body_set,
         );
-        let idx = col_handle.0.into_raw_parts().0 as usize;
-        pw.collider_to_entity.resize(idx + 1, None);
-        pw.collider_to_entity[idx] = Some(77);
+        pw.collider_to_entity.insert(col_handle, 77);
 
         pw.step();
 
@@ -2118,9 +2373,7 @@ mod tests {
         let col_handle = pw.collider_set.insert_with_parent(
             col, handle, &mut pw.rigid_body_set,
         );
-        let idx = col_handle.0.into_raw_parts().0 as usize;
-        pw.collider_to_entity.resize(idx + 1, None);
-        pw.collider_to_entity[idx] = Some(88);
+        pw.collider_to_entity.insert(col_handle, 88);
 
         pw.step();
 

@@ -1,0 +1,44 @@
+{
+  "title": "Task 17c: gamba ?physics su :dev (build:wasm:physics:dev), solo tab 'Physics' in B, C, A",
+  "context": "run no evaluate_script, fetch or curl the steps do not give; a suspicion goes into anomalies; Vite's 304s under ignoreCache are expected",
+  "head": "605ad11",
+  "evidenceDir": "<repo>/docs/plans/assets/2026-12-05-step8b",
+  "sha256": {
+    "coreWasm": "23074f1d3faf97ccd4d390d599012e71ffd0919a8be635a5c2d083b8589d4bf5",
+    "physicsDevWasm": "577185dc14ac35bb807a5d9442d9eb808210c5c64f755375353b163a43570a5f",
+    "physicsReleaseRestoredWasm": "256d7327aa0fef6d58e475186e8438d428fff9b619a769319f45d2fdbc0ebd4b"
+  },
+  "wasmFeatures": {
+    "physics2d": true,
+    "devTools": true,
+    "physicsDebug": true
+  },
+  "adapterLine": "[Hyperion] WebGPU adapter: amd / rdna-3, subgroups 32-64",
+  "versions": "Google Chrome 159.0.8154.58; Linux CachyOS Wayland; AMD Phoenix1 (amd / rdna-3, subgroups 32-64)",
+  "leg": {
+    "status": "DONE",
+    "steps": [
+      {
+        "step": "1. build:wasm:physics:dev + window.__tabsOnly = ['Physics'] in B, C, A + ripristino :release",
+        "status": "PASS",
+        "evidence": "wasmFeatures { physics2d: true, devTools: true, physicsDebug: true } in B, C, A. Tab 'Physics' unico eseguito: 10/10 passed, 'Physics debug lines' = pass (offBefore=0, onLines=6, offAfter=0), pendingAfterWait [], __viteWsCloses [], console completamente pulita (zero errori). Ripristino build:wasm:physics:release verificato con SHA-256 256d7327aa0fef6d58e475186e8438d428fff9b619a769319f45d2fdbc0ebd4b identico a 17b."
+      }
+    ],
+    "files": [
+      "<repo>/docs/plans/assets/2026-12-05-step8b/harness-17c-B.json",
+      "<repo>/docs/plans/assets/2026-12-05-step8b/harness-17c-C.json",
+      "<repo>/docs/plans/assets/2026-12-05-step8b/harness-17c-A.json"
+    ],
+    "anomalies": []
+  },
+  "verify": {
+    "verdict": "PASS",
+    "perExpectation": [
+      { "expectation": "1. Adapter AMD Phoenix1 in B, C, A, __viteWsCloses []", "pass": true },
+      { "expectation": "2. wasmFeatures { physics2d: true, devTools: true, physicsDebug: true }", "pass": true },
+      { "expectation": "3. Solo tab 'Physics': 10/10 passed con 'Physics debug lines' = pass", "pass": true },
+      { "expectation": "4. Ripristino :release con SHA-256 identico a 17b", "pass": true }
+    ]
+  },
+  "pass": true
+}

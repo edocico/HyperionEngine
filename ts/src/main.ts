@@ -1,6 +1,8 @@
 import { Hyperion } from './hyperion';
+import type { HyperionConfig } from './types';
 import { harnessMode } from './demo/preferred-mode';
 import { isBenchMode } from './demo/bench-flag';
+import { physicsFlag, formatOverlayError } from './demo/physics-flag';
 import { ReportBuilder } from './demo/report';
 import { createTestReporter } from './demo/types';
 import { SectionSwitcher } from './demo/section-switcher';
@@ -41,6 +43,7 @@ const SECTION_LOADERS: Record<string, () => Promise<{ default: DemoSection }>> =
   'debug-tools':  () => import('./demo/debug-tools'),
   lifecycle:      () => import('./demo/lifecycle'),
   'twin-2d':      () => import('./demo/twin-2d'),
+  physics:        () => import('./demo/physics'),
 };
 
 // ---------------------------------------------------------------------------
@@ -57,35 +60,82 @@ function badgeClassForStatus(status: SectionStatus): string {
   return status; // CSS classes match: pass, fail, partial, not-run
 }
 
+export interface HarnessEngineLike {
+  stats: { mode: string; fps: number; entityCount: number };
+  wasmFeatures: unknown;
+  resize: (w: number, h: number) => void;
+  addHook: (phase: 'frameEnd', fn: () => void) => void;
+  start: () => void;
+}
+
+export interface HarnessDeps {
+  doc?: Document;
+  win?: Window;
+  search?: string;
+  createEngine?: (config: HyperionConfig) => Promise<HarnessEngineLike | Hyperion>;
+  setIntervalFn?: typeof setInterval;
+}
+
 // ---------------------------------------------------------------------------
 // Main
 // ---------------------------------------------------------------------------
-async function main() {
-  const overlay = document.getElementById('overlay')!;
-  const canvas = document.getElementById('canvas') as HTMLCanvasElement;
-  const tabBar = document.getElementById('tab-bar')!;
-  const checkList = document.getElementById('check-list')!;
-  const checkSummary = document.getElementById('check-summary')!;
+export async function startHarness(deps: HarnessDeps = {}) {
+  const doc = deps.doc ?? document;
+  const win = deps.win ?? window;
+  const search = deps.search ?? win.location.search;
+  const createEngine = deps.createEngine ?? ((cfg: HyperionConfig) => Hyperion.create(cfg));
+  const setIntervalFn = deps.setIntervalFn ?? setInterval;
+
+  const overlay = doc.getElementById('overlay')!;
+  const canvas = doc.getElementById('canvas') as HTMLCanvasElement;
+  const tabBar = doc.getElementById('tab-bar')!;
+  const checkList = doc.getElementById('check-list')!;
+  const checkSummary = doc.getElementById('check-summary')!;
+
+  const physFlag = physicsFlag(search);
+  if (physFlag !== null && typeof physFlag === 'object' && 'invalid' in physFlag) {
+    overlay.textContent =
+      `Invalid ?physics flag '${physFlag.invalid}'. Accepted values: ?physics, ?physics=2d, or omit for core build.`;
+    return;
+  }
 
   overlay.textContent = 'Hyperion Engine — initializing...';
 
   // --- Hyperion init ---
-  const preferredMode = harnessMode(location.search);
-  const engine = await Hyperion.create({ canvas, preferredMode });
-  console.info(`[Hyperion] Harness execution mode: ${preferredMode} (override with ?mode=A|B|C|auto)`);
+  const preferredMode = harnessMode(search);
+  const bench = isBenchMode(search);
+  const createConfig: HyperionConfig = physFlag === '2d'
+    ? { canvas, preferredMode, physics: '2d', physicsConfig: { gravity: { x: 0, y: -20 } } }
+    : { canvas, preferredMode };
+
+  let engine: HarnessEngineLike | Hyperion;
+  try {
+    engine = await createEngine(createConfig);
+  } catch (err) {
+    const msg = formatOverlayError(err);
+    overlay.textContent = msg;
+    console.error('[Hyperion] Failed to initialize harness:', err);
+    return;
+  }
+
+  console.info(
+    `[Hyperion] Harness execution mode: ${preferredMode} (override with ?mode=A|B|C|auto) | wasmFeatures: ${JSON.stringify(engine.wasmFeatures)}`,
+  );
   // The one handle on the live engine for GPU sessions driven from devtools
   // (`evaluate_script`): loading a texture, spawning lights, toggling passes.
   // Dev builds only.
-  if (__DEV__) (window as unknown as { __hyperion?: Hyperion }).__hyperion = engine;
+  if (typeof __DEV__ === 'undefined' || __DEV__) {
+    (win as unknown as { __hyperion?: HarnessEngineLike | Hyperion }).__hyperion = engine;
+  }
 
   function resizeCanvas() {
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = win.devicePixelRatio || 1;
     const width = Math.floor(canvas.clientWidth * dpr);
     const height = Math.floor(canvas.clientHeight * dpr);
     engine.resize(width, height);
   }
   resizeCanvas();
-  window.addEventListener('resize', resizeCanvas);
+  win.addEventListener('resize', resizeCanvas);
 
   // --- State ---
   const sectionCache = new Map<string, DemoSection>();
@@ -94,16 +144,20 @@ async function main() {
   const badgeElements = new Map<string, HTMLElement>();
   let currentKey: string | null = null;
 
+  const activeTabs: TabDef[] = physFlag === '2d' && !bench
+    ? [...TABS, { key: 'physics', label: 'Physics' }]
+    : TABS;
+
   // --- Build tab bar (createElement + textContent only, NO innerHTML) ---
-  for (const tab of TABS) {
-    const el = document.createElement('div');
+  for (const tab of activeTabs) {
+    const el = doc.createElement('div');
     el.className = 'tab';
 
-    const badge = document.createElement('span');
+    const badge = doc.createElement('span');
     badge.className = 'tab-badge not-run';
     el.appendChild(badge);
 
-    const label = document.createElement('span');
+    const label = doc.createElement('span');
     label.textContent = tab.label;
     el.appendChild(label);
 
@@ -117,7 +171,7 @@ async function main() {
   }
 
   // Export button (right-aligned via CSS margin-left: auto)
-  const exportBtn = document.createElement('button');
+  const exportBtn = doc.createElement('button');
   exportBtn.id = 'export-btn';
   exportBtn.textContent = 'Export Report';
   exportBtn.addEventListener('click', () => {
@@ -142,7 +196,7 @@ async function main() {
     if (currentKey !== null) {
       const cached = sectionCache.get(currentKey);
       if (cached) {
-        try { cached.teardown(engine); } catch (e) {
+        try { cached.teardown(engine as Hyperion); } catch (e) {
           console.warn(`[teardown:${currentKey}]`, e);
         }
       }
@@ -187,7 +241,7 @@ async function main() {
 
     // Run section setup
     try {
-      await section.setup(engine, reporter);
+      await section.setup(engine as Hyperion, reporter);
     } catch (err) {
       reporter.check('setup', false,
         `Setup error: ${err instanceof Error ? err.message : String(err)}`);
@@ -206,15 +260,15 @@ async function main() {
     const results = reporter.results();
 
     for (const result of results) {
-      const item = document.createElement('div');
+      const item = doc.createElement('div');
       item.className = 'check-item';
 
-      const icon = document.createElement('span');
+      const icon = doc.createElement('span');
       icon.className = `check-icon ${result.status}`;
       icon.textContent = STATUS_ICON[result.status] ?? '?';
       item.appendChild(icon);
 
-      const name = document.createElement('span');
+      const name = doc.createElement('span');
       name.className = 'check-name';
       name.textContent = result.name;
       item.appendChild(name);
@@ -222,7 +276,7 @@ async function main() {
       checkList.appendChild(item);
 
       if (result.detail) {
-        const detail = document.createElement('div');
+        const detail = doc.createElement('div');
         detail.className = 'check-detail';
         detail.textContent = result.detail;
         checkList.appendChild(detail);
@@ -235,7 +289,7 @@ async function main() {
     const skipped = results.filter(r => r.status === 'skip').length;
     const total = results.length;
 
-    const summaryText = document.createElement('span');
+    const summaryText = doc.createElement('span');
     summaryText.textContent = `${passed}/${total} passed`;
     if (skipped > 0) summaryText.textContent += ` \u00B7 ${skipped} skipped`;
     if (failed > 0) summaryText.textContent += ` \u00B7 ${failed} failed`;
@@ -250,7 +304,7 @@ async function main() {
   }
 
   // --- Periodic refresh for async checks (500ms) ---
-  setInterval(() => {
+  setIntervalFn(() => {
     if (currentKey === null) return;
     const reporter = reporterCache.get(currentKey);
     if (!reporter) return;
@@ -270,11 +324,13 @@ async function main() {
   // `?bench` opens no section: the world stays empty for the scripts that
   // drive the engine through window.__hyperion (the Phase 5b benchmark and
   // baseline capture, docs/plans/assets/2026-09-27-transparent-sort-*).
-  if (isBenchMode(location.search)) {
+  if (bench) {
     console.info('[Hyperion] ?bench: no section opened; window.__hyperion is the engine');
   } else {
     switcher.request('primitives');
   }
 }
 
-main();
+if (typeof document !== 'undefined') {
+  void startHarness();
+}

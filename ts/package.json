@@ -13,6 +13,8 @@
     "build:wasm:physics:dev": "wasm-pack build ../crates/hyperion-core --dev --target web --out-dir ../../ts/wasm-physics -- --features \"physics-2d dev-tools physics-debug\"",
     "build:wasm:physics:release": "npm run build:wasm:physics && wasm-opt -O3 --strip-debug --enable-simd wasm-physics/hyperion_core_bg.wasm -o wasm-physics/hyperion_core_bg.wasm",
     "check:wasm-size": "node -e \"const fs=require('fs');const s=fs.statSync('wasm/hyperion_core_bg.wasm').size;const z=require('zlib').gzipSync(fs.readFileSync('wasm/hyperion_core_bg.wasm')).length;console.log('Raw:',s,'('+Math.round(s/1024)+'KB)');console.log('Gzipped:',z,'('+Math.round(z/1024)+'KB)');if(z>200*1024){console.error('FAIL: >200KB');process.exit(1)}console.log('PASS')\"",
+    "check:wasm-size:physics": "node -e \"const fs=require('fs');const s=fs.statSync('wasm-physics/hyperion_core_bg.wasm').size;const z=require('zlib').gzipSync(fs.readFileSync('wasm-physics/hyperion_core_bg.wasm')).length;console.log('Physics Raw:',s,'('+Math.round(s/1024)+'KB)');console.log('Physics Gzipped:',z,'('+Math.round(z/1024)+'KB)');if(z>409600){console.error('FAIL: >400KiB (409600 B)');process.exit(1)}console.log('PASS')\"",
+    "check:wasm-exports": "node ../scripts/check-wasm-exports.mjs",
     "test": "vitest run",
     "test:watch": "vitest"
   },

@@ -187,6 +187,13 @@ while M, never given a depth, sat at 0.
 *How:* recompute from the ledger, defaults included, every comparative claim in the header and the constant docs
 (nearest, farthest, out of reach, at least N from an edge, in view at any aspect).
 
+## Step 8b Physics Harness Rules (`ts/src/demo/physics-flag.ts`, `ts/src/demo/physics.ts`, `ts/src/main.ts`)
+
+When auditing Step 8b or later `?physics` checks:
+- **Flag & fail-loudly rule:** `physicsFlag(search)` maps `?physics` / `?physics=2d` (case-insensitive) to `'2d'`, absent to `null`, and any other value to `{ invalid }`. `main.ts` (`startHarness`) must write invalid flags and rejected `Hyperion.create()` errors (`WasmBuildError`) to `#overlay` and stop with zero tabs and zero silent fallbacks (`build` or `mode`).
+- **Tab gating & `?physics&bench`:** The default harness has **10 tabs (68 checks)**; the 11th **`'Physics'` tab (`demo/physics.ts`, 10 checks)** is appended ONLY when `physicsFlag === '2d' && !isBenchMode(search)`. `?physics&bench` creates the engine with the exact same `{ physics: '2d', physicsConfig: { gravity: { x: 0, y: -20 } } }` options and opens 0 tabs. Default-page pixel-gate entity IDs (for tabs 1–10) are unaffected when `?physics` is absent, because `'Physics'` is last and never runs on default pages.
+- **CPU/worker timing & empty-world Mode A rule:** Physics checks must pass on **B, C, and A** (`'Physics debug lines'` skips cleanly when `!features.physicsDebug`, mentioning `build:wasm:physics:dev`). Waits must be bounded by `tickCount` (with `postTick` fallback + `queryAABB` worker barrier when `entityCount === 0` in Mode A) and never rely on `setTimeout` guesses alone.
+
 ## Output
 
 One entry per check:

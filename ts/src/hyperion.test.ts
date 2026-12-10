@@ -1,7 +1,22 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { MockInstance } from 'vitest';
+vi.mock('./worker-bridge', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./worker-bridge')>();
+  return {
+    ...actual,
+    createWorkerBridge: vi.fn(actual.createWorkerBridge),
+    createDirectBridge: vi.fn(actual.createDirectBridge),
+    createFullIsolationBridge: vi.fn(actual.createFullIsolationBridge),
+  };
+});
 import { Hyperion } from './hyperion';
-import type { EngineBridge } from './worker-bridge';
+import {
+  type EngineBridge,
+  createWorkerBridge,
+  createDirectBridge,
+  createFullIsolationBridge,
+} from './worker-bridge';
+import { WasmBuildError, WorkerStartError } from './wasm-loader';
 import type { Renderer } from './renderer';
 import type { ResolvedConfig } from './types';
 import { ExecutionMode } from './capabilities';
@@ -12,7 +27,8 @@ import { MAX_EXTERNAL_ID } from './types';
 import { readFileSync } from 'node:fs';
 import { EntityIdAllocator } from './entity-id-allocator';
 import { BackpressuredProducer } from './backpressure';
-import { RingBufferProducer, extractUnread } from './ring-buffer';
+import { RingBufferProducer, CommandType, extractUnread } from './ring-buffer';
+import type { PhysicsFrame } from './physics-wire';
 import { TickSequencer } from './tick-sequencer';
 import { makeRenderState } from './render-state.fixture';
 
@@ -36,6 +52,7 @@ function mockBridge(): EngineBridge {
       setParent: vi.fn(() => true),
       setListenerPosition: vi.fn(() => true),
       writeCommand: vi.fn(() => true),
+      setAbsentPhysicsHook: vi.fn(),
       flush: vi.fn(),
       setRecordingTap: vi.fn((tap: any) => { recordingTap = tap; }),
       setDespawnWrittenListener: vi.fn(),
@@ -102,6 +119,8 @@ function defaultConfig(): ResolvedConfig {
     scatterThreshold: 0.3,
     textureStreaming: false,
     streamingBudgetBytesPerFrame: 256 * 1024,
+    physicsConfig: { unitsPerMeter: 1, gravity: { x: 0, y: -9.81 } },
+    physics: false,
   };
 }
 
@@ -133,10 +152,15 @@ describe('Hyperion', () => {
     expect(engine).toBeInstanceOf(Hyperion);
   });
 
-  it('has physics property', () => {
-    const engine = Hyperion.fromParts(defaultConfig(), mockBridge(), mockRenderer());
-    expect(engine.physics).toBeDefined();
-    expect(engine.physics.raycast(0, 0, 1, 0, 100)).toBeNull();
+  it('has physics property', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const engine = Hyperion.fromParts(defaultConfig(), mockBridge(), mockRenderer());
+      expect(engine.physics).toBeDefined();
+      await expect(engine.physics.raycast(0, 0, 1, 0, 100)).rejects.toThrow(/core.*physics: '2d'/);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('spawn returns an EntityHandle', () => {
@@ -1279,5 +1303,445 @@ describe('Hyperion entity id reuse (step 1b)', () => {
     parent.destroy();
     child.parent(parent.id);
     expect(setParent).toHaveLastReturnedWith(false);
+  });
+});
+
+describe('Hyperion.create build selection, fallback chain, and wasmFeatures (step 8b, Task 7, P3)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.mocked(createWorkerBridge).mockReset();
+    vi.mocked(createDirectBridge).mockReset();
+    vi.mocked(createFullIsolationBridge).mockReset();
+  });
+
+  function stubEnv() {
+    vi.stubGlobal('crossOriginIsolated', true);
+    vi.stubGlobal('SharedArrayBuffer', SharedArrayBuffer);
+  }
+
+  function fakeCanvas(): HTMLCanvasElement {
+    return {
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    } as unknown as HTMLCanvasElement;
+  }
+
+  function okBridge(mode: ExecutionMode, features = { physics2d: false, devTools: false, physicsDebug: false }): EngineBridge {
+    const b = mockBridge();
+    b.mode = mode;
+    (b as { wasmFeatures?: unknown }).wasmFeatures = features;
+    return b;
+  }
+
+  it('Mode B failing to start (WorkerStartError) falls back to Mode C with the same build and physicsConfig', async () => {
+    stubEnv();
+    const physicsConfig = { unitsPerMeter: 100, gravity: { x: 0, y: -981 } };
+    const bFail = okBridge(ExecutionMode.PartialIsolation);
+    bFail.ready = vi.fn(async () => { throw new WorkerStartError('worker dead'); });
+    const cOk = okBridge(ExecutionMode.SingleThread, { physics2d: true, devTools: false, physicsDebug: false });
+
+    vi.mocked(createWorkerBridge).mockReturnValueOnce(bFail);
+    vi.mocked(createDirectBridge).mockResolvedValueOnce(cOk);
+
+    const engine = await Hyperion.create({
+      canvas: fakeCanvas(),
+      preferredMode: 'B',
+      physics: '2d',
+      physicsConfig,
+    });
+    try {
+      expect(bFail.destroy).toHaveBeenCalledTimes(1);
+      expect(createWorkerBridge).toHaveBeenCalledWith({ build: 'physics', physicsConfig });
+      expect(createDirectBridge).toHaveBeenCalledWith(undefined, { build: 'physics', physicsConfig });
+      expect(engine.wasmFeatures).toEqual({ physics2d: true, devTools: false, physicsDebug: false });
+    } finally {
+      engine.destroy();
+    }
+  });
+
+  it('rethrows WasmBuildError from Mode B at once and never tries Mode C', async () => {
+    stubEnv();
+    const bFail = okBridge(ExecutionMode.PartialIsolation);
+    const buildErr = new WasmBuildError({
+      build: 'physics', reason: 'load', specifier: '../wasm-physics/hyperion_core.js', npmScript: 'build:wasm:physics',
+    });
+    bFail.ready = vi.fn(async () => { throw buildErr; });
+    vi.mocked(createWorkerBridge).mockReturnValueOnce(bFail);
+
+    await expect(
+      Hyperion.create({ canvas: fakeCanvas(), preferredMode: 'B', physics: '2d' }),
+    ).rejects.toBe(buildErr);
+    expect(bFail.destroy).toHaveBeenCalledTimes(1);
+    expect(createDirectBridge).not.toHaveBeenCalled();
+  });
+
+  it('passes { build, physicsConfig } to the last-resort Mode C bridge as well', async () => {
+    stubEnv();
+    const physicsConfig = { unitsPerMeter: 2, gravity: { x: 0, y: -19.62 } };
+    const bFail = okBridge(ExecutionMode.PartialIsolation);
+    bFail.ready = vi.fn(async () => { throw new WorkerStartError('B down'); });
+    const cChainFail = okBridge(ExecutionMode.SingleThread);
+    cChainFail.ready = vi.fn(async () => { throw new WorkerStartError('C chain down'); });
+    const cLast = okBridge(ExecutionMode.SingleThread, { physics2d: true, devTools: false, physicsDebug: false });
+
+    vi.mocked(createWorkerBridge).mockReturnValueOnce(bFail);
+    vi.mocked(createDirectBridge)
+      .mockResolvedValueOnce(cChainFail)
+      .mockResolvedValueOnce(cLast);
+
+    const engine = await Hyperion.create({
+      canvas: fakeCanvas(),
+      preferredMode: 'B',
+      physics: '2d',
+      physicsConfig,
+    });
+    try {
+      expect(createDirectBridge).toHaveBeenNthCalledWith(2, undefined, { build: 'physics', physicsConfig });
+    } finally {
+      engine.destroy();
+    }
+  });
+
+  it('rejects physics: 2d with WasmBuildError missing-feature when physics2d is false, and warns when physics2d loaded unrequested', async () => {
+    stubEnv();
+    const cCore = okBridge(ExecutionMode.SingleThread, { physics2d: false, devTools: false, physicsDebug: false });
+    vi.mocked(createDirectBridge).mockResolvedValueOnce(cCore);
+
+    await expect(
+      Hyperion.create({ canvas: fakeCanvas(), preferredMode: 'C', physics: '2d' }),
+    ).rejects.toMatchObject({
+      name: 'WasmBuildError',
+      build: 'physics',
+      reason: 'missing-feature',
+      npmScript: 'build:wasm:physics',
+    });
+    expect(cCore.destroy).toHaveBeenCalledTimes(1);
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const cPhys = okBridge(ExecutionMode.SingleThread, { physics2d: true, devTools: false, physicsDebug: false });
+    vi.mocked(createDirectBridge).mockResolvedValueOnce(cPhys);
+    const engine = await Hyperion.create({ canvas: fakeCanvas(), preferredMode: 'C', physics: false });
+    try {
+      expect(warn).toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+      engine.destroy();
+    }
+  });
+});
+
+function makeSensorExitFrame(entityA: number, entityB: number, removed: number): PhysicsFrame {
+  const collisions = new ArrayBuffer(12);
+  const dv = new DataView(collisions);
+  dv.setUint32(0, entityA, true);
+  dv.setUint32(4, entityB, true);
+  dv.setUint8(8, 1); // stopped
+  dv.setUint8(9, 1); // is_sensor
+  dv.setUint8(10, removed);
+  return {
+    collisions,
+    contactForces: new ArrayBuffer(0),
+    characters: new ArrayBuffer(0),
+  };
+}
+
+describe('Hyperion physics wiring (Task 8)', () => {
+  it('ticks in exact order: drain -> bridge.tick -> drain -> ids.advance (sensor exit before entity:released)', () => {
+    const sab = new SharedArrayBuffer(32 + 64 * 1024);
+    const commandBuffer = new BackpressuredProducer(new RingBufferProducer(sab));
+    const ticks = new TickSequencer();
+    const order: string[] = [];
+    let pendingFrames: PhysicsFrame[] = [];
+    let tickCount = 0;
+
+    const bridge: any = {
+      mode: ExecutionMode.SingleThread,
+      commandBuffer,
+      wasmFeatures: { physics2d: true, devTools: false, physicsDebug: false },
+      latestRenderState: null,
+      ready: vi.fn(async () => {}),
+      destroy: vi.fn(),
+      get nextTickSeq() { return ticks.nextSeq; },
+      get processed() { return ticks.processed; },
+      takePhysicsFrames: vi.fn(() => {
+        const out = pendingFrames;
+        pendingFrames = [];
+        return out;
+      }),
+      tick: vi.fn(() => {
+        order.push('bridge.tick');
+        commandBuffer.flush();
+        const seq = ticks.send();
+        extractUnread(sab);
+        tickCount += 1;
+        ticks.ack(seq, tickCount);
+        // Enqueue post-tick frame produced on the tick that drains before ids.advance releases sensorId
+        if (tickCount === 2) {
+          pendingFrames.push(makeSensorExitFrame(0, 99, 1));
+        }
+      }),
+    };
+
+    const engine = Hyperion.fromParts(defaultConfig(), bridge, mockRenderer());
+    commandBuffer.setDespawnWrittenListener((id) =>
+      (engine as any).ids.written(id, ticks.nextSeq));
+    const sensor = engine.spawn();
+    const other = engine.spawn();
+    const sensorId = sensor.id;
+
+    engine.physics.onSensorExit(other.id, () => order.push('pre-drain:other'));
+    engine.physics.onSensorExit(sensorId, () => order.push('post-drain:sensor'));
+    (engine as unknown as { eventBus: { on(e: string, f: (d: unknown) => void): void } })
+      .eventBus.on('entity:released', (id) => order.push(`entity:released:${id}`));
+
+    sensor.destroy();
+    // Tick 1 consumes the despawn (sets quarantine target tickCount).
+    (engine as any).tick(1 / 60);
+    // Queue a pre-tick frame before Tick 2, and Tick 2 produces the post-tick sensor exit before ids.advance releases sensorId.
+    pendingFrames.push(makeSensorExitFrame(other.id, 77, 0));
+    (engine as any).tick(1 / 60);
+
+    expect(order).toEqual([
+      'bridge.tick',
+      'pre-drain:other',
+      'bridge.tick',
+      'post-drain:sensor',
+      `entity:released:${sensorId}`,
+    ]);
+  });
+
+  it('destroy() inside first drain stops before bridge.tick and renderer.render', () => {
+    const bridge = mockBridge() as any;
+    const renderer = mockRenderer();
+    bridge.wasmFeatures = { physics2d: true, devTools: false, physicsDebug: false };
+    bridge.latestRenderState = makeRenderState({ entityCount: 0 });
+    const pending = [makeSensorExitFrame(1, 2, 0)];
+    bridge.takePhysicsFrames = vi.fn(() => pending.splice(0));
+
+    const engine = Hyperion.fromParts(defaultConfig(), bridge, renderer);
+    engine.physics.onSensorExit(1, () => {
+      engine.destroy();
+    });
+
+    (engine as any).tick(1 / 60);
+    expect(bridge.tick).not.toHaveBeenCalled();
+    expect(renderer.render).not.toHaveBeenCalled();
+  });
+
+  it('destroy() inside second drain stops before ids.advance and renderer.render', () => {
+    const sab = new SharedArrayBuffer(32 + 64 * 1024);
+    const commandBuffer = new BackpressuredProducer(new RingBufferProducer(sab));
+    const renderer = mockRenderer();
+    const ticks = new TickSequencer();
+    const pending: PhysicsFrame[] = [];
+    let tickCount = 0;
+
+    const bridge: any = {
+      mode: ExecutionMode.SingleThread,
+      commandBuffer,
+      wasmFeatures: { physics2d: true, devTools: false, physicsDebug: false },
+      latestRenderState: makeRenderState({ entityCount: 0 }),
+      ready: vi.fn(async () => {}),
+      destroy: vi.fn(),
+      get nextTickSeq() { return ticks.nextSeq; },
+      get processed() { return ticks.processed; },
+      takePhysicsFrames: vi.fn(() => pending.splice(0)),
+      tick: vi.fn(() => {
+        commandBuffer.flush();
+        const seq = ticks.send();
+        extractUnread(sab);
+        tickCount += 1;
+        ticks.ack(seq, tickCount);
+        if (tickCount === 2) {
+          pending.push(makeSensorExitFrame(0, 99, 1));
+        }
+      }),
+    };
+
+    const engine = Hyperion.fromParts(defaultConfig(), bridge, renderer);
+    commandBuffer.setDespawnWrittenListener((id) =>
+      (engine as any).ids.written(id, ticks.nextSeq));
+    const s = engine.spawn();
+    const released = vi.fn();
+    (engine as unknown as { eventBus: { on(e: string, f: (d: unknown) => void): void } })
+      .eventBus.on('entity:released', released);
+    engine.physics.onSensorExit(s.id, () => {
+      engine.destroy();
+    });
+    s.destroy();
+
+    // Tick 1 processes despawn and renders normally.
+    (engine as any).tick(1 / 60);
+    expect(renderer.render).toHaveBeenCalledTimes(1);
+
+    // Tick 2 triggers post-tick sensor exit which calls destroy() before ids.advance and render.
+    (engine as any).tick(1 / 60);
+    expect(bridge.tick).toHaveBeenCalledTimes(2);
+    expect(released).not.toHaveBeenCalled();
+    expect(renderer.render).toHaveBeenCalledTimes(1);
+  });
+
+  it('P14: core build ignores SetPhysicsDebugRender (47) and emits one dev warning total across all physics uses', async () => {
+    const sab = new SharedArrayBuffer(128 + 1024);
+    const commandBuffer = new BackpressuredProducer(new RingBufferProducer(sab));
+    const bridge: EngineBridge = {
+      mode: ExecutionMode.SingleThread,
+      commandBuffer,
+      wasmFeatures: { physics2d: false, devTools: false, physicsDebug: false },
+      tick: vi.fn(),
+      ready: vi.fn(async () => {}),
+      destroy: vi.fn(),
+      latestRenderState: null,
+    };
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const engine = Hyperion.fromParts(defaultConfig(), bridge, mockRenderer());
+
+      // Opcode 47 (SetPhysicsDebugRender) and 50 (SetBoundingRadius) must NOT warn.
+      commandBuffer.writeCommand(CommandType.SetPhysicsDebugRender, 0, new Uint8Array([1]));
+      commandBuffer.writeCommand(CommandType.SetBoundingRadius, 1, new Float32Array([10]));
+      expect(warn).not.toHaveBeenCalled();
+
+      // First real physics use: write a PHYSICS_ONLY command -> warns once.
+      commandBuffer.writeCommand(CommandType.CreateRigidBody, 1, new Uint8Array([0]));
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0][0]).toMatch(/core.*physics: '2d'/);
+
+      // Subsequent physics uses of every kind must warn 0 additional times.
+      engine.physics.isGrounded(1);
+      engine.physics.isSlidingDownSlope(1);
+      engine.physics.onCollisionStart(vi.fn());
+      engine.physics.enableEvents(1, true, true);
+      engine.physics.setGravity(0, -10);
+      await expect(engine.physics.raycast(0, 0, 1, 0, 10)).rejects.toThrow(/core.*physics: '2d'/);
+      await expect(engine.physics.queryAABB(0, 0, 1, 1)).rejects.toThrow(/core.*physics: '2d'/);
+      await expect(engine.physics.queryCircle(0, 0, 1)).rejects.toThrow(/core.*physics: '2d'/);
+      expect(warn).toHaveBeenCalledTimes(1);
+
+      // Separate engine whose VERY FIRST use is a rejected query also warns once.
+      const sab2 = new SharedArrayBuffer(128 + 1024);
+      const bp2 = new BackpressuredProducer(new RingBufferProducer(sab2));
+      const engine2 = Hyperion.fromParts(
+        defaultConfig(),
+        { ...bridge, commandBuffer: bp2 },
+        mockRenderer(),
+      );
+      await expect(engine2.physics.queryCircle(0, 0, 5)).rejects.toThrow(/core.*physics: '2d'/);
+      bp2.writeCommand(CommandType.SetGravity, 0, new Float32Array([0, -10]));
+      expect(warn).toHaveBeenCalledTimes(2);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
+
+describe('Hyperion Mode B Task 10 integration', () => {
+  it('destroy() settles pending stateHash with null and pending physics query with AbortError', async () => {
+    class LocalWorker {
+      static instances: LocalWorker[] = [];
+      onmessage: ((e: { data: unknown }) => void) | null = null;
+      onerror: ((e: unknown) => void) | null = null;
+      onmessageerror: ((e: unknown) => void) | null = null;
+      postMessage = vi.fn();
+      constructor(_u: URL, _o?: unknown) {
+        LocalWorker.instances.push(this);
+      }
+      terminate() {}
+      deliver(data: unknown) {
+        this.onmessage?.({ data });
+      }
+    }
+
+    vi.stubGlobal('Worker', LocalWorker);
+    vi.stubGlobal('crossOriginIsolated', true);
+    try {
+      const bridge = createWorkerBridge({ build: 'physics' });
+      const worker = LocalWorker.instances.at(-1)!;
+      worker.deliver({
+        type: 'ready',
+        features: { physics2d: true, devTools: true, physicsDebug: false },
+      });
+      await bridge.ready();
+
+      const engine = Hyperion.fromParts(
+        { ...defaultConfig(), physics: '2d' },
+        bridge,
+        null,
+      );
+
+      const pendingHash = engine.debug!.stateHash();
+      const pendingQuery = engine.physics.raycast(0, 0, 1, 0, 50);
+
+      engine.destroy();
+
+      await expect(pendingHash).resolves.toBeNull();
+      await expect(pendingQuery).rejects.toSatisfy(
+        (e: unknown) => e instanceof DOMException && e.name === 'AbortError',
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('dispatches multiple worker tick-done frames FIFO before the next bridge.tick', async () => {
+    class LocalWorker {
+      static instances: LocalWorker[] = [];
+      onmessage: ((e: { data: unknown }) => void) | null = null;
+      onerror: ((e: unknown) => void) | null = null;
+      onmessageerror: ((e: unknown) => void) | null = null;
+      postMessage = vi.fn();
+      constructor(_u: URL, _o?: unknown) {
+        LocalWorker.instances.push(this);
+      }
+      terminate() {}
+      deliver(data: unknown) {
+        this.onmessage?.({ data });
+      }
+    }
+
+    vi.stubGlobal('Worker', LocalWorker);
+    vi.stubGlobal('crossOriginIsolated', true);
+    try {
+      const bridge = createWorkerBridge({ build: 'physics' });
+      const worker = LocalWorker.instances.at(-1)!;
+      worker.deliver({
+        type: 'ready',
+        features: { physics2d: true, devTools: false, physicsDebug: false },
+      });
+      await bridge.ready();
+
+      const engine = Hyperion.fromParts(
+        { ...defaultConfig(), physics: '2d' },
+        bridge,
+        null,
+      );
+      const exits: number[] = [];
+      engine.physics.onCollisionEnd((a) => exits.push(a));
+
+      // Deliver two tick-done messages ahead of one facade tick
+      for (const a of [11, 22]) {
+        const buf = new ArrayBuffer(12);
+        const dv = new DataView(buf);
+        dv.setUint32(0, a, true);
+        dv.setUint32(4, 99, true);
+        dv.setUint8(8, 1);
+        dv.setUint8(9, 0);
+        worker.deliver({
+          type: 'tick-done',
+          dt: 1 / 60,
+          seq: a === 11 ? 1 : 2,
+          tickCount: a === 11 ? 1 : 2,
+          renderState: { entityCount: 0, listenerX: 0, listenerY: 0, listenerZ: 0, ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0, transparentCount: NaN, entityIdsGeneration: NaN },
+          physics: { collisions: buf, contactForces: new ArrayBuffer(0), characters: new ArrayBuffer(0) },
+        });
+      }
+
+      (engine as any).tick(1 / 60);
+      expect(exits).toEqual([11, 22]);
+      engine.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

@@ -30,6 +30,13 @@ pub struct Engine {
     pub render_state: RenderState,
     #[cfg(feature = "physics-2d")]
     pub physics: crate::physics::HyperionPhysicsWorld,
+    /// The physics world's base (step 8b, decision 4 (iii-c)): the last
+    /// config `configure_physics` accepted, `PhysicsConfig::default()` until
+    /// then. `reset` rebuilds the world from it, and `snapshot_restore`
+    /// starts from it before the snapshot's own gravity and length unit
+    /// replace it.
+    #[cfg(feature = "physics-2d")]
+    physics_base: crate::physics::PhysicsConfig,
     /// Physics debug rendering toggle (CommandType 47, Phase 16 Track A).
     #[cfg(feature = "physics-debug")]
     pub debug_render_enabled: bool,
@@ -81,6 +88,8 @@ impl Engine {
             render_state: RenderState::new(),
             #[cfg(feature = "physics-2d")]
             physics: crate::physics::HyperionPhysicsWorld::new(),
+            #[cfg(feature = "physics-2d")]
+            physics_base: crate::physics::PhysicsConfig::default(),
             #[cfg(feature = "physics-debug")]
             debug_render_enabled: false,
             #[cfg(feature = "physics-debug")]
@@ -168,6 +177,45 @@ impl Engine {
             }
         }
 
+        // Physics gravity: engine-level (`entity_id = 0` sentinel), validated
+        // and intercepted before ECS dispatch so non-finite values reject and
+        // bit changes wake dynamic bodies and re-derive controller `up`s.
+        #[cfg(feature = "physics-2d")]
+        for cmd in commands {
+            if cmd.cmd_type == CommandType::SetGravity {
+                let gx = f32::from_le_bytes(cmd.payload[0..4].try_into().unwrap());
+                let gy = f32::from_le_bytes(cmd.payload[4..8].try_into().unwrap());
+                if !(gx.is_finite() && gy.is_finite()) {
+                    self.entity_map.note_rejected_id();
+                    continue;
+                }
+                let changed = self.physics.gravity.x.to_bits() != gx.to_bits()
+                    || self.physics.gravity.y.to_bits() != gy.to_bits();
+                if changed {
+                    self.physics.gravity = rapier2d::math::Vector::new(gx, gy);
+                    let dynamic_handles: Vec<_> = self
+                        .physics
+                        .rigid_body_set
+                        .iter()
+                        .filter_map(|(h, b)| b.is_dynamic().then_some(h))
+                        .collect();
+                    for handle in dynamic_handles {
+                        self.physics.island_manager.wake_up(
+                            &mut self.physics.rigid_body_set,
+                            handle,
+                            true,
+                        );
+                    }
+                    let new_up = self.physics.default_character_up();
+                    for entry in self.physics.character_map.values_mut() {
+                        if !entry.up_explicit {
+                            entry.controller.up = new_up;
+                        }
+                    }
+                }
+            }
+        }
+
         // ECS command processing
         #[cfg(feature = "physics-2d")]
         {
@@ -250,6 +298,12 @@ impl Engine {
         // (spawn, despawn, id reuse), however many rows moved (phase 5b §4.1).
         if self.render_state.take_ids_changed() {
             self.ids_generation = self.ids_generation.wrapping_add(1);
+        }
+
+        // 4c. Sorted character controller states table for bulk WASM transfer.
+        #[cfg(feature = "physics-2d")]
+        {
+            self.physics.refill_character_states();
         }
 
         // 5. Physics debug lines: once per FRAME, not per tick (I-1).
@@ -393,7 +447,8 @@ impl Engine {
         self.dropped_command_bytes
     }
 
-    /// Commands rejected for an out-of-range external entity id
+    /// Commands rejected for an out-of-range external entity id, render
+    /// primitive, or non-finite `SetGravity` payload
     /// (see `command_processor::MAX_EXTERNAL_ID`).
     pub fn rejected_command_count(&self) -> u32 {
         self.entity_map.rejected_ids()
@@ -444,18 +499,123 @@ impl Engine {
     }
 }
 
+// ── Physics world config (step 8b) ───────────────────────────────
+#[cfg(feature = "physics-2d")]
+impl Engine {
+    /// Validate `config`, apply it to the live world and keep it as the
+    /// engine's base, which `reset` and `snapshot_restore` rebuild from.
+    /// Returns `false`, and changes nothing, on a config that is not valid
+    /// (`PhysicsConfig::is_valid`: a non-finite gravity, a `units_per_meter`
+    /// that is not a finite number above 0). Bodies keep their state: only
+    /// the gravity and Rapier's length unit change.
+    pub fn configure_physics(&mut self, config: crate::physics::PhysicsConfig) -> bool {
+        if !config.is_valid() {
+            return false;
+        }
+        self.physics_base = config;
+        self.physics.gravity = config.gravity;
+        self.physics.integration_parameters.length_unit = config.units_per_meter;
+        true
+    }
+
+    /// The physics world's base: the last config `configure_physics`
+    /// accepted, `PhysicsConfig::default()` before any.
+    pub fn physics_base(&self) -> crate::physics::PhysicsConfig {
+        self.physics_base
+    }
+
+    fn resolve_query_filter(
+        &self,
+        flags: u32,
+        groups: u32,
+        exclude: u32,
+    ) -> rapier2d::prelude::QueryFilter<'static> {
+        let exclude_body = if flags & crate::physics::QUERY_USE_EXCLUDE != 0 {
+            self.entity_map.get(exclude).and_then(|ent| {
+                self.world
+                    .get::<&crate::physics::PhysicsBodyHandle>(ent)
+                    .ok()
+                    .map(|h| h.0)
+            })
+        } else {
+            None
+        };
+        crate::physics::build_query_filter(flags, groups, exclude_body)
+    }
+
+    /// Cast a solid ray filtered by `(flags, groups, exclude)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn physics_raycast(
+        &self,
+        ox: f32,
+        oy: f32,
+        dx: f32,
+        dy: f32,
+        max_toi: f32,
+        flags: u32,
+        groups: u32,
+        exclude: u32,
+    ) -> i32 {
+        let filter = self.resolve_query_filter(flags, groups, exclude);
+        self.physics.raycast_filtered(ox, oy, dx, dy, max_toi, filter)
+    }
+
+    /// Find entities overlapping `[min_x..max_x, min_y..max_y]` filtered by `(flags, groups, exclude)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn physics_overlap_aabb(
+        &self,
+        min_x: f32,
+        min_y: f32,
+        max_x: f32,
+        max_y: f32,
+        flags: u32,
+        groups: u32,
+        exclude: u32,
+    ) -> u32 {
+        let filter = self.resolve_query_filter(flags, groups, exclude);
+        self.physics.overlap_aabb_filtered(min_x, min_y, max_x, max_y, filter)
+    }
+
+    /// Find entities overlapping a circle filtered by `(flags, groups, exclude)`.
+    pub fn physics_overlap_circle(
+        &self,
+        cx: f32,
+        cy: f32,
+        radius: f32,
+        flags: u32,
+        groups: u32,
+        exclude: u32,
+    ) -> u32 {
+        let filter = self.resolve_query_filter(flags, groups, exclude);
+        self.physics.overlap_circle_filtered(cx, cy, radius, filter)
+    }
+
+    /// Copy the entity IDs collected by the most recent overlap query.
+    pub fn physics_overlap_results(&self) -> Vec<u32> {
+        // SAFETY: wasm32 is single-threaded (and tests run this synchronously).
+        unsafe { (&*std::ptr::addr_of!(crate::physics::OVERLAP_RESULTS)).clone() }
+    }
+
+    /// Sorted `[entity_id, grounded | (sliding << 1), ...]` pairs from the last `update()`.
+    pub fn character_states(&self) -> &[u32] {
+        &self.physics.frame_character_states
+    }
+}
+
 // ── Dev-tools debug methods ──────────────────────────────────────
 #[cfg(feature = "dev-tools")]
 impl Engine {
     /// Reset the engine to its initial state, clearing all entities,
-    /// mappings, render state, and counters.
+    /// mappings, render state, and counters. The physics world is rebuilt
+    /// empty from the engine's base (`configure_physics`), which a reset
+    /// keeps.
     pub fn reset(&mut self) {
         self.world = World::new();
         self.entity_map = EntityMap::new();
         self.render_state = RenderState::new();
         #[cfg(feature = "physics-2d")]
         {
-            self.physics = crate::physics::HyperionPhysicsWorld::new();
+            self.physics = crate::physics::HyperionPhysicsWorld::with_config(self.physics_base);
         }
         #[cfg(feature = "physics-debug")]
         {
@@ -991,10 +1151,11 @@ impl Engine {
         }
         // Rebuild the physics world. Always replaced wholesale — restoring
         // any snapshot on a physics build must not leak old Rapier bodies
-        // (the pre-Phase-16 orphan-body bug).
+        // (the pre-Phase-16 orphan-body bug). It starts from the engine's
+        // base; a physics section's gravity and length unit replace it.
         #[cfg(feature = "physics-2d")]
         let new_physics = {
-            let mut new_physics = crate::physics::HyperionPhysicsWorld::new();
+            let mut new_physics = crate::physics::HyperionPhysicsWorld::with_config(self.physics_base);
             if let Some((start, len)) = physics_section
                 && !crate::physics::snapshot::restore_physics(
                     &data[start..start + len],
@@ -1179,6 +1340,10 @@ impl Engine {
         {
             use crate::physics::PhysicsBodyHandle;
 
+            h.f32(self.physics.gravity.x);
+            h.f32(self.physics.gravity.y);
+            h.f32(self.physics.integration_parameters.length_unit);
+
             let mut bodies: Vec<(u32, rapier2d::prelude::RigidBodyHandle)> = self
                 .world
                 .query::<(&ExternalId, &PhysicsBodyHandle)>()
@@ -1216,8 +1381,11 @@ impl Engine {
             for ext_id in cc_ids {
                 let entry = &self.physics.character_map[&ext_id];
                 h.u32(ext_id);
+                h.f32(entry.controller.up.x);
+                h.f32(entry.controller.up.y);
                 h.byte(u8::from(entry.state.grounded));
                 h.byte(u8::from(entry.state.is_sliding_down_slope));
+                h.byte(u8::from(entry.up_explicit));
             }
         }
 
@@ -2286,6 +2454,19 @@ mod tests {
         }
     }
 
+    /// The world the physics tests below were written for, the engine's
+    /// default until step 8b: gravity (0, +980), down in a y-down pixel
+    /// space, at length_unit 100 (rule P2).
+    #[cfg(feature = "physics-2d")]
+    fn pixel_world() -> Engine {
+        let mut engine = Engine::new();
+        assert!(engine.configure_physics(crate::physics::PhysicsConfig {
+            units_per_meter: 100.0,
+            gravity: rapier2d::math::Vector::new(0.0, 980.0),
+        }));
+        engine
+    }
+
     #[cfg(feature = "physics-2d")]
     #[test]
     fn ball_falls_under_gravity() {
@@ -2301,10 +2482,10 @@ mod tests {
             engine.update(FIXED_DT);
         }
 
-        // Ball should have fallen (gravity.y = 980)
+        // The default world is y-up: gravity (0, -9.81), the ball falls toward -y.
         let entity = engine.entity_map.get(0).unwrap();
         let t = engine.world.get::<&crate::components::Transform2D>(entity).unwrap();
-        assert!(t.y > 1.0, "ball should have fallen: y={}", t.y);
+        assert!((-0.2..-0.1).contains(&t.y), "10 ticks at 9.81 units/s^2 toward -y: y={}", t.y);
     }
 
     #[cfg(feature = "physics-2d")]
@@ -2412,10 +2593,10 @@ mod tests {
     #[cfg(feature = "physics-2d")]
     #[test]
     fn character_controller_grounded_on_floor() {
-        let mut engine = Engine::new();
+        let mut engine = pixel_world();
 
-        // Pixel-space convention (the one HyperionPhysicsWorld::new documents): gravity
-        // is (0, +980), so "down" is +Y and the floor sits BELOW the character
+        // The pixel world of `pixel_world()`: gravity is (0, +980), so
+        // "down" is +Y and the floor sits BELOW the character
         // at y=+50. The character controller derives its `up` from gravity
         // (audit 2026-07, P1-11), so this is now the coherent layout — before
         // the fix `up` was hardcoded to +Y, i.e. the direction gravity pulls,
@@ -2841,8 +3022,7 @@ mod tests {
             other => panic!("expected ball, got {other:?}"),
         }
         // collider_to_entity reverse map rebuilt for event translation
-        let idx = col_handle.0.into_raw_parts().0 as usize;
-        assert_eq!(engine.physics.collider_to_entity[idx], Some(0));
+        assert_eq!(engine.physics.collider_to_entity.get(&col_handle), Some(&0));
     }
 
     #[cfg(all(feature = "physics-2d", feature = "dev-tools"))]
@@ -3288,5 +3468,31 @@ mod tests {
             e.update(FIXED_DT);
             assert_eq!(e.ids_generation(), g.wrapping_add(1), "the restore's slot flag was consumed");
         }
+    }
+
+    /// Runs without `physics-2d` too: the core build must recognise
+    /// `SetGravity` (57) in `from_u8` and handle it as a no-op rather than
+    /// aborting the rest of the command batch as an unknown opcode.
+    #[test]
+    fn set_gravity_before_spawn_keeps_the_batch_intact_in_every_build() {
+        let mut bytes = Vec::new();
+        // SetGravity (57) on entity 0, payload (0.0, -20.0)
+        bytes.push(CommandType::SetGravity as u8);
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&0.0f32.to_le_bytes());
+        bytes.extend_from_slice(&(-20.0f32).to_le_bytes());
+        // SpawnEntity (1) on entity 1, 2D flag 1
+        bytes.push(CommandType::SpawnEntity as u8);
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.push(1);
+
+        let parsed = crate::ring_buffer::parse_commands_checked(&bytes);
+        assert_eq!(parsed.dropped_bytes, 0, "SetGravity must frame cleanly");
+        assert_eq!(parsed.commands.len(), 2);
+
+        let mut engine = Engine::new();
+        engine.process_commands(&parsed.commands);
+        assert!(engine.entity_map.get(1).is_some(), "SpawnEntity after SetGravity must execute");
+        assert!(engine.entity_map.get(0).is_none(), "SetGravity is engine-level and must not touch entity 0");
     }
 }

@@ -16,6 +16,9 @@ export default defineConfig({
   define: {
     __DEV__: JSON.stringify(process.env.NODE_ENV !== "production"),
   },
+  worker: {
+    format: "es",
+  },
   build: {
     target: "esnext",
   },

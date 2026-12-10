@@ -2783,3 +2783,36 @@ Dalla fase 5b questo layout lo dichiara una sola volta il preludio (`shaders/pri
 | All PNG (dev, no compression) | rgba8unorm | mai allocati | Identico a pre-Phase 10 |
 | All KTX2 (production) | bc7/astc | mai allocati | 4-5x memory savings |
 | Mixed (dev prototyping) | bc7/astc | rgba8unorm (lazy) | Dev convenience |
+
+---
+
+## 28. Integrazione Fisica 2D (Step 8b: PhysicsAPI, PhysicsConfig e Trasporto A/B/C)
+
+La simulazione fisica Rapier2D (`crates/hyperion-core/src/physics.rs`, `physics_commands.rs`, `engine.rs`, compilata dietro la feature `physics-2d`) è separata dalla build standard tramite doppia compilazione WASM e collegata a `PhysicsAPI` in tutti e tre i modi di esecuzione (`A`, `B`, `C`).
+
+### 28.1 Doppia Build WASM e Loader Esplicito
+
+- `ts/wasm/` (`build:wasm`, senza `physics-2d`): build core snella di default (`physics: false` / assente).
+- `ts/wasm-physics/` (`build:wasm:physics`, feature `physics-2d`): caricata solo quando `Hyperion.create({ physics: '2d' })` è richiesto esplicitamente (e nell'harness con `?physics` / `?physics=2d`).
+- `ts/src/wasm-loader.ts` importa dinamicamente esattamente una delle due isole (`wasm-glue-core.ts` / `wasm-glue-physics.ts`), verifica i 12 export fisici e le rispettive arità dalla sorgente unica `ts/src/physics-exports.ts` (`PHYSICS_EXPORTS`) e popola `WasmFeatures` (`physics2d`, `devTools`, `physicsDebug`).
+- Un errore di caricamento o di feature mancante solleva `WasmBuildError`, che `Hyperion.create()` propaga immediatamente senza ripiego silenzioso tra build o modi di esecuzione (`WorkerStartError` attiva invece il fallback tra worker). `vite.config.ts` usa `worker: { format: 'es' }` affinché `vite build` impacchetti entrambe le varianti WASM in `ts/dist/assets/`.
+
+### 28.2 Configurazione Mondo, Lifecycle Collider e Sensori
+
+- **`PhysicsConfig` (`physicsConfig`):** il default è un mondo **y-up** con `unitsPerMeter = 1` (`length_unit = 1.0`) e gravità `(0, -9.81)` (calibrazione sulla vista camera di default alta 20 unità). Per un mondo in pixel space si passa `{ unitsPerMeter: 100 }` (gravità derivata `(0, -981)`). Modifiche a runtime passano dal comando engine-level `SetGravity` (`CommandType = 57`, sentinella `entity_id = 0` in `ENGINE_LEVEL_COMMANDS`). Valori non finiti o `unitsPerMeter <= 0` sono rifiutati sia lato TS (`validateConfig`) sia lato Rust (`configure_physics`, `SetGravity`, `snapshot_restore`).
+- **Mappa collider su handle completo:** `HyperionPhysicsWorld.collider_to_entity` usa `HashMap<ColliderHandle, u32>` (inclusivo della generazione Rapier) ed evita collisioni su slot riutilizzati dello stesso indice dopo rimozione o sostituzione del collider. `removed_colliders` conserva la mappatura dei collider rimossi fino al successivo `step()`, così gli eventi `Stopped` di chiusura riportano l'entità corretta e valorizzano byte 10 (`removed = 1`) del record `HyperionCollisionEvent` (`12` byte `#[repr(C)]`, byte 11 `_pad`).
+- **Sensori cinematici:** `collision_types_for(is_sensor)` (`build_collider_shape()`, `apply_collider_override()`, `restore_physics()`) abilita `ActiveCollisionTypes::KINEMATIC_FIXED | KINEMATIC_KINEMATIC` sui sensori in modo che corpi cinematici e character controller emettano eventi sensore; le collisioni normali mantengono la soglia di forza di contatto a `0` (strict `>`).
+
+### 28.3 Trasporto `PhysicsFrame` e Query Filtrate in C, B e A
+
+```
+Engine Worker (`engine-worker-runtime.ts`)
+  ├── init(commandBuffer, build, physicsConfig) -> loadWasm(build) -> engine_physics_configure -> ready { features }
+  ├── tick(dt, seq, head) -> extractUnread(sab, head) -> engine_update(dt)
+  │     └── tick-done { dt, seq, tickCount, renderState, physics?: PhysicsFrame }
+  └── physics-query { batch } -> servePhysicsQuery (raycast 8 / overlap_aabb 7 / overlap_circle 6)
+```
+
+- **Ancoraggio al `head` del ring buffer:** `extractUnread(sab, limit)` limita la lettura del worker ai byte effettivamente prodotti fino all'`head` del tick corrente.
+- **Confine P17 in Mode A:** `physics` (`PhysicsFrame`: `collisions`, `contactForces`, `characters` estratti via `.slice()`) viaggia **accanto** a `renderState` su `tick-done` (mai dentro `renderState`), viene accodato in FIFO nel main thread sopra il filtro `entityCount > 0`, e non entra mai nel canale verso il Render Worker (`render-worker.ts`).
+- **Query spaziali e tabella stati personaggio:** `PhysicsAPI.raycast`, `queryAABB` e `queryCircle` restituiscono `Promise` e accettano `PhysicsQueryOptions` (`includeSensors`, `groups`, `exclude`). Nei modi A/B le query pre-tick partono in batch davanti a `tick`, mentre quelle in pausa partono su `queueMicrotask`; `PendingRequests` gestisce il ciclo vita per ID (`destroy()` -> `AbortError`, `fail()` -> `Error`, `state-hash` -> `null`). Gli stati `isGrounded`/`isSlidingDownSlope` arrivano in una tabella ordinata `[ext_id: u32, bits: u32]` (`engine_character_states_count`/`_ptr`) e vengono letti sullo snapshot dell'ultimo `PhysicsFrame`.

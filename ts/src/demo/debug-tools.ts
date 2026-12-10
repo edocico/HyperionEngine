@@ -111,7 +111,7 @@ const section: DemoSection = {
       reporter.check(
         'Physics debug render',
         true,
-        'plugin installed (F3 toggle; lines appear on physics-debug WASM builds)',
+        'plugin installed (install check only; live wireframes checked in ?physics tab with build:wasm:physics:dev)',
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);

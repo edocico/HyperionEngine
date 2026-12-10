@@ -9,6 +9,13 @@ import {
   createDirectBridge,
   createFullIsolationBridge,
 } from './worker-bridge';
+import {
+  BUILD_META,
+  EMPTY_WASM_FEATURES,
+  WasmBuildError,
+  type WasmBuild,
+  type WasmFeatures,
+} from './wasm-loader';
 import type { Renderer, OutlineOptions } from './renderer';
 import type { GpuFrameTiming, PassTiming } from './render/gpu-profiler';
 import type { PixelProbeRequest, PixelProbeResult, TransformsProbeResult } from './render/debug-probe';
@@ -88,6 +95,7 @@ export class Hyperion implements Disposable {
   /** External entity ids, reused under quarantine (not readonly: tests shrink it). */
   private ids = new EntityIdAllocator();
   private warnedRawDespawn = false;
+  private warnedAbsentPhysics = false;
   private entityCount = 0;
   private destroyed = false;
   private profiler: ProfilerOverlay | null = null;
@@ -122,6 +130,25 @@ export class Hyperion implements Disposable {
     this.eventBus = new EventBus();
     this.physicsApi = new PhysicsAPI();
     this.physicsApi._initProducer(bridge.commandBuffer);
+    const hasPhysics = Boolean(bridge.wasmFeatures?.physics2d);
+    const loadedBuild: WasmBuild = config.physics === '2d' ? 'physics' : 'core';
+    const warnAbsentPhysics = (): void => {
+      if (this.warnedAbsentPhysics) return;
+      this.warnedAbsentPhysics = true;
+      if (typeof __DEV__ === 'undefined' || !__DEV__) return;
+      console.warn(
+        `[Hyperion] Physics API used on WASM build '${loadedBuild}' without physics-2d. Pass physics: '2d' to Hyperion.create() to enable 2D physics.`,
+      );
+    };
+    this.physicsApi._initPort({
+      hasPhysics,
+      build: loadedBuild,
+      query: hasPhysics && bridge.physicsQuery ? (q) => bridge.physicsQuery!(q) : undefined,
+      onAbsentPhysics: hasPhysics ? undefined : warnAbsentPhysics,
+    });
+    if (!hasPhysics) {
+      bridge.commandBuffer.setAbsentPhysicsHook?.(warnAbsentPhysics);
+    }
     this.lightingApi = new LightingAPI();
     this.lightingApi._init(bridge.commandBuffer, bridge, () => this.camera.viewProjection,
       () => (this.renderer ? textureLayerCounts(this.renderer.textureManager) : undefined));
@@ -168,6 +195,9 @@ export class Hyperion implements Disposable {
       fallbackChain.push(ExecutionMode.SingleThread);
     }
 
+    const build: WasmBuild = config.physics === '2d' ? 'physics' : 'core';
+    const bridgeOptions = { build, physicsConfig: config.physicsConfig };
+
     let bridge: EngineBridge | null = null;
     let rendererOnMain = true;
 
@@ -181,30 +211,48 @@ export class Hyperion implements Disposable {
             console.warn('[Hyperion] No WebGPU adapter on main thread, skipping Mode A');
             continue;
           }
-          bridge = createFullIsolationBridge(config.canvas);
+          bridge = createFullIsolationBridge(config.canvas, bridgeOptions);
           rendererOnMain = false;
         } else if (mode === ExecutionMode.PartialIsolation && caps.sharedArrayBuffer) {
-          bridge = createWorkerBridge(mode);
+          bridge = createWorkerBridge(bridgeOptions);
           rendererOnMain = true;
         } else {
-          bridge = await createDirectBridge();
+          bridge = await createDirectBridge(undefined, bridgeOptions);
           rendererOnMain = true;
         }
         await bridge.ready();
         break;
       } catch (err) {
-        console.warn(`[Hyperion] Mode ${mode} failed, trying next fallback:`, err);
         bridge?.destroy();
         bridge = null;
         rendererOnMain = true;
+        if (err instanceof WasmBuildError) {
+          throw err;
+        }
+        console.warn(`[Hyperion] Mode ${mode} failed, trying next fallback:`, err);
       }
     }
 
     if (!bridge) {
       // Last resort: Mode C should always work
-      bridge = await createDirectBridge();
+      bridge = await createDirectBridge(undefined, bridgeOptions);
       await bridge.ready();
       rendererOnMain = true;
+    }
+
+    const features = bridge.wasmFeatures ?? EMPTY_WASM_FEATURES;
+    if (config.physics === '2d' && !features.physics2d) {
+      bridge.destroy();
+      const meta = BUILD_META.physics;
+      throw new WasmBuildError({
+        build: 'physics',
+        reason: 'missing-feature',
+        specifier: meta.specifier,
+        npmScript: meta.npmScript,
+      });
+    }
+    if (config.physics === false && features.physics2d) {
+      console.warn("[Hyperion] Loaded WASM build includes physics-2d even though config.physics is false");
     }
 
     let renderer: Renderer | null = null;
@@ -219,6 +267,11 @@ export class Hyperion implements Disposable {
     const instance = new Hyperion(config, bridge, renderer);
     instance.inputManager.attach(config.canvas);
     return instance;
+  }
+
+  /** Compile-time WASM features reported by the loaded engine build. */
+  get wasmFeatures(): WasmFeatures {
+    return this.bridge.wasmFeatures ?? EMPTY_WASM_FEATURES;
   }
 
   /** The execution mode label (e.g., "A", "B", "C"). */
@@ -872,14 +925,27 @@ export class Hyperion implements Disposable {
     // Send camera position to WASM before tick so it can extrapolate during simulation
     this.bridge.commandBuffer.setListenerPosition(this.cameraApi.x, this.cameraApi.y, 0);
 
+    const preFrames = this.bridge.takePhysicsFrames?.();
+    if (preFrames && preFrames.length > 0) {
+      this.physicsApi._dispatchFrames(preFrames);
+      if (this.destroyed) return;
+    }
+
     this.bridge.tick(dt);
-    this.physicsApi._dispatch();
-    // After the dispatch: a sensor's last exit event names the old entity.
+    if (this.destroyed) return;
+
+    const postFrames = this.bridge.takePhysicsFrames?.();
+    if (postFrames && postFrames.length > 0) {
+      this.physicsApi._dispatchFrames(postFrames);
+      if (this.destroyed) return;
+    }
+    // After the drain: a sensor's last exit event names the old entity.
     const processed = this.bridge.processed;
     if (processed) {
       for (const id of this.ids.advance(processed.seq, processed.tickCount)) {
         this.physicsApi._forgetEntity(id);
         this.eventBus.emit('entity:released', id);
+        if (this.destroyed) return;
       }
     }
     const state = this.bridge.latestRenderState;

@@ -824,6 +824,8 @@ physics-serialization = ["dep:bincode", "dep:serde", "rapier2d/serde-serialize"]
 
 `IntegrationParameters::length_unit` **deve** essere impostato a `100.0` per pixel space. Il **default Rapier è 1.0 (metri)** — senza override esplicito, sleeping thresholds e contact tolerance sono calibrati per scala metrica, rendendo la simulazione in pixel space erratica. Hyperion imposta `length_unit = 100.0` nel costruttore come invariante obbligatoria, con assert in debug mode.
 
+> **Nota (deviazione esplicita — passo 8b):** Il default del motore è `unitsPerMeter = 1.0` (`length_unit = 1.0`) con gravità `(0, -9.81)` (asse Y verso l'alto), calibrato per il mondo in unità della camera di default (alta 20 unità). Per un mondo in pixel space si passa esplicitamente `physicsConfig: { unitsPerMeter: 100 }` (che imposta `length_unit = 100` e gravità `(0, -981)`). L'assert in debug è sostituito dalla validazione in ogni build: una gravità non finita o un `unitsPerMeter` non finito o `<= 0` vengono rifiutati in Rust (`configure_physics`, `SetGravity`, snapshot restore) e lanciano in TypeScript (`validateConfig`). **Compatibilità:** le scene e i command tape che dipendono dal mondo fisico di default si comportano diversamente dal passo 8b in poi (i corpi cadono verso il basso e su scala unitaria); gli snapshot salvano e ripristinano la propria gravità e il proprio `length_unit`. Riferimento: `docs/plans/2026-09-27-open-items-round-plan.md` §2, passo 8b.
+
 ### 16.7 TypeScript Physics API
 
 ```typescript
@@ -838,6 +840,8 @@ engine.physics.createCollider(entityId, { shape: 'ball', radius: 16 });
 engine.physics.onCollision((a, b, type) => { /* started | stopped */ });
 engine.physics.raycast(origin, direction, maxToi, (hit) => { /* ... */ });
 ```
+
+> **Nota (deviazione esplicita P15 — passo 8b):** Lo schizzo precedente del §16.7 è **superato nel suo insieme**. L'API TypeScript reale usa costruttori fluenti su `EntityHandle` (`.rigidBody()`, `.collider()`, joint e character controller), callback posizionali separate su `PhysicsAPI` (`onCollisionStart`/`onCollisionEnd`, `onSensorEnter`/`onSensorExit` con parametro finale `removed: boolean`, e `onContactForce`), `setGravity(x, y)`, e query spaziali asincrone che restituiscono `Promise` con filtri `PhysicsQueryOptions` (`raycast(ox, oy, dx, dy, maxDist, options?)`, `queryAABB(minX, minY, maxX, maxY, options?)`, `queryCircle(cx, cy, radius, options?)`). Riferimento: `docs/plans/2026-09-27-open-items-round-plan.md` §2, passo 8b.
 
 ### 16.8 Impatto sul Roadmap
 
@@ -1004,7 +1008,7 @@ Integrazioni con framework web (React, Svelte, Vue, Solid), template Electron/Ta
 | Rapier WASM binary troppo grande (>500KB gzip) | Media | Alto | `lto = "fat"` + `codegen-units = 1`, profiling con `twiggy` |
 | `nalgebra` ↔ `glam` conversione | Bassa | Basso | `convert-glam029` feature su nalgebra, layout Vec2/Vec3 identico (f32 array) |
 | Write-back Rapier→ECS insufficiente per 100k | Bassa | Alto | Sleeping check, batch write-back unsafe |
-| `length_unit` non configurato per pixel space | Alta (se dimenticato) | Alto | Override a 100.0 nel costruttore (Rapier default è 1.0), assert in debug, documenta prominentemente |
+| `length_unit` non configurato per pixel space | Alta (se dimenticato) | Alto | Override a 100.0 nel costruttore (Rapier default è 1.0), assert in debug, documenta prominentemente *(Deviazione passo 8b: il default del motore è `unitsPerMeter = 1.0` con gravità `(0, -9.81)` per il mondo unitario della camera di default, con validazione in ogni build al posto dell'assert in debug; un mondo in pixel space passa `physicsConfig: { unitsPerMeter: 100 }`; v. `docs/plans/2026-09-27-open-items-round-plan.md` §2, passo 8b.)* |
 
 ### Rischi Plugin
 

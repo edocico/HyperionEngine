@@ -12,18 +12,16 @@ what it returns. A committed bench, or any GPU leg whose scripts import app modu
 
 ## 1. The WASM must be the current engine
 
-The harness imports `ts/wasm/hyperion_core.js` (`build:wasm`: default features, **no physics-2d**).
+The default harness imports `ts/wasm/hyperion_core.js` (`build:wasm`: default features, no `physics-2d`). A `?physics` page (`?physics` or `?physics=2d`, plus `?physics&bench`) loads `ts/wasm-physics/hyperion_core.js` (`build:wasm:physics` or `build:wasm:physics:release`, and `build:wasm:physics:dev` for 'Physics debug lines').
 
 ```bash
-[ -f ts/wasm/hyperion_core_bg.wasm ] || echo MISSING
+[ -f ts/wasm/hyperion_core_bg.wasm ] || echo MISSING_CORE
+[ -f ts/wasm-physics/hyperion_core_bg.wasm ] || echo MISSING_PHYSICS
 find crates/hyperion-core/src crates/hyperion-core/Cargo.toml -newer ts/wasm/hyperion_core_bg.wasm \( -name '*.rs' -o -name Cargo.toml \) | head -3
+find crates/hyperion-core/src crates/hyperion-core/Cargo.toml -newer ts/wasm-physics/hyperion_core_bg.wasm \( -name '*.rs' -o -name Cargo.toml \) | head -3
 ```
 
-`MISSING` or any listed file → `npm --prefix ts run build:wasm` first. The first line is not
-decoration: `ts/wasm` is generated and gitignored, so a fresh clone or worktree has none, and
-`find -newer` against a file that does not exist prints nothing on stdout (its error goes to
-stderr), which reads exactly like "fresh". Physics behaviour is not in this build at all: verify it
-with `cargo test -p hyperion-core --features physics-2d --test verify_physics`.
+`MISSING_CORE` or any listed file for `ts/wasm` → `npm --prefix ts run build:wasm` first; `MISSING_PHYSICS` or any file for `ts/wasm-physics` (before running `?physics` or `?physics&bench`) → `npm --prefix ts run build:wasm:physics` (or `:release`). The existence checks are not decoration: `ts/wasm` and `ts/wasm-physics` are generated and gitignored, so a fresh clone or worktree has none, and `find -newer` against a file that does not exist prints nothing on stdout (its error goes to stderr), which reads exactly like "fresh".
 
 Run those two lines from the root of the checkout the dev server SERVES, which is the code under
 test: in a Bench session that is `gpu-infra.sh`'s root, not necessarily the shell's cwd (`up`
@@ -166,6 +164,8 @@ under churn' runs (in Mode B it skips: 6/7 passed · 1 skipped). Its setup takes
 (texture load, 10-frame reads): wait for it. `window.__hyperion` is the live facade for anything
 the tabs do not check.
 
+**`?physics` and `?physics&bench` (Step 8b):** default pages keep 10 tabs and 68 checks (B `60/4/4`, C `61/3/4`, A `17/47/4`). A `?physics` page loads `ts/wasm-physics` and appends the 11th tab **Physics** (10 checks: 9 pass + 1 skip `'Physics debug lines'` on `build:wasm:physics:release`, or 10/10 pass on `build:wasm:physics:dev`), giving 78 checks total across Modes B (`69/5/4`), C (`70/4/4`) and A (`26/48/4`). Run `?physics` in B, C and A plus `?physics&bench` (10 tabs on the physics build, captured/compared against the M4 baseline with `capture.js`/`compare.mjs`) on a full verification pass.
+
 ## 5. Console
 
 `list_console_messages` with types `error` and `warn`. A `404` is only acceptable for
@@ -304,9 +304,7 @@ checks skip (`no main-thread renderer`), spawning nothing.
 ## Report
 
 One line per tab (`N/M passed`, pending, failed), the adapter, console errors, and any pixel
-measurements with the points used. Say explicitly what this did NOT cover: physics, and on the
-Fedora box Mode A ("did NOT cover Mode A"). On the Mac Mode A is covered, by screenshots only (§7):
-write "Mode A: solo screenshot" instead.
+measurements with the points used. For a full verification pass include the `?physics` pages (B `69/5/4`, C `70/4/4`, A `26/48/4` of 78) and `?physics&bench` M4 comparison; say explicitly `"physics NOT covered"` whenever `?physics` pages were skipped. On the dual-GPU Fedora box (where `initScript` cannot reach workers) say `"did NOT cover Mode A"`. On single-adapter Linux/Vulkan (e.g. AMD Phoenix1) or the Mac, Mode A is covered by screenshots only for rendering (§7) plus CPU-side Physics tab checks on `?physics&mode=A`: write "Mode A: solo screenshot (rendering); Physics tab CPU-side" instead.
 
 ## Bench session
 

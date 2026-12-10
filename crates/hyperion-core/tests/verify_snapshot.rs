@@ -147,3 +147,61 @@ fn s4b_state_hash_is_child_order_independent() {
     assert_ne!(s1, s2, "the stored order really does differ");
     assert_eq!(h1, h2, "but the hash must not depend on it");
 }
+
+#[cfg(feature = "physics-2d")]
+#[test]
+fn s5_overlapping_pairs_reannounce_after_snapshot_restore() {
+    use hyperion_core::physics::PhysicsConfig;
+    use hyperion_core::rapier2d;
+    use hyperion_core::ring_buffer::{Command, CommandType};
+
+    let cmd = |t: CommandType, id: u32, payload: [u8; 16]| Command { cmd_type: t, entity_id: id, payload };
+    let spawn2d = |id: u32| {
+        let mut p = [0u8; 16];
+        p[0] = 1;
+        cmd(CommandType::SpawnEntity, id, p)
+    };
+    let body = |id: u32, kind: u8| {
+        let mut p = [0u8; 16];
+        p[0] = kind;
+        cmd(CommandType::CreateRigidBody, id, p)
+    };
+    let collider = |id: u32, shape: u8, a: f32, b: f32| {
+        let mut p = [0u8; 16];
+        p[0] = shape;
+        p[1..5].copy_from_slice(&a.to_le_bytes());
+        p[5..9].copy_from_slice(&b.to_le_bytes());
+        cmd(CommandType::CreateCollider, id, p)
+    };
+    let mut sensor = [0u8; 16];
+    sensor[0] = 1;
+    let mut events = [0u8; 16];
+    events[0] = 1;
+
+    let mut src = Engine::new();
+    assert!(src.configure_physics(PhysicsConfig {
+        units_per_meter: 1.0,
+        gravity: rapier2d::math::Vector::new(0.0, 0.0),
+    }));
+    src.process_commands(&[
+        spawn2d(1), body(1, 1), collider(1, 1, 2.0, 2.0),
+        cmd(CommandType::SetColliderSensor, 1, sensor), cmd(CommandType::SetColliderEvents, 1, events),
+        spawn2d(2), body(2, 0), collider(2, 0, 0.5, 0.0),
+        cmd(CommandType::SetColliderEvents, 2, events),
+    ]);
+    src.update(1.0 / 60.0);
+    assert_eq!(src.physics.frame_collision_events.len(), 1, "premise: initial overlap fires Started");
+    assert_eq!(src.physics.frame_collision_events[0].event_type, 0);
+
+    // Second frame while staying overlapping emits nothing before snapshot.
+    src.update(1.0 / 60.0);
+    assert!(src.physics.frame_collision_events.is_empty());
+
+    let snap = src.snapshot_create();
+    let mut dst = Engine::new();
+    assert!(dst.snapshot_restore(&snap));
+    dst.update(1.0 / 60.0);
+    assert_eq!(dst.physics.frame_collision_events.len(), 1, "restoring rebuilt narrow phase re-announces overlap");
+    let ev = dst.physics.frame_collision_events[0];
+    assert_eq!((ev.event_type, ev.is_sensor, ev.removed), (0, 1, 0));
+}

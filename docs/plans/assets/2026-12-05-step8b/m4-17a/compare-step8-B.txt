@@ -1,0 +1,22 @@
+B primitives    FAIL C=0 (grid 0/2304) C\T=0 C∩T=0 movers 0/0
+    framing differs: canvas 1960,1248 vs 1715,1092
+B scene-graph   FAIL C=0 (grid 0/2304) C\T=0 C∩T=0 movers 1/1
+    framing differs: canvas 1960,1248 vs 1715,1092
+B input         FAIL C=0 (grid 0/2304) C\T=0 C∩T=0 movers 0/0
+    framing differs: canvas 1960,1248 vs 1715,1092
+B audio         FAIL C=0 (grid 0/2304) C\T=0 C∩T=0 movers 0/0
+    framing differs: canvas 1960,1248 vs 1715,1092
+B particles     FAIL C=0 (grid 0/2304) C\T=0 C∩T=0 movers 0/0
+    framing differs: canvas 1960,1248 vs 1715,1092
+B rendering-fx  FAIL C=0 (grid 0/2304) C\T=0 C∩T=0 movers 0/0
+    framing differs: canvas 1960,1248 vs 1715,1092
+B lighting      FAIL C=0 (grid 0/2304) C\T=0 C∩T=0 movers 2/2
+    framing differs: canvas 1960,1248 vs 1715,1092
+B debug-tools   FAIL C=0 (grid 0/2304) C\T=0 C∩T=0 movers 0/0
+    framing differs: canvas 1960,1248 vs 1715,1092
+B lifecycle     FAIL C=0 (grid 0/2304) C\T=0 C∩T=0 movers 0/0
+    framing differs: canvas 1960,1248 vs 1715,1092
+B twin-2d       FAIL C=0 (grid 0/2304) C\T=0 C∩T=0 movers 4/4
+    framing differs: canvas 1960,1248 vs 1715,1092
+B statuses      OK
+FAIL

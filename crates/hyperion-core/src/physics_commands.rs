@@ -5,7 +5,7 @@
 #[cfg(feature = "physics-2d")]
 use crate::command_processor::EntityMap;
 #[cfg(feature = "physics-2d")]
-use crate::physics::{HyperionPhysicsWorld, PhysicsBodyHandle};
+use crate::physics::{collision_types_for, HyperionPhysicsWorld, PhysicsBodyHandle};
 #[cfg(feature = "physics-2d")]
 use crate::physics::types::{CharacterEntry, CharacterState};
 #[cfg(feature = "physics-2d")]
@@ -210,13 +210,16 @@ pub fn process_physics_commands(
                 let entry = physics.character_map.entry(cmd.entity_id).or_insert(CharacterEntry {
                     controller: rapier2d::control::KinematicCharacterController::default(),
                     state: CharacterState::default(),
+                    up_explicit: false,
                 });
                 // `KinematicCharacterController::default()` uses up = +Y, which
-                // with the engine's documented default gravity (0, +980 = down
-                // in pixel coordinates) points the same way gravity pulls: every
-                // floor normal then reads as a ceiling and `grounded` was never
-                // true (audit 2026-07, P1-11). Derive it from gravity instead.
+                // with a gravity pulling toward +Y (the engine's default until
+                // step 8b: (0, +980), down in pixel coordinates) points the way
+                // gravity pulls: every floor normal then reads as a ceiling and
+                // `grounded` was never true (audit 2026-07, P1-11). Derive it
+                // from gravity instead.
                 entry.controller.up = up;
+                entry.up_explicit = false;
                 continue;
             }
             CommandType::SetCharacterUp => {
@@ -228,6 +231,7 @@ pub fn process_physics_commands(
                 }
                 if let Some(entry) = physics.character_map.get_mut(&cmd.entity_id) {
                     entry.controller.up = rapier2d::math::Vector::new(ux / len, uy / len);
+                    entry.up_explicit = true;
                 }
                 continue;
             }
@@ -424,7 +428,13 @@ fn apply_collider_override(
 
     match live {
         Some(collider) => match cmd.cmd_type {
-            CommandType::SetColliderSensor => collider.set_sensor(cmd.payload[0] != 0),
+            CommandType::SetColliderSensor => {
+                // The types follow the sensor flag both ways: a solid again
+                // gets Rapier's default back (`collision_types_for`).
+                let is_sensor = cmd.payload[0] != 0;
+                collider.set_sensor(is_sensor);
+                collider.set_active_collision_types(collision_types_for(is_sensor));
+            }
             CommandType::SetColliderDensity => {
                 let v = f32::from_le_bytes(cmd.payload[0..4].try_into().unwrap());
                 if v.is_finite() && v >= 0.0 {

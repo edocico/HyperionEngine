@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { PrioritizedCommandQueue, BackpressuredProducer } from './backpressure';
+import { readFileSync } from 'node:fs';
+import { PrioritizedCommandQueue, BackpressuredProducer, PHYSICS_ONLY_COMMANDS } from './backpressure';
 import { RingBufferProducer, CommandType, extractUnread, PAYLOAD_SIZES } from './ring-buffer';
 
 describe('PrioritizedCommandQueue', () => {
@@ -1162,6 +1163,32 @@ describe('phase 17 lighting commands (53-56)', () => {
     expect(kinds).not.toContain(CommandType.SetLightFlags);
   });
 
+  it('setGravity writes SetGravity (57) on entity 0, survives entity 0 despawn purge, and coalesces last-wins', () => {
+    const { bp, sab } = createProducer();
+    bp.setGravity(2, -15);
+    bp.setGravity(0, -30);
+    bp.despawnEntity(0);
+    bp.flush();
+
+    const { bytes } = extractUnread(sab);
+    const seen: Array<{ cmd: number; id: number; gx?: number; gy?: number }> = [];
+    let off = 0;
+    while (off < bytes.length) {
+      const cmd = bytes[off] as CommandType;
+      const dv = new DataView(bytes.buffer, bytes.byteOffset + off);
+      const id = dv.getUint32(1, true);
+      if (cmd === CommandType.SetGravity) {
+        seen.push({ cmd, id, gx: dv.getFloat32(5, true), gy: dv.getFloat32(9, true) });
+      } else {
+        seen.push({ cmd, id });
+      }
+      off += 5 + PAYLOAD_SIZES[cmd];
+    }
+
+    const gravs = seen.filter((e) => e.cmd === CommandType.SetGravity);
+    expect(gravs).toEqual([{ cmd: CommandType.SetGravity, id: 0, gx: 0, gy: -30 }]);
+  });
+
   // ── Partial updates through the real queue ──────────────────────────
   //
   // 53 and 54 carry "preserve" bits: a field marked preserved must keep what an
@@ -1353,5 +1380,58 @@ describe('entity id reuse support (step 1b)', () => {
     expect(bp.setParent(9, 8)).toBe(true);
     bp.flush();
     expect(out.map(([, entityId, parent]) => [entityId, parent])).toEqual([[6, UNPARENT], [9, 8]]);
+  });
+});
+
+describe('PHYSICS_ONLY_COMMANDS and setAbsentPhysicsHook (P14)', () => {
+  it('matches the core physics no-op arm in command_processor.rs (incl. 57, excl. 47 and 50)', () => {
+    const rust = readFileSync(
+      new URL('../../crates/hyperion-core/src/command_processor.rs', import.meta.url),
+      'utf8',
+    );
+    const tsRing = readFileSync(
+      new URL('./ring-buffer.ts', import.meta.url),
+      'utf8',
+    );
+    const enumBody = /export const enum CommandType \{([\s\S]*?)\n\}/.exec(tsRing);
+    expect(enumBody).not.toBeNull();
+    const tsByName = new Map<string, number>();
+    for (const m of enumBody![1].matchAll(/\b([A-Za-z0-9_]+)\s*=\s*(\d+)/g)) {
+      tsByName.set(m[1], Number(m[2]));
+    }
+
+    const arm = /\/\/ Without physics, they are no-ops\.\r?\n([\s\S]*?)=> \{\}/.exec(rust);
+    expect(arm).not.toBeNull();
+    const names = [...arm![1].matchAll(/CommandType::(\w+)/g)].map((m) => m[1]);
+    const expected = new Set<number>(
+      names.map((name) => {
+        const val = tsByName.get(name);
+        expect(typeof val, `CommandType.${name}`).toBe('number');
+        return val as number;
+      }),
+    );
+
+    expect(PHYSICS_ONLY_COMMANDS).toEqual(expected);
+    expect(PHYSICS_ONLY_COMMANDS.has(CommandType.SetGravity)).toBe(true); // 57
+    expect(PHYSICS_ONLY_COMMANDS.has(CommandType.SetPhysicsDebugRender)).toBe(false); // 47
+    expect(PHYSICS_ONLY_COMMANDS.has(CommandType.SetBoundingRadius)).toBe(false); // 50
+  });
+
+  it('setAbsentPhysicsHook fires on PHYSICS_ONLY_COMMANDS writes and ignores 47, 50, and SpawnEntity', () => {
+    const sab = new SharedArrayBuffer(128 + 1024);
+    const bp = new BackpressuredProducer(new RingBufferProducer(sab));
+    const hook = vi.fn();
+    bp.setAbsentPhysicsHook(hook);
+
+    bp.writeCommand(CommandType.SpawnEntity, 1, new Uint8Array([1]));
+    bp.writeCommand(CommandType.SetPhysicsDebugRender, 0, new Uint8Array([1]));
+    bp.writeCommand(CommandType.SetBoundingRadius, 1, new Float32Array([5]));
+    expect(hook).not.toHaveBeenCalled();
+
+    bp.writeCommand(CommandType.CreateRigidBody, 1, new Uint8Array([0]));
+    expect(hook).toHaveBeenCalledTimes(1);
+
+    bp.setGravity(0, -10);
+    expect(hook).toHaveBeenCalledTimes(2);
   });
 });

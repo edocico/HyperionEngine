@@ -22,7 +22,7 @@ export interface FlushStats {
  * Maximum command type value (exclusive). Used for despawn purge iteration.
  * Must be updated if new CommandType variants are added.
  */
-const MAX_COMMAND_TYPE = 57; // CommandType values: 0..56 — keep in sync with ring_buffer.rs MAX_COMMAND_TYPE
+const MAX_COMMAND_TYPE = 58; // CommandType values: 0..57 — keep in sync with ring_buffer.rs MAX_COMMAND_TYPE
 
 /**
  * Commands that address *engine* state through the `entity_id = 0` sentinel
@@ -37,6 +37,50 @@ const ENGINE_LEVEL_COMMANDS: ReadonlySet<number> = new Set<number>([
   CommandType.SetPhysicsDebugRender, // 47
   CommandType.SetAmbientLight,       // 55
   CommandType.SetLightingBackend,    // 56
+  CommandType.SetGravity,            // 57
+]);
+
+/**
+ * Commands handled exclusively by Rapier when compiled with `physics-2d`
+ * (pinned by test to the core no-op arm in `command_processor.rs`). Excludes
+ * engine-level `SetPhysicsDebugRender` (47) and core-handled `SetBoundingRadius` (50).
+ */
+export const PHYSICS_ONLY_COMMANDS: ReadonlySet<number> = new Set<number>([
+  CommandType.CreateRigidBody,
+  CommandType.DestroyRigidBody,
+  CommandType.CreateCollider,
+  CommandType.DestroyCollider,
+  CommandType.SetLinearDamping,
+  CommandType.SetAngularDamping,
+  CommandType.SetGravityScale,
+  CommandType.SetCCDEnabled,
+  CommandType.ApplyForce,
+  CommandType.ApplyImpulse,
+  CommandType.ApplyTorque,
+  CommandType.SetColliderSensor,
+  CommandType.SetColliderDensity,
+  CommandType.SetColliderRestitution,
+  CommandType.SetColliderFriction,
+  CommandType.SetCollisionGroups,
+  CommandType.CreateRevoluteJoint,
+  CommandType.CreatePrismaticJoint,
+  CommandType.CreateFixedJoint,
+  CommandType.CreateRopeJoint,
+  CommandType.RemoveJoint,
+  CommandType.SetJointMotor,
+  CommandType.SetJointLimits,
+  CommandType.CreateSpringJoint,
+  CommandType.SetSpringParams,
+  CommandType.SetJointAnchorB,
+  CommandType.SetJointAnchorA,
+  CommandType.CreateCharacterController,
+  CommandType.SetCharacterConfig,
+  CommandType.MoveCharacter,
+  CommandType.SetColliderEvents,
+  CommandType.TeleportBody,
+  CommandType.DestroyCharacterController,
+  CommandType.SetCharacterUp,
+  CommandType.SetGravity,
 ]);
 
 /**
@@ -332,6 +376,7 @@ export class BackpressuredProducer {
   private recordingTap: ((type: number, entityId: number, payload: Uint8Array) => void) | null = null;
   private despawnWritten: ((entityId: number) => void) | null = null;
   private referenceGuard: ((entityId: number) => boolean) | null = null;
+  private absentPhysicsHook: (() => void) | null = null;
   /** True from a flush that left commands queued until one drains the queue (noteDeferral). */
   private deferring = false;
 
@@ -360,6 +405,14 @@ export class BackpressuredProducer {
    */
   setReferenceGuard(guard: ((entityId: number) => boolean) | null): void {
     this.referenceGuard = guard;
+  }
+
+  /**
+   * Called at `writeCommand` when a command in `PHYSICS_ONLY_COMMANDS` is
+   * written on a build without `physics-2d` (P14).
+   */
+  setAbsentPhysicsHook(hook: (() => void) | null): void {
+    this.absentPhysicsHook = hook;
   }
 
   get pendingCount(): number {
@@ -395,6 +448,9 @@ export class BackpressuredProducer {
   }
 
   writeCommand(cmd: CommandType, entityId: number, payload?: Float32Array | Uint8Array): boolean {
+    if (this.absentPhysicsHook && PHYSICS_ONLY_COMMANDS.has(cmd)) {
+      this.absentPhysicsHook();
+    }
     this.queue.enqueue(cmd, entityId, payload);
     return true;
   }
@@ -839,6 +895,15 @@ export class BackpressuredProducer {
       CommandType.SetLightingBackend,
       0,
       new Uint8Array([backend & 0xff]),
+    );
+  }
+
+  /** Set runtime physics gravity `(gx, gy)` in world units/s². Engine-level (`entity_id = 0`). */
+  setGravity(gx: number, gy: number): boolean {
+    return this.writeCommand(
+      CommandType.SetGravity,
+      0,
+      new Float32Array([gx, gy]),
     );
   }
 }

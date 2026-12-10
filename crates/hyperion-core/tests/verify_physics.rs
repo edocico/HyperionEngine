@@ -5,8 +5,11 @@
 #![cfg(feature = "physics-2d")]
 
 use hyperion_core::components::*;
-use hyperion_core::engine::Engine;
-use hyperion_core::physics::{PhysicsBodyHandle, PhysicsColliderHandle};
+use hyperion_core::engine::{Engine, FIXED_DT};
+use hyperion_core::physics::{
+    HyperionCollisionEvent, PhysicsBodyHandle, PhysicsColliderHandle, PhysicsConfig,
+    QUERY_EXCLUDE_SENSORS, QUERY_USE_EXCLUDE, QUERY_USE_GROUPS,
+};
 use hyperion_core::rapier2d;
 use hyperion_core::ring_buffer::{Command, CommandType};
 
@@ -426,7 +429,7 @@ fn p11_setposition_repositions_a_dynamic_body() {
 
 #[test]
 fn p11b_teleport_body_clears_velocity() {
-    let mut e = Engine::new();
+    let mut e = pixel_world();
     e.process_commands(&[spawn2d(0), body(0, 0), collider(0, 0, 10.0, 0.0)]);
     for _ in 0..10 { e.update(1.0 / 60.0); }
     let ent = e.entity_map.get(0).unwrap();
@@ -459,7 +462,7 @@ fn spawn3d(id: u32) -> Command {
 
 #[test]
 fn p18_rotation_angle_rotates_a_3d_body_and_keeps_its_momentum() {
-    let mut e = Engine::new();
+    let mut e = pixel_world();
     e.process_commands(&[spawn3d(0), body(0, 0), collider(0, 0, 10.0, 0.0)]);
     for _ in 0..10 { e.update(1.0 / 60.0); }
     let h = e.world.get::<&PhysicsBodyHandle>(e.entity_map.get(0).unwrap()).unwrap().0;
@@ -604,10 +607,11 @@ fn body_state(e: &Engine, id: u32) -> (f32, f32, f32, f32) {
 
 #[test]
 fn p19_a_position_after_a_teleport_wins_and_keeps_the_zeroed_velocity() {
-    let mut e = Engine::new();
+    let mut e = pixel_world();
     e.process_commands(&[spawn2d(0), body(0, 0), collider(0, 0, 10.0, 0.0)]);
     for _ in 0..10 { e.update(1.0 / 60.0); }
-    assert!(body_state(&e, 0).3 > 1.0, "the body should be falling");
+    assert!(body_state(&e, 0).3 > 20.0,
+        "premise: the body falls faster than the bound below, which a velocity not zeroed would break");
     e.process_commands(&[teleport(0, 0.0, 0.0, 0.0), setpos(0, 100.0, 50.0)]);
     e.update(1.0 / 60.0);
     let (x, y, _, v) = body_state(&e, 0);
@@ -692,8 +696,10 @@ fn p12_joint_id_reuse_is_rejected() {
 // engine's documented default gravity, so `grounded` was never true.
 #[test]
 fn p13_character_up_follows_gravity() {
-    let mut e = Engine::new();
-    assert_eq!(e.physics.gravity.y, 980.0, "default gravity is +Y = down in pixel space");
+    // The pixel world, where gravity pulls toward +Y: Rapier's hardcoded up
+    // (+Y) is wrong only there, so only there can this test see it come back.
+    let mut e = pixel_world();
+    assert_eq!(e.physics.gravity.y, 980.0, "premise: gravity is +Y = down in pixel space");
     e.process_commands(&[
         spawn2d(1), setpos(1, 0.0, 50.0), body(1, 1), collider(1, 1, 1000.0, 20.0),
         spawn2d(0), setpos(0, 0.0, 0.0), body(0, 2), collider(0, 0, 10.0, 0.0),
@@ -791,12 +797,14 @@ fn p15_stopped_event_survives_a_despawn() {
         e.update(1.0 / 60.0);
         stopped.extend(e.physics.frame_collision_events.iter()
             .filter(|ev| ev.event_type == 1)
-            .map(|ev| (ev.entity_a, ev.entity_b)));
+            .map(pair));
     }
     println!("P15 stopped events after despawning one side = {stopped:?}");
-    assert!(!stopped.is_empty(),
-        "the surviving entity must still be told the overlap ended");
-    assert!(stopped.iter().any(|&(a, b)| a == 0 || b == 0));
+    // Exactly one Stopped, naming both sides (order-normalized): the old
+    // `any(a == 0 || b == 0)` also accepted a Stopped that named whichever
+    // entity took the removed collider's arena index (step 8b, p20-p31).
+    assert_eq!(stopped, vec![(0, 1)],
+        "the surviving entity must be told, once, that its overlap with 1 ended");
 }
 
 // ─────────────────────────────────────────────────────────────────
@@ -812,7 +820,7 @@ fn p15_stopped_event_survives_a_despawn() {
 // ─────────────────────────────────────────────────────────────────
 #[test]
 fn p16_child_of_a_physics_body_follows_it_on_the_gpu() {
-    let mut e = Engine::new();
+    let mut e = pixel_world();
     let mut parent = [0u8; 16];
     parent[0..4].copy_from_slice(&0u32.to_le_bytes());
     e.process_commands(&[
@@ -852,7 +860,7 @@ fn p16_child_of_a_physics_body_follows_it_on_the_gpu() {
 // ─────────────────────────────────────────────────────────────────
 #[test]
 fn p17_a_parented_physics_body_is_drawn_on_its_collider() {
-    let mut e = Engine::new();
+    let mut e = pixel_world();
     let mut to0 = [0u8; 16];
     to0[0..4].copy_from_slice(&0u32.to_le_bytes());
     let mut to1 = [0u8; 16];
@@ -886,4 +894,1101 @@ fn p17_a_parented_physics_body_is_drawn_on_its_collider() {
                 "id {id} {label} = ({x}, {y}), expected ({}, {})", want.0, want.1);
         }
     }
+}
+
+// ─────────────────────────────────────────────────────────────────
+// Step 8b: collider index reuse (decision 3).
+//
+// Rapier frees a removed collider's arena index at once and hands it to the
+// next insert (LIFO), while the removal's `Stopped` arrives at the next step
+// under the OLD handle. Looked up by index alone, that Stopped named whichever
+// entity had taken the index in between: a collider made in the same batch,
+// or in a frame that ran no tick. Each test below makes a collider take the
+// freed index before that step, checks that it did (the LIFO premise), and
+// asserts that the Stopped names the removed entity and no other. Gravity 0,
+// and a dynamic body in every firing pair: Rapier's default collision types
+// drop kinematic-fixed pairs.
+// ─────────────────────────────────────────────────────────────────
+
+/// The world of every step-8b test (rule P2: a new test names its world, so a
+/// change of the default cannot change the regime it tests): no gravity, so
+/// the bodies stay where they are put, and length_unit 100, the scale these
+/// tests were measured at.
+fn weightless_world() -> Engine {
+    world_of(0.0, 0.0, 100.0)
+}
+fn despawn(id: u32) -> Command {
+    cmd(CommandType::DespawnEntity, id, [0u8; 16])
+}
+fn sensor(id: u32) -> Command {
+    let mut p = [0u8; 16];
+    p[0] = 1;
+    cmd(CommandType::SetColliderSensor, id, p)
+}
+/// The arena index of an entity's live collider.
+fn col_index(e: &Engine, id: u32) -> u32 {
+    let ent = e.entity_map.get(id).unwrap();
+    e.world.get::<&PhysicsColliderHandle>(ent).unwrap().0 .0.into_raw_parts().0
+}
+/// The pair an event names, smaller id first.
+fn pair(ev: &HyperionCollisionEvent) -> (u32, u32) {
+    (ev.entity_a.min(ev.entity_b), ev.entity_a.max(ev.entity_b))
+}
+/// A dynamic ball far from everything else, touching nothing.
+fn far(id: u32, x: f32) -> Vec<Command> {
+    vec![spawn2d(id), setpos(id, x, 1000.0), body(id, 0), collider(id, 0, 5.0, 0.0)]
+}
+/// Two overlapping dynamic balls, 0 and 1, with events on, once Rapier has
+/// reported their Started.
+fn overlapping_pair() -> Engine {
+    let mut e = weightless_world();
+    e.process_commands(&[
+        spawn2d(0), setpos(0, 0.0, 0.0), body(0, 0), collider(0, 0, 20.0, 0.0), events(0, 0x01),
+        spawn2d(1), setpos(1, 5.0, 0.0), body(1, 0), collider(1, 0, 20.0, 0.0), events(1, 0x01),
+    ]);
+    let mut started = 0;
+    for _ in 0..4 {
+        e.update(FIXED_DT);
+        started += e.physics.frame_collision_events.iter().filter(|ev| ev.event_type == 0).count();
+    }
+    assert!(started > 0, "premise: the pair has started");
+    e
+}
+/// Every collision event of the next `frames` frames, one tick each.
+fn collect(e: &mut Engine, frames: usize) -> Vec<HyperionCollisionEvent> {
+    let mut out = Vec::new();
+    for _ in 0..frames {
+        e.update(FIXED_DT);
+        out.extend(e.physics.frame_collision_events.iter().copied());
+    }
+    out
+}
+/// After a step the reverse map holds exactly the live colliders: a removed
+/// collider's entry goes once the step has reported its removal.
+fn assert_map_holds_the_live_colliders(e: &Engine, what: &str) {
+    assert_eq!(e.physics.collider_to_entity.len(), e.physics.collider_set.len(),
+        "{what}: after the step the reverse map holds exactly the live colliders");
+}
+
+/// Entity 1 leaves Rapier through `removal`; in the SAME batch entity 3 gets a
+/// collider far away, which takes 1's freed arena index.
+fn removal_path(name: &str, removal: Vec<Command>) {
+    let mut e = overlapping_pair();
+    let idx1 = col_index(&e, 1);
+    let mut batch = removal;
+    batch.extend(far(3, 1000.0));
+    e.process_commands(&batch);
+    let evs = collect(&mut e, 2);
+    assert_eq!(col_index(&e, 3), idx1, "{name}: premise, 3 took 1's arena index (LIFO)");
+    let stopped: Vec<_> = evs.iter().filter(|ev| ev.event_type == 1).map(pair).collect();
+    println!("{name}: stopped = {stopped:?}");
+    assert!(evs.iter().all(|ev| ev.entity_a != 3 && ev.entity_b != 3),
+        "{name}: no event may name 3, which never touched anything: {stopped:?}");
+    assert_eq!(stopped, vec![(0, 1)], "{name}: the removal's Stopped names 0 and 1");
+    assert_map_holds_the_live_colliders(&e, name);
+}
+
+#[test]
+fn p20_reused_index_despawn() {
+    removal_path("despawn", vec![despawn(1)]);
+}
+#[test]
+fn p21_reused_index_spawn_on_a_live_id() {
+    removal_path("spawn on a live id", vec![spawn2d(1)]);
+}
+#[test]
+fn p22_reused_index_create_rigid_body_on_a_live_body() {
+    removal_path("CreateRigidBody on a live body", vec![body(1, 0)]);
+}
+#[test]
+fn p23_reused_index_create_collider_on_a_live_collider() {
+    // A rejected shape (a ball of radius 0) removes the live collider and makes
+    // none, so only 3's collider competes for the freed index.
+    removal_path("CreateCollider on a live collider", vec![collider(1, 0, 0.0, 0.0)]);
+}
+#[test]
+fn p24_reused_index_destroy_rigid_body() {
+    removal_path("DestroyRigidBody", vec![cmd(CommandType::DestroyRigidBody, 1, [0u8; 16])]);
+}
+#[test]
+fn p25_reused_index_destroy_collider() {
+    removal_path("DestroyCollider", vec![cmd(CommandType::DestroyCollider, 1, [0u8; 16])]);
+}
+
+/// The removal lands in a frame that runs no tick, and the collider that takes
+/// the index comes a frame later: the entry must outlive the 0-tick frame (a
+/// purge at the end of `update` would drop the Stopped).
+#[test]
+fn p26_reused_index_after_a_frame_with_no_tick() {
+    let mut e = overlapping_pair();
+    let idx1 = col_index(&e, 1);
+    e.process_commands(&[despawn(1)]);
+    let before = e.tick_count();
+    e.update(FIXED_DT * 0.25);
+    assert_eq!(e.tick_count(), before, "premise: a frame with no tick");
+    assert!(e.physics.frame_collision_events.is_empty());
+    assert_eq!(e.physics.collider_to_entity.len(), e.physics.collider_set.len() + 1,
+        "the removed collider's entry survives a frame that ran no step");
+    e.process_commands(&far(3, 1000.0));
+    let evs = collect(&mut e, 2);
+    assert_eq!(col_index(&e, 3), idx1, "premise: 3 took 1's arena index (LIFO)");
+    let stopped: Vec<_> = evs.iter().filter(|ev| ev.event_type == 1).map(pair).collect();
+    println!("P26 stopped = {stopped:?}");
+    assert!(evs.iter().all(|ev| ev.entity_a != 3 && ev.entity_b != 3),
+        "no event may name 3, which never touched anything: {stopped:?}");
+    assert_eq!(stopped, vec![(0, 1)]);
+    assert_map_holds_the_live_colliders(&e, "0-tick");
+}
+
+/// Pickup and respawn: a dynamic player (10) inside a fixed sensor coin (11);
+/// the game collects 11 and spawns coin 12 elsewhere in one batch. The exit
+/// names the collected coin, and nothing names the new one.
+#[test]
+fn p27_reused_index_pickup_and_respawn_on_a_sensor() {
+    let mut e = weightless_world();
+    e.process_commands(&[
+        spawn2d(10), setpos(10, 0.0, 0.0), body(10, 0), collider(10, 0, 5.0, 0.0),
+        spawn2d(11), setpos(11, 0.0, 0.0), body(11, 1), collider(11, 1, 40.0, 40.0), sensor(11), events(11, 0x01),
+    ]);
+    let first = collect(&mut e, 3);
+    assert!(first.iter().any(|ev| ev.event_type == 0 && ev.is_sensor == 1 && pair(ev) == (10, 11)),
+        "premise: the player is inside the coin");
+    let idx11 = col_index(&e, 11);
+    e.process_commands(&[
+        despawn(11),
+        spawn2d(12), setpos(12, 500.0, 500.0), body(12, 1), collider(12, 1, 40.0, 40.0), sensor(12), events(12, 0x01),
+    ]);
+    let evs = collect(&mut e, 2);
+    assert_eq!(col_index(&e, 12), idx11, "premise: 12 took 11's arena index (LIFO)");
+    let all: Vec<_> = evs.iter().map(|ev| (pair(ev), ev.event_type, ev.is_sensor)).collect();
+    println!("P27 events = {all:?}");
+    assert_eq!(all, vec![((10, 11), 1, 1)], "one sensor exit, naming the collected coin");
+    assert_map_holds_the_live_colliders(&e, "pickup and respawn");
+}
+
+/// Both sides of a started pair are removed while two new colliders take
+/// their indices.
+#[test]
+fn p28_reused_index_both_sides_removed() {
+    let mut e = overlapping_pair();
+    let mut freed = vec![col_index(&e, 0), col_index(&e, 1)];
+    let mut batch = vec![despawn(0), despawn(1)];
+    batch.extend(far(3, 1000.0));
+    batch.extend(far(4, -1000.0));
+    e.process_commands(&batch);
+    let evs = collect(&mut e, 2);
+    let mut taken = vec![col_index(&e, 3), col_index(&e, 4)];
+    freed.sort_unstable();
+    taken.sort_unstable();
+    assert_eq!(taken, freed, "premise: 3 and 4 took the two freed indices");
+    let all: Vec<_> = evs.iter().map(|ev| (pair(ev), ev.event_type)).collect();
+    println!("P28 events = {all:?}");
+    assert_eq!(all, vec![((0, 1), 1)]);
+    assert_map_holds_the_live_colliders(&e, "both sides");
+}
+
+/// No despawn at all: two fixed sensors (30, 31) each replace their collider
+/// in one batch while a dynamic body sits inside each (20 in 30, 21 in 31).
+/// The two new colliders take each other's freed index (LIFO).
+#[test]
+fn p29_reused_index_two_sensors_replace_their_colliders() {
+    let mut e = weightless_world();
+    e.process_commands(&[
+        spawn2d(30), setpos(30, 0.0, 0.0), body(30, 1), collider(30, 1, 40.0, 40.0), sensor(30), events(30, 0x01),
+        spawn2d(31), setpos(31, 500.0, 0.0), body(31, 1), collider(31, 1, 40.0, 40.0), sensor(31), events(31, 0x01),
+        spawn2d(20), setpos(20, 0.0, 0.0), body(20, 0), collider(20, 0, 5.0, 0.0),
+        spawn2d(21), setpos(21, 500.0, 0.0), body(21, 0), collider(21, 0, 5.0, 0.0),
+    ]);
+    let first = collect(&mut e, 3);
+    let starts: Vec<_> = first.iter().filter(|ev| ev.event_type == 0).map(pair).collect();
+    assert!(starts.contains(&(20, 30)) && starts.contains(&(21, 31)), "premise: {starts:?}");
+    let (idx30, idx31) = (col_index(&e, 30), col_index(&e, 31));
+    e.process_commands(&[
+        collider(30, 1, 50.0, 50.0), sensor(30), events(30, 0x01),
+        collider(31, 1, 50.0, 50.0), sensor(31), events(31, 0x01),
+    ]);
+    let evs = collect(&mut e, 2);
+    assert_eq!((col_index(&e, 30), col_index(&e, 31)), (idx31, idx30),
+        "premise: each new collider took the other's freed index (LIFO)");
+    let mut stopped: Vec<_> = evs.iter().filter(|ev| ev.event_type == 1).map(pair).collect();
+    stopped.sort_unstable();
+    println!("P29 stopped = {stopped:?}");
+    assert_eq!(stopped, vec![(20, 30), (21, 31)], "each removal's Stopped names its own sensor");
+    assert_map_holds_the_live_colliders(&e, "two replacements");
+}
+
+/// Churn: 200 frames, each collecting the coin inside a fixed sensor zone and
+/// spawning the next coin at the same place in one batch. Every Stopped names
+/// the coin collected, every Started the new one, and the reverse map does not
+/// grow.
+#[test]
+fn p30_reused_index_churn_of_200_frames() {
+    let mut e = weightless_world();
+    e.process_commands(&[
+        spawn2d(0), setpos(0, 0.0, 0.0), body(0, 1), collider(0, 1, 100.0, 100.0), sensor(0), events(0, 0x01),
+        spawn2d(1), setpos(1, 0.0, 0.0), body(1, 0), collider(1, 0, 5.0, 0.0),
+    ]);
+    collect(&mut e, 2);
+    let mut live = 1u32;
+    let mut bad = Vec::new();
+    let (mut stops, mut starts) = (0, 0);
+    for next in 2u32..202 {
+        let idx = col_index(&e, live);
+        e.process_commands(&[
+            despawn(live),
+            spawn2d(next), setpos(next, 0.0, 0.0), body(next, 0), collider(next, 0, 5.0, 0.0),
+        ]);
+        e.update(FIXED_DT);
+        assert_eq!(col_index(&e, next), idx, "premise: coin {next} took coin {live}'s index (LIFO)");
+        for ev in e.physics.frame_collision_events.iter() {
+            let p = pair(ev);
+            if ev.event_type == 1 {
+                stops += 1;
+                if p != (0, live) {
+                    bad.push(("stop", p, live));
+                }
+            } else {
+                starts += 1;
+                if p != (0, next) {
+                    bad.push(("start", p, next));
+                }
+            }
+        }
+        live = next;
+    }
+    println!("P30 churn: {stops} Stopped, {starts} Started, {} misattributed, first {:?}; map len {} colliders {}",
+        bad.len(), bad.first(), e.physics.collider_to_entity.len(), e.physics.collider_set.len());
+    assert!(bad.is_empty(), "misattributed: {} (first {:?})", bad.len(), bad.first());
+    assert_eq!(stops, 200);
+    assert_eq!(starts, 200);
+    assert_map_holds_the_live_colliders(&e, "churn");
+}
+
+/// Guard, green before and after the fix: an entity that replaces its own
+/// collider gets the removal's Stopped under its own id, then a fresh Started.
+/// It passes on the index-only map, where the index comes back to the same
+/// entity, and fails a per-index slot that checks the generation: the new
+/// collider overwrites the slot before the step reports the old one's Stopped,
+/// which is then dropped.
+#[test]
+fn p31_reused_index_self_replacement_stops_then_starts() {
+    let mut e = overlapping_pair();
+    let idx1 = col_index(&e, 1);
+    e.process_commands(&[collider(1, 0, 20.0, 0.0), events(1, 0x01)]);
+    let evs = collect(&mut e, 2);
+    assert_eq!(col_index(&e, 1), idx1, "premise: the new collider took the old one's index (LIFO)");
+    let all: Vec<_> = evs.iter().map(|ev| (pair(ev), ev.event_type)).collect();
+    println!("P31 events = {all:?}");
+    assert_eq!(all, vec![((0, 1), 1), ((0, 1), 0)], "the removal's Stopped, then the new Started");
+    assert_map_holds_the_live_colliders(&e, "self replacement");
+}
+
+// ─────────────────────────────────────────────────────────────────
+// Step 8b: the REMOVED flag (decision 3, second commit).
+//
+// Rapier flags with REMOVED the Stopped of a pair one of whose colliders left
+// the collider set (`remove_collider` in its narrow phase: REMOVED on a
+// contact, REMOVED | SENSOR on an intersection), and no other event: a
+// separation's Stopped and every Started go without it. The record carries
+// the flag at byte 10, `_pad` at 11; it stays 12 bytes.
+// ─────────────────────────────────────────────────────────────────
+
+/// One event as (pair, event_type, is_sensor, removed).
+fn record(ev: &HyperionCollisionEvent) -> ((u32, u32), u8, u8, u8) {
+    (pair(ev), ev.event_type, ev.is_sensor, ev.removed)
+}
+fn records(evs: &[HyperionCollisionEvent]) -> Vec<((u32, u32), u8, u8, u8)> {
+    evs.iter().map(record).collect()
+}
+
+/// Between two contacts: a separation gives a Stopped with 0; each of the six
+/// ways a collider leaves (p20-p25) a Stopped with 1, in the first frame,
+/// whether the entity lives on or not; a collider replaced in place gives, in
+/// the same frame, the removal's Stopped with 1, then a fresh Started with 0.
+#[test]
+fn p32_removed_flag_tells_a_removal_from_a_separation() {
+    assert_eq!(std::mem::size_of::<HyperionCollisionEvent>(), 12);
+    assert_eq!(std::mem::offset_of!(HyperionCollisionEvent, removed), 10);
+
+    let run = |batch: &[Command], frames: usize| {
+        let mut e = overlapping_pair();
+        e.process_commands(batch);
+        records(&collect(&mut e, frames))
+    };
+    let separated = run(&[teleport(1, 5000.0, 5000.0, 0.0)], 3);
+    println!("P32 separated: {separated:?}");
+    assert_eq!(separated, vec![((0, 1), 1, 0, 0)], "a separation is not a removal");
+    for (name, batch) in [
+        ("despawn", vec![despawn(1)]),
+        ("spawn on a live id", vec![spawn2d(1)]),
+        ("CreateRigidBody on a live body", vec![body(1, 0)]),
+        ("CreateCollider on a live collider, shape rejected", vec![collider(1, 0, 0.0, 0.0)]),
+        ("DestroyRigidBody", vec![cmd(CommandType::DestroyRigidBody, 1, [0u8; 16])]),
+        ("DestroyCollider", vec![cmd(CommandType::DestroyCollider, 1, [0u8; 16])]),
+    ] {
+        let got = run(&batch, 1);
+        println!("P32 {name}: {got:?}");
+        assert_eq!(got, vec![((0, 1), 1, 0, 1)], "{name}: a removal");
+    }
+    let replaced = run(&[collider(1, 0, 20.0, 0.0), events(1, 0x01)], 1);
+    println!("P32 replaced: {replaced:?}");
+    assert_eq!(replaced, vec![((0, 1), 1, 0, 1), ((0, 1), 0, 0, 0)],
+        "a replaced collider: the removal's Stopped, then a Started without the flag");
+}
+
+/// The sensor path (intersection pairs, apart from p32's contacts): an exit by
+/// teleport carries 0, and so does the re-entry's Started; the exit of a
+/// removal carries 1 whichever side left, the collected coin or the player
+/// (the flag is pair-level). The harness's `sensorVerdict` reads these cases.
+#[test]
+fn p33_removed_flag_on_a_sensor() {
+    // A dynamic player (10) inside a fixed sensor coin (11), as in p27.
+    fn player_in_coin() -> Engine {
+        let mut e = weightless_world();
+        e.process_commands(&[
+            spawn2d(10), setpos(10, 0.0, 0.0), body(10, 0), collider(10, 0, 5.0, 0.0),
+            spawn2d(11), setpos(11, 0.0, 0.0), body(11, 1), collider(11, 1, 40.0, 40.0), sensor(11), events(11, 0x01),
+        ]);
+        let first = collect(&mut e, 3);
+        assert!(first.iter().any(|ev| ev.event_type == 0 && ev.is_sensor == 1 && pair(ev) == (10, 11)),
+            "premise: the player is inside the coin");
+        e
+    }
+    let mut e = player_in_coin();
+    e.process_commands(&[teleport(10, 5000.0, 5000.0, 0.0)]);
+    let out = records(&collect(&mut e, 3));
+    e.process_commands(&[teleport(10, 0.0, 0.0, 0.0)]);
+    let back = records(&collect(&mut e, 3));
+    let mut e = player_in_coin();
+    e.process_commands(&[despawn(11)]);
+    let collected = records(&collect(&mut e, 2));
+    let mut e = player_in_coin();
+    e.process_commands(&[despawn(10)]);
+    let player_gone = records(&collect(&mut e, 2));
+    println!("P33 out {out:?}, back {back:?}, coin collected {collected:?}, player destroyed {player_gone:?}");
+    assert_eq!(out, vec![((10, 11), 1, 1, 0)], "an exit by teleport is not a removal");
+    assert_eq!(back, vec![((10, 11), 0, 1, 0)], "the re-entry");
+    assert_eq!(collected, vec![((10, 11), 1, 1, 1)], "the collected coin's exit");
+    assert_eq!(player_gone, vec![((10, 11), 1, 1, 1)], "the destroyed player's exit");
+}
+
+// ─────────────────────────────────────────────────────────────────
+// Step 8b: sensors take the kinematic pairs; the contact-force rate
+// (decision 4 (i)-(ii)).
+//
+// Rapier's default collision types (dynamic-dynamic, dynamic-kinematic,
+// dynamic-fixed) drop the kinematic-fixed and kinematic-kinematic pairs, and
+// Rapier drops a pair only when BOTH colliders reject it. A sensor now takes
+// those two pairs too, at the three places a collider gets its type (its
+// build, the live SetColliderSensor, the snapshot restore), so a kinematic
+// body entering or leaving a sensor fires; solids keep the default. A
+// contact-force event fires when a pair's summed contact force is ABOVE the
+// threshold, which Hyperion leaves at 0: one per fixed step for each awake
+// pair that pushes, none for a pair that touches without pushing, none once
+// the dynamic body sleeps.
+// ─────────────────────────────────────────────────────────────────
+
+/// A trigger zone: a sensor box 10 wide and 200 tall at x = 50 (it spans
+/// x 45..55) on a body of `kind` (1 fixed, 2 kinematic), with collision events.
+fn zone(id: u32, kind: u8) -> Vec<Command> {
+    vec![spawn2d(id), setpos(id, 50.0, 0.0), body(id, kind), collider(id, 1, 10.0, 200.0),
+        sensor(id), events(id, 0x01)]
+}
+/// A kinematic character at the origin: a ball of radius 5 with a controller.
+fn character(id: u32) -> Vec<Command> {
+    vec![spawn2d(id), setpos(id, 0.0, 0.0), body(id, 2), collider(id, 0, 5.0, 0.0),
+        cmd(CommandType::CreateCharacterController, id, [0u8; 16])]
+}
+fn walk(id: u32, dx: f32) -> Command {
+    f2(CommandType::MoveCharacter, id, dx, 0.0)
+}
+fn not_sensor(id: u32) -> Command {
+    cmd(CommandType::SetColliderSensor, id, [0u8; 16])
+}
+/// The records of some frames, as `records` gives them.
+type Records = Vec<((u32, u32), u8, u8, u8)>;
+/// Character 0 walks 50 into zone 1, then 50 out of it: the records of the
+/// two frames before, of the two after going in, of the two after coming out.
+fn walk_through(e: &mut Engine) -> [Records; 3] {
+    let before = records(&collect(e, 2));
+    e.process_commands(&[walk(0, 50.0)]);
+    let inside = records(&collect(e, 2));
+    e.process_commands(&[walk(0, 50.0)]);
+    let after = records(&collect(e, 2));
+    let x = pos_of(e, 0).0;
+    assert!((x - 100.0).abs() < 0.5, "premise: the character walked through the zone, x = {x}");
+    [before, inside, after]
+}
+fn asleep(e: &Engine, id: u32) -> bool {
+    let h = e.world.get::<&PhysicsBodyHandle>(e.entity_map.get(id).unwrap()).unwrap().0;
+    e.physics.rigid_body_set[h].is_sleeping()
+}
+
+/// Decision 4 (i): a kinematic character walking into a fixed trigger zone
+/// fired nothing. Now going in fires a sensor Started and coming out a
+/// Stopped, and so does a zone on a kinematic body (a moving platform's
+/// trigger): the kinematic-kinematic pair.
+#[test]
+fn p34_a_kinematic_character_fires_a_sensor_zone() {
+    for (name, kind) in [("fixed zone", 1u8), ("kinematic zone", 2u8)] {
+        let mut e = weightless_world();
+        let mut batch = zone(1, kind);
+        batch.extend(character(0));
+        e.process_commands(&batch);
+        let [before, inside, after] = walk_through(&mut e);
+        println!("P34 {name}: before {before:?}, inside {inside:?}, after {after:?}");
+        assert_eq!(before, vec![], "{name}: nothing before the zone");
+        assert_eq!(inside, vec![((0, 1), 0, 1, 0)], "{name}: going in fires a sensor Started");
+        assert_eq!(after, vec![((0, 1), 1, 1, 0)], "{name}: coming out fires a sensor Stopped");
+    }
+}
+
+/// The guard: solids keep Rapier's default, so a kinematic solid moved
+/// through a fixed solid, or through a kinematic one, still fires nothing; a
+/// dynamic ball moved through the same fixed wall fires, so the scene can.
+/// Widened solids would fire contact events for pairs no solver pushes apart.
+#[test]
+fn p35_kinematic_solids_still_fire_nothing() {
+    // Body 0 of `kind0` crosses the solid box of body 1 of `kind1`, by
+    // teleport there and back: every record of both legs.
+    fn cross(kind0: u8, kind1: u8) -> Records {
+        let mut e = weightless_world();
+        e.process_commands(&[
+            spawn2d(1), setpos(1, 50.0, 0.0), body(1, kind1), collider(1, 1, 10.0, 200.0), events(1, 0x01),
+            spawn2d(0), setpos(0, 0.0, 0.0), body(0, kind0), collider(0, 0, 5.0, 0.0), events(0, 0x01),
+        ]);
+        collect(&mut e, 2);
+        e.process_commands(&[teleport(0, 50.0, 0.0, 0.0)]);
+        let mut got = records(&collect(&mut e, 2));
+        e.process_commands(&[teleport(0, 0.0, 0.0, 0.0)]);
+        got.extend(records(&collect(&mut e, 2)));
+        got
+    }
+    let control = cross(0, 1);
+    let kinematic_fixed = cross(2, 1);
+    let kinematic_kinematic = cross(2, 2);
+    println!("P35 dynamic through a fixed solid {control:?}, kinematic through a fixed solid \
+        {kinematic_fixed:?}, kinematic through a kinematic solid {kinematic_kinematic:?}");
+    assert!(control.contains(&((0, 1), 0, 0, 0)), "premise: a pair the default takes fires here");
+    assert_eq!(kinematic_fixed, vec![], "a kinematic solid through a fixed solid fires nothing");
+    assert_eq!(kinematic_kinematic, vec![], "a kinematic solid through a kinematic solid fires nothing");
+}
+
+/// A live SetColliderSensor(true) on a kinematic body's built collider gives
+/// it the sensor types, so it fires against a fixed wall;
+/// SetColliderSensor(false) gives back Rapier's default, and the solid fires
+/// nothing there again.
+#[test]
+fn p36_set_collider_sensor_gives_and_takes_back_the_kinematic_pairs() {
+    fn there_and_back(e: &mut Engine) -> [Records; 2] {
+        e.process_commands(&[teleport(0, 50.0, 0.0, 0.0)]);
+        let inside = records(&collect(e, 2));
+        e.process_commands(&[teleport(0, 0.0, 0.0, 0.0)]);
+        let out = records(&collect(e, 2));
+        [inside, out]
+    }
+    let mut e = weightless_world();
+    e.process_commands(&[
+        spawn2d(1), setpos(1, 50.0, 0.0), body(1, 1), collider(1, 1, 10.0, 200.0), events(1, 0x01),
+        spawn2d(0), setpos(0, 0.0, 0.0), body(0, 2), collider(0, 0, 5.0, 0.0), events(0, 0x01),
+    ]);
+    collect(&mut e, 2);
+    assert!(!col_of(&e, 0).is_sensor(), "premise: a live solid collider");
+    e.process_commands(&[sensor(0)]);
+    let as_sensor = there_and_back(&mut e);
+    e.process_commands(&[not_sensor(0)]);
+    let as_solid = there_and_back(&mut e);
+    let types = col_of(&e, 0).active_collision_types();
+    println!("P36 as a sensor {as_sensor:?}, a solid again {as_solid:?}, types {types:?}");
+    assert_eq!(as_sensor, [vec![((0, 1), 0, 1, 0)], vec![((0, 1), 1, 1, 0)]],
+        "made a sensor live, the kinematic body fires against the fixed wall");
+    assert_eq!(types, rapier2d::prelude::ActiveCollisionTypes::default(),
+        "made a solid again: Rapier's default types");
+    assert_eq!(as_solid, [vec![], vec![]], "a solid again fires nothing against the wall");
+}
+
+/// The restore rebuilds every collider with a builder chain of its own, and a
+/// restored sensor keeps the kinematic pairs. The types derive from
+/// `is_sensor`, which the snapshot already carries.
+#[cfg(feature = "dev-tools")]
+#[test]
+fn p37_a_restored_sensor_keeps_the_kinematic_pairs() {
+    let mut e = weightless_world();
+    let mut batch = zone(1, 1);
+    batch.extend(character(0));
+    e.process_commands(&batch);
+    collect(&mut e, 2);
+    let snap = e.snapshot_create();
+    let mut r = Engine::new();
+    assert!(r.snapshot_restore(&snap), "premise: the snapshot restores");
+    let world = |e: &Engine| (e.physics.gravity.x, e.physics.gravity.y, e.physics.integration_parameters.length_unit);
+    assert_eq!(world(&r), world(&e), "premise: the restore brings the snapshot's world");
+    let [before, inside, after] = walk_through(&mut r);
+    println!("P37 restored: before {before:?}, inside {inside:?}, after {after:?}");
+    assert_eq!(before, vec![], "nothing before the zone");
+    assert_eq!(inside, vec![((0, 1), 0, 1, 0)], "a restored sensor fires as the character goes in");
+    assert_eq!(after, vec![((0, 1), 1, 1, 0)], "and as it comes out");
+}
+
+/// Decision 4 (ii): Rapier fires a contact-force event when the pair's summed
+/// contact force is ABOVE the threshold, which Hyperion leaves at 0. A ball
+/// pressed on a fixed wall by a persistent force (`add_force` keeps pushing
+/// until something resets it) reports one event per fixed step, all of them
+/// kept: an update of N ticks reports N. Then the ball falls asleep (2 s
+/// below 0.4 × length_unit units/s; the force does not keep it awake), and
+/// the pair reports nothing.
+#[test]
+fn p38_a_pressed_pair_reports_one_contact_force_per_tick_until_it_sleeps() {
+    let mut e = weightless_world();
+    e.process_commands(&[
+        spawn2d(1), setpos(1, 50.0, 0.0), body(1, 1), collider(1, 1, 10.0, 200.0),
+        // A ball of radius 5 touching the wall's face at x = 45.
+        spawn2d(0), setpos(0, 40.0, 0.0), body(0, 0), collider(0, 0, 5.0, 0.0), events(0, 0x02),
+    ]);
+    e.update(FIXED_DT);
+    // A force needs a live body: sent once the first tick has made it.
+    e.process_commands(&[f2(CommandType::ApplyForce, 0, 1000.0, 0.0)]);
+
+    let mut per_frame = Vec::new();
+    for _ in 0..30 {
+        e.update(FIXED_DT);
+        per_frame.push(e.physics.frame_contact_force_events.len());
+    }
+
+    let t0 = e.tick_count();
+    e.update(10.0 * FIXED_DT);
+    let ticks = e.tick_count() - t0;
+    let burst: Vec<_> = e.physics.frame_contact_force_events.iter()
+        .map(|ev| ((ev.entity_a.min(ev.entity_b), ev.entity_a.max(ev.entity_b)), ev.total_force_magnitude))
+        .collect();
+
+    // One-tick frames until the ball sleeps: the events of each.
+    let mut until_asleep = Vec::new();
+    while !asleep(&e, 0) && until_asleep.len() < 600 {
+        e.update(FIXED_DT);
+        until_asleep.push(e.physics.frame_contact_force_events.len());
+    }
+    let slept_at = e.tick_count();
+    e.update(10.0 * FIXED_DT);
+    let after_sleep = e.physics.frame_contact_force_events.len();
+    let n = until_asleep.len();
+    println!("P38 per frame {per_frame:?}; a {ticks}-tick update: {burst:?}; then {n} one-tick frames \
+        until asleep (tick {slept_at}), {} events in them, the last frame's {:?}; {after_sleep} after",
+        until_asleep.iter().sum::<usize>(), until_asleep.last());
+
+    assert!(per_frame.iter().all(|&n| n == 1), "one event per one-tick frame while awake: {per_frame:?}");
+    assert!(ticks > 1, "premise: a multi-tick update");
+    assert_eq!(burst.len() as u64, ticks, "an update of {ticks} ticks reports {ticks} events: {burst:?}");
+    assert!(burst.iter().all(|&(p, f)| p == (0, 1) && f > 0.0), "each names the pair, with a force: {burst:?}");
+    assert!(asleep(&e, 0), "the pressed ball falls asleep: the persistent force does not keep it awake");
+    let (last, awake) = until_asleep.split_last().unwrap();
+    assert!(awake.iter().all(|&n| n == 1), "one per tick while the ball is awake: {until_asleep:?}");
+    assert_eq!(*last, 0, "the tick that puts the ball to sleep reports none");
+    assert_eq!(after_sleep, 0, "a sleeping pair reports nothing");
+}
+
+/// The strict `>`: the same ball touching the same wall with no force between
+/// them is in contact (Rapier reports the contact's Started) and, awake,
+/// reports no contact force. A threshold below 0, or a `>=`, would report one
+/// per tick.
+#[test]
+fn p39_a_pair_touching_without_pushing_reports_no_contact_force() {
+    let mut e = weightless_world();
+    e.process_commands(&[
+        spawn2d(1), setpos(1, 50.0, 0.0), body(1, 1), collider(1, 1, 10.0, 200.0),
+        spawn2d(0), setpos(0, 40.0, 0.0), body(0, 0), collider(0, 0, 5.0, 0.0), events(0, 0x03),
+    ]);
+    let mut contacts = Vec::new();
+    let mut forces = 0;
+    for _ in 0..60 {
+        e.update(FIXED_DT);
+        contacts.extend(records(&e.physics.frame_collision_events));
+        forces += e.physics.frame_contact_force_events.len();
+    }
+    let awake = !asleep(&e, 0);
+    println!("P39 touching without a force: collisions {contacts:?}, {forces} contact-force events, awake {awake}");
+    assert_eq!(contacts, vec![((0, 1), 0, 0, 0)], "premise: the pair is in contact");
+    assert!(awake, "premise: the ball is awake (a sleeping pair reports nothing anyway)");
+    assert_eq!(forces, 0, "touching without pushing reports no contact force");
+}
+
+// ─────────────────────────────────────────────────────────────────
+// Step 8b: the physics world's base (decision 4 (iii-b, iii-c), P1).
+//
+// The default world is y-up at one world unit per meter: gravity (0, -9.81)
+// at length_unit 1. `Engine::configure_physics` takes a world only if its
+// gravity is finite and its units_per_meter a finite number above 0; it then
+// applies it and keeps it as the base that `reset` and `snapshot_restore`
+// rebuild the world from, and an invalid one changes nothing. A snapshot
+// carries its own gravity and length unit: they win over the restoring
+// engine's base, and the restore validates them the same way.
+// ─────────────────────────────────────────────────────────────────
+
+fn config(gx: f32, gy: f32, units_per_meter: f32) -> PhysicsConfig {
+    PhysicsConfig { units_per_meter, gravity: rapier2d::math::Vector::new(gx, gy) }
+}
+/// A world named by its gravity and scale (rule P2), set through
+/// `configure_physics`: it is also the engine's base.
+fn world_of(gx: f32, gy: f32, units_per_meter: f32) -> Engine {
+    let mut e = Engine::new();
+    assert!(e.configure_physics(config(gx, gy, units_per_meter)), "premise: a valid world");
+    e
+}
+/// The world the older tests above were written for, the engine's default
+/// until step 8b: gravity (0, +980), down in a y-down pixel space, at
+/// length_unit 100.
+fn pixel_world() -> Engine {
+    world_of(0.0, 980.0, 100.0)
+}
+/// The live world's gravity and length unit.
+fn live(e: &Engine) -> (f32, f32, f32) {
+    (e.physics.gravity.x, e.physics.gravity.y, e.physics.integration_parameters.length_unit)
+}
+
+/// The engine starts on the default world, its base and its live world; and
+/// `configure_physics` refuses a non-finite gravity, or a units_per_meter
+/// that is not a finite number above 0, changing neither, from the default
+/// world or from a configured one.
+#[test]
+fn p40_configure_physics_refuses_an_invalid_world_and_changes_nothing() {
+    let e = Engine::new();
+    assert_eq!(e.physics_base(), PhysicsConfig::default(), "the engine starts on the default base");
+    assert_eq!(live(&e), (0.0, -9.81, 1.0), "the default world is y-up at one unit per meter");
+    let invalid = [
+        ("NaN gravity x", config(f32::NAN, -9.81, 1.0)),
+        ("infinite gravity y", config(0.0, f32::INFINITY, 1.0)),
+        ("NaN units_per_meter", config(0.0, -9.81, f32::NAN)),
+        ("infinite units_per_meter", config(0.0, -9.81, f32::INFINITY)),
+        ("units_per_meter 0", config(0.0, -9.81, 0.0)),
+        ("units_per_meter -1", config(0.0, -9.81, -1.0)),
+    ];
+    for (start, mut e) in [("the default world", Engine::new()), ("a configured world", world_of(1.0, -20.0, 2.0))] {
+        let (base, world) = (e.physics_base(), live(&e));
+        for (name, cfg) in invalid {
+            assert!(!e.configure_physics(cfg), "{start}: {name} is refused");
+            assert_eq!(e.physics_base(), base, "{start}: {name} leaves the base");
+            assert_eq!(live(&e), world, "{start}: {name} leaves the live world");
+        }
+    }
+}
+
+/// A valid world is taken: `configure_physics` returns true, the live world
+/// takes its gravity and length unit, and it becomes the base; a second call
+/// replaces the first. Zero gravity is a world.
+#[test]
+fn p41_configure_physics_applies_a_valid_world_and_keeps_it_as_the_base() {
+    let mut e = Engine::new();
+    for cfg in [config(1.0, -20.0, 2.0), config(0.0, 0.0, 100.0)] {
+        assert!(e.configure_physics(cfg), "{cfg:?} is a world");
+        assert_eq!(e.physics_base(), cfg, "{cfg:?} is the base");
+        assert_eq!(live(&e), (cfg.gravity.x, cfg.gravity.y, cfg.units_per_meter), "{cfg:?} is the live world");
+    }
+}
+
+/// `reset` rebuilds the configured world, not the default one: it returns the
+/// engine to its base, as it returns the lighting to its defaults.
+#[cfg(feature = "dev-tools")]
+#[test]
+fn p42_reset_rebuilds_the_configured_world() {
+    let mut e = world_of(1.0, -20.0, 2.0);
+    e.process_commands(&[spawn2d(0), body(0, 0), collider(0, 0, 1.0, 0.0)]);
+    e.update(FIXED_DT);
+    assert_eq!(e.physics.body_count(), 1, "premise: a body to clear");
+    e.reset();
+    assert_eq!(e.physics.body_count(), 0, "reset clears the bodies");
+    assert_eq!(live(&e), (1.0, -20.0, 2.0), "reset rebuilds the configured world");
+    assert_eq!(e.physics_base(), config(1.0, -20.0, 2.0), "and keeps the base");
+}
+
+/// `snapshot_restore` rebuilds from the restoring engine's base, then the
+/// snapshot's own gravity and length unit win; the base stays the restoring
+/// engine's, so a reset afterwards returns to it. A snapshot without a
+/// physics section (one a build without physics-2d writes) restores onto the
+/// base.
+#[cfg(feature = "dev-tools")]
+#[test]
+fn p43_a_restore_takes_the_snapshots_world_over_the_base() {
+    let mut src = world_of(1.0, -20.0, 2.0);
+    src.process_commands(&[spawn2d(0), body(0, 0), collider(0, 0, 1.0, 0.0)]);
+    src.update(FIXED_DT);
+    let snapshot = src.snapshot_create();
+
+    let mut e = world_of(0.0, -5.0, 3.0);
+    assert!(e.snapshot_restore(&snapshot));
+    assert_eq!(e.physics.body_count(), 1, "premise: the snapshot's body is back");
+    assert_eq!(live(&e), (1.0, -20.0, 2.0), "the snapshot's world wins over the base");
+    assert_eq!(e.physics_base(), config(0.0, -5.0, 3.0), "the base stays the restoring engine's");
+    e.reset();
+    assert_eq!(live(&e), (0.0, -5.0, 3.0), "a reset after the restore returns to the base");
+
+    // HSNP v3 without a physics section: the header, an empty entity map, physics_present 0.
+    let mut bare = Vec::new();
+    bare.extend_from_slice(b"HSNP");
+    bare.extend_from_slice(&hyperion_core::engine::SNAPSHOT_VERSION.to_le_bytes());
+    bare.extend_from_slice(&0u64.to_le_bytes()); // tick
+    bare.extend_from_slice(&0u32.to_le_bytes()); // entity_count
+    bare.extend_from_slice(&0u32.to_le_bytes()); // map_len
+    bare.push(0); // physics_present
+    let mut e = world_of(0.0, -5.0, 3.0);
+    e.process_commands(&[spawn2d(0), body(0, 0), collider(0, 0, 1.0, 0.0)]);
+    e.update(FIXED_DT);
+    assert!(e.snapshot_restore(&bare), "premise: a snapshot without physics restores");
+    assert_eq!(e.physics.body_count(), 0, "the restored world is empty");
+    assert_eq!(live(&e), (0.0, -5.0, 3.0), "and it is the base");
+}
+
+/// The restore validates the snapshot's world as `configure_physics`
+/// validates its input: a non-finite gravity, or a length unit that is not a
+/// finite number above 0, fails the restore and leaves the engine as it was.
+#[cfg(feature = "dev-tools")]
+#[test]
+fn p44_a_snapshot_with_an_invalid_world_fails_to_restore() {
+    let snapshot = world_of(0.0, -20.0, 2.0).snapshot_create();
+    // The physics section opens with the world: gravity x, gravity y, length unit.
+    let world: Vec<u8> = [0.0f32, -20.0, 2.0].iter().flat_map(|v| v.to_le_bytes()).collect();
+    let at: Vec<usize> = (0..=snapshot.len() - 12).filter(|&i| snapshot[i..i + 12] == world[..]).collect();
+    assert_eq!(at.len(), 1, "premise: the snapshot holds its world once");
+    for (name, bad) in [
+        ("NaN gravity x", [f32::NAN, -20.0, 2.0]),
+        ("infinite gravity y", [0.0, f32::INFINITY, 2.0]),
+        ("NaN length unit", [0.0, -20.0, f32::NAN]),
+        ("infinite length unit", [0.0, -20.0, f32::INFINITY]),
+        ("length unit 0", [0.0, -20.0, 0.0]),
+        ("length unit -2", [0.0, -20.0, -2.0]),
+    ] {
+        let mut data = snapshot.clone();
+        for (k, v) in bad.iter().enumerate() {
+            data[at[0] + 4 * k..at[0] + 4 * k + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        let mut e = world_of(0.0, -5.0, 3.0);
+        e.process_commands(&[spawn2d(7)]);
+        assert!(!e.snapshot_restore(&data), "{name}: the restore fails");
+        assert_eq!(live(&e), (0.0, -5.0, 3.0), "{name}: the world is untouched");
+        assert!(e.entity_map.get(7).is_some(), "{name}: the entities are untouched");
+    }
+    let mut e = world_of(0.0, -5.0, 3.0);
+    assert!(e.snapshot_restore(&snapshot), "premise: the snapshot as written restores");
+    assert_eq!(live(&e), (0.0, -20.0, 2.0), "premise: with its world");
+}
+
+// ─────────────────────────────────────────────────────────────────
+// Step 8b Task 5: runtime SetGravity (57), up_explicit, state_hash.
+// ─────────────────────────────────────────────────────────────────
+
+#[test]
+fn p45_set_gravity_updates_gravity_and_wakes_sleeping_dynamic_bodies() {
+    let mut e = world_of(0.0, 0.0, 1.0);
+    e.process_commands(&[spawn2d(0), body(0, 0), collider(0, 0, 0.5, 0.0)]);
+    for _ in 0..300 {
+        e.update(FIXED_DT);
+    }
+    let h = e.world.get::<&PhysicsBodyHandle>(e.entity_map.get(0).unwrap()).unwrap().0;
+    assert!(e.physics.rigid_body_set[h].is_sleeping(), "premise: weightless dynamic body sleeps after rest");
+
+    // Same bit pattern leaves the body asleep.
+    e.process_commands(&[f2(CommandType::SetGravity, 0, 0.0, 0.0)]);
+    assert!(e.physics.rigid_body_set[h].is_sleeping(), "identical gravity bits must not wake sleeping bodies");
+
+    // Changing gravity bits wakes the dynamic body and pulls it in the new direction.
+    e.process_commands(&[f2(CommandType::SetGravity, 0, 0.0, 9.81)]);
+    assert_eq!((e.physics.gravity.x, e.physics.gravity.y), (0.0, 9.81));
+    assert!(!e.physics.rigid_body_set[h].is_sleeping(), "changed gravity must wake dynamic bodies");
+    for _ in 0..10 {
+        e.update(FIXED_DT);
+    }
+    assert!(pos_of(&e, 0).1 > 0.1, "woken body must move under new +y gravity, y={}", pos_of(&e, 0).1);
+}
+
+#[test]
+fn p46_set_gravity_rederives_derived_character_up_but_keeps_explicit_up() {
+    let mut e = world_of(0.0, -9.81, 1.0);
+    e.process_commands(&[
+        spawn2d(1), body(1, 2), collider(1, 0, 0.5, 0.0),
+        cmd(CommandType::CreateCharacterController, 1, [0u8; 16]),
+        spawn2d(2), body(2, 2), collider(2, 0, 0.5, 0.0),
+        cmd(CommandType::CreateCharacterController, 2, [0u8; 16]),
+        f2(CommandType::SetCharacterUp, 2, 1.0, 0.0),
+    ]);
+    e.update(FIXED_DT);
+
+    e.process_commands(&[f2(CommandType::SetGravity, 0, 0.0, 10.0)]);
+    let up1 = e.physics.character_map[&1].controller.up;
+    let up2 = e.physics.character_map[&2].controller.up;
+    assert_eq!((up1.x, up1.y), (0.0, -1.0), "derived controller up flips opposite +y gravity");
+    assert_eq!((up2.x, up2.y), (1.0, 0.0), "explicit SetCharacterUp survives SetGravity");
+
+    // Zero gravity falls back to +Y for derived controllers only.
+    e.process_commands(&[f2(CommandType::SetGravity, 0, 0.0, 0.0)]);
+    let up1_zero = e.physics.character_map[&1].controller.up;
+    let up2_zero = e.physics.character_map[&2].controller.up;
+    assert_eq!((up1_zero.x, up1_zero.y), (0.0, 1.0), "zero gravity falls back to +Y");
+    assert_eq!((up2_zero.x, up2_zero.y), (1.0, 0.0), "explicit up still preserved at zero gravity");
+    assert_eq!(e.physics_base(), config(0.0, -9.81, 1.0), "SetGravity never overwrites physics_base");
+}
+
+#[test]
+fn p47_non_finite_set_gravity_is_rejected_and_counted() {
+    let mut e = world_of(1.0, -9.81, 2.0);
+    let before = e.rejected_command_count();
+    e.process_commands(&[
+        f2(CommandType::SetGravity, 0, f32::NAN, -9.81),
+        f2(CommandType::SetGravity, 0, 0.0, f32::INFINITY),
+        f2(CommandType::SetGravity, 0, f32::NEG_INFINITY, 0.0),
+    ]);
+    assert_eq!(live(&e), (1.0, -9.81, 2.0), "non-finite SetGravity leaves gravity untouched");
+    assert_eq!(e.rejected_command_count(), before + 3, "each invalid SetGravity is counted");
+}
+
+#[cfg(feature = "dev-tools")]
+#[test]
+fn p48_state_hash_covers_gravity_length_unit_and_character_up() {
+    let a = world_of(0.0, -9.81, 1.0);
+    let b_grav = world_of(0.0, -20.0, 1.0);
+    let c_unit = world_of(0.0, -9.81, 2.0);
+    assert_ne!(a.state_hash(), b_grav.state_hash(), "state_hash must observe gravity");
+    assert_ne!(a.state_hash(), c_unit.state_hash(), "state_hash must observe length_unit");
+
+    let mut d1 = world_of(0.0, -9.81, 1.0);
+    d1.process_commands(&[
+        spawn2d(1), body(1, 2), collider(1, 0, 0.5, 0.0),
+        cmd(CommandType::CreateCharacterController, 1, [0u8; 16]),
+    ]);
+    let mut d2 = world_of(0.0, -9.81, 1.0);
+    d2.process_commands(&[
+        spawn2d(1), body(1, 2), collider(1, 0, 0.5, 0.0),
+        cmd(CommandType::CreateCharacterController, 1, [0u8; 16]),
+        f2(CommandType::SetCharacterUp, 1, 1.0, 0.0),
+    ]);
+    assert_ne!(d1.state_hash(), d2.state_hash(), "state_hash must observe controller up");
+}
+
+#[cfg(feature = "dev-tools")]
+#[test]
+fn p48b_state_hash_distinguishes_explicit_vs_derived_character_up() {
+    // Both engines start with gravity (0, -9.81), so controller.up is (0, 1)
+    // in both; only e_explicit locked it with SetCharacterUp(0, 1). Because a
+    // subsequent SetGravity flips e_derived's up and preserves e_explicit's,
+    // state_hash() must distinguish them immediately.
+    let mut e_derived = world_of(0.0, -9.81, 1.0);
+    e_derived.process_commands(&[
+        spawn2d(1), body(1, 2), collider(1, 0, 0.5, 0.0),
+        cmd(CommandType::CreateCharacterController, 1, [0u8; 16]),
+    ]);
+
+    let mut e_explicit = world_of(0.0, -9.81, 1.0);
+    e_explicit.process_commands(&[
+        spawn2d(1), body(1, 2), collider(1, 0, 0.5, 0.0),
+        cmd(CommandType::CreateCharacterController, 1, [0u8; 16]),
+        // Match default_character_up() bit-for-bit (-0.0, 1.0) while setting up_explicit = true.
+        f2(CommandType::SetCharacterUp, 1, -0.0, 1.0),
+    ]);
+    e_derived.update(FIXED_DT);
+    e_explicit.update(FIXED_DT);
+
+    assert_ne!(
+        e_derived.state_hash(),
+        e_explicit.state_hash(),
+        "state_hash must observe CharacterEntry::up_explicit even when controller.up matches bit-for-bit",
+    );
+}
+
+#[cfg(feature = "dev-tools")]
+#[test]
+fn p49_snapshot_restore_rederives_character_up_from_restored_gravity() {
+    let mut src = world_of(0.0, 980.0, 100.0);
+    src.process_commands(&[
+        spawn2d(1), body(1, 2), collider(1, 0, 5.0, 0.0),
+        cmd(CommandType::CreateCharacterController, 1, [0u8; 16]),
+    ]);
+    src.update(FIXED_DT);
+    let snapshot = src.snapshot_create();
+
+    let mut dst = world_of(0.0, -9.81, 1.0);
+    assert!(dst.snapshot_restore(&snapshot));
+    let up = dst.physics.character_map[&1].controller.up;
+    assert_eq!((up.x, up.y), (0.0, -1.0), "restore must derive controller up from restored gravity");
+}
+
+// ─────────────────────────────────────────────────────────────────
+// Step 8b Task 6: sorted character table, query filters, contracts.
+// ─────────────────────────────────────────────────────────────────
+
+fn collision_groups(id: u32, membership: u16, filter: u16) -> Command {
+    let packed = u32::from(membership) | (u32::from(filter) << 16);
+    let mut p = [0u8; 16];
+    p[0..4].copy_from_slice(&packed.to_le_bytes());
+    cmd(CommandType::SetCollisionGroups, id, p)
+}
+
+#[test]
+fn p50_character_states_table_is_sorted_and_tracks_lifecycle() {
+    let mut e = world_of(0.0, -9.81, 1.0);
+    e.process_commands(&[
+        spawn2d(9), body(9, 2), collider(9, 0, 0.5, 0.0), cmd(CommandType::CreateCharacterController, 9, [0u8; 16]),
+        spawn2d(2), body(2, 2), collider(2, 0, 0.5, 0.0), cmd(CommandType::CreateCharacterController, 2, [0u8; 16]),
+        spawn2d(5), body(5, 2), collider(5, 0, 0.5, 0.0), cmd(CommandType::CreateCharacterController, 5, [0u8; 16]),
+        // Entity 10 has a body & collider, no controller: must never enter the table.
+        spawn2d(10), setpos(10, 50.0, 0.0), body(10, 1), collider(10, 0, 0.5, 0.0),
+    ]);
+    e.update(FIXED_DT);
+    assert_eq!(e.character_states(), &[2, 0, 5, 0, 9, 0], "table must be sorted by external id");
+
+    // Destroy controller 5 and despawn entity 9; update(0.0) (zero ticks) must still refill the table.
+    e.process_commands(&[
+        cmd(CommandType::DestroyCharacterController, 5, [0u8; 16]),
+        despawn(9),
+    ]);
+    e.update(0.0);
+    assert_eq!(e.character_states(), &[2, 0], "destroyed controller and despawned entity leave the table immediately");
+    assert!(!e.physics.character_map.contains_key(&10));
+}
+
+#[test]
+fn p51_character_states_table_encodes_grounded_and_sliding_bits() {
+    // Grounded = bit 0 (1), is_sliding_down_slope = bit 1 (2).
+    let mut e = world_of(0.0, -9.81, 1.0);
+    // Entity 1: floor at y = -2.0 (box 20x2 => top at y = -1.0).
+    // Entity 2: character ball r=0.5 at (0, 0) pushed down to floor -> grounded=true, sliding=false => bits=1.
+    e.process_commands(&[
+        spawn2d(1), setpos(1, 0.0, -2.0), body(1, 1), collider(1, 1, 20.0, 2.0),
+        spawn2d(2), setpos(2, 0.0, 0.0), body(2, 2), collider(2, 0, 0.5, 0.0),
+        cmd(CommandType::CreateCharacterController, 2, [0u8; 16]),
+        // Entity 3: tall vertical wall at x = 101.5 (box 1x20 => left face at x = 101.0), far from floor [-10, 10].
+        // Entity 4: airborne character ball r=0.5 at (100.0, 0.0) pushed diagonally (1.0, -1.0) into wall at x=101.0.
+        spawn2d(3), setpos(3, 101.5, 0.0), body(3, 1), collider(3, 1, 1.0, 20.0),
+        spawn2d(4), setpos(4, 100.0, 0.0), body(4, 2), collider(4, 0, 0.5, 0.0),
+        cmd(CommandType::CreateCharacterController, 4, [0u8; 16]),
+    ]);
+    e.update(FIXED_DT);
+
+    // Settle entity 2 onto the floor, then walk horizontally across it (grounded, not sliding -> bits 1).
+    e.process_commands(&[f2(CommandType::MoveCharacter, 2, 0.0, -0.6)]);
+    e.update(FIXED_DT);
+    e.process_commands(&[
+        f2(CommandType::MoveCharacter, 2, 0.2, 0.0),
+        f2(CommandType::MoveCharacter, 4, 1.0, -1.0),
+    ]);
+    e.update(FIXED_DT);
+    assert_eq!(e.character_states(), &[2, 1, 4, 2], "grounded -> bit0 (1); airborne push down wall -> bit1 (2)");
+}
+
+#[test]
+fn p52_query_filters_sensors_groups_and_exclude() {
+    let mut e = world_of(0.0, 0.0, 1.0);
+    let mut sensor_flag = [0u8; 16];
+    sensor_flag[0] = 1;
+    // Entity 1 (at x=5): sensor; Entity 2 (at x=10): solid with membership=0x0001, filter=0x0002;
+    // Entity 3 (at x=0): solid enclosing the ray origin (radius 2).
+    e.process_commands(&[
+        spawn2d(1), setpos(1, 5.0, 0.0), body(1, 1), collider(1, 1, 2.0, 2.0),
+        cmd(CommandType::SetColliderSensor, 1, sensor_flag),
+        spawn2d(2), setpos(2, 10.0, 0.0), body(2, 1), collider(2, 1, 2.0, 2.0),
+        collision_groups(2, 0x0001, 0x0002),
+        spawn2d(3), setpos(3, 0.0, 0.0), body(3, 1), collider(3, 0, 2.0, 0.0),
+    ]);
+    e.update(FIXED_DT);
+
+    // flags = 0 keeps QueryFilter::default() (hits sensor 1).
+    assert_eq!(e.physics_raycast(3.0, 0.0, 1.0, 0.0, 20.0, 0, 0, 0), 1);
+
+    // EXCLUDE_SENSORS skips sensor 1 and hits solid 2; overlaps skip sensor 1 too.
+    assert_eq!(e.physics_raycast(3.0, 0.0, 1.0, 0.0, 20.0, QUERY_EXCLUDE_SENSORS, 0, 0), 2);
+    assert_eq!(e.physics_overlap_aabb(3.0, -2.0, 12.0, 2.0, 0, 0, 0), 2);
+    assert_eq!(e.physics_overlap_results(), vec![1, 2]);
+    assert_eq!(e.physics_overlap_aabb(3.0, -2.0, 12.0, 2.0, QUERY_EXCLUDE_SENSORS, 0, 0), 1);
+    assert_eq!(e.physics_overlap_results(), vec![2]);
+    assert_eq!(e.physics_overlap_circle(7.5, 0.0, 5.0, QUERY_EXCLUDE_SENSORS, 0, 0), 1);
+    assert_eq!(e.physics_overlap_results(), vec![2]);
+
+    // USE_GROUPS (And mode): entity 2 is (membership=0x0001, filter=0x0002).
+    // Query matching it needs (membership=0x0002, filter=0x0001) -> packed (0x0001 << 16) | 0x0002 = 0x0001_0002.
+    let match_groups = 0x0001_0002u32;
+    let swapped_groups = 0x0002_0001u32;
+    assert_eq!(e.physics_raycast(7.0, 0.0, 1.0, 0.0, 10.0, QUERY_USE_GROUPS, match_groups, 0), 2);
+    assert_eq!(e.physics_raycast(7.0, 0.0, 1.0, 0.0, 10.0, QUERY_USE_GROUPS, swapped_groups, 0), -1, "swapped halves must miss");
+    assert_eq!(e.physics_overlap_aabb(8.0, -2.0, 12.0, 2.0, QUERY_USE_GROUPS, match_groups, 0), 1);
+    assert_eq!(e.physics_overlap_aabb(8.0, -2.0, 12.0, 2.0, QUERY_USE_GROUPS, swapped_groups, 0), 0);
+    assert_eq!(e.physics_overlap_circle(10.0, 0.0, 2.0, QUERY_USE_GROUPS, match_groups, 0), 1);
+    assert_eq!(e.physics_overlap_circle(10.0, 0.0, 2.0, QUERY_USE_GROUPS, swapped_groups, 0), 0);
+
+    // USE_EXCLUDE: solid ray starting inside entity 3 hits 3 at flags=0, skips 3 with exclude=3.
+    assert_eq!(e.physics_raycast(0.0, 0.0, 1.0, 0.0, 20.0, 0, 0, 0), 3);
+    assert_eq!(e.physics_raycast(0.0, 0.0, 1.0, 0.0, 20.0, QUERY_USE_EXCLUDE | QUERY_EXCLUDE_SENSORS, 0, 3), 2);
+    assert_eq!(e.physics_overlap_aabb(-3.0, -3.0, 12.0, 3.0, QUERY_USE_EXCLUDE | QUERY_EXCLUDE_SENSORS, 0, 3), 1);
+    assert_eq!(e.physics_overlap_results(), vec![2]);
+    assert_eq!(e.physics_overlap_circle(5.0, 0.0, 8.0, QUERY_USE_EXCLUDE | QUERY_EXCLUDE_SENSORS, 0, 3), 1);
+    assert_eq!(e.physics_overlap_results(), vec![2]);
+    // Excluding a non-existent id must not panic.
+    assert_eq!(e.physics_raycast(0.0, 0.0, 1.0, 0.0, 20.0, QUERY_USE_EXCLUDE, 0, 9999), 3);
+}
+
+#[test]
+fn p53_sensor_teleport_cycles_emit_exact_counts() {
+    let mut e = world_of(0.0, 0.0, 1.0);
+    let mut sensor_flag = [0u8; 16];
+    sensor_flag[0] = 1;
+    e.process_commands(&[
+        spawn2d(1), setpos(1, 0.0, 0.0), body(1, 1), collider(1, 1, 2.0, 2.0),
+        cmd(CommandType::SetColliderSensor, 1, sensor_flag), events(1, 1),
+        spawn2d(2), setpos(2, 20.0, 0.0), body(2, 0), collider(2, 0, 0.5, 0.0),
+        events(2, 1),
+    ]);
+    e.update(FIXED_DT);
+    assert!(e.physics.frame_collision_events.is_empty());
+
+    const K: usize = 4;
+    let mut started = 0;
+    let mut stopped = 0;
+    for _ in 0..K {
+        e.process_commands(&[teleport(2, 0.0, 0.0, 0.0)]);
+        e.update(FIXED_DT);
+        assert_eq!(e.physics.frame_collision_events.len(), 1);
+        let ev = e.physics.frame_collision_events[0];
+        assert_eq!((ev.event_type, ev.is_sensor, ev.removed), (0, 1, 0));
+        started += 1;
+
+        e.process_commands(&[teleport(2, 20.0, 0.0, 0.0)]);
+        e.update(FIXED_DT);
+        assert_eq!(e.physics.frame_collision_events.len(), 1);
+        let ev = e.physics.frame_collision_events[0];
+        assert_eq!((ev.event_type, ev.is_sensor, ev.removed), (1, 1, 0));
+        stopped += 1;
+    }
+    assert_eq!((started, stopped), (K, K));
+}
+
+#[test]
+fn p54_started_precedes_stopped_in_one_multi_tick_update() {
+    let mut e = world_of(0.0, 0.0, 1.0);
+    let mut sensor_flag = [0u8; 16];
+    sensor_flag[0] = 1;
+    // Thin sensor at x=0 (width 0.4 => [-0.2, 0.2]); dynamic ball at x=-2.0 accelerated via impulse across one 6-tick frame.
+    e.process_commands(&[
+        spawn2d(1), setpos(1, 0.0, 0.0), body(1, 1), collider(1, 1, 0.4, 4.0),
+        cmd(CommandType::SetColliderSensor, 1, sensor_flag), events(1, 1),
+        spawn2d(2), setpos(2, -2.0, 0.0), body(2, 0), collider(2, 0, 0.2, 0.0),
+        events(2, 1),
+    ]);
+    e.update(FIXED_DT); // create bodies at x=-2.0 first
+    e.process_commands(&[f2(CommandType::ApplyImpulse, 2, 4.0, 0.0)]);
+    e.update(FIXED_DT * 6.0);
+    let evs = &e.physics.frame_collision_events;
+    assert_eq!(evs.len(), 2, "must emit exactly Started and Stopped in one multi-tick update, got {:?}", evs);
+    assert_eq!(evs[0].event_type, 0, "Started must precede Stopped");
+    assert_eq!(evs[1].event_type, 1, "Stopped must follow Started");
+}
+
+#[test]
+fn p55_queries_are_blind_until_first_fixed_step_after_creation() {
+    let mut e = world_of(0.0, 0.0, 1.0);
+    e.process_commands(&[spawn2d(1), setpos(1, 0.0, 0.0), body(1, 1), collider(1, 1, 2.0, 2.0)]);
+    e.update(0.0); // 0 fixed steps -> PendingRigidBody/PendingCollider not flushed to Rapier yet!
+    assert_eq!(e.physics_raycast(-5.0, 0.0, 1.0, 0.0, 20.0, 0, 0, 0), -1);
+    assert_eq!(e.physics_overlap_aabb(-2.0, -2.0, 2.0, 2.0, 0, 0, 0), 0);
+    assert_eq!(e.physics_overlap_circle(0.0, 0.0, 3.0, 0, 0, 0), 0);
+
+    e.update(FIXED_DT); // first fixed step creates the Rapier body & collider and updates BroadPhase
+    assert_eq!(e.physics_raycast(-5.0, 0.0, 1.0, 0.0, 20.0, 0, 0, 0), 1);
+    assert_eq!(e.physics_overlap_aabb(-2.0, -2.0, 2.0, 2.0, 0, 0, 0), 1);
+    assert_eq!(e.physics_overlap_circle(0.0, 0.0, 3.0, 0, 0, 0), 1);
 }

@@ -1,0 +1,113 @@
+{
+  "format": "hyperion-step8b-harness/1",
+  "head": "605ad11",
+  "adapterLine": "[Hyperion] WebGPU adapter: amd / rdna-3, subgroups 32-64",
+  "date": "2026-12-10T18:37:00.000Z",
+  "mode": "A",
+  "search": "?mode=A&bench",
+  "wasmFeatures": {
+    "physics2d": false,
+    "devTools": false,
+    "physicsDebug": false
+  },
+  "adapter": {
+    "vendor": "amd",
+    "architecture": "rdna-3",
+    "description": ""
+  },
+  "chrome": [
+    {
+      "brand": "Google Chrome",
+      "version": "159.0.8154.58"
+    },
+    {
+      "brand": "Not/A)Brand",
+      "version": "8.0.0.0"
+    },
+    {
+      "brand": "Chromium",
+      "version": "159.0.8154.58"
+    }
+  ],
+  "canvas": [1715, 1092],
+  "css": [980, 624],
+  "dpr": 1.75,
+  "viteWsCloses": [],
+  "tabs": {
+    "Primitives": {
+      "summary": "0/9 passed · 9 skipped",
+      "failed": [],
+      "pending": [],
+      "setupMs": 768,
+      "timedOut": false
+    },
+    "Scene Graph": {
+      "summary": "1/5 passed · 4 skipped",
+      "failed": [],
+      "pending": [],
+      "setupMs": 622,
+      "timedOut": false
+    },
+    "Input": {
+      "summary": "1/6 passed · 1 skipped",
+      "failed": [],
+      "pending": [
+        "⏳Keyboard callback",
+        "⏳Click callback",
+        "⏳Pointer move callback",
+        "⏳Scroll callback"
+      ],
+      "setupMs": 601,
+      "timedOut": false
+    },
+    "Audio": {
+      "summary": "4/4 passed",
+      "failed": [],
+      "pending": [],
+      "setupMs": 619,
+      "timedOut": false
+    },
+    "Particles": {
+      "summary": "0/4 passed · 4 skipped",
+      "failed": [],
+      "pending": [],
+      "setupMs": 601,
+      "timedOut": false
+    },
+    "Rendering FX": {
+      "summary": "0/4 passed · 4 skipped",
+      "failed": [],
+      "pending": [],
+      "setupMs": 638,
+      "timedOut": false
+    },
+    "Lighting": {
+      "summary": "4/16 passed · 12 skipped",
+      "failed": [],
+      "pending": [],
+      "setupMs": 787,
+      "timedOut": false
+    },
+    "Debug Tools": {
+      "summary": "6/7 passed · 1 skipped",
+      "failed": [],
+      "pending": [],
+      "setupMs": 804,
+      "timedOut": false
+    },
+    "Lifecycle": {
+      "summary": "1/6 passed · 5 skipped",
+      "failed": [],
+      "pending": [],
+      "setupMs": 717,
+      "timedOut": false
+    },
+    "2D Twins": {
+      "summary": "0/7 passed · 7 skipped",
+      "failed": [],
+      "pending": [],
+      "setupMs": 650,
+      "timedOut": false
+    }
+  }
+}

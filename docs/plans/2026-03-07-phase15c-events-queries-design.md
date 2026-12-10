@@ -5,6 +5,8 @@
 > **Scope**: Collision event WASM exports, PhysicsAPI with callbacks, sensor sugar, raycast, AABB overlap, circle overlap (Mode C only)
 > **Prerequisites**: Phase 15b complete (PhysicsWorld, step, sync pre/post, event accumulation, despawn cleanup)
 > **Design doc parent**: `docs/plans/2026-03-07-phase15-physics-rapier2d-design.md`
+>
+> **Note (2026-12-05, Step 8b):** This 15c doc captured initial Mode C wiring. In the current codebase (Step 8b), `HyperionCollisionEvent` uses byte 10 for `removed: u8` (byte 11 `_pad: u8`), events and sorted character states travel across Modes A, B, and C inside `PhysicsFrame` on `tick-done` (beside `renderState`), and `PhysicsAPI.raycast` / `queryAABB` / `queryCircle` return `Promise`s accepting `PhysicsQueryOptions` (`includeSensors`, `groups`, `exclude`) backed by filtered WASM exports (`8`/`7`/`6` args).
 
 ---
 
@@ -62,6 +64,8 @@ pub struct HyperionCollisionEvent {
     pub _pad: [u8; 2],       // 2B alignment
 }  // 12 bytes total, 4-byte aligned
 ```
+
+> **Note (2026-12-05, Step 8b):** Byte 10 is now `pub removed: u8` (`1` when either collider left the simulation before/during the step), with `pub _pad: u8` at byte 11.
 
 ### 3.2 HyperionContactForceEvent (modified)
 

@@ -91,6 +91,8 @@ export const enum CommandType {
   SetAmbientLight = 55,
   /** Active lighting backend (0=off, 1=lit, 2=gi). Engine-level: entity_id = 0. */
   SetLightingBackend = 56,
+  /** Physics gravity at runtime (gx, gy). Engine-level: entity_id = 0. */
+  SetGravity = 57,
 }
 
 /** Payload sizes in bytes for each command type (excluding type + entity_id). */
@@ -166,6 +168,7 @@ export const PAYLOAD_SIZES: Record<CommandType, number> = {
   [CommandType.SetLightingFlags]: 1,           // flag bitmask (u8)
   [CommandType.SetAmbientLight]: 16,           // r + g + b + intensity (4 × f32)
   [CommandType.SetLightingBackend]: 1,         // backend id (u8)
+  [CommandType.SetGravity]: 8,                 // gx + gy (2 × f32)
 };
 
 export class RingBufferProducer {
@@ -192,11 +195,12 @@ export class RingBufferProducer {
     this.f32View = new Float32Array(buffer, HEADER_SIZE, this.capacity / 4);
   }
 
-  private get writeHead(): number {
+  /** Current ring write head offset in bytes `[0, capacity)`. */
+  get writeHead(): number {
     return Atomics.load(this.header, WRITE_HEAD_OFFSET);
   }
 
-  private set writeHead(val: number) {
+  private setWriteHead(val: number): void {
     Atomics.store(this.header, WRITE_HEAD_OFFSET, val);
   }
 
@@ -290,7 +294,7 @@ export class RingBufferProducer {
     }
 
     // Commit write head
-    this.writeHead = pos % this.capacity;
+    this.setWriteHead(pos % this.capacity);
     return true;
   }
 
@@ -370,20 +374,28 @@ export function createRingBuffer(capacity: number): SharedArrayBuffer | ArrayBuf
 }
 
 /**
- * Extract unread bytes from a ring buffer SharedArrayBuffer.
+ * Extract unread bytes from a ring buffer SharedArrayBuffer up to `limit` (or the
+ * current write head if omitted).
  *
  * Returns a contiguous Uint8Array of command bytes (handling wrap-around)
- * and advances the read head to the current write head.
+ * and advances the read head to that boundary. Pinning `limit` to the write
+ * head recorded right after a frame's flush guarantees tick `k` consumes only
+ * commands flushed before tick `k` (never later frames' commands), at the cost
+ * that under worker lag the ring holds up to one extra frame of commands until
+ * the subsequent tick catches up.
  *
- * Used by the Worker to bridge SAB → engine_push_commands().
+ * Used by the Worker (and Mode C) to bridge SAB → engine_push_commands().
  */
-export function extractUnread(sab: SharedArrayBuffer): {
+export function extractUnread(
+  sab: SharedArrayBuffer,
+  limit?: number,
+): {
   bytes: Uint8Array;
   capacity: number;
 } {
   const header = new Int32Array(sab, 0, 8);
   const capacity = sab.byteLength - HEADER_SIZE;
-  const writeHead = Atomics.load(header, WRITE_HEAD_OFFSET);
+  const writeHead = limit !== undefined ? limit : Atomics.load(header, WRITE_HEAD_OFFSET);
   const readHead = Atomics.load(header, READ_HEAD_OFFSET);
 
   if (writeHead === readHead) {
