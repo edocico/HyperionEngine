@@ -216,13 +216,21 @@ export interface Renderer {
   destroy(): void;
 }
 
-export async function createRenderer(
-  canvas: HTMLCanvasElement | OffscreenCanvas,
-  onDeviceLost?: (reason: string) => void,
-  scatterThreshold?: number,
-): Promise<Renderer> {
-  // --- 1. Initialize WebGPU ---
-  const adapter = await navigator.gpu.requestAdapter();
+export interface AcquiredWebGpuDevice {
+  readonly adapter: GPUAdapter;
+  readonly device: GPUDevice;
+  readonly compressedFormat: GPUTextureFormat | null;
+  readonly useSubgroups: boolean;
+  readonly hasSubgroupId: boolean;
+  readonly timestampSupported: boolean;
+}
+
+/**
+ * Acquire a WebGPU adapter and device cleanly without touching any canvas.
+ * Mode A calls this in Phase 1 (`prepare`) before `transferControlToOffscreen()`.
+ */
+export async function acquireWebGpuDevice(): Promise<AcquiredWebGpuDevice> {
+  const adapter = await navigator.gpu?.requestAdapter();
   if (!adapter) throw new Error("No WebGPU adapter");
   const adapterDescription = describeAdapter(adapter.info);
   if (adapterDescription.fallback) console.warn(adapterDescription.message);
@@ -269,12 +277,36 @@ export async function createRenderer(
     console.info('[Hyperion] Cull: atomic path (the subgroup path needs subgroups of exactly 32 lanes)');
   }
 
+  return {
+    adapter,
+    device,
+    compressedFormat,
+    useSubgroups,
+    hasSubgroupId: subgroupSupport.hasSubgroupId,
+    timestampSupported,
+  };
+}
+
+export async function createRenderer(
+  canvas: HTMLCanvasElement | OffscreenCanvas,
+  onDeviceLost?: (reason: string) => void,
+  scatterThreshold?: number,
+  preAcquired?: AcquiredWebGpuDevice,
+): Promise<Renderer> {
+  // --- 1. Initialize WebGPU ---
+  const { device, compressedFormat, useSubgroups, hasSubgroupId, timestampSupported } =
+    preAcquired ?? (await acquireWebGpuDevice());
+
+  let destroyed = false;
   device.lost.then((info) => {
-    console.error(`[Hyperion] GPU device lost: ${info.message}`);
-    onDeviceLost?.(info.message);
+    if (destroyed && info.reason === 'destroyed') return;
+    const reason = info.message || info.reason || 'unknown';
+    console.error(`[Hyperion] GPU device lost: ${reason}`);
+    onDeviceLost?.(reason);
   });
 
-  const context = canvas.getContext("webgpu")!;
+  const context = canvas.getContext("webgpu");
+  if (!context) throw new Error('Failed to acquire WebGPU canvas context');
   const format = navigator.gpu.getPreferredCanvasFormat();
   context.configure({ device, format, alphaMode: "opaque" });
   const dev = typeof __DEV__ !== 'undefined' && __DEV__;
@@ -394,7 +426,7 @@ export async function createRenderer(
   CullPass.SHADER_SOURCE = prepareShaderSource(
     cullShaderCode,
     useSubgroups,
-    useSubgroups && subgroupSupport.hasSubgroupId,
+    useSubgroups && hasSubgroupId,
   );
   // The six per-type modules and the uber, composed from the pieces, before
   // RenderGraphHost builds the first graph: ForwardPass.setup needs both.
@@ -410,7 +442,7 @@ export async function createRenderer(
   CullPass.SUBGROUP_CONFIG = {
     useSubgroups,
     subgroupSize: 32,  // the only width the subgroup path supports: see subgroupCullSupported
-    useSubgroupId: useSubgroups && subgroupSupport.hasSubgroupId,
+    useSubgroupId: useSubgroups && hasSubgroupId,
   };
 
   // --- 6b. ScatterPass for partial GPU upload (created with the graph, step 8c) ---
@@ -705,7 +737,7 @@ export async function createRenderer(
     cull: {
       read: () => CullPass.SHADER_SOURCE,
       write: (src) => { CullPass.SHADER_SOURCE = src; },
-      prepare: (src) => prepareShaderSource(src, useSubgroups, useSubgroups && subgroupSupport.hasSubgroupId),
+      prepare: (src) => prepareShaderSource(src, useSubgroups, useSubgroups && hasSubgroupId),
       probe: probe(() => new CullPass()),
       usedBy: inEveryMode,
     },
@@ -1210,6 +1242,7 @@ export async function createRenderer(
 
     destroy() {
       cancelPieceReloads();
+      destroyed = true;
       debugProbe?.destroy();
       sortProbe?.destroy();
       gpuProfiler?.destroy();

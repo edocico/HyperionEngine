@@ -2,79 +2,18 @@
 
 /**
  * Render Worker (Mode A only).
- * Receives an OffscreenCanvas and renders entities using WebGPU
- * with a GPU-driven pipeline (compute culling + indirect draw).
- * Render state arrives from the ECS Worker via a MessageChannel port.
- *
- * Uses createRenderer() from renderer.ts to avoid duplicating the
- * full pipeline setup (two bind groups, TextureManager, etc.).
+ * Thin worker shell wiring `self` to `createRenderWorkerRuntime()`.
  */
 
-import { Camera } from "./camera";
-import { createRenderer, type Renderer } from "./renderer";
-import type { LightingQuality } from "./lighting-api";
-import { toGPURenderState, type WorkerRenderState } from "./worker-render-state";
+import { acquireWebGpuDevice, createRenderer } from "./renderer";
+import { createRenderWorkerRuntime, type RenderWorkerInMessage } from "./render-worker-runtime";
 
-const camera = new Camera();
-let renderer: Renderer | null = null;
-let offscreenCanvas: OffscreenCanvas | null = null;
+const runtime = createRenderWorkerRuntime({
+  post: (msg) => self.postMessage(msg),
+  acquireDevice: acquireWebGpuDevice,
+  createRenderer,
+});
 
-let latestRenderState: WorkerRenderState | null = null;
-let pendingQuality: LightingQuality | null = null;
-
-self.onmessage = async (event: MessageEvent) => {
-  const msg = event.data;
-
-  if (msg.type === "init") {
-    try {
-      offscreenCanvas = msg.canvas as OffscreenCanvas;
-      const width = msg.width as number;
-      const height = msg.height as number;
-
-      offscreenCanvas.width = width;
-      offscreenCanvas.height = height;
-
-      renderer = await createRenderer(offscreenCanvas);
-      if (pendingQuality) renderer.setLightingQuality(pendingQuality);
-
-      const aspect = width / height;
-      camera.setOrthographic(20 * aspect, 20, -1, 1000);
-
-      msg.ecsPort.onmessage = (e: MessageEvent) => {
-        if (e.data.renderState) {
-          latestRenderState = e.data.renderState;
-        }
-      };
-
-      renderLoop();
-      self.postMessage({ type: "ready" });
-    } catch (e) {
-      self.postMessage({ type: "error", error: String(e) });
-    }
-  } else if (msg.type === "lighting-quality") {
-    // May arrive while createRenderer is still pending: kept and applied then.
-    pendingQuality = msg.quality as LightingQuality;
-    renderer?.setLightingQuality(pendingQuality);
-  } else if (msg.type === "resize") {
-    const width = msg.width as number;
-    const height = msg.height as number;
-    if (offscreenCanvas) {
-      offscreenCanvas.width = width;
-      offscreenCanvas.height = height;
-    }
-    const aspect = width / height;
-    camera.setOrthographic(20 * aspect, 20, -1, 1000);
-  }
+self.onmessage = (event: MessageEvent<RenderWorkerInMessage>) => {
+  void runtime.onMessage(event.data);
 };
-
-function renderLoop(): void {
-  function renderFrame() {
-    if (renderer && latestRenderState && latestRenderState.entityCount > 0) {
-      renderer.render(toGPURenderState(latestRenderState), camera);
-    }
-
-    requestAnimationFrame(renderFrame);
-  }
-
-  requestAnimationFrame(renderFrame);
-}
