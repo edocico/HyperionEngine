@@ -2,9 +2,8 @@
  * ECS Inspector Plugin — HTML overlay panel for inspecting entity components.
  *
  * Toggle: F12 key (configurable).
- * Dual data channels:
- *   - Fast path: reads SystemViews.entityIds every frame for entity list
- *   - Slow path: polls WASM debug_get_components() every 200ms for selected entity detail
+ * Data source:
+ *   - Reads SystemViews.entityIds and transforms/bounds every frame (renders an empty detail when selected not in frame)
  *
  * DOM construction uses createElement + textContent (no innerHTML with untrusted content).
  */
@@ -12,6 +11,7 @@
 import type { HyperionPlugin, PluginCleanup } from '../plugin';
 import type { PluginContext } from '../plugin-context';
 import type { HookFn } from '../game-loop';
+import type { SelectionManager } from '../selection';
 import type { SystemViews } from '../system-views';
 export interface EcsInspectorOptions {
   toggleKey?: string;
@@ -57,11 +57,7 @@ export function ecsInspectorPlugin(options?: EcsInspectorOptions): HyperionPlugi
     install(ctx: PluginContext): PluginCleanup {
       const engine = ctx.engine as {
         input: { onKey(code: string, fn: (code: string) => void): () => void };
-        selection: {
-          select(id: number): void;
-          deselect(id: number): void;
-          selectedIds(): Set<number>;
-        };
+        selection: Pick<SelectionManager, 'select' | 'deselect' | 'isSelected' | 'selectedIds'> | null;
       };
 
       let panel: HTMLDivElement | null = null;
@@ -112,15 +108,16 @@ export function ecsInspectorPlugin(options?: EcsInspectorOptions): HyperionPlugi
 
         // Rebuild list
         entityListEl.textContent = '';
-        const selected = engine.selection.selectedIds();
         for (let i = 0; i < views.entityCount; i++) {
           const id = views.entityIds[i];
+          const isSelected = engine.selection?.isSelected(id) ?? false;
           const row = document.createElement('div');
-          row.style.cssText = `cursor:pointer;padding:2px 4px;border-radius:3px;${selected.has(id) ? 'background:#335;' : ''}`;
+          row.style.cssText = `cursor:pointer;padding:2px 4px;border-radius:3px;${isSelected ? 'background:#335;' : ''}`;
           row.textContent = `Entity #${id}`;
           row.addEventListener('click', () => {
             selectedEntityId = id;
-            engine.selection.select(id);
+            engine.selection?.select(id);
+            lastEntityIds = null;
           });
           entityListEl!.appendChild(row);
         }

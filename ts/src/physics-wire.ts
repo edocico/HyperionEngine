@@ -213,8 +213,11 @@ export function encodeQueryFilter(options?: PhysicsQueryOptions): EncodedQueryFi
     groups = (((options.groups.filter & 0xffff) << 16) | (options.groups.membership & 0xffff)) >>> 0;
   }
   if (options?.exclude !== undefined) {
-    flags |= QUERY_USE_EXCLUDE;
-    exclude = options.exclude >>> 0;
+    const ex = options.exclude;
+    if (Number.isInteger(ex) && ex >= 0 && ex <= 0xffffffff) {
+      flags |= QUERY_USE_EXCLUDE;
+      exclude = ex;
+    }
   }
 
   return { flags, groups, exclude };

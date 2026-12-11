@@ -155,11 +155,18 @@ describe('createRenderWorkerRuntime (Step 10)', () => {
     h.flushFrame();
     expect(h.renderCalls[0].aspect).toBeCloseTo(1280 / 640, 5);
 
-    // Zero-height resize afterwards must keep camera finite (no Infinity/NaN).
+    // Zero-height and zero-width resizes afterwards must keep camera finite (no Infinity/NaN) and clamp canvas >= 1.
     await h.runtime.onMessage({ type: 'resize', width: 800, height: 0 });
     h.flushFrame();
     expect(Number.isFinite(h.renderCalls[1].width)).toBe(true);
     expect(Number.isFinite(h.renderCalls[1].height)).toBe(true);
+
+    await h.runtime.onMessage({ type: 'resize', width: 0, height: 600 });
+    h.flushFrame();
+    expect(Number.isFinite(h.renderCalls[2].width)).toBe(true);
+    expect(Number.isFinite(h.renderCalls[2].height)).toBe(true);
+    expect(canvas.width).toBeGreaterThanOrEqual(1);
+    expect(canvas.height).toBeGreaterThanOrEqual(1);
   });
 
   it('renderLoop skips null renderState, renders BOTH non-empty and empty-world states', async () => {

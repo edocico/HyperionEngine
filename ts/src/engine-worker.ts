@@ -17,5 +17,7 @@ const runtime = createEngineWorkerRuntime({
 });
 
 self.onmessage = (event: MessageEvent<EngineWorkerInMessage>) => {
-  void runtime.onMessage(event.data);
+  runtime.onMessage(event.data).catch((e) => {
+    self.postMessage({ type: 'error', error: e instanceof Error ? e.message : String(e) });
+  });
 };

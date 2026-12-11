@@ -258,8 +258,8 @@ const HALF_TURN: BlockMap = (i, j) => [3 - i, 3 - j];
 
 /** The square's symmetries but the identity and what each says about the mapping; a quarter turn's cause depends on the read (cookieVerdict). */
 const SYMMETRIES: Array<{ map: BlockMap; cause: string; quarter?: true }> = [
-  { map: (i, j) => [3 - i, j], cause: 'every block read as its mirror left to right: u is flipped' },
-  { map: (i, j) => [i, 3 - j], cause: 'every block read as its mirror top to bottom: v is flipped (the uv convention): light-accum.wgsl misses the flip of sampleTierOrWhite before the cookie sample, or its out.uv is not the quad uv' },
+  { map: (i, j) => [3 - i, j], cause: "every block read as its mirror left to right: u is flipped (or the square's frame)" },
+  { map: (i, j) => [i, 3 - j], cause: "every block read as its mirror top to bottom: v is flipped (the uv convention) or the square's frame: light-accum.wgsl misses the flip of sampleTierOrWhite before the cookie sample, or its out.uv is not the quad uv" },
   { map: HALF_TURN, cause: 'every block read half a turn off' },
   { map: (i, j) => [j, i], cause: 'every block read transposed: u and v are swapped' },
   { map: (i, j) => [3 - j, 3 - i], cause: 'every block read transposed across the other diagonal' },
@@ -274,7 +274,7 @@ const BLOCK_ORDER = Array.from({ length: BLOCKS * BLOCKS }, (_, n) => ({ n, i: n
 type Decoded = Array<{ i: number; j: number; got: { i: number; j: number; a: number } | null }>;
 
 const decodeRead = (r: CookieRead, energy: number): Decoded =>
-  BLOCK_ORDER.map(({ i, j }, n) => ({ i, j, got: decodeBlock(r.values[n], r.floor, energy) }));
+  BLOCK_ORDER.map(({ n, i, j }) => ({ i, j, got: decodeBlock(r.values[n], r.floor, energy) }));
 
 /** Centre (i, j) decodes to map(i, j). */
 const showsAt = (d: Decoded[number], map: BlockMap): boolean => {
@@ -311,17 +311,17 @@ const same = (i: number, j: number): [number, number] => [i, j];
  * uv's, at another angle the uv's only if 0° shows the same one. Without a plain θ = 0 read, the identity stands for it.
  * NaN-safe.
  */
-export function cookieVerdict(reads: readonly CookieRead[], energy: number): Verdict {
+export function cookieVerdict(reads: readonly CookieRead[], energy: number, plainZeroOverride?: CookieRead): Verdict {
   const parts: string[] = [];
   const causes: string[] = [];
   let ok = true;
-  const plainZero = reads.find((r) => r.theta === 0 && r.expect === undefined);
+  const plainZero = plainZeroOverride ?? reads.find((r) => r.theta === 0 && r.expect === undefined);
   // The 0° read's mapping: an index into [identity, ...SYMMETRIES], -1 when it shows none of them.
   const maps = [same, ...SYMMETRIES.map((s) => s.map)];
   const zero = plainZero === undefined ? 0 : maps.findIndex((map) => showsMap(decodeRead(plainZero, energy), map));
   for (const r of reads) {
     const want = r.expect ?? same;
-    const wrong = BLOCK_ORDER.filter(({ i, j }, n) => !(maxChannelDiff(r.values[n], plus(r.floor, blockLight(...want(i, j), energy))) <= TOL));
+    const wrong = BLOCK_ORDER.filter(({ n, i, j }) => !(maxChannelDiff(r.values[n], plus(r.floor, blockLight(...want(i, j), energy))) <= TOL));
     const name = r.label ?? deg(r.theta);
     parts.push(`${name} ${BLOCK_ORDER.length - wrong.length}/${BLOCK_ORDER.length}`);
     if (wrong.length === 0) continue;
@@ -332,28 +332,26 @@ export function cookieVerdict(reads: readonly CookieRead[], energy: number): Ver
       causes.push(`${at}: nothing lit at any block (the light is culled, untextured, or not drawn)`);
       continue;
     }
-    // A mirrored read that does not show its expected blocks: its mirror judged against the 0° read's mapping z. A
-    // right mirror M shows z∘M; none, z; both axes turned over, z∘(half turn).
-    if (r.expect && zero >= 0 && !showsMap(decoded, want)) {
-      const z = maps[zero];
+    // A mirrored read that does not show its expected blocks: its mirror judged against the 0° read's mapping z (or identity when zero === -1).
+    if (r.expect && !showsMap(decoded, want)) {
+      const z = maps[zero >= 0 ? zero : 0];
       const after = (m: BlockMap): BlockMap => (i, j) => z(...m(i, j));
-      if (showsMap(decoded, after(r.expect))) {
+      if (zero >= 0 && showsMap(decoded, after(r.expect))) {
         causes.push(`${at}: the 0° read's mapping, mirrored as expected`);
         continue;
       }
       const unmirrored = showsMap(decoded, z);
       if (unmirrored || showsMap(decoded, after(HALF_TURN))) {
-        const against = zero === 0 ? '' : `${unmirrored ? '' : ','} relative to the 0° read`;
+        const against = zero <= 0 ? '' : `${unmirrored ? '' : ','} relative to the 0° read`;
         causes.push(`${at}: every block read ${unmirrored ? 'unmirrored' : 'half a turn off, not mirrored'}${against}: the side axis does not follow the transform's determinant (spriteAxes)`);
         continue;
       }
     }
     const symmetry = SYMMETRIES.find(({ map }) => showsMap(decoded, (i, j) => map(...want(i, j))));
     if (symmetry) {
-      // No turn is asked for at θ = 0: a quarter turn there is the uv's, and at another angle too if 0° shows the same
-      // one (maps[-1], a 0° read with no symmetry, is undefined: never the same).
-      const turn = r.theta === 0 ? 'a fixed quarter turn of the uv'
-        : maps[zero] === symmetry.map ? 'a fixed quarter turn of the uv, as at 0°'
+      // No turn is asked for at θ = 0: a quarter turn there is the uv/square-frame's, and at another angle too if 0° shows the same one.
+      const turn = r.theta === 0 ? "a fixed quarter turn of the uv (or the square's frame)"
+        : maps[zero] === symmetry.map ? "a fixed quarter turn of the uv (or the square's frame), as at 0°"
         : 'the square or its uv does not turn with the light';
       causes.push(`${at}: ${symmetry.quarter ? `${symmetry.cause}: ${turn}` : symmetry.cause}`);
       continue;
@@ -427,7 +425,7 @@ export function growthVerdict(r: GrowthReads, energy: number): Verdict {
   if (r.after.allocated !== 2 * r.before.allocated) causes.push(`the tier did not double: ${r.before.allocated} -> ${r.after.allocated} layers`);
   const want = Array.from({ length: r.fillerLayers.length }, (_, k) => r.before.used + k);
   if (r.fillerLayers.join() !== want.join()) causes.push(`the fillers took layers ${r.fillerLayers.join(',')}, not ${want[0]}-${want.at(-1)}`);
-  const first = cookieVerdict([r.first], energy);
+  const first = cookieVerdict([r.first], energy, r.turned);
   if (!first.ok) causes.push(`first frame after the growth: ${first.detail}`);
   const turned = cookieVerdict([r.turned], energy);
   if (!turned.ok) {
@@ -460,7 +458,7 @@ export function popVerdict(reads: readonly PopRead[], energy: number): Verdict {
     const controlDark = maxChannelDiff(r.control, r.floor) <= TOL;
     if (!lit) {
       causes.push(r.listed
-        ? `${deg(r.theta)}: listed but the sliver is dark (the square does not turn with the light, or is smaller than range)`
+        ? `${deg(r.theta)}: listed but the sliver is dark (the square does not turn with the light, is smaller than range, K not drawn, or frozen light buffer)`
         : `${deg(r.theta)}: K is not in the light list (its culling radius is under range·√2)`);
     }
     if (!controlDark) causes.push(`${deg(r.theta)}: lit past the square's tip (the square is larger than range)`);
@@ -499,19 +497,25 @@ export function spriteShadowVerdict(r: ShadowReads, energy: number): Verdict {
   // U's block: null when dark.
   const uRead = decodeBlock(r.U, r.floor, energy);
   const uElsewhere = uRead !== null && (uRead.i !== U_BLOCK[0] || uRead.j !== U_BLOCK[1]);
-  // S lit and U shadowed with an SDF set: a march away from the light (S's ray leaves W behind, U's meets it), which
-  // the U cause names alone. No march for a sprite light, or one along its facing, would have left U lit.
-  const reversed = r.sdfSets > 0 && !(u >= 0.8) && !uElsewhere;
+  const allOff = s <= 0.1 && s2 < 0.9 && u < 0.8 && !uElsewhere;
+  // S lit, S' lit and U shadowed with an SDF set: a march away from the light (S's ray leaves W behind, U's meets it).
+  const reversed = r.sdfSets > 0 && !(s <= 0.1) && s2 >= 0.9 && !(u >= 0.8) && !uElsewhere;
   if (!(s <= 0.1) && bad.length === 0 && !reversed) {
     causes.push(r.sdfSets === 0
       ? 'S is lit behind the wall, and the frame has no SDF set: light-groups.ts does not count a shadowed sprite light'
       : 'S is lit behind the wall with an SDF set: light-accum.wgsl does not march for a sprite light, or marches along its facing');
   }
-  if (!(s2 >= 0.9) && bad.length === 0) causes.push(`S' is shadowed in the open (${s2.toFixed(3)})`);
-  if (!(u >= 0.8) && bad.length === 0) {
-    causes.push(uElsewhere
-      ? `U reads block (${uRead.i},${uRead.j}), not (${U_BLOCK[0]},${U_BLOCK[1]}): L's cookie mapping is off (see 'Sprite cookie at known texels')`
-      : `U, between the light and the wall, is shadowed (${u.toFixed(3)}): the march runs away from the light`);
+  if (allOff && bad.length === 0) {
+    causes.push("U and S' are dark: L lights neither S' nor U (cookie clipped, layer 0, or light buffer stopped)");
+  } else {
+    if (!(s2 >= 0.9) && bad.length === 0) causes.push(`S' is shadowed in the open (${s2.toFixed(3)})`);
+    if (!(u >= 0.8) && bad.length === 0) {
+      causes.push(uElsewhere
+        ? `U reads block (${uRead.i},${uRead.j}), not (${U_BLOCK[0]},${U_BLOCK[1]}): L's cookie mapping is off (see 'Sprite cookie at known texels')`
+        : r.sdfSets === 0 && !(s <= 0.1)
+          ? `U, between the light and the wall, is shadowed (${u.toFixed(3)}) without an SDF set`
+          : `U, between the light and the wall, is shadowed (${u.toFixed(3)}): the march runs away from the light`);
+    }
   }
   const detail = `L's light at S ${s.toFixed(3)}, S' ${s2.toFixed(3)}, U ${u.toFixed(3)}; ${r.groups} group(s), ${r.sdfSets} SDF set(s)`;
   return { ok: causes.length === 0, detail: [detail, ...causes].join('; ') };
@@ -667,6 +671,7 @@ export async function checkSprite(
 
     // ── 3. No pop at the frustum edge, at every angle of a quarter turn ──
     await pixelCheck(reporter, NAMES[2], engine, async (probe) => {
+      const popErrorsBefore = witness?.count ?? 0;
       k.light(sprite(POP_RANGE));
       const [xLeft] = viewBounds(engine.cam.viewProjection);
       const reads: PopRead[] = [];
@@ -678,7 +683,8 @@ export async function checkSprite(
         reads.push({ theta, poke, control, floor: floorRead, listed: engine.lighting.groups?.lightIds.includes(k.id) ?? false });
       }
       const verdict = popVerdict(reads, ENERGY);
-      return { ok: verdict.ok, detail: `${verdict.detail}; range ${POP_RANGE}, sliver ${POKE_DEPTH} deep; ${density()}` };
+      const gpuErrors = witness ? witness.count - popErrorsBefore : '?';
+      return { ok: verdict.ok, detail: `${verdict.detail}; range ${POP_RANGE}, sliver ${POKE_DEPTH} deep; ${density()}; ${gpuErrors} GPU errors` };
     });
 
     // ── 4. L's shadow behind W ─────────────────────────────────────────

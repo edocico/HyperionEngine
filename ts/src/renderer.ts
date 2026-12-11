@@ -421,15 +421,17 @@ export async function createRenderer(
   resources.setSampler('texSampler', textureManager.getSampler());
 
   // --- 5. Create intermediate scene-hdr texture for post-processing ---
+  const initWidth = Math.max(1, Math.floor(canvas.width || 1));
+  const initHeight = Math.max(1, Math.floor(canvas.height || 1));
   let sceneHdrTexture = device.createTexture({
-    size: { width: canvas.width, height: canvas.height },
+    size: { width: initWidth, height: initHeight },
     format: SCENE_HDR_FORMAT,
     usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
     label: 'scene-hdr',
   });
   resources.setTextureView('scene-hdr', sceneHdrTexture.createView());
-  let sceneHdrWidth = canvas.width;
-  let sceneHdrHeight = canvas.height;
+  let sceneHdrWidth = initWidth;
+  let sceneHdrHeight = initHeight;
 
   // --- 6. Set shader sources and setup base passes ---
   CullPass.SHADER_SOURCE = prepareShaderSource(
@@ -1061,18 +1063,21 @@ export async function createRenderer(
         selectionManager.uploadMask(device, selectionMaskBuffer, state.entityIds, state.entityCount);
       }
 
+      const cw = Math.max(1, Math.floor(canvas.width || 1));
+      const ch = Math.max(1, Math.floor(canvas.height || 1));
+
       // Recreate scene-hdr texture if canvas dimensions changed
-      if (canvas.width !== sceneHdrWidth || canvas.height !== sceneHdrHeight) {
+      if (cw !== sceneHdrWidth || ch !== sceneHdrHeight) {
         sceneHdrTexture.destroy();
         sceneHdrTexture = device.createTexture({
-          size: { width: canvas.width, height: canvas.height },
+          size: { width: cw, height: ch },
           format: SCENE_HDR_FORMAT,
           usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
           label: 'scene-hdr',
         });
         resources.setTextureView('scene-hdr', sceneHdrTexture.createView());
-        sceneHdrWidth = canvas.width;
-        sceneHdrHeight = canvas.height;
+        sceneHdrWidth = cw;
+        sceneHdrHeight = ch;
 
         // Recreate the live graph's JFA / bloom textures on resize (the light
         // node follows the canvas on its own). A pending graph catches up when
@@ -1105,8 +1110,8 @@ export async function createRenderer(
         primParams: state.primParams ?? new Float32Array(0),
         entityIds: state.entityIds,
         cameraViewProjection: camera.viewProjection,
-        canvasWidth: canvas.width,
-        canvasHeight: canvas.height,
+        canvasWidth: cw,
+        canvasHeight: ch,
         deltaTime: dt ?? 0,
         physicsDebugLines: state.physicsDebugLines ?? undefined,
         ambient: [state.ambientR, state.ambientG, state.ambientB, state.ambientIntensity],
@@ -1120,7 +1125,7 @@ export async function createRenderer(
       // Light layers: which layers share a light buffer and an SDF, this frame.
       if (host.mode.lighting) {
         if (dev && !warnedClampedOversize && lightingQuality.sdfOversize > 1) {
-          const rect = computeSdfRect(canvas.width, canvas.height, lightingQuality.sdfOversize, frameState.maxTextureDimension2D);
+          const rect = computeSdfRect(cw, ch, lightingQuality.sdfOversize, frameState.maxTextureDimension2D);
           if (rect.clamped) {
             warnedClampedOversize = true;
             console.warn(
@@ -1137,11 +1142,13 @@ export async function createRenderer(
           warnedShadowedGlobalLight = true;
           console.warn("[Hyperion] A global light has shadowIntensity > 0: global lights cast no shadows in the lit backend (no position, no direction), so it is ignored. Use type 'directional' for a sun.");
         }
-        if (dev) {
-          const due = untexturedSpriteWarning.update(untexturedSpriteKeys(frameState.lightGroups, frameState), textureManager.pendingLoads > 0, performance.now());
+        if (dev && !untexturedSpriteWarning.done) {
+          const paused = textureManager.pendingLoads > 0;
+          const keys = paused ? [] : untexturedSpriteKeys(frameState.lightGroups, frameState);
+          const due = untexturedSpriteWarning.update(keys, paused, performance.now());
           if (due.length > 0) console.warn(untexturedSpriteMessage(due));
         }
-      } else if (dev) {
+      } else if (dev && !untexturedSpriteWarning.done) {
         // The untextured-sprite count is lit time: a frame without the lit
         // graph pauses it as a load in flight does (it neither adds nor
         // resets), so the next lit frame does not bridge the unlit stretch.

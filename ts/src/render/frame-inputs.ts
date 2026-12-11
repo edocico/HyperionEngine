@@ -129,12 +129,18 @@ export const HELD_STEP_CAP_MS = 100;
  * reached `ms`, in that call's order (the renderer's: the light list's), on
  * the first call where any did, and [] on every other call: once only.
  */
-export function persistentWarning(ms: number): { update(keys: readonly number[], paused: boolean, now: number): number[] } {
+export function persistentWarning(ms: number): {
+  readonly done: boolean;
+  update(keys: readonly number[], paused: boolean, now: number): number[];
+} {
   let held = new Map<number, number>();
   let next = new Map<number, number>();
   let last = NaN;
   let warned = false;
   return {
+    get done(): boolean {
+      return warned;
+    },
     update(keys: readonly number[], paused: boolean, now: number): number[] {
       if (warned) return [];
       if (paused) {

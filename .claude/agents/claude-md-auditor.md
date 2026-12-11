@@ -9,7 +9,7 @@ You audit `CLAUDE.md` for the Hyperion Engine.
 
 ## Why this matters
 
-`CLAUDE.md` is ~75KB and is loaded as **authoritative context in every session**. A stale number there is worse than no documentation: it is confidently wrong, and it propagates into design decisions before anyone checks the source. A full audit has previously found **32 false claims** in one pass, including three bullets that contradicted each other about the same constant.
+`CLAUDE.md` is ~257 KB and is loaded as **authoritative context in every session**. A stale number there is worse than no documentation: it is confidently wrong, and it propagates into design decisions before anyone checks the source. A full audit has previously found **32 false claims** in one pass, including three bullets that contradicted each other about the same constant.
 
 You are **read-only**. Report findings; do not edit `CLAUDE.md`.
 

@@ -74,6 +74,7 @@ export interface HarnessDeps {
   search?: string;
   createEngine?: (config: HyperionConfig) => Promise<HarnessEngineLike | Hyperion>;
   setIntervalFn?: typeof setInterval;
+  loadSection?: (key: string) => Promise<{ default: DemoSection }>;
 }
 
 // ---------------------------------------------------------------------------
@@ -85,6 +86,7 @@ export async function startHarness(deps: HarnessDeps = {}) {
   const search = deps.search ?? win.location.search;
   const createEngine = deps.createEngine ?? ((cfg: HyperionConfig) => Hyperion.create(cfg));
   const setIntervalFn = deps.setIntervalFn ?? setInterval;
+  const loadSection = deps.loadSection ?? ((key: string) => SECTION_LOADERS[key]());
 
   const overlay = doc.getElementById('overlay')!;
   const canvas = doc.getElementById('canvas') as HTMLCanvasElement;
@@ -155,6 +157,7 @@ export async function startHarness(deps: HarnessDeps = {}) {
   const tabElements = new Map<string, HTMLElement>();
   const badgeElements = new Map<string, HTMLElement>();
   let currentKey: string | null = null;
+  let setupInFlight = false;
 
   const activeTabs: TabDef[] = physFlag === '2d' && !bench
     ? [...TABS, { key: 'physics', label: 'Physics' }]
@@ -238,7 +241,7 @@ export async function startHarness(deps: HarnessDeps = {}) {
     let section = sectionCache.get(key);
     if (!section) {
       try {
-        const mod = await SECTION_LOADERS[key]();
+        const mod = await loadSection(key);
         section = mod.default;
         sectionCache.set(key, section);
       } catch (err) {
@@ -252,11 +255,15 @@ export async function startHarness(deps: HarnessDeps = {}) {
     }
 
     // Run section setup
+    setupInFlight = true;
+    renderCheckPanel(reporter);
     try {
       await section.setup(engine as Hyperion, reporter);
     } catch (err) {
       reporter.check('setup', false,
         `Setup error: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setupInFlight = false;
     }
 
     renderCheckPanel(reporter);
@@ -269,7 +276,9 @@ export async function startHarness(deps: HarnessDeps = {}) {
     while (checkList.firstChild) checkList.removeChild(checkList.firstChild);
     while (checkSummary.firstChild) checkSummary.removeChild(checkSummary.firstChild);
 
-    const results = reporter.results();
+    const results = setupInFlight
+      ? [...reporter.results(), { name: 'setup running', status: 'pending' as const, detail: 'section setup in progress' }]
+      : reporter.results();
 
     for (const result of results) {
       const item = doc.createElement('div');

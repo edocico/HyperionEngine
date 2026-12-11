@@ -534,7 +534,15 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
             if (d >= range) {
                 discard;
             }
-            intensity = pow(1.0 - d / range, max(primParams[p + 6u], 0.0));
+            let falloff = max(primParams[p + 6u], 0.0);
+            if (falloff > 0.0) {
+                let t = 1.0 - d / range;
+                if (t <= 0.0) {
+                    intensity = 0.0;
+                } else {
+                    intensity = pow(t, falloff);
+                }
+            }
 
             if (kind == SPOT) {
                 let facing = lightFacing(m);
@@ -543,7 +551,13 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
                 let innerCos = primParams[p + 4u];
                 let outerCos = primParams[p + 5u];
                 // smoothstep is undefined when its edges meet: a hard cone then.
-                let cone = select(step(outerCos, cosAngle), smoothstep(outerCos, innerCos, cosAngle), innerCos > outerCos + 1e-5);
+                // Guard with if/else so smoothstep never executes when outerCos >= innerCos.
+                var cone: f32;
+                if (innerCos > outerCos + 1e-5) {
+                    cone = smoothstep(outerCos, innerCos, cosAngle);
+                } else {
+                    cone = step(outerCos, cosAngle);
+                }
                 intensity *= cone;
             }
         }

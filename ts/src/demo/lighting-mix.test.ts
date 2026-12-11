@@ -371,12 +371,15 @@ describe('mixOrderVerdict', () => {
       + '(its buffer rewritten only when the light count changes)');
     expect(v.detail).not.toContain('the swap never reached the rows');
     expect(v.detail).not.toContain('the depth swap did not reach the rows');
-    // Both rows present, off the swap: the read is refused for it, and the rows are named once.
+    // Both rows present, off the swap: refused by the rows alone without also accusing .transparent()/stale list (5f).
     const lost = mixOrderVerdict(reads(P_COLOR), swap(P_COLOR, {}, { p: -1, q: -4 }), F, AMBIENT);
-    expect(lost.detail).toContain('P stays on top whatever the depths: its .transparent() moves it after Q, or the light list is stale '
-      + '(its buffer rewritten only when the light count changes)');
+    expect(lost.detail).toContain('after it P_ONLY 1.000, 0.250, 0.250; Q_ONLY 0.250, 0.250, 1.000; R_ONLY 0.185, 0.670, 0.295; FLOOR 0.185, 0.170, 0.295; row z P -1.000, Q -4.000');
     expect(lost.detail).toContain('the depth swap did not reach the rows: row z P -1.000, Q -4.000 after it, want -3.000, -2.000');
+    expect(lost.detail).not.toContain('the light list is stale');
     expect(lost.detail).not.toContain('the swap never reached the rows');
+    // Both rows missing (NaN): undecided is true and rule still offers lost swap (5f).
+    const bothMissing = mixOrderVerdict(reads(P_COLOR), swap(P_COLOR, {}, { p: NaN, q: NaN }), F, AMBIENT);
+    expect(bothMissing.detail).toContain('or the swap never reached the rows (row z P none, Q none after it; want -3.000, -2.000)');
     // A row missing and the other at its depth: the rows cannot decide, and the rule still offers a lost swap.
     const missing = mixOrderVerdict(reads(P_COLOR), swap(P_COLOR, {}, { p: NaN, q: -2 }), F, AMBIENT);
     expect(missing.detail).toContain('P stays on top whatever the depths: its .transparent() moves it after Q, the light list is stale '
@@ -452,6 +455,12 @@ describe('listVerdict', () => {
     expect(listVerdict(right, F, M_TARGET).ok).toBe(true);
     expect(listVerdict({ ...right, mRowZ: { inside: Math.fround(-1002.985), outside: Math.fround(-1003.015) } }, F, M_TARGET).ok).toBe(true);
     expect(listVerdict({ ...right, mRowZ: { inside: NaN, outside: -1003.015 } }, F, M_TARGET).ok).toBe(true);
+  });
+
+  it('checks mRowZ.outside even when outside stays at floor (culled despite wrong row z) (5f)', () => {
+    const badOutsideRow = listVerdict({ ...right, mRowZ: { inside: -1002.985, outside: 0 } }, F, M_TARGET);
+    expect(badOutsideRow.ok).toBe(false);
+    expect(badOutsideRow.detail).toContain("M's depth did not reach its row (row z 0.000, set depth 1003.015)");
   });
 
   it('blames LightAccumStage for M drawn just outside its limit though the list left it out', () => {

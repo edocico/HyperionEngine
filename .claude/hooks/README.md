@@ -81,9 +81,9 @@ sh .claude/hooks/tests/keep-awake.test.sh
 
 ## The two 2026-09-26 guards
 
-`guard-doc-shrink.sh` exists because a scripted "rewrite from an anchor" dropped 142 lines of the
-Phase 17 design doc and nothing said so (`714a8cf`, `+12 -141`). Replayed over the whole branch it
-flags that commit and nothing else. `guard-stale-wasm.sh` exists because a GPU check after a Rust
+`guard-doc-shrink.sh` exists because a scripted "rewrite from an anchor" dropped 141 lines of the
+Phase 17 design doc and nothing said so (`714a8cf`, `+12 -141`). Replayed over historical commits it
+flags `714a8cf` (unintentional) along with intentional cleanup commits `ec7588d` (`+7 -88`) and `8c31f39` (`+0 -354`). `guard-stale-wasm.sh` exists because a GPU check after a Rust
 change exercises the old engine until `npm --prefix ts run build:wasm` runs; the harness build has
 no `physics-2d` at all.
 
@@ -168,6 +168,6 @@ included, not only the workflow.
 - Settings changes are picked up by the file watcher; no restart needed.
 - Hooks matching the same event run **in parallel** and cannot see each other's output. The three
   PostToolUse scripts are split by cost so the fast notices are not serialised behind clippy/vitest.
-- `post-edit-rust.sh` deliberately omits `--all-targets`: it surfaces a long-standing dead-code
-  warning in test-only helpers that would make the hook fire on every single Rust edit.
+- `post-edit-rust.sh` omits `--all-targets` on individual edits to avoid recompiling all 8 integration
+  test binaries on every Rust save; `scripts/preflight.sh` runs the full `--all-targets` check.
 - All scripts ignore files outside `$CLAUDE_PROJECT_DIR`, so scratchpad and `/tmp` edits are silent.

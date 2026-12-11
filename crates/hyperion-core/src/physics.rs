@@ -162,6 +162,16 @@ pub mod types {
         pub zero_velocity: bool,
     }
 
+    /// Staged mutations issued before `physics_sync_pre` Pass 4 consumes a `PendingJoint`.
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct PendingJointOverrides {
+        pub anchor_a: Option<(f32, f32)>,
+        pub anchor_b: Option<(f32, f32)>,
+        pub motor: Option<(f32, f32)>,
+        pub limits: Option<(f32, f32)>,
+        pub spring: Option<(f32, f32)>,
+    }
+
     /// A pending joint creation. Consumed in physics_sync_pre() step 4.
     pub struct PendingJoint {
         pub joint_id: u32,
@@ -362,6 +372,7 @@ mod world {
         // Joint tracking
         pub joint_map: std::collections::HashMap<u32, super::types::JointEntry>,
         pub pending_joints: Vec<super::types::PendingJoint>,
+        pub pending_joint_overrides: std::collections::HashMap<u32, super::types::PendingJointOverrides>,
 
         /// Persistent rapier debug-render pipeline (Phase 16 Track A).
         /// Kept across frames: construction tessellates instance meshes.
@@ -439,12 +450,27 @@ mod world {
                 removed_colliders: Vec::new(),
                 joint_map: std::collections::HashMap::new(),
                 pending_joints: Vec::new(),
+                pending_joint_overrides: std::collections::HashMap::new(),
                 #[cfg(feature = "physics-debug")]
                 debug_pipeline: rapier2d::pipeline::DebugRenderPipeline::default(),
                 character_map: std::collections::HashMap::new(),
                 pending_moves: Vec::new(),
                 pending_teleports: Vec::new(),
             }
+        }
+
+        /// Remove all tracked and pending joints involving `ext_id` (and their staged overrides).
+        pub fn clear_joints_for_entity(&mut self, ext_id: u32) {
+            self.joint_map
+                .retain(|_, entry| entry.entity_a != ext_id && entry.entity_b != ext_id);
+            let overrides = &mut self.pending_joint_overrides;
+            self.pending_joints.retain(|p| {
+                let keep = p.entity_a_ext != ext_id && p.entity_b_ext != ext_id;
+                if !keep {
+                    overrides.remove(&p.joint_id);
+                }
+                keep
+            });
         }
 
         /// Advance the physics simulation by one integration step.
@@ -876,14 +902,20 @@ pub fn physics_sync_pre(
             Err(_) => continue,
         };
 
-        let (joint, kind): (GenericJoint, u8) = match pending.joint_type {
-            PendingJointType::Revolute { anchor_ax, anchor_ay } => (
-                RevoluteJointBuilder::new()
-                    .local_anchor1(point![anchor_ax, anchor_ay].into())
-                    .build()
-                    .into(),
-                JOINT_KIND_REVOLUTE,
-            ),
+        let (mut joint, kind): (GenericJoint, u8) = match pending.joint_type {
+            PendingJointType::Revolute { anchor_ax, anchor_ay } => {
+                if !anchor_ax.is_finite() || !anchor_ay.is_finite() {
+                    physics.pending_joint_overrides.remove(&pending.joint_id);
+                    continue;
+                }
+                (
+                    RevoluteJointBuilder::new()
+                        .local_anchor1(point![anchor_ax, anchor_ay].into())
+                        .build()
+                        .into(),
+                    crate::physics::types::JOINT_KIND_REVOLUTE,
+                )
+            }
             PendingJointType::Prismatic { axis_x, axis_y } => {
                 // Rapier feeds the axis straight into the joint frame: a
                 // non-unit axis yields a non-orthonormal frame (motor velocities
@@ -891,24 +923,45 @@ pub fn physics_sync_pre(
                 // rotation with no constraint at all (audit 2026-07, P1-14a).
                 let len = (axis_x * axis_x + axis_y * axis_y).sqrt();
                 if !len.is_finite() || len <= f32::EPSILON {
+                    physics.pending_joint_overrides.remove(&pending.joint_id);
                     continue;
                 }
                 (
                     PrismaticJointBuilder::new(vector![axis_x / len, axis_y / len].into())
                         .build()
                         .into(),
-                    JOINT_KIND_PRISMATIC,
+                    crate::physics::types::JOINT_KIND_PRISMATIC,
                 )
             }
-            PendingJointType::Fixed => (FixedJointBuilder::new().build().into(), JOINT_KIND_FIXED),
-            PendingJointType::Rope { max_dist } => {
-                (RopeJointBuilder::new(max_dist).build().into(), JOINT_KIND_ROPE)
-            }
-            PendingJointType::Spring { rest_length } => (
-                SpringJointBuilder::new(rest_length, 100.0, 5.0).build().into(),
-                JOINT_KIND_SPRING,
+            PendingJointType::Fixed => (
+                FixedJointBuilder::new().build().into(),
+                crate::physics::types::JOINT_KIND_FIXED,
             ),
+            PendingJointType::Rope { max_dist } => {
+                if !max_dist.is_finite() || max_dist < 0.0 {
+                    physics.pending_joint_overrides.remove(&pending.joint_id);
+                    continue;
+                }
+                (
+                    RopeJointBuilder::new(max_dist).build().into(),
+                    crate::physics::types::JOINT_KIND_ROPE,
+                )
+            }
+            PendingJointType::Spring { rest_length } => {
+                if !rest_length.is_finite() || rest_length < 0.0 {
+                    physics.pending_joint_overrides.remove(&pending.joint_id);
+                    continue;
+                }
+                (
+                    SpringJointBuilder::new(rest_length, 100.0, 5.0).build().into(),
+                    crate::physics::types::JOINT_KIND_SPRING,
+                )
+            }
         };
+
+        if let Some(ov) = physics.pending_joint_overrides.remove(&pending.joint_id) {
+            crate::physics_commands::apply_pending_joint_overrides(&mut joint, kind, &ov);
+        }
 
         let jh = physics.impulse_joint_set.insert(handle_a, handle_b, joint, true);
         physics.joint_map.insert(pending.joint_id, JointEntry {
@@ -2149,7 +2202,7 @@ mod tests {
         let mut physics = HyperionPhysicsWorld::new();
         let entity_map = crate::command_processor::EntityMap::new();
 
-        // Fixed body (never moves, sleeps immediately)
+        // Fixed body (never moves; stays active in Rapier 0.34)
         let entity = world.spawn((
             Transform2D { x: 50.0, y: 50.0, rot: 0.0, sx: 1.0, sy: 1.0 },
             PendingRigidBody::new(1), // fixed

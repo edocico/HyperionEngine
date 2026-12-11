@@ -471,8 +471,8 @@ describe('deriveLightGroups', () => {
     expect(renderer.indexOf(declaration), 'declared before render()').toBeLessThan(renderer.indexOf('render(state: GPURenderState'));
     const lit = renderer.slice(renderer.indexOf('frameState.lightGroups = deriveLightGroups(frameState);'), renderer.indexOf('// Dev readback (engine.debug.readTransparentSort'));
     // The keys, the tracker and the message: frame-inputs.test.ts, and renderer.ts's frames below.
-    expect(lit, "in the lit graph's block: one key per light, paused while a texture loads, the lights named").toMatch(
-      /if \(dev\) \{\s*const due = untexturedSpriteWarning\.update\(untexturedSpriteKeys\(frameState\.lightGroups, frameState\), textureManager\.pendingLoads > 0, performance\.now\(\)\);\s*if \(due\.length > 0\) console\.warn\(untexturedSpriteMessage\(due\)\);\s*\}/,
+    expect(lit, "in the lit graph's block: guarded by !done, one key per light, paused while a texture loads, the lights named").toMatch(
+      /if \(dev && !untexturedSpriteWarning\.done\) \{\s*const paused = textureManager\.pendingLoads > 0;\s*const keys = paused \? \[\] : untexturedSpriteKeys\(frameState\.lightGroups, frameState\);\s*const due = untexturedSpriteWarning\.update\(keys, paused, performance\.now\(\)\);\s*if \(due\.length > 0\) console\.warn\(untexturedSpriteMessage\(due\)\);\s*\}/,
     );
     // A frame the lit graph does not draw pauses the count (Task 4 review, k10): it is lit time, so the
     // first lit frame after an unlit stretch must not bridge it. The block's own braces, then its else.
@@ -484,7 +484,7 @@ describe('deriveLightGroups', () => {
       else if (renderer[close] === '}' && --depth === 0) break;
     }
     expect(renderer.slice(close + 1, close + 600), "the lit block's else: the tracker paused, dev builds only").toMatch(
-      /^\s*else if \(dev\) \{(?:\s*\/\/[^\n]*)*\s*untexturedSpriteWarning\.update\(\[\], true, performance\.now\(\)\);\s*\}/,
+      /^\s*else if \(dev && !untexturedSpriteWarning\.done\) \{(?:\s*\/\/[^\n]*)*\s*untexturedSpriteWarning\.update\(\[\], true, performance\.now\(\)\);\s*\}/,
     );
   });
 

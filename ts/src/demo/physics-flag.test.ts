@@ -76,7 +76,7 @@ function fakeHarnessEnv(search: string, createEngine: HarnessDeps['createEngine'
     addEventListener: vi.fn(),
     location: { search },
   };
-  return { overlay, tabBar, tabChildren, doc, win, createEngine };
+  return { overlay, tabBar, checkList, tabChildren, doc, win, createEngine };
 }
 
 function fakeEngineStub(mode = 'B') {
@@ -204,5 +204,53 @@ describe('main.ts harness page wiring (P6, P7, U5)', () => {
     } finally {
       errSpy.mockRestore();
     }
+  });
+
+  it("shows a generic pending 'setup running' row while a section setup() is in flight and removes it when setup completes (A.1)", async () => {
+    const create = vi.fn().mockResolvedValue(fakeEngineStub('B'));
+    const env = fakeHarnessEnv('?mode=B&bench', create);
+    let resolveSetup!: () => void;
+    const setupPromise = new Promise<void>((r) => {
+      resolveSetup = r;
+    });
+    const loadSection = vi.fn(async () => ({
+      default: {
+        name: 'audio',
+        label: 'Audio',
+        setup: async (_e: unknown, rep: { check: (n: string, ok: boolean) => void }) => {
+          rep.check('Early', true);
+          await setupPromise;
+        },
+      },
+    }));
+
+    await startHarness({
+      doc: env.doc as unknown as Document,
+      search: '?mode=B&bench',
+      createEngine: create,
+      win: env.win as unknown as Window,
+      setIntervalFn: (() => 0) as unknown as typeof setInterval,
+      loadSection: loadSection as unknown as HarnessDeps['loadSection'],
+    });
+
+    // Click Audio tab (index 3)
+    const audioTab = env.tabBar.children[3] as { listeners: Record<string, () => void> };
+    audioTab.listeners.click();
+    // Wait for async module load to enter setup()
+    await new Promise((r) => setTimeout(r, 0));
+
+    const namesDuring = env.checkList.children
+      .flatMap((c: any) => c.children ?? [])
+      .map((s: any) => s.textContent);
+    expect(namesDuring).toContain('setup running');
+
+    resolveSetup();
+    await new Promise((r) => setTimeout(r, 0));
+
+    const namesAfter = env.checkList.children
+      .flatMap((c: any) => c.children ?? [])
+      .map((s: any) => s.textContent);
+    expect(namesAfter).not.toContain('setup running');
+    expect(namesAfter).toContain('Early');
   });
 });

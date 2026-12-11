@@ -14,7 +14,7 @@ use crate::ring_buffer::{Command, CommandType};
 #[cfg(feature = "physics-2d")]
 use crate::physics::types::{
     JOINT_KIND_FIXED, JOINT_KIND_PRISMATIC, JOINT_KIND_REVOLUTE, JOINT_KIND_ROPE,
-    JOINT_KIND_SPRING, PendingCollider, PendingRigidBody,
+    JOINT_KIND_SPRING, PendingCollider, PendingJointOverrides, PendingJointType, PendingRigidBody,
 };
 #[cfg(feature = "physics-2d")]
 use crate::physics::PhysicsColliderHandle;
@@ -44,6 +44,86 @@ fn joint_primary_axis(kind: u8) -> Option<rapier2d::prelude::JointAxis> {
         // meaningless and used to silently corrupt its locked-axis mask.
         JOINT_KIND_FIXED => None,
         _ => None,
+    }
+}
+
+#[cfg(feature = "physics-2d")]
+pub(crate) fn apply_joint_motor(
+    joint: &mut rapier2d::prelude::GenericJoint,
+    kind: u8,
+    target_vel: f32,
+    max_force: f32,
+) {
+    let Some(axis) = joint_primary_axis(kind) else {
+        return;
+    };
+    // Keep whatever damping the joint already had; `max_force`
+    // is a force cap, NOT the damping factor.
+    let damping = joint
+        .motor(axis)
+        .map(|m| m.damping)
+        .filter(|d| *d > 0.0)
+        .unwrap_or(DEFAULT_MOTOR_DAMPING);
+    joint.set_motor_velocity(axis, target_vel, damping);
+    joint.set_motor_max_force(axis, max_force);
+}
+
+#[cfg(feature = "physics-2d")]
+pub(crate) fn apply_joint_limits(
+    joint: &mut rapier2d::prelude::GenericJoint,
+    kind: u8,
+    min: f32,
+    max: f32,
+) {
+    if let Some(axis) = joint_primary_axis(kind) {
+        joint.set_limits(axis, [min, max]);
+    }
+}
+
+#[cfg(feature = "physics-2d")]
+pub(crate) fn apply_spring_params(
+    joint: &mut rapier2d::prelude::GenericJoint,
+    kind: u8,
+    stiffness: f32,
+    damping: f32,
+) {
+    use rapier2d::prelude::JointAxis;
+    if kind != JOINT_KIND_SPRING {
+        return;
+    }
+    // A spring lives entirely in the LinX *position* motor:
+    // target_pos = rest length, stiffness, damping.
+    // `set_motor_velocity` (used before the audit) hard-zeroes
+    // stiffness and writes the caller's stiffness into damping,
+    // turning every configured spring into a pure damper
+    // (audit 2026-07, P1-4).
+    let rest_length = joint
+        .motor(JointAxis::LinX)
+        .map(|m| m.target_pos)
+        .unwrap_or(0.0);
+    joint.set_motor_position(JointAxis::LinX, rest_length, stiffness, damping);
+}
+
+#[cfg(feature = "physics-2d")]
+pub(crate) fn apply_pending_joint_overrides(
+    joint: &mut rapier2d::prelude::GenericJoint,
+    kind: u8,
+    ov: &PendingJointOverrides,
+) {
+    if let Some((ax, ay)) = ov.anchor_a {
+        joint.set_local_anchor1(rapier2d::math::Vector::new(ax, ay));
+    }
+    if let Some((bx, by)) = ov.anchor_b {
+        joint.set_local_anchor2(rapier2d::math::Vector::new(bx, by));
+    }
+    if let Some((target_vel, max_force)) = ov.motor {
+        apply_joint_motor(joint, kind, target_vel, max_force);
+    }
+    if let Some((min, max)) = ov.limits {
+        apply_joint_limits(joint, kind, min, max);
+    }
+    if let Some((stiffness, damping)) = ov.spring {
+        apply_spring_params(joint, kind, stiffness, damping);
     }
 }
 
@@ -99,6 +179,8 @@ pub fn process_physics_commands(
                 if let Some(entry) = physics.joint_map.remove(&joint_id) {
                     physics.impulse_joint_set.remove(entry.handle, true);
                 }
+                physics.pending_joints.retain(|p| p.joint_id != joint_id);
+                physics.pending_joint_overrides.remove(&joint_id);
                 continue;
             }
             CommandType::SetJointMotor => {
@@ -108,20 +190,16 @@ pub fn process_physics_commands(
                 if !target_vel.is_finite() || !max_force.is_finite() {
                     continue;
                 }
-                if let Some(entry) = physics.joint_map.get(&joint_id)
-                    && let Some(axis) = joint_primary_axis(entry.kind)
-                    && let Some(joint) = physics.impulse_joint_set.get_mut(entry.handle, true)
-                {
-                    // Keep whatever damping the joint already had; `max_force`
-                    // is a force cap, NOT the damping factor.
-                    let damping = joint
-                        .data
-                        .motor(axis)
-                        .map(|m| m.damping)
-                        .filter(|d| *d > 0.0)
-                        .unwrap_or(DEFAULT_MOTOR_DAMPING);
-                    joint.data.set_motor_velocity(axis, target_vel, damping);
-                    joint.data.set_motor_max_force(axis, max_force);
+                if let Some(entry) = physics.joint_map.get(&joint_id) {
+                    if let Some(joint) = physics.impulse_joint_set.get_mut(entry.handle, true) {
+                        apply_joint_motor(&mut joint.data, entry.kind, target_vel, max_force);
+                    }
+                } else if physics.pending_joints.iter().any(|p| p.joint_id == joint_id) {
+                    physics
+                        .pending_joint_overrides
+                        .entry(joint_id)
+                        .or_default()
+                        .motor = Some((target_vel, max_force));
                 }
                 continue;
             }
@@ -132,11 +210,16 @@ pub fn process_physics_commands(
                 if !min.is_finite() || !max.is_finite() || min > max {
                     continue;
                 }
-                if let Some(entry) = physics.joint_map.get(&joint_id)
-                    && let Some(axis) = joint_primary_axis(entry.kind)
-                    && let Some(joint) = physics.impulse_joint_set.get_mut(entry.handle, true)
-                {
-                    joint.data.set_limits(axis, [min, max]);
+                if let Some(entry) = physics.joint_map.get(&joint_id) {
+                    if let Some(joint) = physics.impulse_joint_set.get_mut(entry.handle, true) {
+                        apply_joint_limits(&mut joint.data, entry.kind, min, max);
+                    }
+                } else if physics.pending_joints.iter().any(|p| p.joint_id == joint_id) {
+                    physics
+                        .pending_joint_overrides
+                        .entry(joint_id)
+                        .or_default()
+                        .limits = Some((min, max));
                 }
                 continue;
             }
@@ -147,25 +230,20 @@ pub fn process_physics_commands(
                 if !stiffness.is_finite() || !damping.is_finite() {
                     continue;
                 }
-                if let Some(entry) = physics.joint_map.get(&joint_id)
-                    && entry.kind == JOINT_KIND_SPRING
-                    && let Some(joint) = physics.impulse_joint_set.get_mut(entry.handle, true)
-                {
-                    use rapier2d::prelude::JointAxis;
-                    // A spring lives entirely in the LinX *position* motor:
-                    // target_pos = rest length, stiffness, damping.
-                    // `set_motor_velocity` (used before the audit) hard-zeroes
-                    // stiffness and writes the caller's stiffness into damping,
-                    // turning every configured spring into a pure damper
-                    // (audit 2026-07, P1-4).
-                    let rest_length = joint
-                        .data
-                        .motor(JointAxis::LinX)
-                        .map(|m| m.target_pos)
-                        .unwrap_or(0.0);
-                    joint
-                        .data
-                        .set_motor_position(JointAxis::LinX, rest_length, stiffness, damping);
+                if let Some(entry) = physics.joint_map.get(&joint_id) {
+                    if entry.kind == JOINT_KIND_SPRING
+                        && let Some(joint) = physics.impulse_joint_set.get_mut(entry.handle, true)
+                    {
+                        apply_spring_params(&mut joint.data, entry.kind, stiffness, damping);
+                    }
+                } else if physics.pending_joints.iter().any(|p| {
+                    p.joint_id == joint_id && matches!(p.joint_type, PendingJointType::Spring { .. })
+                }) {
+                    physics
+                        .pending_joint_overrides
+                        .entry(joint_id)
+                        .or_default()
+                        .spring = Some((stiffness, damping));
                 }
                 continue;
             }
@@ -176,10 +254,16 @@ pub fn process_physics_commands(
                 if !ax.is_finite() || !ay.is_finite() {
                     continue;
                 }
-                if let Some(entry) = physics.joint_map.get(&joint_id)
-                    && let Some(joint) = physics.impulse_joint_set.get_mut(entry.handle, true)
-                {
-                    joint.data.set_local_anchor1(rapier2d::math::Vector::new(ax, ay));
+                if let Some(entry) = physics.joint_map.get(&joint_id) {
+                    if let Some(joint) = physics.impulse_joint_set.get_mut(entry.handle, true) {
+                        joint.data.set_local_anchor1(rapier2d::math::Vector::new(ax, ay));
+                    }
+                } else if physics.pending_joints.iter().any(|p| p.joint_id == joint_id) {
+                    physics
+                        .pending_joint_overrides
+                        .entry(joint_id)
+                        .or_default()
+                        .anchor_a = Some((ax, ay));
                 }
                 continue;
             }
@@ -190,10 +274,16 @@ pub fn process_physics_commands(
                 if !bx.is_finite() || !by.is_finite() {
                     continue;
                 }
-                if let Some(entry) = physics.joint_map.get(&joint_id)
-                    && let Some(joint) = physics.impulse_joint_set.get_mut(entry.handle, true)
-                {
-                    joint.data.set_local_anchor2(rapier2d::math::Vector::new(bx, by));
+                if let Some(entry) = physics.joint_map.get(&joint_id) {
+                    if let Some(joint) = physics.impulse_joint_set.get_mut(entry.handle, true) {
+                        joint.data.set_local_anchor2(rapier2d::math::Vector::new(bx, by));
+                    }
+                } else if physics.pending_joints.iter().any(|p| p.joint_id == joint_id) {
+                    physics
+                        .pending_joint_overrides
+                        .entry(joint_id)
+                        .or_default()
+                        .anchor_b = Some((bx, by));
                 }
                 continue;
             }

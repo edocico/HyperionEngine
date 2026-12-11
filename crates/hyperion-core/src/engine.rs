@@ -251,18 +251,20 @@ impl Engine {
             self.physics.frame_contact_force_events.clear();
         }
 
-        // 1. Accumulate time and run fixed-timestep ticks.
-        self.accumulator += dt;
+        // 1. Accumulate time and run fixed-timestep ticks (ignore non-finite or non-positive dt).
+        if dt.is_finite() && dt > 0.0 {
+            self.accumulator += dt;
 
-        // Cap accumulator to prevent spiral of death.
-        if self.accumulator > FIXED_DT * 10.0 {
-            self.accumulator = FIXED_DT * 10.0;
-        }
+            // Cap accumulator to prevent spiral of death.
+            if self.accumulator > FIXED_DT * 10.0 {
+                self.accumulator = FIXED_DT * 10.0;
+            }
 
-        while self.accumulator >= FIXED_DT {
-            self.fixed_tick();
-            self.accumulator -= FIXED_DT;
-            self.tick_count += 1;
+            while self.accumulator >= FIXED_DT {
+                self.fixed_tick();
+                self.accumulator -= FIXED_DT;
+                self.tick_count += 1;
+            }
         }
 
         // (physics_sync_post now runs inside fixed_tick — see below)
@@ -3494,5 +3496,30 @@ mod tests {
         engine.process_commands(&parsed.commands);
         assert!(engine.entity_map.get(1).is_some(), "SpawnEntity after SetGravity must execute");
         assert!(engine.entity_map.get(0).is_none(), "SetGravity is engine-level and must not touch entity 0");
+    }
+
+    #[test]
+    fn update_ignores_non_finite_and_negative_dt() {
+        let mut engine = Engine::new();
+        let mut spawn = [0u8; 16];
+        spawn[0] = 1;
+        let mut vel = [0u8; 16];
+        vel[0..4].copy_from_slice(&60.0f32.to_le_bytes());
+        engine.process_commands(&[
+            Command { cmd_type: CommandType::SpawnEntity, entity_id: 0, payload: spawn },
+            Command { cmd_type: CommandType::SetVelocity, entity_id: 0, payload: vel },
+        ]);
+
+        engine.update(f32::NAN);
+        engine.update(-1.0);
+        engine.update(f32::INFINITY);
+        assert!(engine.interpolation_alpha().is_finite(), "accumulator must not latch NaN/Inf");
+        assert_eq!(engine.tick_count(), 0);
+
+        engine.update(FIXED_DT);
+        assert_eq!(engine.tick_count(), 1, "valid dt after NaN/negative dt must step");
+        let ent = engine.entity_map.get(0).unwrap();
+        let t = engine.world.get::<&crate::components::Transform2D>(ent).unwrap();
+        assert!((t.x - 1.0).abs() < 1e-5);
     }
 }

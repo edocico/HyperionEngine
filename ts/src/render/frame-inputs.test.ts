@@ -207,7 +207,10 @@ describe('persistentWarning', () => {
   });
 
   it('warns once, never again, whatever follows', () => {
-    expect(run(persistentWarning(100), [...ticks(10, 11), [[], false, 110], ...ticks(10, 30, 120), ...ticks(10, 30, 420, [2])])).toEqual([[10, [1]]]);
+    const w = persistentWarning(100);
+    expect(w.done).toBe(false);
+    expect(run(w, [...ticks(10, 11), [[], false, 110], ...ticks(10, 30, 120), ...ticks(10, 30, 420, [2])])).toEqual([[10, [1]]]);
+    expect(w.done).toBe(true);
   });
 
   it('a counted call without a key drops it: a texture that lands in time raises nothing, even while another light is held', () => {

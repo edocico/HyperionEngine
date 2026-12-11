@@ -239,7 +239,7 @@ impl Default for LocalMatrix {
 }
 
 /// Compact 2D transform: position + rotation angle + scale. 20 bytes.
-/// Used by the hot-path transform_system_2d for 99% of entities.
+/// Used by `transform_system_2d` for opt-in 2D entities (`spawn({ mode: '2d' })`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct Transform2D {

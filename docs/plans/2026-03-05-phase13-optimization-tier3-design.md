@@ -131,14 +131,16 @@ struct Transform2D {
 }  // 20 bytes
 
 #[repr(C)] #[derive(Pod, Zeroable, Clone, Copy)]
-struct Depth(f32);  // 4 bytes, opt-in for 2.5D z-ordering
+struct Depth(f32);  // 4 bytes; since Round Steps 5/5b attached to 2D entities for 2D z = -depth & transparent sort
 ```
+
+> **Historical note (Round Steps 4, 5, 5b — 2026-09-27):** Contrary to the initial draft table below, Step 4 kept `spawn()` as 3D by default and made 2D opt-in (`spawn({ mode: '2d' })`), while Steps 5/5b made `Depth` the 2D `z` coordinate (`z = -depth`) for all 2D entities and added GPU back-to-front transparent sorting (`TransparentSortPass`) by `(world z, external id)`.
 
 ### Three Archetypes
 
 | Archetype | Components | Input Size | Use Case |
 |-----------|-----------|------------|----------|
-| 2D (hot) | `Transform2D` + `ModelMatrix` + ... | 20B | 99% of entities |
+| 2D (historical draft; now opt-in `spawn({ mode: '2d' })`) | `Transform2D` + `ModelMatrix` + ... | 20B | Explicit 2D sprites (`mode: '2d'`) |
 | 2.5D | `Transform2D` + `Depth` + `ModelMatrix` + ... | 24B | Layered/transparent |
 | 3D (cold) | `Position` + `Rotation` + `Scale` + `ModelMatrix` + ... | 40B | Future, few entities |
 
@@ -172,7 +174,7 @@ Consumer routing:
 - `SetRotation(eid, qx, qy, qz, qw)`: 3D writes `Rotation(Quat)`. 2D: atan2 fallback.
 - `SetScale(eid, sx, sy, sz)`: 2D writes `transform.sx/sy`. 3D writes `Scale(Vec3)`.
 
-New command: `SetDepth(eid, z: f32)` — sets `Depth` component. Only valid for 2.5D entities.
+New command: `SetDepth(eid, z: f32)` — sets `Depth` component (`z = -depth`). Valid on 2D entities (`mode: '2d'`); ignored with a one-time dev warning on 3D entities.
 
 ### EntityMap BitVec
 
@@ -215,16 +217,17 @@ Deliberate trade-off: `Velocity` remains `Vec3`, wasting 4 bytes of z per entity
 ### TS-Side API
 
 ```typescript
-// Default: 2D (no breaking change)
-engine.spawn()
+// Historical Phase 13 draft snippet below; since Round Step 4 `spawn()` defaults to 3D and 2D uses `spawn({ mode: '2d' })`.
+// 2D opt-in:
+engine.spawn({ mode: '2d' })
   .position(100, 200)
   .rotation(Math.PI / 4)     // angle, not quaternion
   .texture(handle)
 
-// 2.5D: opt-in depth
-engine.spawn()
+// 2D with depth (propagated as z = -depth; used by TransparentSortPass when .transparent()):
+engine.spawn({ mode: '2d' })
   .position(100, 200)
-  .depth(5)                   // adds Depth component
+  .depth(5)                   // sets Depth component
   .texture(handle)
 
 // EntityHandle.rotation() overload

@@ -40,8 +40,12 @@ export interface RenderWorkerRuntimeDeps {
   readonly requestFrame?: (cb: FrameRequestCallback) => number;
 }
 
+function clampExtent(n: number): number {
+  return Number.isFinite(n) ? Math.max(1, Math.floor(n)) : 1;
+}
+
 function updateOrtho(camera: Camera, width: number, height: number): void {
-  const aspect = height > 0 ? width / height : 1;
+  const aspect = width > 0 && height > 0 ? width / height : 1;
   camera.setOrthographic(20 * aspect, 20, -1, 1000);
 }
 
@@ -89,8 +93,8 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
         preAcquired = undefined;
         try {
           offscreenCanvas = msg.canvas;
-          const width = pendingResize?.width ?? msg.width;
-          const height = pendingResize?.height ?? msg.height;
+          const width = clampExtent(pendingResize?.width ?? msg.width);
+          const height = clampExtent(pendingResize?.height ?? msg.height);
           offscreenCanvas.width = width;
           offscreenCanvas.height = height;
 
@@ -137,10 +141,12 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
       }
 
       case 'resize': {
-        pendingResize = { width: msg.width, height: msg.height };
+        const w = clampExtent(msg.width);
+        const h = clampExtent(msg.height);
+        pendingResize = { width: w, height: h };
         if (offscreenCanvas) {
-          offscreenCanvas.width = msg.width;
-          offscreenCanvas.height = msg.height;
+          offscreenCanvas.width = w;
+          offscreenCanvas.height = h;
         }
         updateOrtho(camera, msg.width, msg.height);
         break;

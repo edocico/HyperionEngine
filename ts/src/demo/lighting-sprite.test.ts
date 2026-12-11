@@ -198,13 +198,23 @@ describe('cookieVerdict', () => {
   it('a quarter turn at 0° is a fixed quarter turn of the uv; at another angle the square does not turn with the light, unless 0° shows the same one', () => {
     const quarter = (i: number, j: number): [number, number] => [j, 3 - i];
     const zero = cookieVerdict([cookieRead(0, quarter)], ENERGY).detail;
-    expect(zero).toContain('at 0°: every block read a quarter turn off: a fixed quarter turn of the uv');
+    expect(zero).toContain("at 0°: every block read a quarter turn off: a fixed quarter turn of the uv (or the square's frame)");
     expect(zero).not.toContain('does not turn with the light');
     expect(cookieVerdict([cookieRead(0), cookieRead(Math.PI / 2, quarter)], ENERGY).detail)
       .toContain('at 90°: every block read a quarter turn off: the square or its uv does not turn with the light');
     const fixed = cookieVerdict([cookieRead(0, quarter), cookieRead(Math.PI / 2, quarter)], ENERGY).detail;
-    expect(fixed).toContain('at 90°: every block read a quarter turn off: a fixed quarter turn of the uv, as at 0°');
+    expect(fixed).toContain("at 90°: every block read a quarter turn off: a fixed quarter turn of the uv (or the square's frame), as at 0°");
     expect(fixed).not.toContain('does not turn with the light');
+  });
+
+  it('names both uv and square-frame (spriteAxes) alternatives for flips/quarter turns, and evaluates mirrored reads against identity when 0° has no symmetry (5g)', () => {
+    const [y, x] = MIRRORS;
+    const garbledZero = cookieRead(0, () => [0, 0]);
+    const mirOk = cookieVerdict([garbledZero, mirrored(y, y.expect), mirrored(x, (i, j) => [i, j])], ENERGY);
+    // x-mirrored reads unmirrored against identity (even though 0° had zero === -1) -> names missing mirror
+    expect(mirOk.detail).toContain("at x-mirrored 0°: every block read unmirrored: the side axis does not follow the transform's determinant");
+    // 0° flip names the square's frame alongside uv convention (and never accuses mirror rule spriteAxes)
+    expect(cookieVerdict([cookieRead(0, (i, j) => [i, 3 - j])], ENERGY).detail).toContain("the square's frame");
   });
 
   it('a non-finite read is off, never within TOL', () => {
@@ -297,6 +307,17 @@ describe('growthVerdict', () => {
     const nan = cookieRead(Math.PI / 6);
     nan.values[0] = [NaN, NaN, NaN, 1];
     expect(growthVerdict({ ...ok, first: nan }, ENERGY).detail).toContain('first frame after the growth: blocks 30° 15/16');
+
+    // A fixed quarter turn seen at both 0° and 30° reports the fixed uv/frame turn instead of "does not turn" (5g).
+    const q = (i: number, j: number): [number, number] => [j, 3 - i];
+    const qt = growthVerdict({
+      ...ok,
+      first: cookieRead(Math.PI / 6, q),
+      turned: cookieRead(0, q),
+    }, ENERGY);
+    expect(qt.ok).toBe(false);
+    expect(qt.detail).toContain("a fixed quarter turn of the uv (or the square's frame), as at 0°");
+    expect(qt.detail).not.toContain('does not turn with the light');
   });
 });
 
@@ -316,6 +337,7 @@ describe('popVerdict', () => {
     expect(culled.detail).toContain('45°: K is not in the light list (its culling radius is under range·√2)');
     const unturned = popVerdict([lit(Math.PI / 4, { poke: rgba(F) })], ENERGY);
     expect(unturned.detail).toContain('45°: listed but the sliver is dark');
+    expect(unturned.detail).toContain('K not drawn, or frozen light buffer');
     const large = popVerdict([lit(0, { control: rgba(sum(F, [0, 0, ENERGY])) })], ENERGY);
     expect(large.detail).toContain("0°: lit past the square's tip");
   });
@@ -358,6 +380,16 @@ describe('spriteShadowVerdict', () => {
     // Without an SDF set nothing marches: the TS gate stays named.
     expect(spriteShadowVerdict({ S: open, S2: open, U: rgba(F), floor: rgba(F), groups: 1, sdfSets: 0 }, ENERGY).detail)
       .toContain('light-groups.ts does not count a shadowed sprite light');
+    expect(spriteShadowVerdict({ S: open, S2: open, U: rgba(F), floor: rgba(F), groups: 1, sdfSets: 0 }, ENERGY).detail)
+      .not.toContain('the march runs away from the light');
+    // L completely off (S, S', U all at floor) names L unlit rather than reversed march (5g).
+    const allOff = spriteShadowVerdict({ S: rgba(F), S2: rgba(F), U: rgba(F), floor: rgba(F), groups: 1, sdfSets: 1 }, ENERGY);
+    expect(allOff.ok).toBe(false);
+    expect(allOff.detail).toContain("L lights neither S' nor U");
+    expect(allOff.detail).not.toContain('the march runs away from the light');
+    // S lit and S' dark (e.g. edgeUV/lightUV mixup in pointShadow call) names S' alongside S (5g).
+    const edgeMix = spriteShadowVerdict({ S: open, S2: rgba(F), U: open, floor: rgba(F), groups: 1, sdfSets: 1 }, ENERGY);
+    expect(edgeMix.detail).toContain("S' is shadowed in the open");
   });
 
   it("U on another block than L's is a cookie mapping, named by the block it reads, never a march (review wf_a2ed3389-7aa, AR8 + SP3)", () => {
@@ -366,10 +398,19 @@ describe('spriteShadowVerdict', () => {
     expect(half.ok).toBe(false);
     expect(half.detail).toContain("U reads block (2,1), not (1,2): L's cookie mapping is off (see 'Sprite cookie at known texels')");
     expect(half.detail).not.toContain('the march runs away from the light');
+    // Block (2,2) differs in both i and j from U_BLOCK (1,2)? No, check (2,2) differing in i and (1,1) differing in j!
+    const block22 = spriteShadowVerdict({ S: rgba(F), S2: open, U: rgba(sum(F, blockLight(2, 2, ENERGY))), floor: rgba(F), groups: 1, sdfSets: 1 }, ENERGY);
+    expect(block22.ok).toBe(false);
+    expect(block22.detail).toContain("U reads block (2,2), not (1,2)");
     // On its own block, dimmed or dark: the march, as before.
     const dimmed = rgba(sum(F, blockLight(1, 2, ENERGY / 2)));
     expect(spriteShadowVerdict({ S: rgba(F), S2: open, U: dimmed, floor: rgba(F), groups: 1, sdfSets: 1 }, ENERGY).detail)
       .toContain('U, between the light and the wall, is shadowed (0.500): the march runs away from the light');
+    // Lit on another opaque block with S also lit still diagnoses S without blaming reversed march (5g).
+    const sLitWrongBlock = spriteShadowVerdict({ S: open, S2: open, U: rgba(sum(F, blockLight(1, 1, ENERGY))), floor: rgba(F), groups: 1, sdfSets: 1 }, ENERGY);
+    expect(sLitWrongBlock.ok).toBe(false);
+    expect(sLitWrongBlock.detail).toContain('light-accum.wgsl does not march for a sprite light');
+    expect(sLitWrongBlock.detail).not.toContain('the march runs away from the light');
     // Lit on another opaque block: the shadow is right; the mapping is the cookie check's.
     expect(spriteShadowVerdict({ S: rgba(F), S2: open, U: rgba(sum(F, blockLight(1, 1, ENERGY))), floor: rgba(F), groups: 1, sdfSets: 1 }, ENERGY).ok).toBe(true);
   });

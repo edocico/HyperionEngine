@@ -3,9 +3,10 @@
 # lines than it gained.
 #
 # Why: on 2026-09-26 a Python rewrite of a design doc "from an anchor" wrote the
-# new section and silently dropped everything after it — 142 lines of risks,
-# open questions and sources (714a8cf, restored in 4be94c1). No tool reported
-# anything; `git diff --numstat` showed "+18 -141" the whole time.
+# new section and silently dropped everything after it — 141 lines of risks,
+# open questions and sources (`714a8cf`, `+12 -141`, restored in `4be94c1`). No
+# tool reported anything; `git diff --numstat` showed `+12 -141` the whole time.
+# (Other historical intentional shrinks on the same threshold: `ec7588d` `+7 -88`, `8c31f39` `+0 -354`.)
 #
 # What it checks: the working tree against HEAD, and — when the command was a
 # `git commit` — the commit just made (an edit and a commit in one command

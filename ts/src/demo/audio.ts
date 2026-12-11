@@ -5,21 +5,26 @@ import type { SoundHandle } from '../audio-types';
 import type { PlaybackId } from '../audio-types';
 
 let loadedHandle: SoundHandle | null = null;
+let runToken = 0;
 
 const section: DemoSection = {
   name: 'audio',
   label: 'Audio (Load / Play / Spatial / Lifecycle)',
 
   async setup(engine: Hyperion, reporter: TestReporter) {
+    const token = ++runToken;
     // ── 1. Load sound ──────────────────────────────────────────────────────
     try {
-      loadedHandle = await engine.audio.load('sfx/click.wav');
+      const handle = await engine.audio.load('sfx/click.wav');
+      if (token !== runToken) return;
+      loadedHandle = handle;
       reporter.check(
         'Load sound',
         true,
         `loaded handle=${loadedHandle as number}`,
       );
     } catch (err) {
+      if (token !== runToken) return;
       loadedHandle = null;
       reporter.skip(
         'Load sound',
@@ -66,21 +71,27 @@ const section: DemoSection = {
       }
     }
 
-    // ── 4. Suspend / resume (independent of load/play) ─────────────────────
-    try {
-      await engine.audio.suspend();
-      await engine.audio.resume();
-      reporter.check('Suspend/resume', true, 'suspend→resume cycle ok');
-    } catch (err) {
-      reporter.check(
-        'Suspend/resume',
-        false,
-        `lifecycle threw: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
+    // ── 4. Suspend / resume (independent of load/play, A.1 non-blocking) ──
+    reporter.pending('Suspend/resume');
+    void (async () => {
+      try {
+        await engine.audio.suspend();
+        await engine.audio.resume();
+        if (token !== runToken) return;
+        reporter.check('Suspend/resume', true, 'suspend→resume cycle ok');
+      } catch (err) {
+        if (token !== runToken) return;
+        reporter.check(
+          'Suspend/resume',
+          false,
+          `lifecycle threw: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    })();
   },
 
   teardown(engine: Hyperion) {
+    runToken++;
     engine.audio.stopAll();
     loadedHandle = null;
   },

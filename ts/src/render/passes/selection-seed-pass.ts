@@ -167,26 +167,28 @@ export class SelectionSeedPass implements RenderPass {
   }
 
   private ensureTextures(width: number, height: number, resources: ResourcePool): void {
-    if (this.seedTexture && this.texWidth === width && this.texHeight === height) return;
+    const w = Math.max(1, Math.floor(width));
+    const h = Math.max(1, Math.floor(height));
+    if (this.seedTexture && this.texWidth === w && this.texHeight === h) return;
     this.seedTexture?.destroy();
     this.depthTexture?.destroy();
     if (!this.device) return;
 
     this.seedTexture = this.device.createTexture({
-      size: { width, height },
+      size: { width: w, height: h },
       format: JFA_FORMAT,
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
     });
     resources.setTextureView('selection-seed', this.seedTexture.createView());
 
     this.depthTexture = this.device.createTexture({
-      size: { width, height },
+      size: { width: w, height: h },
       format: 'depth24plus',
       usage: GPUTextureUsage.RENDER_ATTACHMENT,
     });
 
-    this.texWidth = width;
-    this.texHeight = height;
+    this.texWidth = w;
+    this.texHeight = h;
   }
 
   destroy(): void {

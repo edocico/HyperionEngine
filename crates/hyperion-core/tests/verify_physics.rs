@@ -1992,3 +1992,125 @@ fn p55_queries_are_blind_until_first_fixed_step_after_creation() {
     assert_eq!(e.physics_overlap_aabb(-2.0, -2.0, 2.0, 2.0, 0, 0, 0), 1);
     assert_eq!(e.physics_overlap_circle(0.0, 0.0, 3.0, 0, 0, 0), 1);
 }
+
+#[test]
+fn p56_same_frame_joint_mutations_apply_on_first_step() {
+    let mut e = world_of(0.0, 0.0, 1.0);
+    let mut j_spring = [0u8; 16];
+    j_spring[0..4].copy_from_slice(&10u32.to_le_bytes());
+    j_spring[4..8].copy_from_slice(&1u32.to_le_bytes());
+    j_spring[8..12].copy_from_slice(&5.0f32.to_le_bytes());
+
+    let mut set_spring = [0u8; 16];
+    set_spring[0..4].copy_from_slice(&10u32.to_le_bytes());
+    set_spring[4..8].copy_from_slice(&400.0f32.to_le_bytes());
+    set_spring[8..12].copy_from_slice(&20.0f32.to_le_bytes());
+
+    let mut set_anchor_a = [0u8; 16];
+    set_anchor_a[0..4].copy_from_slice(&10u32.to_le_bytes());
+    set_anchor_a[4..8].copy_from_slice(&1.0f32.to_le_bytes());
+    set_anchor_a[8..12].copy_from_slice(&2.0f32.to_le_bytes());
+
+    let mut set_anchor_b = [0u8; 16];
+    set_anchor_b[0..4].copy_from_slice(&10u32.to_le_bytes());
+    set_anchor_b[4..8].copy_from_slice(&(-1.0f32).to_le_bytes());
+    set_anchor_b[8..12].copy_from_slice(&(-2.0f32).to_le_bytes());
+
+    let mut set_limits = [0u8; 16];
+    set_limits[0..4].copy_from_slice(&10u32.to_le_bytes());
+    set_limits[4..8].copy_from_slice(&2.0f32.to_le_bytes());
+    set_limits[8..12].copy_from_slice(&8.0f32.to_le_bytes());
+
+    let mut j_rev = [0u8; 16];
+    j_rev[0..4].copy_from_slice(&11u32.to_le_bytes());
+    j_rev[4..8].copy_from_slice(&1u32.to_le_bytes());
+
+    let mut set_motor = [0u8; 16];
+    set_motor[0..4].copy_from_slice(&11u32.to_le_bytes());
+    set_motor[4..8].copy_from_slice(&3.5f32.to_le_bytes());
+    set_motor[8..12].copy_from_slice(&50.0f32.to_le_bytes());
+
+    e.process_commands(&[
+        spawn2d(0), body(0, 0), collider(0, 0, 1.0, 0.0),
+        spawn2d(1), setpos(1, 5.0, 0.0), body(1, 0), collider(1, 0, 1.0, 0.0),
+        cmd(CommandType::CreateSpringJoint, 0, j_spring),
+        cmd(CommandType::SetSpringParams, 0, set_spring),
+        cmd(CommandType::SetJointAnchorA, 0, set_anchor_a),
+        cmd(CommandType::SetJointAnchorB, 0, set_anchor_b),
+        cmd(CommandType::SetJointLimits, 0, set_limits),
+        cmd(CommandType::CreateRevoluteJoint, 0, j_rev),
+        cmd(CommandType::SetJointMotor, 0, set_motor),
+    ]);
+    e.update(FIXED_DT);
+
+    use rapier2d::prelude::JointAxis;
+    let spring_entry = e.physics.joint_map.get(&10).expect("spring joint created");
+    let spring_joint = e.physics.impulse_joint_set.get(spring_entry.handle).unwrap();
+    let spring_motor = spring_joint.data.motor(JointAxis::LinX).expect("spring motor");
+    assert_eq!(spring_motor.stiffness, 400.0, "same-frame SetSpringParams must apply");
+    assert_eq!(spring_motor.damping, 20.0);
+    assert_eq!(spring_motor.target_pos, 5.0);
+    assert_eq!(spring_joint.data.local_anchor1().x, 1.0);
+    assert_eq!(spring_joint.data.local_anchor1().y, 2.0);
+    assert_eq!(spring_joint.data.local_anchor2().x, -1.0);
+    assert_eq!(spring_joint.data.local_anchor2().y, -2.0);
+    let limits = spring_joint.data.limits(JointAxis::LinX).expect("spring limits");
+    assert_eq!([limits.min, limits.max], [2.0, 8.0]);
+
+    let rev_entry = e.physics.joint_map.get(&11).expect("revolute joint created");
+    let rev_joint = e.physics.impulse_joint_set.get(rev_entry.handle).unwrap();
+    let rev_motor = rev_joint.data.motor(JointAxis::AngX).expect("revolute motor");
+    assert_eq!(rev_motor.target_vel, 3.5);
+    assert_eq!(rev_motor.max_force, 50.0);
+}
+
+#[test]
+fn p57_same_frame_remove_joint_cancels_pending_joint() {
+    let mut e = world_of(0.0, 0.0, 1.0);
+    let mut j_rev = [0u8; 16];
+    j_rev[0..4].copy_from_slice(&20u32.to_le_bytes());
+    j_rev[4..8].copy_from_slice(&1u32.to_le_bytes());
+    let mut rm = [0u8; 16];
+    rm[0..4].copy_from_slice(&20u32.to_le_bytes());
+
+    e.process_commands(&[
+        spawn2d(0), body(0, 0), collider(0, 0, 1.0, 0.0),
+        spawn2d(1), setpos(1, 5.0, 0.0), body(1, 0), collider(1, 0, 1.0, 0.0),
+        cmd(CommandType::CreateRevoluteJoint, 0, j_rev),
+        cmd(CommandType::RemoveJoint, 0, rm),
+    ]);
+    e.update(FIXED_DT);
+    assert!(e.physics.joint_map.is_empty(), "canceled pending joint must not enter joint_map");
+    assert_eq!(e.physics.impulse_joint_set.len(), 0, "canceled pending joint must not enter Rapier");
+}
+
+#[test]
+fn p58_non_finite_or_negative_joint_params_are_rejected() {
+    let mut e = world_of(0.0, 0.0, 1.0);
+    e.process_commands(&[
+        spawn2d(0), body(0, 0), collider(0, 0, 1.0, 0.0),
+        spawn2d(1), setpos(1, 5.0, 0.0), body(1, 0), collider(1, 0, 1.0, 0.0),
+    ]);
+    e.update(FIXED_DT);
+
+    let mk = |jid: u32, p0: f32, p1: f32| {
+        let mut buf = [0u8; 16];
+        buf[0..4].copy_from_slice(&jid.to_le_bytes());
+        buf[4..8].copy_from_slice(&1u32.to_le_bytes());
+        buf[8..12].copy_from_slice(&p0.to_le_bytes());
+        buf[12..16].copy_from_slice(&p1.to_le_bytes());
+        buf
+    };
+    e.process_commands(&[
+        cmd(CommandType::CreateRevoluteJoint, 0, mk(30, f32::NAN, 0.0)),
+        cmd(CommandType::CreateRopeJoint, 0, mk(31, f32::NAN, 0.0)),
+        cmd(CommandType::CreateRopeJoint, 0, mk(32, -1.0, 0.0)),
+        cmd(CommandType::CreateSpringJoint, 0, mk(33, f32::INFINITY, 0.0)),
+        cmd(CommandType::CreateSpringJoint, 0, mk(34, -0.5, 0.0)),
+    ]);
+    e.update(FIXED_DT);
+    assert_eq!(e.physics.impulse_joint_set.len(), 0, "invalid joints must be rejected");
+    let (x0, y0) = pos_of(&e, 0);
+    let (x1, y1) = pos_of(&e, 1);
+    assert!(x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite());
+}

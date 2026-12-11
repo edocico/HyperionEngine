@@ -8,7 +8,7 @@ import type { WasmFeatures } from '../wasm-loader';
 import type { SystemViews } from '../system-views';
 import type { RenderPass, FrameState } from '../render/render-pass';
 import type { DemoSection, TestReporter } from './types';
-import type { PreferredMode } from './preferred-mode';
+import { harnessMode, type PreferredMode } from './preferred-mode';
 import { fitView } from './probe-checks';
 
 export const PHYSICS_CHECK_NAMES = [
@@ -1037,13 +1037,7 @@ const section: DemoSection = {
   label: 'Physics',
 
   async setup(engine: Hyperion, reporter: TestReporter) {
-    const requestedMode = new URLSearchParams(typeof location !== 'undefined' ? location.search : '').get('mode')?.toUpperCase();
-    const modeArg: PreferredMode =
-      requestedMode === 'A' || requestedMode === 'B' || requestedMode === 'C'
-        ? requestedMode
-        : requestedMode === 'AUTO'
-          ? 'auto'
-          : 'B';
+    const modeArg: PreferredMode = harnessMode(typeof location !== 'undefined' ? location.search : '');
     await checkPhysics(engine, reporter, sectionEntities, { requestedMode: modeArg });
   },
 

@@ -82,9 +82,9 @@ export type { BoundsVisualizerOptions } from './debug/bounds-visualizer';
 
 // Replay / Time-Travel (Phase 10c)
 export { CommandTapeRecorder } from './replay/command-tape';
-export type { CommandTape, TapeEntry } from './replay/command-tape';
-export { ReplayPlayer } from './replay/replay-player';
-export type { ReplayCallbacks } from './replay/replay-player';
+export type { CommandTape, TapeEntry, CommandTapeRecorderConfig } from './replay/command-tape';
+export { ReplayPlayer, checkTapeCompatibility } from './replay/replay-player';
+export type { ReplayCallbacks, TapeMismatch, ReplayPlayerOptions } from './replay/replay-player';
 export { SnapshotManager } from './replay/snapshot-manager';
 export type { SnapshotEntry, SnapshotManagerConfig } from './replay/snapshot-manager';
 

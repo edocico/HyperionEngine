@@ -399,9 +399,8 @@ describe('packed index 0: white in every tier-sampling primitive, no light in li
     expect(body(prelude, 'sampleTier'), 'sampleTier stays in texture coordinates').not.toMatch(/1\.0 - in\.uv/);
     // Once per composed module, in sampleTierOrWhite: a second turn-over in a library's <p>_shade or <p>_fs would
     // draw that library's images upside down again, and no other headless test sees it (on the GPU, 2D Twins reads
-    // a textured quad and a textured line only). No library computes 1.0 - in.uv.y for another purpose; one that had
-    // to would be named here.
-    const flips = (text: string): number => text.match(/1\.0\s*-\s*in\.uv\.y/g)?.length ?? 0;
+    // a textured quad and a textured line only). Match any `<ident>.uv.y` so a flip on a copy is caught too (5h).
+    const flips = (text: string): number => text.match(/1\.0\s*-\s*\w+\.uv\.y/g)?.length ?? 0;
     const composed: Array<[string, string]> = [...PRIMITIVE_LIBRARIES.map((l): [string, string] => [l.name, moduleOf(l.name)]), ['uber', uber]];
     // Every module at once (each count over the whole comment-stripped module, and the functions holding them).
     const found = composed.map(([name, src]) => ({
@@ -857,5 +856,34 @@ describe('ForwardPass: the uber draw of the sorted transparents', () => {
   it('fails loudly in setup without the renderer-owned sort buffers', () => {
     expect(() => setUp(['transparent-order'])).toThrow(/transparent-order/);
     expect(() => setUp(['transparent-args'])).toThrow(/transparent-args/);
+  });
+
+  it('clamps zero canvasWidth/canvasHeight to >= 1 when allocating depth texture', () => {
+    const createTexSizes: Array<{ width: number; height: number }> = [];
+    const device = {
+      createBuffer: () => ({ destroy() {} }),
+      createShaderModule: (d: GPUShaderModuleDescriptor) => ({ code: d.code }),
+      createSampler: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: (d: GPUPipelineLayoutDescriptor) => ({ groups: [...d.bindGroupLayouts] }),
+      createRenderPipeline: (desc: GPURenderPipelineDescriptor) => ({ desc }),
+      createBindGroup: (d: GPUBindGroupDescriptor) => ({ layout: d.layout, entries: [...d.entries] }),
+      createTexture: (desc: any) => {
+        createTexSizes.push({ width: desc.size.width, height: desc.size.height });
+        return { createView: () => ({}), destroy() {} };
+      },
+      queue: { writeBuffer() {}, writeTexture() {} },
+    } as unknown as GPUDevice;
+    const pass = new ForwardPass();
+    const pool = setUpOnPool(pass, device, { 0: 'quad module', 1: 'line module', 4: 'gradient module' }, 'uber module');
+    const encoder = {
+      beginRenderPass: () => ({
+        setPipeline() {}, setBindGroup() {}, setVertexBuffer() {}, setIndexBuffer() {},
+        drawIndexed() {}, drawIndexedIndirect() {}, end() {},
+      }),
+    } as unknown as GPUCommandEncoder;
+    pass.execute(encoder, { canvasWidth: 0, canvasHeight: 0, transparentCount: 0 } as FrameState, pool);
+    expect(createTexSizes.filter((s) => s.width === 0 || s.height === 0)).toHaveLength(0);
+    expect(createTexSizes.some((s) => s.width === 1 && s.height === 1)).toBe(true);
   });
 });

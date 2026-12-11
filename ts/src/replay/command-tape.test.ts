@@ -72,4 +72,26 @@ describe('CommandTapeRecorder', () => {
       expect(tape.entries[i].tick).toBeGreaterThanOrEqual(tape.entries[i - 1].tick);
     }
   });
+
+  it('stamps custom tickRate, wasmFeatures, and deep-copied physicsConfig when provided and omits them otherwise (U4)', () => {
+    const plain = new CommandTapeRecorder().stop();
+    expect('wasmFeatures' in plain).toBe(false);
+    expect('physicsConfig' in plain).toBe(false);
+
+    const wasmFeatures = { physics2d: true, devTools: false, physicsDebug: true };
+    const physicsConfig = { unitsPerMeter: 10, gravity: { x: 0, y: -98.1 } };
+    const rec = new CommandTapeRecorder({
+      tickRate: 1 / 120,
+      wasmFeatures,
+      physicsConfig,
+    });
+    // Mutating caller inputs must not leak into recorded tape
+    wasmFeatures.physics2d = false;
+    physicsConfig.gravity.y = 0;
+
+    const stamped = rec.stop();
+    expect(stamped.tickRate).toBeCloseTo(1 / 120);
+    expect(stamped.wasmFeatures).toEqual({ physics2d: true, devTools: false, physicsDebug: true });
+    expect(stamped.physicsConfig).toEqual({ unitsPerMeter: 10, gravity: { x: 0, y: -98.1 } });
+  });
 });
