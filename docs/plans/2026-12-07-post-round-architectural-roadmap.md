@@ -40,8 +40,8 @@ I punti della roadmap in cui una soluzione progettata da zero massimizza il cont
 
 | Ordine | ID | Titolo | Ambito | Stato | Prerequisiti |
 |---:|---|---|---|---|---|
-| **1°** | **P2** | Completamento ordinato del giro aperto (`8b → 8c → 10 → 9`) | Fisica, Vite build, Lighting SDF, Mode A base, Docs | **in corso** (piano Step 8b su `master` @ `90b76f9`) | Nessuno |
-| **2°** | **P1** | Quick win correttezza, safety, parser header immagini, hygiene workspace e CI | Rust FFI, WGSL, Texture/Particles, Scanner, `Cargo.toml`, CI | **da fare** | Chiusura 8b (o coda del giro per i fix non sovrapposti) |
+| **1°** | **P2** | Completamento ordinato del giro aperto (`8b → 8c → 10 → 9`) | Fisica, Vite build, Lighting SDF, Mode A base, Docs | **completato (portabile + AMD/Chrome)** (`master` @ `b183814`; solo gamba Mac/Safari differita a Mac) | Nessuno |
+| **2°** | **P1** | Quick win correttezza, safety, `L3-4` (A2), parser header immagini, hygiene workspace e CI | Rust FFI, TS queue, WGSL, Texture/Particles, Scanner, `Cargo.toml`, CI | **da fare (prossimo)** | `P2` portabile chiuso |
 | **2°** | **P8a** | Promozione di Mode B a default su `auto` (Mode A opt-in temporaneo) | Threading / `capabilities.ts` | **da fare** | Con `P1` / dopo Step 10 |
 | **3°** | **P7** | Modello Texture 2.0 & primitiva sprite completa (abilitante per Game Kit) | `Quad`, `TextureManager`, Sampler, `gradient()`, KTX2/Basis ESM | **da fare** | `P2` + `P1` |
 | **4°** | **P4** | Pipeline di Post-Processing componibile & fix definitivo Outline/JFA | `RenderGraph`, Shader Post-FX | **da fare** | `P2` (indipendente da `P3`; richiede verifica GPU) |
@@ -65,8 +65,8 @@ Sequenza consigliata (Milestone):
 
 ### P2 — Completamento ordinato del giro aperto (`8b → 8c → 10 → 9`)
 
-- [ ] **Stato:** **in corso** (piano Step 8b pronto e criticato su `master` @ `90b76f9`; restano esecuzione Step 8b su `feat/step8b-physics-wiring` + passi `8c`, `10`, `9`)
-- **Problema risolto:** chiude i debiti bloccanti già decisi: fisica scollegata su `master` (8b), `vite build` rotto con `worker.format: 'iife'` (8b), `ready()` appeso in Mode B (8b), edge-pop SDF e point/spot fuori schermo (8c), mondo vuoto e `onDeviceLost` in Mode A (10), drift di `CLAUDE.md` e copertura Safari (9).
+- [x] **Stato:** **completato per la gamba portabile + Chrome/AMD Phoenix1** (`8b` merge `115138a`, `8c` merge `f02d441`, `10` merge `fd79b22`, `9` merge `b183814`, chiusura docs `2689684` su `master`). Resta differita alla prossima sessione su Apple Silicon la sola gamba macOS/Safari (`safaridriver`, Safari B/C/A, Safari `uber-ab`, baseline M4 Apple M2) sotto Opzione 2B.
+- **Problema risolto:** chiude i debiti bloccanti già decisi: fisica scollegata su `master` (8b), `vite build` rotto con `worker.format: 'iife'` (8b), `ready()` appeso in Mode B (8b), edge-pop SDF e point/spot fuori schermo (8c), mondo vuoto, avvio P16 e `onDeviceLost` in Mode A (10), drift di `CLAUDE.md`, review avversaria passi 6–10 e verifica GPU AMD Phoenix1 con nuova baseline M4 (9).
 - **Azioni e moduli coinvolti:**
   - Eseguire i Task 1–18 di [2026-12-05-step8b-physics-api-wiring-plan.md](file:///home/edoardo/Code/HyperionEngine/docs/plans/2026-12-05-step8b-physics-api-wiring-plan.md) incluse le gambe GPU `17a`–`17f`.
   - Follow-up mirato post-8b (da valutare in coda a 8b o in P1/P3): sincronizzazione di `set_next_kinematic_rotation` in `physics_sync_pre` Pass 3 e serializzazione di `CharacterEntry.up` (`up_explicit`) nel formato HSNP v4.
@@ -81,23 +81,24 @@ Sequenza consigliata (Milestone):
 
 ### P1 — Quick Win di Correttezza, Safety, Hygiene Workspace & Rafforzamento Preflight/CI
 
-- [ ] **Stato:** **da fare** *(Prerequisito: chiusura 8b; le correzioni non in conflitto possono essere accorpate subito a fine giro)*
-- **Problema risolto:** chiude difetti ad alta severità individuati nel codice: re-init con `ptr::write` senza drop, overflow `usize` su `wasm32`, accettazione di `dt = NaN`/negativo, `static mut` fisici nei test, bug di direzione FXAA in `bloom.wgsl`, split-brain Mode A senza COOP/COEP, falso positivo di `detectSizedBindingArrays`, spawn race in `particle-simulate.wgsl`, URL duplicati / mipmap vuote in `TextureManager`, render target `0×0` su `scene-hdr`, ~115 crate morti in `Cargo.lock` dagli spike, lacune di `preflight.sh` e assenza di CI remota.
+- [ ] **Stato:** **da fare (prossimo, accoppiato a `P8a`)** *(Chiusura 8b–9 completata; notare che `dt` NaN/negativo in `Engine::update` e il clamp `>= 1` su resize/target WebGPU sono già stati risolti nel Passo 9 `1931806`)*
+- **Problema risolto:** chiude difetti ad alta severità individuati nel codice: re-init con `ptr::write` senza drop, overflow `usize` su `wasm32`, `static mut` fisici nei test, contraddizione `L3-4` su `MoveCharacter` tra `PrioritizedCommandQueue` e Rust, bug di direzione FXAA in `bloom.wgsl`, split-brain Mode A senza COOP/COEP, falso positivo di `detectSizedBindingArrays`, spawn race in `particle-simulate.wgsl`, URL duplicati / mipmap vuote in `TextureManager`, `~115` crate morti in `Cargo.lock` dagli spike, lacune di `preflight.sh` e assenza di CI remota.
 - **Azioni e moduli coinvolti:**
   - *Rust (`crates/hyperion-core/src/{lib.rs,engine.rs,physics.rs}`, root `Cargo.toml`, `LICENSE`):*
     - sostituire `ptr::write` in `engine_init()` con `*addr_of_mut!(ENGINE) = Some(Engine::new())`;
-    - validare `dt.is_finite() && dt >= 0.0` in `Engine::update`;
+    - *(già chiuso in Passo 9 `1931806`)* validare `dt.is_finite() && dt >= 0.0` in `Engine::update`;
     - usare `u64` + `checked_mul` / `try_into` in `engine_debug_generate_lines` e null-check sui puntatori debug;
     - spostare `RAYCAST_RESULT` e `OVERLAP_RESULTS` dentro `HyperionPhysicsWorld` (azzerandoli in `reset()`);
     - rimuovere `crates/loro-spike` e `crates/rapier-spike` da `workspace.members` (spostandoli in `exclude` o archiviandoli in `archive/` mantenendo eventuale `--manifest-path` isolato) e aggiungere `LICENSE` MIT alla radice;
     - deprecare e rimuovere `add(i32, i32)` e gli export dead.
-  - *TypeScript & WGSL (`bloom.wgsl`, `hyperion.ts`, `capabilities.ts`, `game-loop.ts`, `renderer.ts`, `texture-manager.ts`, `particle-simulate.wgsl`):*
+  - *TypeScript & WGSL (`backpressure.ts`, `bloom.wgsl`, `hyperion.ts`, `capabilities.ts`, `game-loop.ts`, `renderer.ts`, `texture-manager.ts`, `particle-simulate.wgsl`):*
+    - **`L3-4` (`MoveCharacter`, opcode 46 — decisione proprietario `2026-12-11` Opzione A / Variante A2):** implementare in `PrioritizedCommandQueue` (`ts/src/backpressure.ts`) la coalescenza **additiva** `(Math.fround(dx1 + dx2), Math.fround(dy1 + dy2))` con filtro `Number.isFinite` identico a `physics_commands.rs:381` (e `MoveCharacter` in `SUPERSEDES` per `DestroyCharacterController`, `CreateCharacterController`, `DestroyRigidBody`), aggiornando `backpressure.test.ts` e `CLAUDE.md:578,614`;
     - correggere la direzione FXAA in `bloom.wgsl` (o assorbire direttamente in `P4`);
-    - aggiungere `&& caps.sharedArrayBuffer` al ramo di selezione Mode A in `hyperion.ts:176`;
+    - aggiungere `&& caps.sharedArrayBuffer` al ramo di selezione Mode A in `hyperion.ts`;
     - correggere/rimuovere `detectSizedBindingArrays` passando a `pushErrorScope('validation')` asincrono;
     - proteggere `tickFn` in `game-loop.ts` con callback `onError` opzionale;
     - aggiungere `inFlight: Map<string, Promise<TextureHandle>>` in `TextureManager` e settare `mipLevelCount: 1` finché la generazione reale delle mip non entra con `P7`;
-    - applicare `Math.max(1, ...)` alle dimensioni di `scene-hdr`;
+    - *(già chiuso in Passo 9 `1931806`)* applicare clamp `>= 1` alle dimensioni render/resize (`scene-hdr`, `forward-pass.ts`, `selection-seed-pass.ts`, `render-worker-runtime.ts`);
     - sostituire `require('image-size')` in `ts/src/asset-pipeline/scanner.ts:35-46` con un parser binario pure-TS (~60 LOC, zero dipendenze) per leggere le dimensioni reali dagli header PNG (`IHDR`), JPEG (`SOF0`/`SOF2`) e WebP (`VP8`/`VP8L`/`VP8X`) invece di emettere `0×0`;
     - usare `atomicAdd` per lo spawn in `particle-simulate.wgsl` e sostituire la `new Map()` O(N) per-frame in `renderer.ts:1130` con lookup limitato ai soli ID tracciati dagli emitter.
   - *Tooling (`scripts/preflight.sh`, `validate-wgsl-naga.mjs`, `.github/workflows/ci.yml`):*
