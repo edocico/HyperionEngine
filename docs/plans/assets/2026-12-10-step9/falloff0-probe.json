@@ -1,0 +1,29 @@
+{
+  "date": "2026-12-11",
+  "adapter": "amd / rdna-3, subgroups 32-64",
+  "target": "light-buffer",
+  "layer": 0,
+  "cases": {
+    "pointAdd": {
+      "light": { "type": "point", "range": 4, "falloff": 0, "energy": 1, "color": [1, 1, 1], "blend": "add" },
+      "points": [[0, 0], [3.999, 0], [4, 0], [5, 0]],
+      "values": [[1, 1, 1, 1], [1, 1, 1, 1], [0, 0, 0, 1], [0, 0, 0, 1]],
+      "allFinite": true,
+      "allNonNegative": true
+    },
+    "pointMix": {
+      "light": { "type": "point", "range": 4, "falloff": 0, "energy": 1, "color": [1, 1, 1], "blend": "mix" },
+      "points": [[0, 0], [3.999, 0], [4, 0], [5, 0]],
+      "values": [[1, 1, 1, 1], [1, 1, 1, 1], [0, 0, 0, 1], [0, 0, 0, 1]],
+      "allFinite": true,
+      "allNonNegative": true
+    },
+    "spotHardCone": {
+      "light": { "type": "spot", "range": 4, "falloff": 1, "innerAngle": 45, "outerAngle": 45, "energy": 1, "color": [1, 1, 1], "blend": "add" },
+      "points": [[2, 0], [1, 0.5], [1, 2], [-1, 0]],
+      "values": [[0.49853515625, 0.49853515625, 0.49853515625, 1], [0.72119140625, 0.72119140625, 0.72119140625, 1], [0, 0, 0, 1], [0, 0, 0, 1]],
+      "allFinite": true,
+      "allNonNegative": true
+    }
+  }
+}

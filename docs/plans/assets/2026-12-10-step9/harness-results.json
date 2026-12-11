@@ -1,0 +1,132 @@
+{
+  "date": "2026-12-11",
+  "adapter": "amd / rdna-3, subgroups 32-64 (Cull: atomic path)",
+  "browser": "Chrome 159.0.0.0 (Linux x86_64 via chrome-devtools-gpu)",
+  "viewport": [1920, 1080],
+  "dpr": 1.75,
+  "runs": [
+    {
+      "url": "/?mode=B&bench",
+      "passed": 62,
+      "skipped": 4,
+      "pending": 4,
+      "failed": 0,
+      "consoleNotes": "favicon.ico 404 only",
+      "tabs": {
+        "Primitives": "8/9 passed · 1 skipped",
+        "Scene Graph": "5/5 passed",
+        "Input": "2/6 passed",
+        "Audio": "4/4 passed",
+        "Particles": "4/4 passed",
+        "Rendering FX": "3/4 passed · 1 skipped",
+        "Lighting": "18/18 passed",
+        "Debug Tools": "6/7 passed · 1 skipped",
+        "Lifecycle": "6/6 passed",
+        "2D Twins": "6/7 passed · 1 skipped"
+      }
+    },
+    {
+      "url": "/?mode=C&bench",
+      "passed": 63,
+      "skipped": 3,
+      "pending": 4,
+      "failed": 0,
+      "consoleNotes": "favicon.ico 404 only",
+      "tabs": {
+        "Primitives": "8/9 passed · 1 skipped",
+        "Scene Graph": "5/5 passed",
+        "Input": "2/6 passed",
+        "Audio": "4/4 passed",
+        "Particles": "4/4 passed",
+        "Rendering FX": "3/4 passed · 1 skipped",
+        "Lighting": "18/18 passed",
+        "Debug Tools": "6/7 passed · 1 skipped",
+        "Lifecycle": "6/6 passed",
+        "2D Twins": "7/7 passed"
+      }
+    },
+    {
+      "url": "/?mode=A&bench",
+      "passed": 17,
+      "skipped": 49,
+      "pending": 4,
+      "failed": 0,
+      "consoleNotes": "favicon.ico 404 only",
+      "tabs": {
+        "Primitives": "0/9 passed · 9 skipped",
+        "Scene Graph": "1/5 passed · 4 skipped",
+        "Input": "1/6 passed · 1 skipped",
+        "Audio": "4/4 passed",
+        "Particles": "0/4 passed · 4 skipped",
+        "Rendering FX": "0/4 passed · 4 skipped",
+        "Lighting": "4/18 passed · 14 skipped",
+        "Debug Tools": "6/7 passed · 1 skipped",
+        "Lifecycle": "1/6 passed · 5 skipped",
+        "2D Twins": "0/7 passed · 7 skipped"
+      }
+    },
+    {
+      "url": "/?physics&mode=B",
+      "passed": 71,
+      "skipped": 5,
+      "pending": 4,
+      "failed": 0,
+      "consoleNotes": "favicon.ico 404 only",
+      "tabs": {
+        "Primitives": "8/9 passed · 1 skipped",
+        "Scene Graph": "5/5 passed",
+        "Input": "2/6 passed",
+        "Audio": "4/4 passed",
+        "Particles": "4/4 passed",
+        "Rendering FX": "3/4 passed · 1 skipped",
+        "Lighting": "18/18 passed",
+        "Debug Tools": "6/7 passed · 1 skipped",
+        "Lifecycle": "6/6 passed",
+        "2D Twins": "6/7 passed · 1 skipped",
+        "Physics": "9/10 passed · 1 skipped"
+      }
+    },
+    {
+      "url": "/?physics&mode=C",
+      "passed": 72,
+      "skipped": 4,
+      "pending": 4,
+      "failed": 0,
+      "consoleNotes": "favicon.ico 404 only",
+      "tabs": {
+        "Primitives": "8/9 passed · 1 skipped",
+        "Scene Graph": "5/5 passed",
+        "Input": "2/6 passed",
+        "Audio": "4/4 passed",
+        "Particles": "4/4 passed",
+        "Rendering FX": "3/4 passed · 1 skipped",
+        "Lighting": "18/18 passed",
+        "Debug Tools": "6/7 passed · 1 skipped",
+        "Lifecycle": "6/6 passed",
+        "2D Twins": "7/7 passed",
+        "Physics": "9/10 passed · 1 skipped"
+      }
+    },
+    {
+      "url": "/?physics&mode=A",
+      "passed": 26,
+      "skipped": 50,
+      "pending": 4,
+      "failed": 0,
+      "consoleNotes": "favicon.ico 404 only",
+      "tabs": {
+        "Primitives": "0/9 passed · 9 skipped",
+        "Scene Graph": "1/5 passed · 4 skipped",
+        "Input": "1/6 passed · 1 skipped",
+        "Audio": "4/4 passed",
+        "Particles": "0/4 passed · 4 skipped",
+        "Rendering FX": "0/4 passed · 4 skipped",
+        "Lighting": "4/18 passed · 14 skipped",
+        "Debug Tools": "6/7 passed · 1 skipped",
+        "Lifecycle": "1/6 passed · 5 skipped",
+        "2D Twins": "0/7 passed · 7 skipped",
+        "Physics": "9/10 passed · 1 skipped"
+      }
+    }
+  ]
+}
