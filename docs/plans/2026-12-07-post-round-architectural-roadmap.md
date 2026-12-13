@@ -123,7 +123,7 @@ Sequenza consigliata (Milestone):
 
 ### P7 — Modello Texture 2.0 & Primitiva Sprite Completa *(Abilitante per Game Kit)*
 
-- [ ] **Stato:** **da fare** *(Prerequisito: `P2` + `P1`)*
+- [x] **Stato:** **completato (`master` @ `4574d54`, 2026-12-13; evidenza GPU AMD Phoenix1 in `docs/plans/assets/2026-12-13-p7/README.md`)** *(nota toolchain: `emcc` non installato sull'host Linux -> fast-path KTX2 pre-compresso `BC7`/`ASTC`/`RGBA8` multi-mip implementato, `BasisTranscoder` lazy mantenuto come fallback)*
 - **Problema risolto:** rimuove il principale blocco funzionale verso un gioco o un game kit esterno (`scelta (a)`): assenza di UV sub-rect per sprite sheet/atlanti, assenza di scaricamento texture (`cap 255/tier`), assenza di tinta/opacità/visibilità per sprite, pixel art sfocata (manca `nearest`), e `gradient()` limitato nello stop1.
 - **Azioni e moduli coinvolti:**
   - *UV Rect + Tinta/Opacità + Visibilità su `Quad` (`crates/hyperion-core`, `ts/src/render/`, `quad.wgsl`, `cull.wgsl`):*

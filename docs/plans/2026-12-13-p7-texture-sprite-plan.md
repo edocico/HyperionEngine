@@ -1,7 +1,7 @@
 # Piano Operativo — Milestone 4: P7 (Modello Texture 2.0 & Primitiva Sprite Completa)
 
 **Data:** 2026-12-13  
-**Stato:** In esecuzione  
+**Stato:** Completato (`master` @ `4574d54`, 2026-12-13 — evidenza GPU in [`docs/plans/assets/2026-12-13-p7/README.md`](assets/2026-12-13-p7/README.md))  
 **Riferimento roadmap:** [`docs/plans/2026-12-07-post-round-architectural-roadmap.md`](2026-12-07-post-round-architectural-roadmap.md) (§ P7)  
 **Autorità architetturale:** [`hyperion-masterplan.md`](../../hyperion-masterplan.md) (nessuna nuova deviazione introdotta; resta attiva la deviazione temporanea `P8a` del default Mode B in `'auto'` fino a `P8b`).
 
