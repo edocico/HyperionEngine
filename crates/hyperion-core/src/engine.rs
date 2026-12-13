@@ -800,6 +800,11 @@ impl Engine {
                 mask |= 1 << 19;
                 buf.extend_from_slice(bytemuck::bytes_of(&*v));
             }
+            // bit 20: Hidden (1 byte) — P7.
+            if let Ok(v) = self.world.get::<&Hidden>(e) {
+                mask |= 1 << 20;
+                buf.extend_from_slice(bytemuck::bytes_of(&*v));
+            }
 
             // Patch mask
             buf[mask_offset..mask_offset + 4].copy_from_slice(&mask.to_le_bytes());
@@ -1022,6 +1027,12 @@ impl Engine {
             } else {
                 None
             };
+            // bit 20: Hidden — P7. Absent from pre-P7 masks -> visible.
+            let hidden = if mask & (1 << 20) != 0 {
+                Some(read_pod!(Hidden))
+            } else {
+                None
+            };
 
             // Spawn with the archetype matching the original entity:
             // Transform2D present => compact 2D archetype (mirrors SpawnEntity
@@ -1080,6 +1091,9 @@ impl Engine {
             }
             if let Some(lf) = light_flags {
                 let _ = new_world.insert_one(new_entity, lf);
+            }
+            if let Some(h) = hidden {
+                let _ = new_world.insert_one(new_entity, h);
             }
 
             old_to_new.insert(old_hecs_bits, new_entity);
@@ -1311,6 +1325,7 @@ impl Engine {
             // this hash could see — permanently, not just on the first tick.
             // Losing `Active` was invisible for the same reason
             // (audit 2026-07, P2-7).
+            h.byte(u8::from(self.world.get::<&Hidden>(entity).is_ok()));
             h.byte(u8::from(self.world.get::<&Active>(entity).is_ok()));
             let parent = self
                 .world
@@ -2243,6 +2258,30 @@ mod tests {
         drop(engine.world.remove_one::<LightFlags>(e));
         engine.world.insert_one(e, flags).unwrap();
         assert_ne!(after, engine.state_hash(), "layer mask is hashed");
+    }
+
+    #[cfg(feature = "dev-tools")]
+    #[test]
+    fn snapshot_v3_and_state_hash_preserve_hidden() {
+        use crate::components::Hidden;
+        let mut engine = Engine::new();
+        engine.process_commands(&[spawn_cmd(0)]);
+        let before = engine.state_hash();
+
+        let e = engine.entity_map.get(0).unwrap();
+        engine.world.insert_one(e, Hidden(1)).unwrap();
+        let hidden_hash = engine.state_hash();
+        assert_ne!(before, hidden_hash, "Hidden component must change state_hash");
+
+        let snapshot = engine.snapshot_create();
+        engine.world.remove_one::<Hidden>(e).unwrap();
+        assert!(engine.snapshot_restore(&snapshot));
+
+        let e = engine.entity_map.get(0).unwrap();
+        assert!(engine.world.get::<&Hidden>(e).is_ok(), "Hidden must round-trip through snapshot");
+        assert_eq!(engine.state_hash(), hidden_hash);
+        let slot = engine.render_state.get_slot(e).unwrap() as usize;
+        assert_ne!(engine.render_state.gpu_render_meta()[slot * 2 + 1] & (1 << 7), 0);
     }
 
     #[cfg(feature = "dev-tools")]

@@ -1,5 +1,22 @@
 export { Hyperion } from './hyperion';
-export type { HyperionConfig, ResolvedConfig, HyperionStats, MemoryStats, CompactOptions, TextureHandle, SpawnOptions, PhysicsConfigOptions, ResolvedPhysicsConfig } from './types';
+export type {
+  HyperionConfig,
+  ResolvedConfig,
+  HyperionStats,
+  MemoryStats,
+  CompactOptions,
+  TextureHandle,
+  LoadTextureOptions,
+  TextureInfo,
+  TiledTexture,
+  TiledTextureTile,
+  StandaloneTexture,
+  KTX2Variants,
+  SpawnOptions,
+  PhysicsConfigOptions,
+  ResolvedPhysicsConfig,
+} from './types';
+export { withNearestFilter, packTextureIndex, unpackTextureIndex } from './texture-manager';
 export {
   WasmBuildError,
   WorkerStartError,
@@ -18,6 +35,9 @@ export type { HyperionPlugin } from './plugin';
 export type { HookPhase, HookFn } from './game-loop';
 export type { SystemViews } from './system-views';
 export { EntityHandle } from './entity-handle';
+export type { GradientStop, GradientOptions } from './entity-handle';
+export { subRectUv, gridFrameUv, packShelfRects, tileGridLayout } from './sprite-atlas';
+export type { UvRect, PixelRegion, AtlasItemInput, AtlasPlacement, AtlasPackResult, TileGridCell, TileGridLayout } from './sprite-atlas';
 export { RawAPI } from './raw-api';
 export { CameraAPI } from './camera-api';
 export { SelectionManager } from './selection';
@@ -68,7 +88,7 @@ export type { SizedBindingArraySupport } from './capabilities';
 export type { PrefabTemplate, PrefabNode, SpawnOverrides } from './prefab/types';
 export { PrefabInstance } from './prefab/instance';
 export { PrefabRegistry } from './prefab/registry';
-export { PRIM_PARAMS_SCHEMA, resolvePrimParams } from './prim-params-schema';
+export { PRIM_PARAMS_SCHEMA, resolvePrimParams, packRgb24 } from './prim-params-schema';
 
 // Example plugins
 export { fpsCounterPlugin } from './plugins/fps-counter';

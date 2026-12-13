@@ -356,7 +356,7 @@ describe('audit 2026-07 command types', () => {
   // the last member every time a CommandType is added, or the new command is
   // silently excluded from both checks. Declared once so there is one place to
   // change rather than two to forget.
-  const LAST_COMMAND_TYPE = CommandType.SetGravity;
+  const LAST_COMMAND_TYPE = CommandType.SetVisible;
 
   it('keeps every payload within the 16-byte wire limit', () => {
     for (let t = 0; t <= LAST_COMMAND_TYPE; t++) {
@@ -487,5 +487,23 @@ describe('step 8b task 9 extractUnread(sab, limit)', () => {
     const restB = extractUnread(sab);
     expect(restB.bytes.length).toBe(13);
     expect(restB.bytes[0]).toBe(CommandType.SetGravity);
+  });
+});
+
+describe('P7 SetVisible (58) command type', () => {
+  it('declares SetVisible at 58 with 1-byte payload and writes 0/1 flags', () => {
+    expect(CommandType.SetVisible).toBe(58);
+    expect(PAYLOAD_SIZES[CommandType.SetVisible]).toBe(1);
+
+    const sab = makeBuffer();
+    const prod = new RingBufferProducer(sab);
+    expect(prod.setVisible(7, false)).toBe(true);
+    expect(prod.setVisible(7, true)).toBe(true);
+    const { bytes } = extractUnread(sab);
+    expect(bytes.length).toBe(12); // 2 * (1 + 4 + 1)
+    expect(bytes[0]).toBe(CommandType.SetVisible);
+    expect(bytes[5]).toBe(0);
+    expect(bytes[6]).toBe(CommandType.SetVisible);
+    expect(bytes[11]).toBe(1);
   });
 });

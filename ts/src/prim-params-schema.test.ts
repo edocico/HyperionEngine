@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { PRIM_PARAMS_SCHEMA, resolvePrimParams, RenderPrimitiveType } from './prim-params-schema';
+import { PRIM_PARAMS_SCHEMA, resolvePrimParams, RenderPrimitiveType, packRgb24 } from './prim-params-schema';
 
 describe('PRIM_PARAMS_SCHEMA', () => {
   it('maps Line params to float indices', () => {
@@ -16,10 +16,17 @@ describe('PRIM_PARAMS_SCHEMA', () => {
     });
   });
 
-  it('maps Gradient params to float indices', () => {
+  it('maps Gradient params to float indices (stop0Rgb/stop1Rgb/alphas)', () => {
     expect(PRIM_PARAMS_SCHEMA[RenderPrimitiveType.Gradient]).toEqual({
-      type: 0, angle: 1, stop0pos: 2, stop0r: 3,
-      stop0g: 4, stop0b: 5, stop1pos: 6, stop1r: 7,
+      type: 0, angle: 1, stop0Pos: 2, stop1Pos: 3,
+      stop0Rgb: 4, stop1Rgb: 5, stop0Alpha: 6, stop1Alpha: 7,
+    });
+  });
+
+  it('maps Quad params to uvRect + tintRGBA slots', () => {
+    expect(PRIM_PARAMS_SCHEMA[RenderPrimitiveType.Quad]).toEqual({
+      u0: 0, v0: 1, u1: 2, v1: 3,
+      tintR: 4, tintG: 5, tintB: 6, tintA: 7,
     });
   });
 
@@ -51,9 +58,18 @@ describe('resolvePrimParams', () => {
     expect(result).toEqual([10, 0, 50, 0, 2, 0, 0, 0]);
   });
 
-  it('returns 8 zeros for Quad (no schema)', () => {
-    const result = resolvePrimParams(RenderPrimitiveType.Quad, { anything: 42 });
-    expect(result).toEqual([0, 0, 0, 0, 0, 0, 0, 0]);
+  it('resolves named Quad params into f32[8]', () => {
+    const result = resolvePrimParams(RenderPrimitiveType.Quad, {
+      u0: 0.25, v0: 0.5, u1: 0.75, v1: 1, tintA: 0.5,
+    });
+    expect(result).toEqual([0.25, 0.5, 0.75, 1, 0, 0, 0, 0.5]);
+  });
+
+  it('packRgb24 encodes finite 24-bit integer RGB without IEEE-754 NaN or overflow', () => {
+    expect(packRgb24(1, 1, 1)).toBe(0xffffff);
+    expect(Number.isFinite(packRgb24(1, 1, 1))).toBe(true);
+    expect(packRgb24(0, 1, 0)).toBe(0x00ff00);
+    expect(packRgb24(-1, 2, 0.5)).toBe((0 << 16) | (255 << 8) | 128);
   });
 
   it('ignores unknown keys', () => {

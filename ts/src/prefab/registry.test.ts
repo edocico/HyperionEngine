@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { PrefabRegistry } from './registry';
 import type { Hyperion } from '../hyperion';
+import type { TextureHandle } from '../types';
 import type { EntityHandle } from '../entity-handle';
 import type { BackpressuredProducer } from '../backpressure';
 import type { PrefabTemplate } from './types';
@@ -44,6 +45,10 @@ function mockHandle(): EntityHandle {
     scale: vi.fn().mockReturnThis(),
     texture: vi.fn().mockReturnThis(),
     mesh: vi.fn().mockReturnThis(),
+    visible: vi.fn().mockReturnThis(),
+    uvRect: vi.fn().mockReturnThis(),
+    tint: vi.fn().mockReturnThis(),
+    alpha: vi.fn().mockReturnThis(),
     primitive: vi.fn().mockReturnThis(),
     parent: vi.fn().mockReturnThis(),
     unparent: vi.fn().mockReturnThis(),
@@ -124,6 +129,32 @@ describe('PrefabRegistry', () => {
     expect(inst.root).toBe(handles[0]);
     expect(handles[0].position).toHaveBeenCalledWith(1, 2, 3);
     expect(handles[0].velocity).toHaveBeenCalledWith(4, 5, 6);
+  });
+
+  it('applies node.visible when defined', () => {
+    const handles: EntityHandle[] = [];
+    const engine = {
+      spawn: vi.fn(() => { const h = mockHandle(); handles.push(h); return h; }),
+    } as unknown as Hyperion;
+    const reg = new PrefabRegistry(engine);
+    reg.register('ghost', { root: { visible: false } });
+    reg.spawn('ghost');
+    expect(handles[0].visible).toHaveBeenCalledWith(false);
+  });
+
+  it('applies node.uvRect, node.tint, and node.alpha when defined', () => {
+    const handles: EntityHandle[] = [];
+    const engine = {
+      spawn: vi.fn(() => { const h = mockHandle(); handles.push(h); return h; }),
+    } as unknown as Hyperion;
+    const reg = new PrefabRegistry(engine);
+    reg.register('sprite', {
+      root: { uvRect: [0, 0, 0.5, 0.5], tint: [0.8, 0.9, 1], alpha: 0.6 },
+    });
+    reg.spawn('sprite');
+    expect(handles[0].uvRect).toHaveBeenCalledWith(0, 0, 0.5, 0.5);
+    expect(handles[0].tint).toHaveBeenCalledWith(0.8, 0.9, 1, undefined);
+    expect(handles[0].alpha).toHaveBeenCalledWith(0.6);
   });
 
   it('spawns prefab with children attached to root', () => {
@@ -216,7 +247,7 @@ describe('PrefabRegistry', () => {
       spawn: vi.fn(() => { const h = mockHandle(); handles.push(h); return h; }),
     } as unknown as Hyperion;
     const reg = new PrefabRegistry(engine);
-    reg.register('textured', { root: { texture: 42, mesh: 7, primitive: RenderPrimitiveType.Quad } });
+    reg.register('textured', { root: { texture: 42 as TextureHandle, mesh: 7, primitive: RenderPrimitiveType.Quad } });
     reg.spawn('textured');
     expect(handles[0].texture).toHaveBeenCalledWith(42);
     expect(handles[0].mesh).toHaveBeenCalledWith(7);

@@ -93,6 +93,7 @@ struct LightUniform {
 @group(1) @binding(6) var ovf1Tex: texture_2d_array<f32>;
 @group(1) @binding(7) var ovf2Tex: texture_2d_array<f32>;
 @group(1) @binding(8) var ovf3Tex: texture_2d_array<f32>;
+@group(1) @binding(9) var texSamplerNearest: sampler;
 
 // Light fields of renderMeta[slot*2+1] (RENDER_META_LIGHT_* in components.rs).
 const LIGHT_TYPE_SHIFT: u32 = 11u;
@@ -130,6 +131,7 @@ struct VertexOutput {
     @location(5) @interpolate(flat) texTier: u32,
     @location(6) @interpolate(flat) texLayer: u32,
     @location(7) @interpolate(flat) isOverflow: u32,
+    @location(8) @interpolate(flat) isNearest: u32,
 };
 
 fn lightType(e: u32) -> u32 {
@@ -223,6 +225,7 @@ fn vs_main(
             // decodes it.
             let packed = texLayerIndices[e];
             let isOverflow = (packed >> 31u) & 1u;
+            let isNearest = (packed >> 30u) & 1u;
             let tier = (packed >> 16u) & 0x7u;
             let layer = packed & 0xFFFFu;
             // No texture or no extent: nothing rasterised. Layer 0 is reserved
@@ -243,6 +246,7 @@ fn vs_main(
             out.texTier = tier;
             out.texLayer = layer;
             out.isOverflow = isOverflow;
+            out.isNearest = isNearest;
         } else {
             out.world = center + position.xy * 2.0 * range;
         }
@@ -447,24 +451,46 @@ fn shadowedLightType(kind: u32) -> bool {
 // light-accum-stage.test.ts compares: a new tier changes both. LOD 0,
 // explicitly: the call sits in one light type's branch, non-uniform control
 // flow, where only an explicit level is legal, and the tiers fill mip 0 only.
-fn sampleTier(in: VertexOutput) -> vec4f {
+fn sampleTierLod(in: VertexOutput, lod: f32) -> vec4f {
     var texColor: vec4f;
-    if (in.isOverflow == 0u) {
-        switch in.texTier {
-            case 1u: { texColor = textureSampleLevel(tier1Tex, texSampler, in.uv, in.texLayer, 0.0); }
-            case 2u: { texColor = textureSampleLevel(tier2Tex, texSampler, in.uv, in.texLayer, 0.0); }
-            case 3u: { texColor = textureSampleLevel(tier3Tex, texSampler, in.uv, in.texLayer, 0.0); }
-            default: { texColor = textureSampleLevel(tier0Tex, texSampler, in.uv, in.texLayer, 0.0); }
+    if (in.isNearest == 0u) {
+        if (in.isOverflow == 0u) {
+            switch in.texTier {
+                case 1u: { texColor = textureSampleLevel(tier1Tex, texSampler, in.uv, in.texLayer, lod); }
+                case 2u: { texColor = textureSampleLevel(tier2Tex, texSampler, in.uv, in.texLayer, lod); }
+                case 3u: { texColor = textureSampleLevel(tier3Tex, texSampler, in.uv, in.texLayer, lod); }
+                default: { texColor = textureSampleLevel(tier0Tex, texSampler, in.uv, in.texLayer, lod); }
+            }
+        } else {
+            switch in.texTier {
+                case 1u: { texColor = textureSampleLevel(ovf1Tex, texSampler, in.uv, in.texLayer, lod); }
+                case 2u: { texColor = textureSampleLevel(ovf2Tex, texSampler, in.uv, in.texLayer, lod); }
+                case 3u: { texColor = textureSampleLevel(ovf3Tex, texSampler, in.uv, in.texLayer, lod); }
+                default: { texColor = textureSampleLevel(ovf0Tex, texSampler, in.uv, in.texLayer, lod); }
+            }
         }
     } else {
-        switch in.texTier {
-            case 1u: { texColor = textureSampleLevel(ovf1Tex, texSampler, in.uv, in.texLayer, 0.0); }
-            case 2u: { texColor = textureSampleLevel(ovf2Tex, texSampler, in.uv, in.texLayer, 0.0); }
-            case 3u: { texColor = textureSampleLevel(ovf3Tex, texSampler, in.uv, in.texLayer, 0.0); }
-            default: { texColor = textureSampleLevel(ovf0Tex, texSampler, in.uv, in.texLayer, 0.0); }
+        if (in.isOverflow == 0u) {
+            switch in.texTier {
+                case 1u: { texColor = textureSampleLevel(tier1Tex, texSamplerNearest, in.uv, in.texLayer, 0.0); }
+                case 2u: { texColor = textureSampleLevel(tier2Tex, texSamplerNearest, in.uv, in.texLayer, 0.0); }
+                case 3u: { texColor = textureSampleLevel(tier3Tex, texSamplerNearest, in.uv, in.texLayer, 0.0); }
+                default: { texColor = textureSampleLevel(tier0Tex, texSamplerNearest, in.uv, in.texLayer, 0.0); }
+            }
+        } else {
+            switch in.texTier {
+                case 1u: { texColor = textureSampleLevel(ovf1Tex, texSamplerNearest, in.uv, in.texLayer, 0.0); }
+                case 2u: { texColor = textureSampleLevel(ovf2Tex, texSamplerNearest, in.uv, in.texLayer, 0.0); }
+                case 3u: { texColor = textureSampleLevel(ovf3Tex, texSamplerNearest, in.uv, in.texLayer, 0.0); }
+                default: { texColor = textureSampleLevel(ovf0Tex, texSamplerNearest, in.uv, in.texLayer, 0.0); }
+            }
         }
     }
     return texColor;
+}
+
+fn sampleTier(in: VertexOutput) -> vec4f {
+    return sampleTierLod(in, 0.0);
 }
 
 // The layer count of the cookie's array (in.isOverflow, in.texTier). A layer

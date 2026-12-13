@@ -60,6 +60,7 @@ function setUp() {
     pool.setTextureView(name, { name } as unknown as GPUTextureView);
   }
   pool.setSampler('texSampler', {} as GPUSampler);
+  pool.setSampler('texSamplerNearest', {} as GPUSampler);
 
   const pass = new LightGroupsPass({ 0: OCCLUDER });
   pass.setup(device, pool);
@@ -207,7 +208,7 @@ describe('LightGroupsPass', () => {
     const first = accum(frame(lg));
     expect(first).toHaveLength(3);
     for (const e of first) {
-      expect(names(e.tiers), label(e.target)).toEqual(['tier0', 'tier1', 'tier2', 'tier3', 'sampler', 'ovf0', 'ovf1', 'ovf2', 'ovf3']);
+      expect(names(e.tiers), label(e.target)).toEqual(['tier0', 'tier1', 'tier2', 'tier3', 'sampler', 'ovf0', 'ovf1', 'ovf2', 'ovf3', 'sampler']);
     }
     pool.setTextureView('ovf0', { name: 'ovf0 grown' } as unknown as GPUTextureView);
     // Each frame's accumulations are counted first: a frame that records none

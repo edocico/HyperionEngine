@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { EntityHandle } from './entity-handle';
 import { ImmediateState } from './immediate-state';
 import type { BackpressuredProducer } from './backpressure';
+import type { TextureHandle } from './types';
 
 function mockProducer(): BackpressuredProducer {
   return {
@@ -14,6 +15,7 @@ function mockProducer(): BackpressuredProducer {
     setScale: vi.fn(() => true),
     setDepth: vi.fn(() => true),
     setTransparent: vi.fn(() => true),
+    setVisible: vi.fn(() => true),
     setTextureLayer: vi.fn(() => true),
     setMeshHandle: vi.fn(() => true),
     setRenderPrimitive: vi.fn(() => true),
@@ -138,10 +140,21 @@ describe('EntityHandle', () => {
     expect(p.setTransparent).toHaveBeenCalledWith(2, 0);
   });
 
+  it('visible(), hide(), and show() send SetVisible (P7)', () => {
+    const p = mockProducer();
+    const h = new EntityHandle(9, p);
+    expect((h as any).visible(false)).toBe(h);
+    expect((p as any).setVisible).toHaveBeenLastCalledWith(9, false);
+    expect((h as any).show()).toBe(h);
+    expect((p as any).setVisible).toHaveBeenLastCalledWith(9, true);
+    expect((h as any).hide()).toBe(h);
+    expect((p as any).setVisible).toHaveBeenLastCalledWith(9, false);
+  });
+
   it('fluent texture returns this', () => {
     const p = mockProducer();
     const h = new EntityHandle(0, p);
-    const result = h.texture(123);
+    const result = h.texture(123 as TextureHandle);
     expect(result).toBe(h);
     expect(p.setTextureLayer).toHaveBeenCalledWith(0, 123);
   });
@@ -310,14 +323,51 @@ describe('EntityHandle', () => {
       expect(p.setPrimParams1).toHaveBeenLastCalledWith(1, 0.2, 0, 0, 0);
     });
 
-    it('gradient() sets render primitive and params', () => {
+    it('gradient() sets render primitive and packs stop0/stop1 RGB24 + alphas (6/8/10-arg & options)', () => {
       const p = mockProducer();
       const h = new EntityHandle(1, p);
-      const result = h.gradient(0, 45, [0, 1, 0, 0, 0.5, 0]);
+      // Backward-compatible 6-element params: stop1 RGB = (r1, 0, 0), alphas = 1
+      const result = h.gradient(0, 45, [0, 1, 0, 0, 0.5, 1]);
       expect(result).toBe(h);
       expect(p.setRenderPrimitive).toHaveBeenCalledWith(1, 4); // Gradient = 4
-      expect(p.setPrimParams0).toHaveBeenCalledWith(1, 0, 45, 0, 1);
-      expect(p.setPrimParams1).toHaveBeenCalledWith(1, 0, 0, 0.5, 0);
+      expect(p.setPrimParams0).toHaveBeenLastCalledWith(1, 0, 45, 0, 0.5);
+      expect(p.setPrimParams1).toHaveBeenLastCalledWith(1, 0xff0000, 0xff0000, 1, 1);
+
+      // 8-element params: full stop1 RGB (green)
+      h.gradient(1, 0, [0, 0, 0, 1, 1, 0, 1, 0]);
+      expect(p.setPrimParams0).toHaveBeenLastCalledWith(1, 1, 0, 0, 1);
+      expect(p.setPrimParams1).toHaveBeenLastCalledWith(1, 0x0000ff, 0x00ff00, 1, 1);
+
+      // Options API with explicit RGBA stops
+      h.gradient({
+        type: 'conic',
+        angle: 90,
+        stops: [
+          { pos: 0, color: [1, 0, 0, 1] },
+          { pos: 1, color: [0, 1, 1, 0.25] },
+        ],
+      });
+      expect(p.setPrimParams0).toHaveBeenLastCalledWith(1, 2, 90, 0, 1);
+      expect(p.setPrimParams1).toHaveBeenLastCalledWith(1, 0xff0000, 0x00ffff, 1, 0.25);
+    });
+
+    it('uvRect(), tint(), alpha(), and spriteFrame() configure Quad primParams cleanly', () => {
+      const p = mockProducer();
+      const h = new EntityHandle(3, p);
+      expect(h.uvRect(0.25, 0, 0.5, 0.5)).toBe(h);
+      expect(p.setPrimParams0).toHaveBeenLastCalledWith(3, 0.25, 0, 0.5, 0.5);
+
+      expect(h.tint(0.5, 0.25, 1)).toBe(h);
+      expect(p.setPrimParams1).toHaveBeenLastCalledWith(3, 0.5, 0.25, 1, 1);
+
+      // .alpha() preserves existing RGB tint; .tint() without alpha preserves existing alpha
+      expect(h.alpha(0.4)).toBe(h);
+      expect(p.setPrimParams1).toHaveBeenLastCalledWith(3, 0.5, 0.25, 1, 0.4);
+      expect(h.tint(1, 0, 0)).toBe(h);
+      expect(p.setPrimParams1).toHaveBeenLastCalledWith(3, 1, 0, 0, 0.4);
+
+      expect(h.spriteFrame(1, 2, 4, 4)).toBe(h);
+      expect(p.setPrimParams0).toHaveBeenLastCalledWith(3, 0.25, 0.5, 0.5, 0.75);
     });
 
     it('boxShadow() sets render primitive and params', () => {

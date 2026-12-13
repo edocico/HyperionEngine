@@ -123,6 +123,14 @@ export class PrefabRegistry {
     }
     if (node.texture !== undefined) handle.texture(node.texture);
     if (node.mesh !== undefined) handle.mesh(node.mesh);
+    if (node.visible !== undefined) handle.visible(node.visible);
+    if (node.uvRect !== undefined) {
+      handle.uvRect(node.uvRect[0], node.uvRect[1], node.uvRect[2], node.uvRect[3]);
+    }
+    if (node.tint !== undefined) {
+      handle.tint(node.tint[0], node.tint[1], node.tint[2], node.tint[3]);
+    }
+    if (node.alpha !== undefined) handle.alpha(node.alpha);
     if (node.primitive !== undefined) {
       handle.primitive(node.primitive);
       if (node.primParams) {

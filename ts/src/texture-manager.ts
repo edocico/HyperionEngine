@@ -1,10 +1,26 @@
 import { isKTX2, parseKTX2, VK_FORMAT } from './ktx2-parser';
 import { BasisTranscoder } from './basis-transcoder';
+import { GpuMipmapGenerator } from './render/mipmap-generator';
+import { tileGridLayout, type UvRect } from './sprite-atlas';
+import type {
+  KTX2Variants,
+  LoadTextureOptions,
+  StandaloneTexture,
+  TextureHandle,
+  TextureInfo,
+  TiledTexture,
+  TiledTextureTile,
+} from './types';
 
 /** Texture2DArray size tiers (pixels). */
 export const TIER_SIZES = [64, 128, 256, 512] as const;
 export const NUM_TIERS = TIER_SIZES.length;
 export const MAX_LAYERS_PER_TIER = 256;
+
+const GENERATION_BITS = 11;
+const GENERATION_MASK = (1 << GENERATION_BITS) - 1; // 0x7FF (bits 29..19)
+const NEAREST_BIT = 0x40000000;
+const OVERFLOW_BIT = 0x80000000;
 
 /**
  * Compute the number of mip levels for a square texture of the given size.
@@ -29,7 +45,7 @@ const GROWTH_STEPS = [16, 32, 64, 128, 256] as const;
 
 /**
  * Select the appropriate tier for an image based on its largest dimension.
- * Images are scaled to the tier size, so we pick the smallest tier that fits.
+ * Images fit inside the smallest tier >= `max(width, height)`.
  */
 export function selectTier(width: number, height: number): number {
   const maxDim = Math.max(width, height);
@@ -40,26 +56,54 @@ export function selectTier(width: number, height: number): number {
 }
 
 /**
- * Pack a tier index, layer index, and overflow flag into a single u32.
- * Layout: [overflow: bit 31][tier: bits 18-16][layer: bits 15-0]
+ * Pack tier, layer, overflow flag, nearest sampler bit, and 11-bit generation
+ * into a single branded `TextureHandle` (`i32`/`u32` wire representation):
+ * `[overflow:31][nearest:30][generation:29..19][tier:18..16][layer:15..0]`.
+ *
+ * Notice we intentionally keep signed bitwise `|` (no `>>> 0`) so legacy bit
+ * equality checks like `(0x80000000 | (tier << 16) | layer)` match identically
+ * when `nearest = false` and `generation = 0`.
  */
-export function packTextureIndex(tier: number, layer: number, overflow = false): number {
-  return (overflow ? 0x80000000 : 0) | ((tier & 0x7) << 16) | (layer & 0xFFFF);
+export function packTextureIndex(
+  tier: number,
+  layer: number,
+  overflow = false,
+  nearest = false,
+  generation = 0,
+): TextureHandle {
+  return (
+    (overflow ? OVERFLOW_BIT : 0) |
+    (nearest ? NEAREST_BIT : 0) |
+    ((generation & GENERATION_MASK) << 19) |
+    ((tier & 0x7) << 16) |
+    (layer & 0xFFFF)
+  ) as TextureHandle;
 }
 
 /**
- * Unpack tier index, layer index, and overflow flag from a packed u32.
+ * Unpack tier, layer, overflow flag, nearest flag, and 11-bit generation
+ * from a packed `TextureHandle`.
  */
 export function unpackTextureIndex(packed: number): {
   tier: number;
   layer: number;
   overflow: boolean;
+  nearest: boolean;
+  generation: number;
 } {
   return {
-    overflow: (packed & 0x80000000) !== 0,
+    overflow: (packed & OVERFLOW_BIT) !== 0,
+    nearest: (packed & NEAREST_BIT) !== 0,
+    generation: (packed >>> 19) & GENERATION_MASK,
     tier: (packed >>> 16) & 0x7,
     layer: packed & 0xFFFF,
   };
+}
+
+/** Toggle the nearest-sampler bit (bit 30) on an existing {@link TextureHandle}. */
+export function withNearestFilter(handle: TextureHandle, nearest = true): TextureHandle {
+  const cleared = handle & ~NEAREST_BIT;
+  return (nearest ? (cleared | NEAREST_BIT) : cleared) as TextureHandle;
 }
 
 /**
@@ -154,63 +198,126 @@ export class TexturePriorityQueue {
 
 const MAX_CONCURRENT_FETCHES = 6;
 
+interface NormalizedLoadOptions {
+  tierOverride: number;
+  filter: 'linear' | 'nearest';
+  preserveAspect: boolean;
+  mipmaps: boolean;
+  cacheKey: string;
+}
+
 interface FetchJob {
   url: string;
-  tier: number;
+  queueKey: string;
+  options: NormalizedLoadOptions;
   priority: number;
-  resolve: (packed: number) => void;
+  resolve: (packed: TextureHandle) => void;
   reject: (err: Error) => void;
 }
 
-/** Per-tier state for lazy allocation. */
+interface SlotRecord {
+  cacheKey: string;
+  bitmapKey: string;
+  refCount: number;
+  width: number;
+  height: number;
+  uvRect: UvRect;
+  mipCount: number;
+  baseHandle: TextureHandle;
+}
+
+/** Per-tier state for lazy allocation, generational free-list reuse, and mipmaps. */
 interface TierState {
   size: number;
   format: GPUTextureFormat;
   texture: GPUTexture | null;
   view: GPUTextureView | null;
+  mipCount: number;
   allocatedLayers: number;
   nextFreeLayer: number;
+  activeLayers: number;
+  freeList: number[];
+  generations: Uint16Array;
+  slots: Array<SlotRecord | null>;
   // Overflow (rgba8unorm for PNG/JPEG on compressed-primary devices)
   overflowTexture: GPUTexture | null;
   overflowView: GPUTextureView | null;
+  overflowMipCount: number;
   overflowAllocatedLayers: number;
   overflowNextFreeLayer: number;
+  overflowActiveLayers: number;
+  overflowFreeList: number[];
+  overflowGenerations: Uint16Array;
+  overflowSlots: Array<SlotRecord | null>;
+}
+
+function normalizeOptions(
+  url: string,
+  tierOrOpts?: number | LoadTextureOptions,
+): NormalizedLoadOptions {
+  if (typeof tierOrOpts === 'number' || tierOrOpts === undefined) {
+    const tierOverride = tierOrOpts ?? -1;
+    // Plain loadTexture(url) or loadTexture(url, tier) keeps raw URL as cacheKey for exact compatibility.
+    return {
+      tierOverride,
+      filter: 'linear',
+      preserveAspect: false,
+      mipmaps: false,
+      cacheKey: url,
+    };
+  }
+  const tierOverride = tierOrOpts.tier ?? -1;
+  const filter = tierOrOpts.filter ?? 'linear';
+  const preserveAspect = tierOrOpts.preserveAspect ?? false;
+  const mipmaps = tierOrOpts.mipmaps ?? false;
+  // Linear vs nearest filter shares the exact same GPU layer and cache entry!
+  const cacheKey = !preserveAspect && tierOverride === -1
+    ? url
+    : `${url}#t=${tierOverride},a=${preserveAspect ? 1 : 0}`;
+  return { tierOverride, filter, preserveAspect, mipmaps, cacheKey };
+}
+
+function smallestGrowthStep(needed: number): number {
+  let chosen = MAX_LAYERS_PER_TIER;
+  for (const step of GROWTH_STEPS) {
+    if (step >= needed) {
+      chosen = step;
+      break;
+    }
+  }
+  return Math.min(chosen, MAX_LAYERS_PER_TIER);
 }
 
 /**
- * Manages 4 tiers of Texture2DArray (64, 128, 256, 512 px).
- *
- * Tiers are allocated lazily: no GPU textures are created until needed.
- * When a tier is first used, it starts with 16 layers and grows
- * exponentially (16 -> 32 -> 64 -> 128 -> 256) via GPU copy-on-resize.
- *
- * Images are loaded via fetch -> Blob -> createImageBitmap (with resize) ->
- * copyExternalImageToTexture. Pixels never traverse WASM memory.
- *
- * Layer 0 of each tier is a solid-white default texture (written on first allocation).
- * Concurrency is limited to 6 parallel fetches.
+ * Manages 4 tiers of Texture2DArray (64, 128, 256, 512 px), generational
+ * layer reuse (`freeList`), `nearest`/`linear` samplers, opt-in GPU mipmap
+ * generation, non-square aspect sub-rects, tiled/standalone large images, and
+ * pre-compressed KTX2 direct upload (P7).
  */
 export class TextureManager {
   private readonly device: GPUDevice;
   private readonly tiers: TierState[];
   private readonly _sampler: GPUSampler;
+  private readonly _nearestSampler: GPUSampler;
+  private mipmapGenerator: GpuMipmapGenerator | null = null;
   private activeFetches = 0;
   private readonly fetchQueue: FetchJob[] = [];
   private readonly priorityQueue = new TexturePriorityQueue();
   private readonly jobByUrl = new Map<string, FetchJob>();
-  private readonly cache = new Map<string, number>();
-  private readonly inFlight = new Map<string, Promise<number>>();
+  private readonly cache = new Map<string, TextureHandle>();
+  private readonly inFlight = new Map<string, Promise<TextureHandle>>();
+  private readonly inFlightRefs = new Map<string, number>();
   private readonly bitmapCache = new Map<string, ImageBitmap>();
+  private readonly standaloneTextures = new Set<StandaloneTexture>();
   private loaded = 0;
   private total = 0;
   onProgress: ((loaded: number, total: number) => void) | null = null;
 
   /**
-   * Called after a tier or overflow tier grows. Growth replaces the tier's
-   * texture and view and destroys the old texture, including the placeholder
-   * handed out at init. So whoever registered a view (`getTierView`,
-   * `getOverflowTierView`) must fetch it again, or everything bound to it
-   * references a destroyed texture.
+   * Called after a tier or overflow tier grows, shrinks, or upgrades mipmaps.
+   * Growth/shrink replaces the tier's texture and view and destroys the old
+   * texture, so whoever registered a view (`getTierView`, `getOverflowTierView`)
+   * must fetch it again.
    */
   onViewsChanged: (() => void) | null = null;
 
@@ -220,32 +327,178 @@ export class TextureManager {
   /** The compressed texture format for primary tiers, or null for rgba8unorm. */
   readonly compressedFormat: GPUTextureFormat | null;
 
-  constructor(device: GPUDevice, opts?: { retainBitmaps?: boolean; compressedFormat?: GPUTextureFormat | null }) {
+  constructor(
+    device: GPUDevice,
+    opts?: {
+      retainBitmaps?: boolean;
+      compressedFormat?: GPUTextureFormat | null;
+      generateMipmaps?: boolean;
+    },
+  ) {
     this.device = device;
     this.retainBitmaps = opts?.retainBitmaps ?? false;
     this.compressedFormat = opts?.compressedFormat ?? null;
+    const defaultMips = opts?.generateMipmaps ?? false;
+
     this._sampler = device.createSampler({
-      magFilter: "linear",
-      minFilter: "linear",
-      mipmapFilter: "linear",
+      magFilter: 'linear',
+      minFilter: 'linear',
+      mipmapFilter: 'linear',
+    });
+    this._nearestSampler = device.createSampler({
+      magFilter: 'nearest',
+      minFilter: 'nearest',
+      mipmapFilter: 'nearest',
     });
 
-    // Initialize tier state without creating any GPU textures
     this.tiers = [];
     for (let tier = 0; tier < NUM_TIERS; tier++) {
+      const size = TIER_SIZES[tier];
+      const primaryFormat = this.compressedFormat ?? 'rgba8unorm';
+      const primaryMips = defaultMips && primaryFormat === 'rgba8unorm' ? mipLevelCount(size) : 1;
+      const overflowMips = defaultMips ? mipLevelCount(size) : 1;
       this.tiers.push({
-        size: TIER_SIZES[tier],
-        format: this.compressedFormat ?? "rgba8unorm",
+        size,
+        format: primaryFormat,
         texture: null,
         view: null,
+        mipCount: primaryMips,
         allocatedLayers: 0,
         nextFreeLayer: 0,
+        activeLayers: 0,
+        freeList: [],
+        generations: new Uint16Array(MAX_LAYERS_PER_TIER),
+        slots: new Array<SlotRecord | null>(MAX_LAYERS_PER_TIER).fill(null),
         overflowTexture: null,
         overflowView: null,
+        overflowMipCount: overflowMips,
         overflowAllocatedLayers: 0,
         overflowNextFreeLayer: 0,
+        overflowActiveLayers: 0,
+        overflowFreeList: [],
+        overflowGenerations: new Uint16Array(MAX_LAYERS_PER_TIER),
+        overflowSlots: new Array<SlotRecord | null>(MAX_LAYERS_PER_TIER).fill(null),
       });
     }
+  }
+
+  private getMipmapGenerator(): GpuMipmapGenerator {
+    if (!this.mipmapGenerator) {
+      this.mipmapGenerator = new GpuMipmapGenerator(this.device, 'rgba8unorm');
+    }
+    return this.mipmapGenerator;
+  }
+
+  private slotRecord(tier: number, layer: number, overflow: boolean): SlotRecord | null {
+    const state = this.tiers[tier];
+    if (!state || layer < 1 || layer >= MAX_LAYERS_PER_TIER) return null;
+    return overflow ? state.overflowSlots[layer] : state.slots[layer];
+  }
+
+  private generationOf(tier: number, layer: number, overflow: boolean): number {
+    const state = this.tiers[tier];
+    if (!state || layer < 0 || layer >= MAX_LAYERS_PER_TIER) return -1;
+    return overflow ? state.overflowGenerations[layer] : state.generations[layer];
+  }
+
+  private enableTierMipmaps(tierIdx: number, overflow: boolean): void {
+    const state = this.tiers[tierIdx];
+    const format = overflow ? 'rgba8unorm' : state.format;
+    if (format !== 'rgba8unorm') return;
+
+    const targetMips = mipLevelCount(state.size);
+    const currentMips = overflow ? state.overflowMipCount : state.mipCount;
+    if (currentMips >= targetMips) return;
+
+    if (overflow) state.overflowMipCount = targetMips;
+    else state.mipCount = targetMips;
+
+    const oldTexture = overflow ? state.overflowTexture : state.texture;
+    const allocated = overflow ? state.overflowAllocatedLayers : state.allocatedLayers;
+    if (allocated === 0 || oldTexture === null) return;
+
+    const size = state.size;
+    const newTexture = this.device.createTexture({
+      size: { width: size, height: size, depthOrArrayLayers: allocated },
+      format: 'rgba8unorm',
+      mipLevelCount: targetMips,
+      usage:
+        GPUTextureUsage.TEXTURE_BINDING |
+        GPUTextureUsage.COPY_DST |
+        GPUTextureUsage.COPY_SRC |
+        GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+
+    const highWater = Math.max(1, overflow ? state.overflowNextFreeLayer : state.nextFreeLayer);
+    const encoder = this.device.createCommandEncoder();
+    encoder.copyTextureToTexture(
+      { texture: oldTexture, mipLevel: 0, origin: { x: 0, y: 0, z: 0 } },
+      { texture: newTexture, mipLevel: 0, origin: { x: 0, y: 0, z: 0 } },
+      { width: size, height: size, depthOrArrayLayers: Math.min(highWater, allocated) },
+    );
+
+    const gen = this.getMipmapGenerator();
+    gen.generateLayer(encoder, newTexture, 0, targetMips);
+    const slots = overflow ? state.overflowSlots : state.slots;
+    for (let layer = 1; layer < highWater; layer++) {
+      const rec = slots[layer];
+      if (rec) {
+        gen.generateLayer(encoder, newTexture, layer, targetMips);
+        rec.mipCount = targetMips;
+      }
+    }
+    this.device.queue.submit([encoder.finish()]);
+    oldTexture.destroy();
+
+    const newView = newTexture.createView({ dimension: '2d-array' });
+    if (overflow) {
+      state.overflowTexture = newTexture;
+      state.overflowView = newView;
+    } else {
+      state.texture = newTexture;
+      state.view = newView;
+    }
+    this.onViewsChanged?.();
+  }
+
+  /**
+   * Allocate a reusable layer slot in primary or overflow array of `tierIdx`.
+   * Reuses entries from `freeList` before bumping `nextFreeLayer` and growing capacity.
+   */
+  private allocateLayer(tierIdx: number, overflow: boolean): number {
+    const state = this.tiers[tierIdx];
+    const freeList = overflow ? state.overflowFreeList : state.freeList;
+    if (freeList.length > 0) {
+      const reused = freeList.pop()!;
+      if (overflow) {
+        state.overflowActiveLayers++;
+      } else {
+        state.activeLayers++;
+      }
+      return reused;
+    }
+
+    if (overflow) {
+      this.ensureOverflowCapacity(tierIdx, state.overflowNextFreeLayer + 1);
+      const layer = state.overflowNextFreeLayer;
+      if (layer >= MAX_LAYERS_PER_TIER) {
+        throw new Error(`Overflow tier ${tierIdx} (${state.size}px) is full`);
+      }
+      state.overflowNextFreeLayer++;
+      state.overflowActiveLayers++;
+      return layer;
+    }
+
+    this.ensureTierCapacity(tierIdx, state.nextFreeLayer + 1);
+    const layer = state.nextFreeLayer;
+    if (layer >= MAX_LAYERS_PER_TIER) {
+      throw new Error(
+        `Tier ${tierIdx} (${state.size}px) is full — max ${MAX_LAYERS_PER_TIER} layers`,
+      );
+    }
+    state.nextFreeLayer++;
+    state.activeLayers++;
+    return layer;
   }
 
   /**
@@ -256,25 +509,19 @@ export class TextureManager {
   getTierView(tier: number): GPUTextureView {
     const state = this.tiers[tier];
     if (state.view === null) {
-      // Create a minimal 1-layer placeholder (not counted in allocatedLayers)
       const size = state.size;
-      const isCompressed = state.format !== "rgba8unorm";
+      const isCompressed = state.format !== 'rgba8unorm';
       state.texture = this.device.createTexture({
-        size: {
-          width: size,
-          height: size,
-          depthOrArrayLayers: 1,
-        },
+        size: { width: size, height: size, depthOrArrayLayers: 1 },
         format: state.format,
-        mipLevelCount: 1, // P1: avoid allocating unpopulated mip levels before P7 GPU mip generation
+        mipLevelCount: 1,
         usage:
           GPUTextureUsage.TEXTURE_BINDING |
           GPUTextureUsage.COPY_DST |
           GPUTextureUsage.COPY_SRC |
           (isCompressed ? 0 : GPUTextureUsage.RENDER_ATTACHMENT),
       });
-      // Only fill with white for rgba8unorm (compressed formats can't use writeTexture with raw pixels)
-      if (state.format === "rgba8unorm") {
+      if (state.format === 'rgba8unorm') {
         const white = new Uint8Array(size * size * 4);
         white.fill(255);
         this.device.queue.writeTexture(
@@ -284,9 +531,7 @@ export class TextureManager {
           { width: size, height: size, depthOrArrayLayers: 1 },
         );
       }
-      state.view = state.texture.createView({ dimension: "2d-array" });
-      // allocatedLayers stays 0 — this is just a placeholder
-      // nextFreeLayer stays 0 — layer 0 default will be set up on first real allocation
+      state.view = state.texture.createView({ dimension: '2d-array' });
     }
     return state.view;
   }
@@ -296,9 +541,19 @@ export class TextureManager {
     return this._sampler;
   }
 
-  /** Returns the number of layers used in a tier (including the default layer 0). */
+  /** Returns the shared nearest-neighbor sampler (for pixel art). */
+  getNearestSampler(): GPUSampler {
+    return this._nearestSampler;
+  }
+
+  /** High-water mark of layers in a tier (including reserved layer 0). */
   getLayerCount(tier: number): number {
     return this.tiers[tier].nextFreeLayer;
+  }
+
+  /** Number of currently active (loaded, non-unloaded) layers in a tier (excluding layer 0). */
+  getActiveLayerCount(tier: number): number {
+    return this.tiers[tier].activeLayers;
   }
 
   /** Returns the current allocated layer capacity for a tier (0 if not yet allocated). */
@@ -306,9 +561,14 @@ export class TextureManager {
     return this.tiers[tierIdx].allocatedLayers;
   }
 
-  /** Returns the number of layers used in a tier's overflow array (including the default layer 0). */
+  /** High-water mark of layers in a tier's overflow array (including reserved layer 0). */
   getOverflowLayerCount(tier: number): number {
     return this.tiers[tier].overflowNextFreeLayer;
+  }
+
+  /** Number of currently active layers in a tier's overflow array (excluding layer 0). */
+  getOverflowActiveLayerCount(tier: number): number {
+    return this.tiers[tier].overflowActiveLayers;
   }
 
   /** Returns the current allocated layer capacity for a tier's overflow array (0 if not yet allocated). */
@@ -316,11 +576,38 @@ export class TextureManager {
     return this.tiers[tierIdx].overflowAllocatedLayers;
   }
 
+  /** Per-tier active utilization in `[0, 1]` across all 4 tiers (primary + overflow). */
+  getTierUtilization(): number[] {
+    return this.tiers.map((t) => {
+      const cap = t.allocatedLayers + t.overflowAllocatedLayers;
+      if (cap === 0) return 0;
+      return (t.activeLayers + t.overflowActiveLayers) / cap;
+    });
+  }
+
+  /** Return metadata tracked for an active {@link TextureHandle}, or `null` if stale/invalid. */
+  getTextureInfo(handle: TextureHandle): TextureInfo | null {
+    const { tier, layer, overflow, nearest, generation } = unpackTextureIndex(handle);
+    if (tier < 0 || tier >= NUM_TIERS) return null;
+    if (this.generationOf(tier, layer, overflow) !== generation) return null;
+    const rec = this.slotRecord(tier, layer, overflow);
+    if (!rec) return null;
+    return {
+      width: rec.width,
+      height: rec.height,
+      tier,
+      layer,
+      overflow,
+      nearest,
+      generation,
+      uvRect: rec.uvRect,
+      mipCount: rec.mipCount,
+    };
+  }
+
   /**
    * Returns the overflow Texture2DArray view for a given tier (for bind group creation).
    * Overflow tiers are always rgba8unorm, used for PNG/JPEG on compressed-primary devices.
-   * If the overflow tier has not been allocated yet, lazily creates a minimal 1-layer
-   * placeholder texture so that bind groups are always valid.
    */
   getOverflowTierView(tier: number): GPUTextureView {
     const state = this.tiers[tier];
@@ -328,8 +615,8 @@ export class TextureManager {
       const size = state.size;
       state.overflowTexture = this.device.createTexture({
         size: { width: size, height: size, depthOrArrayLayers: 1 },
-        format: "rgba8unorm",
-        mipLevelCount: 1, // P1: avoid allocating unpopulated mip levels before P7 GPU mip generation
+        format: 'rgba8unorm',
+        mipLevelCount: 1,
         usage:
           GPUTextureUsage.TEXTURE_BINDING |
           GPUTextureUsage.COPY_DST |
@@ -344,54 +631,29 @@ export class TextureManager {
         { bytesPerRow: size * 4, rowsPerImage: size },
         { width: size, height: size, depthOrArrayLayers: 1 },
       );
-      state.overflowView = state.overflowTexture.createView({
-        dimension: "2d-array",
-      });
+      state.overflowView = state.overflowTexture.createView({ dimension: '2d-array' });
     }
     return state.overflowView;
   }
 
   /**
    * Ensures the overflow tier has at least `neededLayers` allocated.
-   * Growth follows the same exponential steps as primary tiers.
-   * Overflow tiers are always rgba8unorm (for PNG/JPEG on compressed-primary devices).
-   * On first allocation, layer 0 is filled with solid white.
+   * Growth follows exponential steps: 16 -> 32 -> 64 -> 128 -> 256.
    */
   ensureOverflowCapacity(tierIdx: number, neededLayers: number): void {
     const state = this.tiers[tierIdx];
     if (neededLayers <= state.overflowAllocatedLayers) return;
 
-    // Determine new allocation size via exponential growth steps
-    let newAllocation = state.overflowAllocatedLayers;
-    for (const step of GROWTH_STEPS) {
-      if (step > newAllocation && step >= neededLayers) {
-        newAllocation = step;
-        break;
-      }
-      if (step > newAllocation) {
-        newAllocation = step;
-      }
-    }
-    // Clamp to MAX_LAYERS_PER_TIER
-    if (newAllocation > MAX_LAYERS_PER_TIER) {
-      newAllocation = MAX_LAYERS_PER_TIER;
-    }
-
+    const newAllocation = smallestGrowthStep(neededLayers);
     const size = state.size;
     const isFirstAllocation = state.overflowAllocatedLayers === 0;
     const oldTexture = state.overflowTexture;
     const oldAllocatedLayers = state.overflowAllocatedLayers;
+    const mips = state.overflowMipCount;
 
-    // Create the new, larger overflow texture (always rgba8unorm).
-    // P1: mipLevelCount=1 until P7 implements GPU mipmap generation.
-    const mips = 1;
     const newTexture = this.device.createTexture({
-      size: {
-        width: size,
-        height: size,
-        depthOrArrayLayers: newAllocation,
-      },
-      format: "rgba8unorm",
+      size: { width: size, height: size, depthOrArrayLayers: newAllocation },
+      format: 'rgba8unorm',
       mipLevelCount: mips,
       usage:
         GPUTextureUsage.TEXTURE_BINDING |
@@ -401,7 +663,6 @@ export class TextureManager {
     });
 
     if (isFirstAllocation) {
-      // Fill layer 0 with solid white as the default texture
       const white = new Uint8Array(size * size * 4);
       white.fill(255);
       this.device.queue.writeTexture(
@@ -410,36 +671,30 @@ export class TextureManager {
         { bytesPerRow: size * 4, rowsPerImage: size },
         { width: size, height: size, depthOrArrayLayers: 1 },
       );
-      // Reserve layer 0 for default white
+      if (mips > 1) {
+        const enc = this.device.createCommandEncoder();
+        this.getMipmapGenerator().generateLayer(enc, newTexture, 0, mips);
+        this.device.queue.submit([enc.finish()]);
+      }
       if (state.overflowNextFreeLayer === 0) {
         state.overflowNextFreeLayer = 1;
       }
     } else if (oldTexture !== null && oldAllocatedLayers > 0) {
-      // Copy existing layers from old overflow texture to new (all mip levels)
       const encoder = this.device.createCommandEncoder();
       for (let mip = 0; mip < mips; mip++) {
         const mipSize = Math.max(1, size >> mip);
         encoder.copyTextureToTexture(
           { texture: oldTexture, mipLevel: mip, origin: { x: 0, y: 0, z: 0 } },
           { texture: newTexture, mipLevel: mip, origin: { x: 0, y: 0, z: 0 } },
-          {
-            width: mipSize,
-            height: mipSize,
-            depthOrArrayLayers: oldAllocatedLayers,
-          },
+          { width: mipSize, height: mipSize, depthOrArrayLayers: oldAllocatedLayers },
         );
       }
       this.device.queue.submit([encoder.finish()]);
     }
 
-    // Destroy old overflow texture (including placeholder)
-    if (oldTexture !== null) {
-      oldTexture.destroy();
-    }
-
-    // Update overflow state
+    if (oldTexture !== null) oldTexture.destroy();
     state.overflowTexture = newTexture;
-    state.overflowView = newTexture.createView({ dimension: "2d-array" });
+    state.overflowView = newTexture.createView({ dimension: '2d-array' });
     state.overflowAllocatedLayers = newAllocation;
     this.onViewsChanged?.();
   }
@@ -447,45 +702,21 @@ export class TextureManager {
   /**
    * Ensures a tier has at least `neededLayers` allocated.
    * Growth follows exponential steps: 0 -> 16 -> 32 -> 64 -> 128 -> 256.
-   * If the tier must grow, a new texture is created, existing layers are
-   * copied via GPU command encoder, and the old texture is destroyed.
-   * On first allocation (0 -> 16), layer 0 is filled with solid white.
    */
   ensureTierCapacity(tierIdx: number, neededLayers: number): void {
     const state = this.tiers[tierIdx];
     if (neededLayers <= state.allocatedLayers) return;
 
-    // Determine new allocation size via exponential growth steps
-    let newAllocation = state.allocatedLayers;
-    for (const step of GROWTH_STEPS) {
-      if (step > newAllocation && step >= neededLayers) {
-        newAllocation = step;
-        break;
-      }
-      if (step > newAllocation) {
-        newAllocation = step;
-      }
-    }
-    // Clamp to MAX_LAYERS_PER_TIER
-    if (newAllocation > MAX_LAYERS_PER_TIER) {
-      newAllocation = MAX_LAYERS_PER_TIER;
-    }
-
+    const newAllocation = smallestGrowthStep(neededLayers);
     const size = state.size;
     const isFirstAllocation = state.allocatedLayers === 0;
     const oldTexture = state.texture;
     const oldAllocatedLayers = state.allocatedLayers;
+    const isCompressed = state.format !== 'rgba8unorm';
+    const mips = state.mipCount;
 
-    // Create the new, larger texture (compressed formats can't have RENDER_ATTACHMENT).
-    // P1: mipLevelCount=1 until P7 implements GPU mipmap generation.
-    const isCompressed = state.format !== "rgba8unorm";
-    const mips = 1;
     const newTexture = this.device.createTexture({
-      size: {
-        width: size,
-        height: size,
-        depthOrArrayLayers: newAllocation,
-      },
+      size: { width: size, height: size, depthOrArrayLayers: newAllocation },
       format: state.format,
       mipLevelCount: mips,
       usage:
@@ -496,9 +727,7 @@ export class TextureManager {
     });
 
     if (isFirstAllocation) {
-      // Only fill layer 0 with solid white for rgba8unorm
-      // (compressed formats receive pre-transcoded data and can't use writeTexture with raw pixels)
-      if (state.format === "rgba8unorm") {
+      if (state.format === 'rgba8unorm') {
         const white = new Uint8Array(size * size * 4);
         white.fill(255);
         this.device.queue.writeTexture(
@@ -507,110 +736,312 @@ export class TextureManager {
           { bytesPerRow: size * 4, rowsPerImage: size },
           { width: size, height: size, depthOrArrayLayers: 1 },
         );
+        if (mips > 1) {
+          const enc = this.device.createCommandEncoder();
+          this.getMipmapGenerator().generateLayer(enc, newTexture, 0, mips);
+          this.device.queue.submit([enc.finish()]);
+        }
       }
-      // Reserve layer 0 for default
       if (state.nextFreeLayer === 0) {
         state.nextFreeLayer = 1;
       }
     } else if (oldTexture !== null && oldAllocatedLayers > 0) {
-      // Copy existing layers from old texture to new texture (all mip levels).
-      // A block-compressed mip is copied in whole 4x4 blocks (BC7 and ASTC 4x4,
-      // the only compressed formats the tiers use): below one block its physical
-      // size is the block. A 2x2 or 1x1 extent is a validation error that kills
-      // the encoder, and the old texture, every layer loaded so far, is still
-      // destroyed below.
       const encoder = this.device.createCommandEncoder();
       for (let mip = 0; mip < mips; mip++) {
         const mipSize = mipCopyExtent(size, mip, isCompressed);
         encoder.copyTextureToTexture(
           { texture: oldTexture, mipLevel: mip, origin: { x: 0, y: 0, z: 0 } },
           { texture: newTexture, mipLevel: mip, origin: { x: 0, y: 0, z: 0 } },
-          {
-            width: mipSize,
-            height: mipSize,
-            depthOrArrayLayers: oldAllocatedLayers,
-          },
+          { width: mipSize, height: mipSize, depthOrArrayLayers: oldAllocatedLayers },
         );
       }
       this.device.queue.submit([encoder.finish()]);
     }
 
-    // Destroy old texture (including placeholder)
-    if (oldTexture !== null) {
-      oldTexture.destroy();
-    }
-
-    // Update state
+    if (oldTexture !== null) oldTexture.destroy();
     state.texture = newTexture;
-    state.view = newTexture.createView({ dimension: "2d-array" });
+    state.view = newTexture.createView({ dimension: '2d-array' });
     state.allocatedLayers = newAllocation;
     this.onViewsChanged?.();
   }
 
   /**
-   * Load a texture from a URL into the appropriate tier.
-   * Returns a packed u32 index (tier << 16 | layer).
-   *
-   * If the URL has already been loaded, returns the cached index immediately.
-   * An optional tierOverride forces the image into a specific tier.
+   * Release one reference to a loaded texture handle. When refCount reaches 0,
+   * returns its layer to the tier's `freeList`, increments the slot's 11-bit
+   * generation counter (preventing ABA reuse bugs), trims trailing unused
+   * `nextFreeLayer`, and clears caches. Returns `false` for stale/invalid handles.
    */
-  loadTexture(url: string, tierOverride?: number): Promise<number> {
-    const cached = this.cache.get(url);
-    if (cached !== undefined) return Promise.resolve(cached);
-    if (tierOverride !== undefined && (tierOverride < 0 || tierOverride >= NUM_TIERS)) {
-      return Promise.reject(new Error(`Invalid tier override: ${tierOverride}, must be 0-${NUM_TIERS - 1}`));
+  unloadTexture(handle: TextureHandle): boolean {
+    const { tier, layer, overflow, generation } = unpackTextureIndex(handle);
+    if (tier < 0 || tier >= NUM_TIERS || layer < 1 || layer >= MAX_LAYERS_PER_TIER) {
+      return false;
     }
-    const existing = this.inFlight.get(url);
-    if (existing !== undefined) return existing;
+    const state = this.tiers[tier];
+    const gens = overflow ? state.overflowGenerations : state.generations;
+    const slots = overflow ? state.overflowSlots : state.slots;
+    if (gens[layer] !== generation) return false;
+    const rec = slots[layer];
+    if (!rec) return false;
+
+    rec.refCount--;
+    if (rec.refCount > 0) return true;
+
+    this.cache.delete(rec.cacheKey);
+    const bm = this.bitmapCache.get(rec.bitmapKey);
+    if (bm) {
+      bm.close();
+      this.bitmapCache.delete(rec.bitmapKey);
+    }
+
+    slots[layer] = null;
+    gens[layer] = (gens[layer] + 1) & GENERATION_MASK;
+
+    if (overflow) {
+      state.overflowActiveLayers = Math.max(0, state.overflowActiveLayers - 1);
+      state.overflowFreeList.push(layer);
+      while (state.overflowNextFreeLayer > 1 && state.overflowSlots[state.overflowNextFreeLayer - 1] === null) {
+        state.overflowNextFreeLayer--;
+      }
+      if (state.overflowFreeList.length > 0) {
+        state.overflowFreeList = state.overflowFreeList.filter((l) => l < state.overflowNextFreeLayer);
+      }
+    } else {
+      state.activeLayers = Math.max(0, state.activeLayers - 1);
+      state.freeList.push(layer);
+      while (state.nextFreeLayer > 1 && state.slots[state.nextFreeLayer - 1] === null) {
+        state.nextFreeLayer--;
+      }
+      if (state.freeList.length > 0) {
+        state.freeList = state.freeList.filter((l) => l < state.nextFreeLayer);
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Reclaim GPU VRAM from empty or over-allocated tiers:
+   * - Empty tiers (`activeLayers === 0`) destroy their texture and reset `allocatedLayers` to 0
+   *   (next `onViewsChanged()` call recreates a minimal 1-layer placeholder if bound).
+   * - Partially used tiers whose `nextFreeLayer` fits into a smaller `GROWTH_STEPS` bucket shrink
+   *   via GPU copy-on-shrink.
+   * Returns the number of arrays shrunk or freed.
+   */
+  shrinkUnusedTiers(): number {
+    let changed = 0;
+
+    for (let tierIdx = 0; tierIdx < NUM_TIERS; tierIdx++) {
+      const state = this.tiers[tierIdx];
+      const size = state.size;
+      const isCompressed = state.format !== 'rgba8unorm';
+
+      // Primary array
+      if (state.allocatedLayers > 0) {
+        if (state.activeLayers === 0) {
+          state.texture?.destroy();
+          state.texture = null;
+          state.view = null;
+          state.allocatedLayers = 0;
+          state.nextFreeLayer = 0;
+          state.freeList.length = 0;
+          changed++;
+        } else {
+          const targetAlloc = smallestGrowthStep(state.nextFreeLayer);
+          if (targetAlloc < state.allocatedLayers && state.texture !== null) {
+            const oldTexture = state.texture;
+            const mips = state.mipCount;
+            const newTexture = this.device.createTexture({
+              size: { width: size, height: size, depthOrArrayLayers: targetAlloc },
+              format: state.format,
+              mipLevelCount: mips,
+              usage:
+                GPUTextureUsage.TEXTURE_BINDING |
+                GPUTextureUsage.COPY_DST |
+                GPUTextureUsage.COPY_SRC |
+                (isCompressed ? 0 : GPUTextureUsage.RENDER_ATTACHMENT),
+            });
+            const encoder = this.device.createCommandEncoder();
+            for (let mip = 0; mip < mips; mip++) {
+              const mipSize = mipCopyExtent(size, mip, isCompressed);
+              encoder.copyTextureToTexture(
+                { texture: oldTexture, mipLevel: mip, origin: { x: 0, y: 0, z: 0 } },
+                { texture: newTexture, mipLevel: mip, origin: { x: 0, y: 0, z: 0 } },
+                { width: mipSize, height: mipSize, depthOrArrayLayers: state.nextFreeLayer },
+              );
+            }
+            this.device.queue.submit([encoder.finish()]);
+            oldTexture.destroy();
+            state.texture = newTexture;
+            state.view = newTexture.createView({ dimension: '2d-array' });
+            state.allocatedLayers = targetAlloc;
+            changed++;
+          }
+        }
+      }
+
+      // Overflow array
+      if (state.overflowAllocatedLayers > 0) {
+        if (state.overflowActiveLayers === 0) {
+          state.overflowTexture?.destroy();
+          state.overflowTexture = null;
+          state.overflowView = null;
+          state.overflowAllocatedLayers = 0;
+          state.overflowNextFreeLayer = 0;
+          state.overflowFreeList.length = 0;
+          changed++;
+        } else {
+          const targetAlloc = smallestGrowthStep(state.overflowNextFreeLayer);
+          if (targetAlloc < state.overflowAllocatedLayers && state.overflowTexture !== null) {
+            const oldTexture = state.overflowTexture;
+            const mips = state.overflowMipCount;
+            const newTexture = this.device.createTexture({
+              size: { width: size, height: size, depthOrArrayLayers: targetAlloc },
+              format: 'rgba8unorm',
+              mipLevelCount: mips,
+              usage:
+                GPUTextureUsage.TEXTURE_BINDING |
+                GPUTextureUsage.COPY_DST |
+                GPUTextureUsage.COPY_SRC |
+                GPUTextureUsage.RENDER_ATTACHMENT,
+            });
+            const encoder = this.device.createCommandEncoder();
+            for (let mip = 0; mip < mips; mip++) {
+              const mipSize = Math.max(1, size >> mip);
+              encoder.copyTextureToTexture(
+                { texture: oldTexture, mipLevel: mip, origin: { x: 0, y: 0, z: 0 } },
+                { texture: newTexture, mipLevel: mip, origin: { x: 0, y: 0, z: 0 } },
+                { width: mipSize, height: mipSize, depthOrArrayLayers: state.overflowNextFreeLayer },
+              );
+            }
+            this.device.queue.submit([encoder.finish()]);
+            oldTexture.destroy();
+            state.overflowTexture = newTexture;
+            state.overflowView = newTexture.createView({ dimension: '2d-array' });
+            state.overflowAllocatedLayers = targetAlloc;
+            changed++;
+          }
+        }
+      }
+    }
+
+    if (changed > 0) {
+      this.onViewsChanged?.();
+    }
+    return changed;
+  }
+
+  /** Select the best URL from pre-compressed KTX2 variants based on device capabilities. */
+  selectKTX2Variant(variants: KTX2Variants): string | null {
+    if (this.compressedFormat === 'bc7-rgba-unorm' && variants.bc7) return variants.bc7;
+    if (this.compressedFormat === 'astc-4x4-unorm' && variants.astc) return variants.astc;
+    if (variants.rgba8) return variants.rgba8;
+    return variants.fallback ?? null;
+  }
+
+  /**
+   * Load a texture from a URL into the appropriate tier.
+   * Returns a branded `TextureHandle` encoding overflow, nearest, generation, tier, and layer.
+   */
+  loadTexture(url: string, tierOrOpts?: number | LoadTextureOptions): Promise<TextureHandle> {
+    const opts = normalizeOptions(url, tierOrOpts);
+    if (opts.tierOverride !== -1 && (opts.tierOverride < 0 || opts.tierOverride >= NUM_TIERS)) {
+      return Promise.reject(
+        new Error(`Invalid tier override: ${opts.tierOverride}, must be 0-${NUM_TIERS - 1}`),
+      );
+    }
+
+    const cached = this.cache.get(opts.cacheKey);
+    if (cached !== undefined) {
+      const u = unpackTextureIndex(cached);
+      const rec = this.slotRecord(u.tier, u.layer, u.overflow);
+      if (rec) {
+        rec.refCount++;
+        if (opts.mipmaps && rec.mipCount === 1) {
+          this.enableTierMipmaps(u.tier, u.overflow);
+        }
+        return Promise.resolve(withNearestFilter(cached, opts.filter === 'nearest'));
+      }
+      this.cache.delete(opts.cacheKey);
+    }
+
+    const existing = this.inFlight.get(opts.cacheKey);
+    if (existing !== undefined) {
+      this.inFlightRefs.set(opts.cacheKey, (this.inFlightRefs.get(opts.cacheKey) ?? 1) + 1);
+      return existing;
+    }
 
     this.total++;
-    const promise = new Promise<number>((resolve, reject) => {
-      const tier = tierOverride !== undefined ? tierOverride : -1;
-      this.fetchQueue.push({ url, tier, priority: Infinity, resolve, reject });
+    this.inFlightRefs.set(opts.cacheKey, 1);
+    const promise = new Promise<TextureHandle>((resolve, reject) => {
+      this.fetchQueue.push({
+        url,
+        queueKey: opts.cacheKey,
+        options: opts,
+        priority: Infinity,
+        resolve,
+        reject,
+      });
       this.drainFetchQueue();
     }).finally(() => {
-      this.inFlight.delete(url);
+      this.inFlight.delete(opts.cacheKey);
+      this.inFlightRefs.delete(opts.cacheKey);
     });
-    this.inFlight.set(url, promise);
+    this.inFlight.set(opts.cacheKey, promise);
     return promise;
   }
 
   /**
    * Load a texture with an explicit priority (lower value = loaded first).
-   * Priority typically represents distance to camera — closer textures load first.
-   * If the URL has already been loaded, returns the cached index immediately.
    */
-  loadTextureWithPriority(url: string, priority: number, tierOverride?: number): Promise<number> {
-    const cached = this.cache.get(url);
-    if (cached !== undefined) return Promise.resolve(cached);
-    if (tierOverride !== undefined && (tierOverride < 0 || tierOverride >= NUM_TIERS)) {
-      return Promise.reject(new Error(`Invalid tier override: ${tierOverride}, must be 0-${NUM_TIERS - 1}`));
+  loadTextureWithPriority(
+    url: string,
+    priority: number,
+    tierOrOpts?: number | LoadTextureOptions,
+  ): Promise<TextureHandle> {
+    const opts = normalizeOptions(url, tierOrOpts);
+    if (opts.tierOverride !== -1 && (opts.tierOverride < 0 || opts.tierOverride >= NUM_TIERS)) {
+      return Promise.reject(
+        new Error(`Invalid tier override: ${opts.tierOverride}, must be 0-${NUM_TIERS - 1}`),
+      );
     }
-    const existing = this.inFlight.get(url);
+
+    const cached = this.cache.get(opts.cacheKey);
+    if (cached !== undefined) {
+      const u = unpackTextureIndex(cached);
+      const rec = this.slotRecord(u.tier, u.layer, u.overflow);
+      if (rec) {
+        rec.refCount++;
+        if (opts.mipmaps && rec.mipCount === 1) {
+          this.enableTierMipmaps(u.tier, u.overflow);
+        }
+        return Promise.resolve(withNearestFilter(cached, opts.filter === 'nearest'));
+      }
+      this.cache.delete(opts.cacheKey);
+    }
+
+    const existing = this.inFlight.get(opts.cacheKey);
     if (existing !== undefined) {
-      this.priorityQueue.updatePriority(url, priority);
+      this.inFlightRefs.set(opts.cacheKey, (this.inFlightRefs.get(opts.cacheKey) ?? 1) + 1);
+      this.priorityQueue.updatePriority(opts.cacheKey, priority);
       return existing;
     }
 
     this.total++;
-    const promise = new Promise<number>((resolve, reject) => {
-      const tier = tierOverride !== undefined ? tierOverride : -1;
-      const job: FetchJob = { url, tier, priority, resolve, reject };
-      this.priorityQueue.enqueue(url, priority);
-      this.jobByUrl.set(url, job);
+    this.inFlightRefs.set(opts.cacheKey, 1);
+    const promise = new Promise<TextureHandle>((resolve, reject) => {
+      const job: FetchJob = { url, queueKey: opts.cacheKey, options: opts, priority, resolve, reject };
+      this.priorityQueue.enqueue(opts.cacheKey, priority);
+      this.jobByUrl.set(opts.cacheKey, job);
       this.drainFetchQueue();
     }).finally(() => {
-      this.inFlight.delete(url);
+      this.inFlight.delete(opts.cacheKey);
+      this.inFlightRefs.delete(opts.cacheKey);
     });
-    this.inFlight.set(url, promise);
+    this.inFlight.set(opts.cacheKey, promise);
     return promise;
   }
 
   /**
    * Update load priorities based on camera position and known texture positions.
-   * Textures closer to the camera get lower priority values (loaded first).
-   * Only affects textures that are still queued (not yet fetching or loaded).
-   * Call this on significant camera movement, not every frame.
    */
   updatePriorities(
     cameraX: number,
@@ -620,8 +1051,7 @@ export class TextureManager {
     for (const [url, pos] of texturePositions) {
       const dx = pos.x - cameraX;
       const dy = pos.y - cameraY;
-      const dist = Math.sqrt(dx * dx + dy * dy);
-      this.priorityQueue.updatePriority(url, dist);
+      this.priorityQueue.updatePriority(url, Math.sqrt(dx * dx + dy * dy));
     }
   }
 
@@ -630,85 +1060,258 @@ export class TextureManager {
     return this.priorityQueue.size;
   }
 
-  /**
-   * Loads in flight (round step 8): fetching, or queued, plain or by
-   * priority. A load counts from its `loadTexture`/`loadTextureWithPriority`
-   * call until its promise has settled, resolved or rejected; a cached URL
-   * never counts. The renderer's untextured-sprite warning pauses while this
-   * is above 0. Not `total - loaded`: a rejected load never raises `loaded`.
-   */
+  /** Loads currently fetching or queued. */
   get pendingLoads(): number {
     return this.activeFetches + this.fetchQueue.length + this.priorityQueue.size;
   }
 
+  /**
+   * Load an image of arbitrary dimensions (>512 px) partitioned across Tier 3
+   * 512×512 tiles, returning per-tile handles and edge UV sub-rects.
+   */
+  async loadTiledTexture(
+    url: string,
+    opts?: { filter?: 'linear' | 'nearest'; mipmaps?: boolean },
+  ): Promise<TiledTexture> {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`Failed to fetch ${url}: ${response.status}`);
+    const arrayBuffer = await response.arrayBuffer();
+    const blob = new Blob([arrayBuffer]);
+    const orig = await createImageBitmap(blob);
+    const imgW = orig.width;
+    const imgH = orig.height;
+    orig.close();
+
+    const layout = tileGridLayout(imgW, imgH, TIER_SIZES[NUM_TIERS - 1]);
+    const tierIdx = NUM_TIERS - 1;
+    const useOverflow = this.compressedFormat !== null;
+    if (opts?.mipmaps) {
+      this.enableTierMipmaps(tierIdx, useOverflow);
+    }
+
+    const tiles: TiledTextureTile[] = [];
+    const tileHandles: TextureHandle[] = [];
+
+    try {
+      for (const cell of layout.tiles) {
+        const crop = await createImageBitmap(blob, cell.sx, cell.sy, cell.sw, cell.sh);
+        const layer = this.allocateLayer(tierIdx, useOverflow);
+        const state = this.tiers[tierIdx];
+        const targetTex = useOverflow ? state.overflowTexture! : state.texture!;
+        const gens = useOverflow ? state.overflowGenerations : state.generations;
+        const slots = useOverflow ? state.overflowSlots : state.slots;
+        const mips = useOverflow ? state.overflowMipCount : state.mipCount;
+
+        this.device.queue.copyExternalImageToTexture(
+          { source: crop },
+          { texture: targetTex, origin: { x: 0, y: 0, z: layer } },
+          { width: cell.sw, height: cell.sh },
+        );
+        crop.close();
+
+        if (mips > 1) {
+          const enc = this.device.createCommandEncoder();
+          this.getMipmapGenerator().generateLayer(enc, targetTex, layer, mips);
+          this.device.queue.submit([enc.finish()]);
+        }
+
+        const handle = packTextureIndex(
+          tierIdx,
+          layer,
+          useOverflow,
+          opts?.filter === 'nearest',
+          gens[layer],
+        );
+        const tileKey = `${url}#tile=${cell.col},${cell.row}`;
+        slots[layer] = {
+          cacheKey: tileKey,
+          bitmapKey: tileKey,
+          refCount: 1,
+          width: cell.sw,
+          height: cell.sh,
+          uvRect: cell.uvRect,
+          mipCount: mips,
+          baseHandle: handle,
+        };
+        tileHandles.push(handle);
+        tiles.push({
+          handle,
+          col: cell.col,
+          row: cell.row,
+          width: cell.sw,
+          height: cell.sh,
+          uvRect: cell.uvRect,
+        });
+      }
+    } catch (err) {
+      for (const h of tileHandles) this.unloadTexture(h);
+      throw err;
+    }
+
+    const manager = this;
+    const tiled: TiledTexture = {
+      width: imgW,
+      height: imgH,
+      cols: layout.cols,
+      rows: layout.rows,
+      tileSize: layout.tileSize,
+      tiles,
+      unload() {
+        manager.unloadTiledTexture(tiled);
+      },
+    };
+    return tiled;
+  }
+
+  /** Release every tile allocated by {@link loadTiledTexture}. */
+  unloadTiledTexture(tiled: TiledTexture): boolean {
+    let all = true;
+    for (const tile of tiled.tiles) {
+      if (!this.unloadTexture(tile.handle)) all = false;
+    }
+    return all;
+  }
+
+  /**
+   * Load an image into a standalone `GPUTexture` (2D) at native resolution (capped
+   * to device limits), suitable for custom render passes / full-resolution canvases.
+   */
+  async loadStandaloneTexture(
+    url: string,
+    opts?: { mipmaps?: boolean },
+  ): Promise<StandaloneTexture> {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`Failed to fetch ${url}: ${response.status}`);
+    const arrayBuffer = await response.arrayBuffer();
+    const blob = new Blob([arrayBuffer]);
+    const bitmap = await createImageBitmap(blob);
+    const width = bitmap.width;
+    const height = bitmap.height;
+    const mipCount = opts?.mipmaps ? mipLevelCount(Math.max(width, height)) : 1;
+
+    const texture = this.device.createTexture({
+      size: { width, height, depthOrArrayLayers: 1 },
+      format: 'rgba8unorm',
+      mipLevelCount: mipCount,
+      usage:
+        GPUTextureUsage.TEXTURE_BINDING |
+        GPUTextureUsage.COPY_DST |
+        GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    this.device.queue.copyExternalImageToTexture(
+      { source: bitmap },
+      { texture, origin: { x: 0, y: 0, z: 0 } },
+      { width, height },
+    );
+    bitmap.close();
+
+    if (mipCount > 1) {
+      const enc = this.device.createCommandEncoder();
+      this.getMipmapGenerator().generate2D(enc, texture, mipCount);
+      this.device.queue.submit([enc.finish()]);
+    }
+
+    const view = texture.createView({ dimension: '2d' });
+    const standalone: StandaloneTexture = {
+      texture,
+      view,
+      width,
+      height,
+      mipCount,
+      destroy: () => {
+        this.unloadStandaloneTexture(standalone);
+      },
+    };
+    this.standaloneTextures.add(standalone);
+    return standalone;
+  }
+
+  /** Destroy a standalone 2D texture created by {@link loadStandaloneTexture}. */
+  unloadStandaloneTexture(tex: StandaloneTexture): boolean {
+    if (!this.standaloneTextures.delete(tex)) return false;
+    tex.texture.destroy();
+    return true;
+  }
+
   private drainFetchQueue(): void {
     while (this.activeFetches < MAX_CONCURRENT_FETCHES) {
-      // Priority queue takes precedence over FIFO queue
-      const nextPriorityUrl = this.priorityQueue.peek();
-      if (nextPriorityUrl !== null) {
+      const nextPriorityKey = this.priorityQueue.peek();
+      if (nextPriorityKey !== null) {
         this.priorityQueue.dequeue();
-        const job = this.jobByUrl.get(nextPriorityUrl);
-        this.jobByUrl.delete(nextPriorityUrl);
+        const job = this.jobByUrl.get(nextPriorityKey);
+        this.jobByUrl.delete(nextPriorityKey);
         if (job) {
           this.activeFetches++;
-          this.executeFetch(job.url, job.tier, job.resolve, job.reject);
+          this.executeFetch(job);
           continue;
         }
       }
 
-      // Fall back to FIFO queue (for loadTexture() calls without priority)
       if (this.fetchQueue.length > 0) {
         const job = this.fetchQueue.shift()!;
         this.activeFetches++;
-        this.executeFetch(job.url, job.tier, job.resolve, job.reject);
+        this.executeFetch(job);
         continue;
       }
 
-      // Both queues empty
       break;
     }
   }
 
-  private async executeFetch(
-    url: string,
-    tier: number,
-    resolve: (packed: number) => void,
-    reject: (err: Error) => void,
-  ): Promise<void> {
+  private async executeFetch(job: FetchJob): Promise<void> {
     try {
-      const response = await fetch(url);
-      if (!response.ok)
-        throw new Error(`Failed to fetch ${url}: ${response.status}`);
-
+      const response = await fetch(job.url);
+      if (!response.ok) {
+        throw new Error(`Failed to fetch ${job.url}: ${response.status}`);
+      }
       const arrayBuffer = await response.arrayBuffer();
 
       if (isKTX2(arrayBuffer)) {
-        // KTX2 path
-        await this.handleKTX2(arrayBuffer, tier, url, resolve);
+        await this.handleKTX2(arrayBuffer, job);
       } else {
-        // PNG/JPEG path (existing logic, adapted to use ArrayBuffer -> Blob)
-        await this.handleImageBitmap(arrayBuffer, tier, url, resolve);
+        await this.handleImageBitmap(arrayBuffer, job);
       }
     } catch (err) {
-      reject(err instanceof Error ? err : new Error(String(err)));
+      job.reject(err instanceof Error ? err : new Error(String(err)));
     } finally {
       this.activeFetches--;
       this.drainFetchQueue();
     }
   }
 
-  private async handleImageBitmap(
-    arrayBuffer: ArrayBuffer,
-    tierOverride: number,
-    url: string,
-    resolve: (packed: number) => void,
-  ): Promise<void> {
+  private async handleImageBitmap(arrayBuffer: ArrayBuffer, job: FetchJob): Promise<void> {
+    const { options } = job;
     const blob = new Blob([arrayBuffer]);
 
     let actualTier: number;
     let bitmap: ImageBitmap;
+    let uploadedWidth: number;
+    let uploadedHeight: number;
+    let uvRect: UvRect;
 
-    if (tierOverride === -1) {
+    if (options.preserveAspect) {
+      const orig = await createImageBitmap(blob);
+      actualTier = options.tierOverride === -1
+        ? selectTier(orig.width, orig.height)
+        : options.tierOverride;
+      const tierSize = TIER_SIZES[actualTier];
+      if (orig.width <= tierSize && orig.height <= tierSize) {
+        bitmap = orig;
+        uploadedWidth = orig.width;
+        uploadedHeight = orig.height;
+      } else {
+        const scale = tierSize / Math.max(orig.width, orig.height);
+        uploadedWidth = Math.max(1, Math.round(orig.width * scale));
+        uploadedHeight = Math.max(1, Math.round(orig.height * scale));
+        orig.close();
+        bitmap = await createImageBitmap(blob, {
+          resizeWidth: uploadedWidth,
+          resizeHeight: uploadedHeight,
+          resizeQuality: 'high',
+        });
+      }
+      uvRect = [0, 0, uploadedWidth / tierSize, uploadedHeight / tierSize];
+    } else if (options.tierOverride === -1) {
       const origBitmap = await createImageBitmap(blob);
       actualTier = selectTier(origBitmap.width, origBitmap.height);
       origBitmap.close();
@@ -716,109 +1319,101 @@ export class TextureManager {
       bitmap = await createImageBitmap(blob, {
         resizeWidth: targetSize,
         resizeHeight: targetSize,
-        resizeQuality: "high",
+        resizeQuality: 'high',
       });
+      uploadedWidth = targetSize;
+      uploadedHeight = targetSize;
+      uvRect = [0, 0, 1, 1];
     } else {
-      actualTier = tierOverride;
+      actualTier = options.tierOverride;
       const targetSize = TIER_SIZES[actualTier];
       bitmap = await createImageBitmap(blob, {
         resizeWidth: targetSize,
         resizeHeight: targetSize,
-        resizeQuality: "high",
+        resizeQuality: 'high',
       });
+      uploadedWidth = targetSize;
+      uploadedHeight = targetSize;
+      uvRect = [0, 0, 1, 1];
+    }
+
+    const isOverflow = this.compressedFormat !== null;
+    if (options.mipmaps) {
+      this.enableTierMipmaps(actualTier, isOverflow);
+    }
+
+    let layer: number;
+    try {
+      layer = this.allocateLayer(actualTier, isOverflow);
+    } catch (err) {
+      bitmap.close();
+      throw err;
     }
 
     const state = this.tiers[actualTier];
+    const targetTexture = isOverflow ? state.overflowTexture! : state.texture!;
+    const mips = isOverflow ? state.overflowMipCount : state.mipCount;
+    const gens = isOverflow ? state.overflowGenerations : state.generations;
+    const slots = isOverflow ? state.overflowSlots : state.slots;
 
-    // If primary tiers use a compressed format, PNG/JPEG goes to overflow
-    if (this.compressedFormat !== null) {
-      // Upload to overflow tier (rgba8unorm)
-      this.ensureOverflowCapacity(actualTier, state.overflowNextFreeLayer + 1);
-      const layer = state.overflowNextFreeLayer;
-      if (layer >= MAX_LAYERS_PER_TIER) {
-        bitmap.close();
-        throw new Error(`Overflow tier ${actualTier} (${TIER_SIZES[actualTier]}px) is full`);
-      }
-      state.overflowNextFreeLayer++;
-      this.device.queue.copyExternalImageToTexture(
-        { source: bitmap },
-        { texture: state.overflowTexture!, origin: { x: 0, y: 0, z: layer } },
-        { width: bitmap.width, height: bitmap.height },
-      );
-      if (this.retainBitmaps) {
-        this.bitmapCache.set(url, bitmap);
-      } else {
-        bitmap.close();
-      }
-      const packed = packTextureIndex(actualTier, layer, true); // overflow=true
-      this.cache.set(url, packed);
-      this.loaded++;
-      this.onProgress?.(this.loaded, this.total);
-      resolve(packed);
-    } else {
-      // No compressed format — upload to primary tier (rgba8unorm) as before
-      this.ensureTierCapacity(actualTier, state.nextFreeLayer + 1);
-      const layer = state.nextFreeLayer;
-      if (layer >= MAX_LAYERS_PER_TIER) {
-        bitmap.close();
-        throw new Error(
-          `Tier ${actualTier} (${TIER_SIZES[actualTier]}px) is full — max ${MAX_LAYERS_PER_TIER} layers`,
-        );
-      }
-      state.nextFreeLayer++;
-      this.device.queue.copyExternalImageToTexture(
-        { source: bitmap },
-        {
-          texture: state.texture!,
-          origin: { x: 0, y: 0, z: layer },
-        },
-        { width: bitmap.width, height: bitmap.height },
-      );
-      if (this.retainBitmaps) {
-        this.bitmapCache.set(url, bitmap);
-      } else {
-        bitmap.close();
-      }
-      const packed = packTextureIndex(actualTier, layer);
-      this.cache.set(url, packed);
-      this.loaded++;
-      this.onProgress?.(this.loaded, this.total);
-      resolve(packed);
+    this.device.queue.copyExternalImageToTexture(
+      { source: bitmap },
+      { texture: targetTexture, origin: { x: 0, y: 0, z: layer } },
+      { width: bitmap.width, height: bitmap.height },
+    );
+
+    if (mips > 1) {
+      const encoder = this.device.createCommandEncoder();
+      this.getMipmapGenerator().generateLayer(encoder, targetTexture, layer, mips);
+      this.device.queue.submit([encoder.finish()]);
     }
+
+    if (this.retainBitmaps) {
+      this.bitmapCache.set(options.cacheKey, bitmap);
+    } else {
+      bitmap.close();
+    }
+
+    const generation = gens[layer];
+    const baseHandle = packTextureIndex(actualTier, layer, isOverflow, false, generation);
+    const refCount = this.inFlightRefs.get(options.cacheKey) ?? 1;
+    slots[layer] = {
+      cacheKey: options.cacheKey,
+      bitmapKey: options.cacheKey,
+      refCount,
+      width: uploadedWidth,
+      height: uploadedHeight,
+      uvRect,
+      mipCount: mips,
+      baseHandle,
+    };
+
+    this.cache.set(options.cacheKey, baseHandle);
+    this.loaded++;
+    this.onProgress?.(this.loaded, this.total);
+    job.resolve(packTextureIndex(actualTier, layer, isOverflow, options.filter === 'nearest', generation));
   }
 
-  private async handleKTX2(
-    arrayBuffer: ArrayBuffer,
-    tierOverride: number,
-    url: string,
-    resolve: (packed: number) => void,
-  ): Promise<void> {
+  private async handleKTX2(arrayBuffer: ArrayBuffer, job: FetchJob): Promise<void> {
+    const { options } = job;
     const container = parseKTX2(arrayBuffer);
-    const actualTier = tierOverride === -1
+    const actualTier = options.tierOverride === -1
       ? selectTier(container.pixelWidth, container.pixelHeight)
-      : tierOverride;
+      : options.tierOverride;
     const state = this.tiers[actualTier];
 
-    // Determine if we need transcoding or can do direct upload
-    const needsTranscoding = container.supercompressionScheme !== 0 ||
-      container.vkFormat === VK_FORMAT.UNDEFINED;
+    const needsTranscoding =
+      container.supercompressionScheme !== 0 || container.vkFormat === VK_FORMAT.UNDEFINED;
 
     if (needsTranscoding) {
-      // Lazy-load transcoder and transcode
-      const target = this.compressedFormat === 'bc7-rgba-unorm' ? 'bc7' as const
-        : this.compressedFormat === 'astc-4x4-unorm' ? 'astc' as const
-        : 'rgba8' as const;
+      const target =
+        this.compressedFormat === 'bc7-rgba-unorm' ? 'bc7' as const
+          : this.compressedFormat === 'astc-4x4-unorm' ? 'astc' as const
+            : 'rgba8' as const;
       const transcoder = await BasisTranscoder.getInstance();
       const result = transcoder.transcode(new Uint8Array(arrayBuffer), target);
 
-      // Upload transcoded data
-      this.ensureTierCapacity(actualTier, state.nextFreeLayer + 1);
-      const layer = state.nextFreeLayer;
-      if (layer >= MAX_LAYERS_PER_TIER) {
-        throw new Error(`Tier ${actualTier} (${TIER_SIZES[actualTier]}px) is full`);
-      }
-      state.nextFreeLayer++;
-
+      const layer = this.allocateLayer(actualTier, false);
       const bytesPerRow = BasisTranscoder.blockBytesPerRow(result.width, target);
       this.device.queue.writeTexture(
         { texture: state.texture!, origin: { x: 0, y: 0, z: layer } },
@@ -827,84 +1422,96 @@ export class TextureManager {
         { width: result.width, height: result.height, depthOrArrayLayers: 1 },
       );
 
-      const packed = packTextureIndex(actualTier, layer);
-      this.cache.set(url, packed);
+      const tierSize = state.size;
+      const uvRect: UvRect = options.preserveAspect
+        ? [0, 0, result.width / tierSize, result.height / tierSize]
+        : [0, 0, 1, 1];
+      const generation = state.generations[layer];
+      const baseHandle = packTextureIndex(actualTier, layer, false, false, generation);
+      state.slots[layer] = {
+        cacheKey: options.cacheKey,
+        bitmapKey: options.cacheKey,
+        refCount: this.inFlightRefs.get(options.cacheKey) ?? 1,
+        width: result.width,
+        height: result.height,
+        uvRect,
+        mipCount: 1,
+        baseHandle,
+      };
+      this.cache.set(options.cacheKey, baseHandle);
       this.loaded++;
       this.onProgress?.(this.loaded, this.total);
-      resolve(packed);
-    } else {
-      // Direct upload — fast path for pre-compressed KTX2
-      // Validate that the KTX2's native format matches the device's tier format
-      const isBC7 = container.vkFormat === VK_FORMAT.BC7_UNORM_BLOCK || container.vkFormat === VK_FORMAT.BC7_SRGB_BLOCK;
-      const isASTC = container.vkFormat === VK_FORMAT.ASTC_4x4_UNORM_BLOCK || container.vkFormat === VK_FORMAT.ASTC_4x4_SRGB_BLOCK;
-      const formatMatchesTier =
-        (state.format === 'bc7-rgba-unorm' && isBC7) ||
-        (state.format === 'astc-4x4-unorm' && isASTC) ||
-        (state.format === 'rgba8unorm');
-
-      if (!formatMatchesTier) {
-        throw new Error(
-          `KTX2 vkFormat ${container.vkFormat} does not match tier format ${state.format}`
-        );
-      }
-
-      this.ensureTierCapacity(actualTier, state.nextFreeLayer + 1);
-      const layer = state.nextFreeLayer;
-      if (layer >= MAX_LAYERS_PER_TIER) {
-        throw new Error(`Tier ${actualTier} (${TIER_SIZES[actualTier]}px) is full`);
-      }
-      state.nextFreeLayer++;
-
-      const level = container.levels[0];
-      const levelData = new Uint8Array(arrayBuffer, level.offset, level.length);
-
-      // Determine target for bytesPerRow calculation
-      const target = this.compressedFormat === 'bc7-rgba-unorm' ? 'bc7' as const
-        : this.compressedFormat === 'astc-4x4-unorm' ? 'astc' as const
-        : 'rgba8' as const;
-      const bytesPerRow = BasisTranscoder.blockBytesPerRow(container.pixelWidth, target);
-
-      this.device.queue.writeTexture(
-        { texture: state.texture!, origin: { x: 0, y: 0, z: layer } },
-        levelData as Uint8Array<ArrayBuffer>,
-        { bytesPerRow, rowsPerImage: container.pixelHeight },
-        { width: container.pixelWidth, height: container.pixelHeight, depthOrArrayLayers: 1 },
-      );
-
-      const packed = packTextureIndex(actualTier, layer);
-      this.cache.set(url, packed);
-      this.loaded++;
-      this.onProgress?.(this.loaded, this.total);
-      resolve(packed);
+      job.resolve(packTextureIndex(actualTier, layer, false, options.filter === 'nearest', generation));
+      return;
     }
-  }
 
-  /**
-   * TODO: Progressive KTX2 loading via HTTP Range requests.
-   *
-   * Strategy:
-   * 1. Fetch bytes 0-127 with `Range: bytes=0-127` to get KTX2 header (80 bytes)
-   *    and the beginning of the level index.
-   * 2. If server responds with 206 (Partial Content):
-   *    a. Parse header to get levelCount, then fetch full level index
-   *       (80 + levelCount * 24 bytes).
-   *    b. Fetch the smallest mip (last level entry) as a low-res placeholder.
-   *    c. Upload placeholder to the tier layer immediately.
-   *    d. Fetch the full file in background and swap level 0 data.
-   * 3. If server responds with 200 (no Range support):
-   *    a. Fall back to full-file load via loadTexture().
-   *
-   * Considerations:
-   * - KTX2 levels are ordered largest-first (level 0 = full res, last = smallest mip).
-   * - Supercompressed KTX2 (BasisLZ/UASTC) needs transcoder for each mip independently.
-   * - Pre-compressed KTX2 (supercompressionScheme=0) can upload raw level data directly.
-   * - Placeholder mip will be visibly low-res; swap must update the same tier layer.
-   * - Multiple Range requests add latency on high-RTT connections; consider a
-   *   two-request approach (header+smallest mip in one, full file in two).
-   */
-  // async loadKTX2Progressive(url: string, tierOverride?: number): Promise<number> {
-  //   return this.loadTexture(url, tierOverride);
-  // }
+    // Direct upload — fast path for pre-compressed KTX2 (BC7 / ASTC / R8G8B8A8)
+    const isBC7 =
+      container.vkFormat === VK_FORMAT.BC7_UNORM_BLOCK ||
+      container.vkFormat === VK_FORMAT.BC7_SRGB_BLOCK;
+    const isASTC =
+      container.vkFormat === VK_FORMAT.ASTC_4x4_UNORM_BLOCK ||
+      container.vkFormat === VK_FORMAT.ASTC_4x4_SRGB_BLOCK;
+    const isRGBA8 =
+      container.vkFormat === VK_FORMAT.R8G8B8A8_UNORM ||
+      container.vkFormat === VK_FORMAT.R8G8B8A8_SRGB;
+
+    const formatMatchesTier =
+      (state.format === 'bc7-rgba-unorm' && isBC7) ||
+      (state.format === 'astc-4x4-unorm' && isASTC) ||
+      (state.format === 'rgba8unorm' && isRGBA8) ||
+      (state.format === 'rgba8unorm' && !isBC7 && !isASTC);
+
+    if (!formatMatchesTier) {
+      throw new Error(
+        `KTX2 vkFormat ${container.vkFormat} does not match tier format ${state.format}`,
+      );
+    }
+
+    const layer = this.allocateLayer(actualTier, false);
+    const target =
+      this.compressedFormat === 'bc7-rgba-unorm' ? 'bc7' as const
+        : this.compressedFormat === 'astc-4x4-unorm' ? 'astc' as const
+          : 'rgba8' as const;
+    const isCompressed = target !== 'rgba8';
+    const maxUploadMips = Math.min(container.levels.length, state.mipCount);
+
+    for (let mip = 0; mip < maxUploadMips; mip++) {
+      const level = container.levels[mip];
+      const levelData = new Uint8Array(arrayBuffer, level.offset, level.length);
+      const w = mipCopyExtent(container.pixelWidth, mip, isCompressed);
+      const h = mipCopyExtent(container.pixelHeight, mip, isCompressed);
+      const bytesPerRow = BasisTranscoder.blockBytesPerRow(w, target);
+      this.device.queue.writeTexture(
+        { texture: state.texture!, mipLevel: mip, origin: { x: 0, y: 0, z: layer } },
+        levelData as Uint8Array<ArrayBuffer>,
+        { bytesPerRow, rowsPerImage: h },
+        { width: w, height: h, depthOrArrayLayers: 1 },
+      );
+    }
+
+    const tierSize = state.size;
+    const uvRect: UvRect = options.preserveAspect
+      ? [0, 0, container.pixelWidth / tierSize, container.pixelHeight / tierSize]
+      : [0, 0, 1, 1];
+    const generation = state.generations[layer];
+    const baseHandle = packTextureIndex(actualTier, layer, false, false, generation);
+    state.slots[layer] = {
+      cacheKey: options.cacheKey,
+      bitmapKey: options.cacheKey,
+      refCount: this.inFlightRefs.get(options.cacheKey) ?? 1,
+      width: container.pixelWidth,
+      height: container.pixelHeight,
+      uvRect,
+      mipCount: maxUploadMips,
+      baseHandle,
+    };
+
+    this.cache.set(options.cacheKey, baseHandle);
+    this.loaded++;
+    this.onProgress?.(this.loaded, this.total);
+    job.resolve(packTextureIndex(actualTier, layer, false, options.filter === 'nearest', generation));
+  }
 
   /** Destroy all GPU textures and release retained bitmaps. */
   destroy(): void {
@@ -919,7 +1526,15 @@ export class TextureManager {
         state.overflowTexture = null;
         state.overflowView = null;
       }
+      state.slots.fill(null);
+      state.overflowSlots.fill(null);
+      state.freeList.length = 0;
+      state.overflowFreeList.length = 0;
     }
+    for (const tex of this.standaloneTextures) {
+      tex.texture.destroy();
+    }
+    this.standaloneTextures.clear();
     for (const bm of this.bitmapCache.values()) bm.close();
     this.bitmapCache.clear();
   }

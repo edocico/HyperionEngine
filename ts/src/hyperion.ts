@@ -24,7 +24,11 @@ import type { TransparentSortReadback } from './render/transparent-sort-probe';
 import type { BloomConfig } from './render/passes/bloom-pass';
 import { createRenderer } from './renderer';
 import type { SelectionManager } from './selection';
-import type { ResolvedConfig, HyperionConfig, TextureHandle, HyperionStats, MemoryStats, CompactOptions, SpawnOptions } from './types';
+import type {
+  ResolvedConfig, HyperionConfig, TextureHandle, HyperionStats, MemoryStats,
+  CompactOptions, SpawnOptions, LoadTextureOptions, TextureInfo,
+  TiledTexture, StandaloneTexture, KTX2Variants,
+} from './types';
 import { validateConfig, spawnIs2D } from './types';
 import { EntityIdAllocator, type IdOwner } from './entity-id-allocator';
 import { EntityHandle } from './entity-handle';
@@ -537,7 +541,7 @@ export class Hyperion implements Disposable {
       wasmHeapBytes: 0,
       gpuBufferBytes: 0,
       entityMapUtilization: this.entityCount / this.config.maxEntities,
-      tierUtilization: [],
+      tierUtilization: this.renderer?.textureManager?.getTierUtilization?.() ?? [],
     };
   }
 
@@ -648,10 +652,62 @@ export class Hyperion implements Disposable {
    * rgba8 overflow array on a device with a compressed format) already holds
    * 255 textures (256 layers, layer 0 reserved).
    */
-  async loadTexture(url: string, tier?: number): Promise<TextureHandle> {
+  async loadTexture(url: string, tierOrOpts?: number | LoadTextureOptions): Promise<TextureHandle> {
     this.checkDestroyed();
     if (!this.renderer) throw new Error('Cannot load textures: no renderer available');
-    return this.renderer.textureManager.loadTexture(url, tier);
+    return this.renderer.textureManager.loadTexture(url, tierOrOpts);
+  }
+
+  /** Decrement refcount and free a loaded texture layer when unused. Returns `false` if stale or without a renderer. */
+  unloadTexture(handle: TextureHandle): boolean {
+    this.checkDestroyed();
+    if (!this.renderer) return false;
+    return this.renderer.textureManager.unloadTexture(handle);
+  }
+
+  /** Return dimensions, normalized UV sub-rect, and mip/filter metadata for a live {@link TextureHandle}. */
+  getTextureInfo(handle: TextureHandle): TextureInfo | null {
+    this.checkDestroyed();
+    if (!this.renderer) return null;
+    return this.renderer.textureManager.getTextureInfo(handle);
+  }
+
+  /** Load a large image (`>512 px`) split across Tier 3 tiles with exact edge UV sub-rects. */
+  async loadTiledTexture(
+    url: string,
+    opts?: { filter?: 'linear' | 'nearest'; mipmaps?: boolean },
+  ): Promise<TiledTexture> {
+    this.checkDestroyed();
+    if (!this.renderer) throw new Error('Cannot load textures: no renderer available');
+    return this.renderer.textureManager.loadTiledTexture(url, opts);
+  }
+
+  /** Free all tiles allocated by {@link loadTiledTexture}. */
+  unloadTiledTexture(tiled: TiledTexture): boolean {
+    this.checkDestroyed();
+    if (!this.renderer) return false;
+    return this.renderer.textureManager.unloadTiledTexture(tiled);
+  }
+
+  /** Load an image into a standalone native-resolution 2D GPU texture. */
+  async loadStandaloneTexture(url: string, opts?: { mipmaps?: boolean }): Promise<StandaloneTexture> {
+    this.checkDestroyed();
+    if (!this.renderer) throw new Error('Cannot load textures: no renderer available');
+    return this.renderer.textureManager.loadStandaloneTexture(url, opts);
+  }
+
+  /** Destroy a standalone 2D texture created by {@link loadStandaloneTexture}. */
+  unloadStandaloneTexture(tex: StandaloneTexture): boolean {
+    this.checkDestroyed();
+    if (!this.renderer) return false;
+    return this.renderer.textureManager.unloadStandaloneTexture(tex);
+  }
+
+  /** Select the best pre-compressed KTX2 variant URL for the active WebGPU device. */
+  selectKTX2Variant(variants: KTX2Variants): string | null {
+    this.checkDestroyed();
+    if (!this.renderer) return variants.rgba8 ?? variants.fallback ?? null;
+    return this.renderer.textureManager.selectKTX2Variant(variants);
   }
 
   /**
@@ -769,7 +825,7 @@ export class Hyperion implements Disposable {
   compact(opts?: CompactOptions): void {
     this.checkDestroyed();
     if (opts?.textures !== false) {
-      (this.renderer?.textureManager as any)?.shrinkUnusedTiers?.();
+      this.renderer?.textureManager?.shrinkUnusedTiers?.();
     }
   }
 

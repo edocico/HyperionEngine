@@ -1541,4 +1541,26 @@ describe('PHYSICS_ONLY_COMMANDS and setAbsentPhysicsHook (P14)', () => {
     q.enqueue(CommandType.DestroyCollider, 5);
     expect(q.overwriteCount).toBe(0);
   });
+
+  it('setVisible coalesces last-write-wins and purges on despawn (P7)', () => {
+    const sab = new SharedArrayBuffer(32 + 1024);
+    const bp = new BackpressuredProducer(new RingBufferProducer(sab));
+    expect(bp.setVisible(12, false)).toBe(true);
+    expect(bp.setVisible(12, true)).toBe(true);
+    expect(bp.setVisible(12, false)).toBe(true);
+    bp.flush();
+
+    const { bytes } = extractUnread(sab);
+    expect(bytes.length).toBe(6);
+    expect(bytes[0]).toBe(CommandType.SetVisible);
+    expect(bytes[5]).toBe(0);
+
+    // Purged when entity is despawned
+    expect(bp.setVisible(12, true)).toBe(true);
+    bp.despawnEntity(12);
+    bp.flush();
+    const { bytes: afterDespawn } = extractUnread(sab);
+    expect(afterDespawn[0]).toBe(CommandType.DespawnEntity);
+    expect(afterDespawn.length).toBe(5);
+  });
 });

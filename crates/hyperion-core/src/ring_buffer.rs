@@ -119,11 +119,13 @@ pub enum CommandType {
     SetLightingBackend = 56,    // 1B: 0=off, 1=lit, 2=gi
     /// Physics gravity at runtime — engine-level, `entity_id = 0` sentinel.
     SetGravity = 57,            // 8B: gx(f32) + gy(f32)
+    /// Per-entity visibility toggle (renderMeta bit 7).
+    SetVisible = 58,            // 1B: u8 (0=hidden, non-zero=visible)
 }
 
 /// One past the highest `CommandType` discriminant.
 /// Must stay in sync with `MAX_COMMAND_TYPE` in `ts/src/backpressure.ts`.
-pub const MAX_COMMAND_TYPE: u8 = 58;
+pub const MAX_COMMAND_TYPE: u8 = 59;
 
 impl CommandType {
     /// Try to convert a raw byte into a `CommandType`.
@@ -196,6 +198,7 @@ impl CommandType {
             55 => Some(Self::SetAmbientLight),
             56 => Some(Self::SetLightingBackend),
             57 => Some(Self::SetGravity),
+            58 => Some(Self::SetVisible),
             _ => None,
         }
     }
@@ -253,6 +256,7 @@ impl CommandType {
             Self::SetAmbientLight => 16,           // 4 × f32
             Self::SetLightingBackend => 1,         // backend id (u8)
             Self::SetGravity => 8,                 // 2 × f32
+            Self::SetVisible => 1,                 // 1 × u8 (0=hidden, !=0=visible)
         }
     }
 
@@ -1184,9 +1188,16 @@ mod tests {
 
     #[test]
     fn set_gravity_protocol_entry_matches_wire_contract() {
-        assert_eq!(MAX_COMMAND_TYPE, 58);
         assert_eq!(CommandType::from_u8(57), Some(CommandType::SetGravity));
         assert_eq!(CommandType::SetGravity.payload_size(), 8);
         assert_eq!(CommandType::SetGravity.message_size(), 13);
+    }
+
+    #[test]
+    fn set_visible_protocol_entry_matches_wire_contract() {
+        assert_eq!(MAX_COMMAND_TYPE, 59);
+        assert_eq!(CommandType::from_u8(58), Some(CommandType::SetVisible));
+        assert_eq!(CommandType::SetVisible.payload_size(), 1);
+        assert_eq!(CommandType::SetVisible.message_size(), 6);
     }
 }

@@ -142,4 +142,21 @@ describe('hitTestRay', () => {
       expect(hitTestRay(orthoRay(0, 0), small, entityIds, grid, renderMeta)).toBe(1);
     });
   });
+
+  describe('hidden entities (bit 7) are never picked', () => {
+    it('skips entities with bit 7 set in both brute force and spatial grid paths', () => {
+      const HIDDEN = 1 << 7;
+      const bounds = new Float32Array([
+        0, 0, 0, 1,   // slot 0: hidden foreground quad
+        0, 0, -2, 1,  // slot 1: visible background quad
+      ]);
+      const entityIds = new Uint32Array([10, 20]);
+      const renderMeta = new Uint32Array([0, HIDDEN, 0, 0]);
+      const grid = new SpatialGrid(16);
+      grid.rebuild(bounds, 2);
+
+      expect(hitTestRay(orthoRay(0, 0), bounds, entityIds, undefined, renderMeta)).toBe(20);
+      expect(hitTestRay(orthoRay(0, 0), bounds, entityIds, grid, renderMeta)).toBe(20);
+    });
+  });
 });

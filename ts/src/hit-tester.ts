@@ -81,9 +81,12 @@ export function hitTestRay(
 ): number | null {
   const entityCount = entityIds.length;
   if (entityCount === 0) return null;
-  // renderMeta word 1, bits 0-7: the primitive type (RENDER_META_PRIM_TYPE_MASK).
-  const isLight = (i: number): boolean =>
-    renderMeta !== undefined && (renderMeta[i * 2 + 1] & 0xff) === RenderPrimitiveType.Light2D;
+  // renderMeta word 1: bits 0-6 primType, bit 7 hidden (RENDER_META_HIDDEN_BIT).
+  const isSkipped = (i: number): boolean => {
+    if (renderMeta === undefined) return false;
+    const word = renderMeta[i * 2 + 1];
+    return (word & 0x80) !== 0 || (word & 0x7f) === RenderPrimitiveType.Light2D;
+  };
 
   const [ox, oy, oz] = ray.origin;
   const [dx, dy, dz] = ray.direction;
@@ -97,7 +100,7 @@ export function hitTestRay(
 
     for (let k = 0; k < count; k++) {
       const i = indices[k];
-      if (i < 0 || i >= entityCount || isLight(i)) continue;
+      if (i < 0 || i >= entityCount || isSkipped(i)) continue;
 
       const t = raySphereT(ox, oy, oz, dx, dy, dz, bounds, i);
       if (t >= 0 && t < bestT) {
@@ -114,7 +117,7 @@ export function hitTestRay(
   let bestId: number | null = null;
 
   for (let i = 0; i < entityCount; i++) {
-    if (isLight(i)) continue;
+    if (isSkipped(i)) continue;
     const t = raySphereT(ox, oy, oz, dx, dy, dz, bounds, i);
     if (t >= 0 && t < bestT) {
       bestT = t;

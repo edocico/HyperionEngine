@@ -37,21 +37,21 @@ struct CameraUniform {
 @group(1) @binding(6) var ovf1Tex: texture_2d_array<f32>;
 @group(1) @binding(7) var ovf2Tex: texture_2d_array<f32>;
 @group(1) @binding(8) var ovf3Tex: texture_2d_array<f32>;
+@group(1) @binding(9) var texSamplerNearest: sampler;
 
 // Set to true only by the occluder pipelines (OccluderSeedStage), which run the
 // per-type modules with the fs_occluder entry point. The ForwardPass pipelines
 // keep the default, and the checks on it fold away. Declared here, not in the
 // generated entry points: line_vs reads it too, also in the uber module.
 override OCCLUDER_PASS: bool = false;
-// renderMeta[slot*2+1] bit 9 (castsShadow). It must match
-// RENDER_META_CASTS_SHADOW_BIT in components.rs; occluder-seed-stage.test.ts
-// compares the two.
+// renderMeta[slot*2+1] bit 7 (hidden) and bit 9 (castsShadow).
+const HIDDEN_BIT: u32 = 1u << 7u;
 const CASTS_SHADOW_BIT: u32 = 1u << 9u;
-// Whether an entity is in the occluder set being seeded: it casts, and its
-// mask (renderMeta bits 16-31, 0 = every layer) meets the set's layers.
+// Whether an entity is in the occluder set being seeded: it is visible, it
+// casts, and its mask (renderMeta bits 16-31, 0 = every layer) meets the set's layers.
 fn castsInto(meta1: u32, layers: u32) -> bool {
     let mask = select(meta1 >> 16u, 0xFFFFu, (meta1 >> 16u) == 0u);
-    return (meta1 & CASTS_SHADOW_BIT) != 0u && (mask & layers) != 0u;
+    return (meta1 & HIDDEN_BIT) == 0u && (meta1 & CASTS_SHADOW_BIT) != 0u && (mask & layers) != 0u;
 }
 // renderMeta[slot*2+1] bit 10 (receivesLight), RENDER_META_RECEIVES_LIGHT_BIT
 // in components.rs; forward-pass.test.ts compares the two.
@@ -105,6 +105,8 @@ struct VertexOutput {
     // The primitive type, set by the generated vs_main: the uber fs_main
     // switches on it.
     @location(8) @interpolate(flat) primType: u32,
+    // P7: nearest sampler selector decoded from packed texture handle bit 30.
+    @location(9) @interpolate(flat) isNearest: u32,
 };
 
 // A vertex that rasterises nothing: every vertex of the triangle lands on the
@@ -120,9 +122,10 @@ fn culledVertex() -> VertexOutput {
 fn finishVertex(clip: vec4f, uv: vec2f, entityIdx: u32) -> VertexOutput {
     var out: VertexOutput;
 
-    // Decode texture tier and layer from packed u32
+    // Decode texture tier, layer, nearest flag (bit 30), and overflow flag (bit 31)
     let packed = texLayerIndices[entityIdx];
     let isOverflow = (packed >> 31u) & 1u;
+    let isNearest = (packed >> 30u) & 1u;
     let tier = (packed >> 16u) & 0x7u;
     let layer = packed & 0xFFFFu;
 
@@ -134,6 +137,7 @@ fn finishVertex(clip: vec4f, uv: vec2f, entityIdx: u32) -> VertexOutput {
     out.texTier = tier;
     out.texLayer = layer;
     out.isOverflow = isOverflow;
+    out.isNearest = isNearest;
 
     return out;
 }
@@ -150,24 +154,46 @@ fn unitQuadVertex(position: vec3f, entityIdx: u32, uv: vec2f) -> VertexOutput {
 // primitive's local uv over first; msdf passes its atlas rect).
 // textureSampleLevel with explicit LOD 0 avoids the uniform-control-flow
 // requirement of textureSample (texTier/isOverflow vary per-instance).
-fn sampleTier(in: VertexOutput) -> vec4f {
+fn sampleTierLod(in: VertexOutput, lod: f32) -> vec4f {
     var texColor: vec4f;
-    if (in.isOverflow == 0u) {
-        switch in.texTier {
-            case 1u: { texColor = textureSampleLevel(tier1Tex, texSampler, in.uv, in.texLayer, 0.0); }
-            case 2u: { texColor = textureSampleLevel(tier2Tex, texSampler, in.uv, in.texLayer, 0.0); }
-            case 3u: { texColor = textureSampleLevel(tier3Tex, texSampler, in.uv, in.texLayer, 0.0); }
-            default: { texColor = textureSampleLevel(tier0Tex, texSampler, in.uv, in.texLayer, 0.0); }
+    if (in.isNearest == 0u) {
+        if (in.isOverflow == 0u) {
+            switch in.texTier {
+                case 1u: { texColor = textureSampleLevel(tier1Tex, texSampler, in.uv, in.texLayer, lod); }
+                case 2u: { texColor = textureSampleLevel(tier2Tex, texSampler, in.uv, in.texLayer, lod); }
+                case 3u: { texColor = textureSampleLevel(tier3Tex, texSampler, in.uv, in.texLayer, lod); }
+                default: { texColor = textureSampleLevel(tier0Tex, texSampler, in.uv, in.texLayer, lod); }
+            }
+        } else {
+            switch in.texTier {
+                case 1u: { texColor = textureSampleLevel(ovf1Tex, texSampler, in.uv, in.texLayer, lod); }
+                case 2u: { texColor = textureSampleLevel(ovf2Tex, texSampler, in.uv, in.texLayer, lod); }
+                case 3u: { texColor = textureSampleLevel(ovf3Tex, texSampler, in.uv, in.texLayer, lod); }
+                default: { texColor = textureSampleLevel(ovf0Tex, texSampler, in.uv, in.texLayer, lod); }
+            }
         }
     } else {
-        switch in.texTier {
-            case 1u: { texColor = textureSampleLevel(ovf1Tex, texSampler, in.uv, in.texLayer, 0.0); }
-            case 2u: { texColor = textureSampleLevel(ovf2Tex, texSampler, in.uv, in.texLayer, 0.0); }
-            case 3u: { texColor = textureSampleLevel(ovf3Tex, texSampler, in.uv, in.texLayer, 0.0); }
-            default: { texColor = textureSampleLevel(ovf0Tex, texSampler, in.uv, in.texLayer, 0.0); }
+        if (in.isOverflow == 0u) {
+            switch in.texTier {
+                case 1u: { texColor = textureSampleLevel(tier1Tex, texSamplerNearest, in.uv, in.texLayer, 0.0); }
+                case 2u: { texColor = textureSampleLevel(tier2Tex, texSamplerNearest, in.uv, in.texLayer, 0.0); }
+                case 3u: { texColor = textureSampleLevel(tier3Tex, texSamplerNearest, in.uv, in.texLayer, 0.0); }
+                default: { texColor = textureSampleLevel(tier0Tex, texSamplerNearest, in.uv, in.texLayer, 0.0); }
+            }
+        } else {
+            switch in.texTier {
+                case 1u: { texColor = textureSampleLevel(ovf1Tex, texSamplerNearest, in.uv, in.texLayer, 0.0); }
+                case 2u: { texColor = textureSampleLevel(ovf2Tex, texSamplerNearest, in.uv, in.texLayer, 0.0); }
+                case 3u: { texColor = textureSampleLevel(ovf3Tex, texSamplerNearest, in.uv, in.texLayer, 0.0); }
+                default: { texColor = textureSampleLevel(ovf0Tex, texSamplerNearest, in.uv, in.texLayer, 0.0); }
+            }
         }
     }
     return texColor;
+}
+
+fn sampleTier(in: VertexOutput) -> vec4f {
+    return sampleTierLod(in, 0.0);
 }
 
 // The entity's colour: white for packed index 0 (tier 0, layer 0, not
@@ -188,13 +214,17 @@ fn sampleTier(in: VertexOutput) -> vec4f {
 // texture coordinates). light-accum.wgsl copies these two lines before it
 // samples a sprite light's cookie. Before round step 8 every image was drawn
 // upside down.
-fn sampleTierOrWhite(in: VertexOutput) -> vec4f {
+fn sampleTierOrWhiteLod(in: VertexOutput, lod: f32) -> vec4f {
     if (in.isOverflow == 0u && in.texTier == 0u && in.texLayer == 0u) {
         return vec4f(1.0);
     }
     var image = in;
     image.uv = vec2f(in.uv.x, 1.0 - in.uv.y);
-    return sampleTier(image);
+    return sampleTierLod(image, lod);
+}
+
+fn sampleTierOrWhite(in: VertexOutput) -> vec4f {
+    return sampleTierOrWhiteLod(in, 0.0);
 }
 
 // The occluder seed of a fragment at least half covered: (u, v, valid,

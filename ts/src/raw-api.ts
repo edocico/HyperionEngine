@@ -83,6 +83,10 @@ export class RawAPI {
     if (this.live(id)) this.producer.setParent(id, parentId);
   }
 
+  setVisible(id: number, visible: boolean): void {
+    if (this.live(id)) this.producer.setVisible(id, visible);
+  }
+
   private live(id: number): boolean {
     if (this.ids.isLive(id)) return true;
     if (!this.warnedDropped && typeof __DEV__ !== 'undefined' && __DEV__) {

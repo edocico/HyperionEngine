@@ -2,14 +2,23 @@
 // PrimParams layout for Gradient:
 //   [0]=type (0=linear, 1=radial, 2=conic)
 //   [1]=angle (degrees)
-//   [2]=stop0_pos, [3]=stop0_r, [4]=stop0_g, [5]=stop0_b
-//   [6]=stop1_pos, [7]=stop1_r
-// stop1 G,B are packed into texLayerIndices (low bytes)
+//   [2]=stop0Pos, [3]=stop1Pos
+//   [4]=stop0Rgb24, [5]=stop1Rgb24 (exact 24-bit integer RGB in [0, 16777215])
+//   [6]=stop0Alpha, [7]=stop1Alpha (both 0 -> default (1.0, 1.0))
 // A library of the primitive modules: see prelude.wgsl. Lit: gradient_fs
 // applies the light buffer.
 
 fn gradient_vs(position: vec3f, entityIdx: u32) -> VertexOutput {
     return unitQuadVertex(position, entityIdx, position.xy + 0.5);
+}
+
+fn gradient_unpackRgb24(packed: f32) -> vec3f {
+    let bits = u32(round(clamp(packed, 0.0, 16777215.0)));
+    return vec3f(
+        f32((bits >> 16u) & 0xFFu) / 255.0,
+        f32((bits >> 8u) & 0xFFu) / 255.0,
+        f32(bits & 0xFFu) / 255.0,
+    );
 }
 
 // The gradient's colour and coverage. Shared by both entry points: a gradient
@@ -19,13 +28,14 @@ fn gradient_shade(in: VertexOutput) -> vec4f {
     let gradType = u32(primParams[base + 0u]);
     let angle = primParams[base + 1u];
     let stop0Pos = primParams[base + 2u];
-    let stop0 = vec3f(primParams[base + 3u], primParams[base + 4u], primParams[base + 5u]);
-    let stop1Pos = primParams[base + 6u];
-    let stop1R = primParams[base + 7u];
-    let packed = texLayerIndices[in.entityIdx];
-    let stop1G = f32((packed >> 8u) & 0xFFu) / 255.0;
-    let stop1B = f32(packed & 0xFFu) / 255.0;
-    let stop1 = vec3f(stop1R, stop1G, stop1B);
+    let stop1Pos = primParams[base + 3u];
+    let stop0 = gradient_unpackRgb24(primParams[base + 4u]);
+    let stop1 = gradient_unpackRgb24(primParams[base + 5u]);
+    let rawA0 = primParams[base + 6u];
+    let rawA1 = primParams[base + 7u];
+    let hasAlpha = (rawA0 != 0.0) || (rawA1 != 0.0);
+    let a0 = select(1.0, clamp(rawA0, 0.0, 1.0), hasAlpha);
+    let a1 = select(1.0, clamp(rawA1, 0.0, 1.0), hasAlpha);
 
     var t: f32;
     if (gradType == 0u) {
@@ -45,8 +55,7 @@ fn gradient_shade(in: VertexOutput) -> vec4f {
     }
 
     let s = clamp((t - stop0Pos) / max(stop1Pos - stop0Pos, 0.001), 0.0, 1.0);
-    let color = mix(stop0, stop1, s);
-    return vec4f(color, 1.0);
+    return vec4f(mix(stop0, stop1, s), mix(a0, a1, s));
 }
 
 fn gradient_fs(in: VertexOutput) -> vec4f {

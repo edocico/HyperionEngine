@@ -14,6 +14,7 @@ function mockProducer(): BackpressuredProducer {
     setMeshHandle: vi.fn(() => true),
     setRenderPrimitive: vi.fn(() => true),
     setParent: vi.fn(() => true),
+    setVisible: vi.fn(() => true),
     writeCommand: vi.fn(() => true),
     flush: vi.fn(),
     pendingCount: 0,
@@ -115,5 +116,17 @@ describe('RawAPI with id hooks (id reuse)', () => {
     expect(p.setPosition).toHaveBeenCalledTimes(1);
     expect(p.setVelocity).not.toHaveBeenCalled();
     expect(p.setParent).not.toHaveBeenCalled();
+  });
+
+  it('setVisible forwards to producer for live entities and drops for dead entities', () => {
+    const p = mockProducer();
+    const live = new Set<number>();
+    const raw = new RawAPI(p, hooks(live));
+    const id = raw.spawn();
+    (raw as any).setVisible(id, false);
+    expect((p as any).setVisible).toHaveBeenCalledWith(id, false);
+    raw.despawn(id);
+    (raw as any).setVisible(id, true);
+    expect((p as any).setVisible).toHaveBeenCalledTimes(1);
   });
 });

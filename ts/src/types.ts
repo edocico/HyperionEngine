@@ -1,7 +1,74 @@
 import type { BackpressureMode } from './backpressure';
+import type { UvRect } from './sprite-atlas';
 
-/** Opaque texture handle returned by engine.loadTexture(). */
-export type TextureHandle = number;
+declare const TEXTURE_HANDLE_BRAND: unique symbol;
+
+/** Opaque branded texture handle returned by engine.loadTexture(). */
+export type TextureHandle = number & { readonly [TEXTURE_HANDLE_BRAND]: 'TextureHandle' };
+
+/** Options for {@link Hyperion.loadTexture} and {@link TextureManager.loadTexture}. */
+export interface LoadTextureOptions {
+  /** Force allocation into a specific tier (`0..3`). */
+  tier?: number;
+  /** Sampling filter mode selected in the shader (`texSampler` vs `texSamplerNearest`). Default `'linear'`. */
+  filter?: 'linear' | 'nearest';
+  /** Preserve original aspect ratio inside the tier without stretching to a square. Default `false`. */
+  preserveAspect?: boolean;
+  /** Opt-in GPU mipmap generation (for `rgba8unorm` primary/overflow tiers). Default `false`. */
+  mipmaps?: boolean;
+}
+
+/** Metadata tracked per loaded texture handle. */
+export interface TextureInfo {
+  readonly width: number;
+  readonly height: number;
+  readonly tier: number;
+  readonly layer: number;
+  readonly overflow: boolean;
+  readonly nearest: boolean;
+  readonly generation: number;
+  readonly uvRect: UvRect;
+  readonly mipCount: number;
+}
+
+/** One tile of a {@link TiledTexture}. */
+export interface TiledTextureTile {
+  readonly handle: TextureHandle;
+  readonly col: number;
+  readonly row: number;
+  readonly width: number;
+  readonly height: number;
+  readonly uvRect: UvRect;
+}
+
+/** Large image automatically partitioned into Tier 3 (512 px) tiles. */
+export interface TiledTexture {
+  readonly width: number;
+  readonly height: number;
+  readonly cols: number;
+  readonly rows: number;
+  readonly tileSize: number;
+  readonly tiles: readonly TiledTextureTile[];
+  unload(): void;
+}
+
+/** Standalone 2D GPU texture bypassing the 512 px tier cap. */
+export interface StandaloneTexture {
+  readonly texture: GPUTexture;
+  readonly view: GPUTextureView;
+  readonly width: number;
+  readonly height: number;
+  readonly mipCount: number;
+  destroy(): void;
+}
+
+/** Pre-compressed KTX2 variant URLs keyed by GPU format target. */
+export interface KTX2Variants {
+  bc7?: string;
+  astc?: string;
+  rgba8?: string;
+  fallback?: string;
+}
 
 /** Configuration for Hyperion.create(). */
 export interface HyperionConfig {

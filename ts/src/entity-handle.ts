@@ -2,6 +2,27 @@ import type { BackpressuredProducer } from './backpressure';
 import type { ImmediateState } from './immediate-state';
 import type { TextureHandle } from './types';
 import type { JointHandle, CharacterControllerConfig } from './physics-api';
+import { packRgb24 } from './prim-params-schema';
+import { gridFrameUv, type UvRect } from './sprite-atlas';
+
+/** Gradient stop color and normalized position along the gradient axis. */
+export interface GradientStop {
+  pos: number;
+  color: readonly [number, number, number] | readonly [number, number, number, number];
+}
+
+/** Options object for {@link EntityHandle.gradient}. */
+export interface GradientOptions {
+  type: 'linear' | 'radial' | 'conic' | 0 | 1 | 2;
+  angle?: number;
+  stops: readonly [GradientStop, GradientStop];
+}
+
+const GRADIENT_TYPE_IDS: Record<string, number> = {
+  linear: 0,
+  radial: 1,
+  conic: 2,
+};
 
 /** Optional collider properties, applicable at creation time or later. */
 export interface ColliderOptions {
@@ -295,6 +316,10 @@ export class EntityHandle implements Disposable {
    * them, so `shadows()` can change slot 7 without restating them.
    */
   private _lightCone: [number, number, number] = [...DEFAULT_LIGHT_CONE];
+  private _tintR = 1;
+  private _tintG = 1;
+  private _tintB = 1;
+  private _tintA = 1;
   private readonly _is2D: boolean;
   private _warnedIgnored = false;
 
@@ -487,6 +512,23 @@ export class EntityHandle implements Disposable {
     return this;
   }
 
+  /** Set per-entity visibility (`renderMeta` bit 7). Hidden entities skip draw, lighting/shadows, and picking. Returns `this` for chaining. */
+  visible(flag: boolean): this {
+    this.check();
+    this._producer!.setVisible(this._id, flag);
+    return this;
+  }
+
+  /** Hide this entity (`visible(false)`). Returns `this` for chaining. */
+  hide(): this {
+    return this.visible(false);
+  }
+
+  /** Show this entity (`visible(true)`). Returns `this` for chaining. */
+  show(): this {
+    return this.visible(true);
+  }
+
   /**
    * Set the entity's texture: a handle from `engine.loadTexture()`. A quad or
    * a bezier shows the image upright in its local frame (round step 8): its
@@ -500,6 +542,38 @@ export class EntityHandle implements Disposable {
   texture(handle: TextureHandle): this {
     this.check();
     this._producer!.setTextureLayer(this._id, handle);
+    return this;
+  }
+
+  /** Set normalized texture UV sub-rectangle `[u0, v0, u1, v1]` for Quad sprites (top-left origin). Returns `this`. */
+  uvRect(u0: number, v0: number, u1: number, v1: number): this {
+    this.check();
+    this._producer!.setPrimParams0(this._id, u0, v0, u1, v1);
+    return this;
+  }
+
+  /** Select cell `(col, row)` in a `cols × rows` sprite sheet, optionally composed inside `baseRect`. Returns `this`. */
+  spriteFrame(col: number, row: number, cols: number, rows: number, baseRect?: UvRect): this {
+    const [u0, v0, u1, v1] = gridFrameUv(col, row, cols, rows, baseRect);
+    return this.uvRect(u0, v0, u1, v1);
+  }
+
+  /** Set multiplicative Quad RGB tint (and optional alpha, otherwise preserving existing `alpha()`). Returns `this`. */
+  tint(r: number, g: number, b: number, a?: number): this {
+    this.check();
+    this._tintR = r;
+    this._tintG = g;
+    this._tintB = b;
+    if (a !== undefined) this._tintA = a;
+    this._producer!.setPrimParams1(this._id, this._tintR, this._tintG, this._tintB, this._tintA);
+    return this;
+  }
+
+  /** Set Quad opacity multiplier while preserving existing RGB `tint()`. Returns `this`. */
+  alpha(a: number): this {
+    this.check();
+    this._tintA = a;
+    this._producer!.setPrimParams1(this._id, this._tintR, this._tintG, this._tintB, this._tintA);
     return this;
   }
 
@@ -551,12 +625,55 @@ export class EntityHandle implements Disposable {
     return this;
   }
 
-  /** Configure this entity as a gradient. Returns `this` for chaining. */
-  gradient(type: number, angle: number, params: number[]): this {
+  /**
+   * Configure this entity as a gradient (`linear`=0, `radial`=1, `conic`=2).
+   * Accepts either `{ type, angle, stops: [stop0, stop1] }` or legacy
+   * `(type, angle, params)` with 6 (`[s0Pos, r0, g0, b0, s1Pos, r1]`), 8
+   * (`+ g1, b1`), or 10 (`[s0Pos, r0, g0, b0, a0, s1Pos, r1, g1, b1, a1]`) elements.
+   */
+  gradient(options: GradientOptions): this;
+  gradient(type: number, angle: number, params: number[]): this;
+  gradient(typeOrOptions: number | GradientOptions, angle = 0, params: number[] = []): this {
     this.check();
+    let typeId: number;
+    let gradAngle: number;
+    let s0Pos = 0;
+    let s1Pos = 1;
+    let r0 = 0, g0 = 0, b0 = 0, a0 = 1;
+    let r1 = 0, g1 = 0, b1 = 0, a1 = 1;
+
+    if (typeof typeOrOptions === 'object') {
+      typeId = typeof typeOrOptions.type === 'number'
+        ? typeOrOptions.type
+        : (GRADIENT_TYPE_IDS[typeOrOptions.type] ?? 0);
+      gradAngle = typeOrOptions.angle ?? 0;
+      const [st0, st1] = typeOrOptions.stops;
+      s0Pos = st0.pos;
+      [r0, g0, b0] = st0.color;
+      a0 = st0.color[3] ?? 1;
+      s1Pos = st1.pos;
+      [r1, g1, b1] = st1.color;
+      a1 = st1.color[3] ?? 1;
+    } else {
+      typeId = typeOrOptions;
+      gradAngle = angle;
+      if (params.length >= 10) {
+        [s0Pos, r0, g0, b0, a0, s1Pos, r1, g1, b1, a1] = params;
+      } else {
+        s0Pos = params[0] ?? 0;
+        r0 = params[1] ?? 0;
+        g0 = params[2] ?? 0;
+        b0 = params[3] ?? 0;
+        s1Pos = params[4] ?? 0;
+        r1 = params[5] ?? 0;
+        g1 = params[6] ?? 0;
+        b1 = params[7] ?? 0;
+      }
+    }
+
     this._producer!.setRenderPrimitive(this._id, RenderPrimitiveType.Gradient);
-    this._producer!.setPrimParams0(this._id, type, angle, params[0] ?? 0, params[1] ?? 0);
-    this._producer!.setPrimParams1(this._id, params[2] ?? 0, params[3] ?? 0, params[4] ?? 0, params[5] ?? 0);
+    this._producer!.setPrimParams0(this._id, typeId, gradAngle, s0Pos, s1Pos);
+    this._producer!.setPrimParams1(this._id, packRgb24(r0, g0, b0), packRgb24(r1, g1, b1), a0, a1);
     return this;
   }
 

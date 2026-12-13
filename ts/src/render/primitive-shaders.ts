@@ -109,7 +109,7 @@ function uberEntryPoints(): string {
   return `@vertex
 fn vs_main(@location(0) position: vec3f, @builtin(instance_index) instanceIdx: u32) -> VertexOutput {
     let entityIdx = visibleIndices[instanceIdx];
-    let primType = min(renderMeta[entityIdx * 2u + 1u] & 0xFFu, ${LIGHT2D_TYPE}u);
+    let primType = min(renderMeta[entityIdx * 2u + 1u] & 0x7Fu, ${LIGHT2D_TYPE}u);
     var out: VertexOutput;
     switch primType {
 ${vsCases}

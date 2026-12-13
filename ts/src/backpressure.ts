@@ -22,7 +22,7 @@ export interface FlushStats {
  * Maximum command type value (exclusive). Used for despawn purge iteration.
  * Must be updated if new CommandType variants are added.
  */
-const MAX_COMMAND_TYPE = 58; // CommandType values: 0..57 — keep in sync with ring_buffer.rs MAX_COMMAND_TYPE
+const MAX_COMMAND_TYPE = 59; // CommandType values: 0..58 — keep in sync with ring_buffer.rs MAX_COMMAND_TYPE
 
 /**
  * Commands that address *engine* state through the `entity_id = 0` sentinel
@@ -590,6 +590,10 @@ export class BackpressuredProducer {
 
   setDepth(entityId: number, z: number): boolean {
     return this.writeCommand(CommandType.SetDepth, entityId, new Float32Array([z]));
+  }
+
+  setVisible(entityId: number, visible: boolean): boolean {
+    return this.writeCommand(CommandType.SetVisible, entityId, new Uint8Array([visible ? 1 : 0]));
   }
 
   // ── Physics: body ──

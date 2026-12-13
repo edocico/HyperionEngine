@@ -261,7 +261,7 @@ describe('deriveLightGroups', () => {
     // (an old snapshot) is drawn by LightAccumStage as a light: the grouping
     // must count it as one, or it lights layers its group was not keyed for.
     const cull = readFileSync(new URL('../shaders/cull.wgsl', import.meta.url), 'utf8');
-    expect(cull).toMatch(/primType = min\(metaVal & 0xFFu, NUM_PRIM_TYPES - 1u\);/);
+    expect(cull).toMatch(/primType = min\(metaVal & 0x7Fu, NUM_PRIM_TYPES - 1u\);/);
     const PAST_LAST = LIGHT2D + 1;
     const g = deriveLightGroups(scene([light(0xffff), drawable(RECV, 0b01), drawable(RECV, 0b10), drawable(PAST_LAST | CAST, 0b10)]));
     expect(g.lightMasks).toContain(0b10);
@@ -930,5 +930,22 @@ describe('deriveLightGroups — SDF oversize and occluderOrder', () => {
     ]);
     expect([...deriveLightGroups({ ...s, sdfOversize: 1.001 }).occluderOrder]).toEqual([]);
     expect([...deriveLightGroups({ ...s, sdfOversize: 1.001, canvasWidth: 20, canvasHeight: 20 }).occluderOrder]).toEqual([2]);
+  });
+
+  it('excludes hidden entities (renderMeta bit 7) from lights, casters, and receivers', () => {
+    const HIDDEN = 1 << 7;
+    const s = scene([
+      light(0xffff, 1),                      // slot 0: visible light
+      light(0b1000, 1),                      // slot 1: hidden light -> ignored
+      drawable(CAST | RECV | HIDDEN, 0b10),  // slot 2: hidden caster+receiver -> ignored
+      drawable(CAST | RECV, 0b01),           // slot 3: visible caster+receiver
+    ]);
+    s.renderMeta[1 * 2 + 1] |= HIDDEN;
+    const g = deriveLightGroups(s);
+    expect([...g.lightOrder]).toEqual([0]);
+    expect([...g.occluderOrder]).toEqual([3]);
+    expect(g.lightMasks).toEqual([0xffff]);
+    expect(g.occluderMasks).toEqual([0b01]);
+    expect(g.groups).toHaveLength(1);
   });
 });

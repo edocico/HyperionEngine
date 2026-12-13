@@ -28,17 +28,23 @@ export function primitiveGroup0LayoutEntries(): GPUBindGroupLayoutEntry[] {
 /** The pool buffers group 0 binds after the camera uniform, in binding order. */
 export const PRIMITIVE_GROUP0_BUFFERS = ['entity-transforms', 'visible-indices', 'tex-indices', 'render-meta', 'prim-params'] as const;
 
-/** Group-1 resources the prelude declares, in binding order: tier0-3, the sampler, ovf0-3. */
-const GROUP1 = ['tier0', 'tier1', 'tier2', 'tier3', 'texSampler', 'ovf0', 'ovf1', 'ovf2', 'ovf3'] as const;
+/** Group-1 resources the prelude declares, in binding order: tier0-3, linear sampler, ovf0-3, nearest sampler. */
+const GROUP1 = [
+  'tier0', 'tier1', 'tier2', 'tier3', 'texSampler',
+  'ovf0', 'ovf1', 'ovf2', 'ovf3', 'texSamplerNearest',
+] as const;
+
+const isSamplerEntry = (name: (typeof GROUP1)[number]): boolean =>
+  name === 'texSampler' || name === 'texSamplerNearest';
 
 /**
- * The group-1 layout the prelude declares: four texture tiers, the
- * sampler, four overflow tiers. All primitive pipelines share it, whether or
- * not the shader samples a texture, and so does LightAccumStage's light
- * pipeline (round step 8: a sprite light's cookie).
+ * The group-1 layout the prelude declares: four texture tiers, the linear
+ * sampler, four overflow tiers, and the nearest sampler. All primitive pipelines
+ * share it, whether or not the shader samples a texture, and so does
+ * LightAccumStage's light pipeline (round step 8: a sprite light's cookie).
  */
 export function textureTierLayoutEntries(): GPUBindGroupLayoutEntry[] {
-  return GROUP1.map((name, binding): GPUBindGroupLayoutEntry => name === 'texSampler'
+  return GROUP1.map((name, binding): GPUBindGroupLayoutEntry => isSamplerEntry(name)
     ? { binding, visibility: GPUShaderStage.FRAGMENT, sampler: {} }
     : { binding, visibility: GPUShaderStage.FRAGMENT, texture: { viewDimension: '2d-array' } });
 }
@@ -49,8 +55,8 @@ export function textureTierLayoutEntries(): GPUBindGroupLayoutEntry[] {
  * A texture tier that grows gets a new texture and view, and the old texture is
  * destroyed (see `TextureManager.onViewsChanged`). A bind group still holding
  * the old view makes every draw use a destroyed texture, and the whole frame is
- * dropped. `current()` rebuilds whenever a view or the sampler in the pool
- * differs from what the group was built from. That is nine map lookups, cheap
+ * dropped. `current()` rebuilds whenever a view or sampler in the pool
+ * differs from what the group was built from. That is ten map lookups, cheap
  * enough to run every frame, so correctness does not rest on the notification.
  */
 export class TextureTierBinding {
@@ -61,11 +67,11 @@ export class TextureTierBinding {
 
   /**
    * The bind group for the pool's current views: null only until a call finds
-   * all nine at once; after that, while any is missing, the last group built.
+   * all ten at once; after that, while any is missing, the last group built.
    */
   current(device: GPUDevice, resources: ResourcePool): GPUBindGroup | null {
     const views = GROUP1.map((name) =>
-      name === 'texSampler' ? resources.getSampler(name) : resources.getTextureView(name));
+      isSamplerEntry(name) ? resources.getSampler(name) : resources.getTextureView(name));
     if (views.some((v) => !v)) return this.group;
     const resolved = views as Array<GPUTextureView | GPUSampler>;
     if (this.group && resolved.every((v, i) => v === this.builtFrom[i])) return this.group;
