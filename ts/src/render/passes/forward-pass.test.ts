@@ -451,6 +451,13 @@ describe('packed index 0: white in every tier-sampling primitive, no light in li
     const reached = reachableFrom(moduleOf(name), 'fs_main');
     expect(reached.has('sampleTier')).toBe(false);
     expect(reached.has('sampleTierOrWhite')).toBe(false);
+    if (name === 'gradient') {
+      const shade = body(moduleOf('gradient'), fnOf('gradient', 'shade'));
+      const unpack = body(moduleOf('gradient'), 'gradient_unpackRgb24');
+      expect(shade).not.toMatch(/texLayerIndices/);
+      expect(unpack).toMatch(/round\(/);
+      expect(unpack).not.toMatch(/\+\s*0\.5\s*\)/);
+    }
   });
 
   // A sprite light's cookie is its shape (round step 8): at layer 0, reserved

@@ -36,6 +36,10 @@ export const enum RenderPrimitiveType {
  * - Slots 4-7 are sent via SetPrimParams1 ring buffer command
  */
 export const PRIM_PARAMS_SCHEMA: Partial<Record<RenderPrimitiveType, Record<string, number>>> = {
+  [RenderPrimitiveType.Quad]: {
+    u0: 0, v0: 1, u1: 2, v1: 3,
+    tintR: 4, tintG: 5, tintB: 6, tintA: 7,
+  },
   [RenderPrimitiveType.Line]: {
     startX: 0, startY: 1, endX: 2, endY: 3,
     width: 4, dashLen: 5, gapLen: 6,
@@ -55,8 +59,8 @@ export const PRIM_PARAMS_SCHEMA: Partial<Record<RenderPrimitiveType, Record<stri
     p2x: 4, p2y: 5, width: 6,
   },
   [RenderPrimitiveType.Gradient]: {
-    type: 0, angle: 1, stop0pos: 2, stop0r: 3,
-    stop0g: 4, stop0b: 5, stop1pos: 6, stop1r: 7,
+    type: 0, angle: 1, stop0Pos: 2, stop1Pos: 3,
+    stop0Rgb: 4, stop1Rgb: 5, stop0Alpha: 6, stop1Alpha: 7,
   },
   [RenderPrimitiveType.BoxShadow]: {
     rectW: 0, rectH: 1, cornerRadius: 2, blur: 3,
@@ -101,4 +105,18 @@ export function resolvePrimParams(
     if (index !== undefined) result[index] = value;
   }
   return result;
+}
+
+/**
+ * Encode an `[r, g, b]` color in `[0, 1]` as an exact finite 24-bit integer
+ * `(r8 << 16) | (g8 << 8) | b8` (`0..16_777_215`). Every integer up to `2^24`
+ * is exact in IEEE-754 `f32` and never produces NaN (unlike raw 32-bit RGBA
+ * `bitcast`, whose `0xFF` MSB triggers Rust's `is_finite()` rejection).
+ */
+export function packRgb24(r: number, g: number, b: number): number {
+  const toByte = (v: number): number => {
+    const clamped = Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0;
+    return Math.round(clamped * 255) & 0xff;
+  };
+  return (toByte(r) << 16) | (toByte(g) << 8) | toByte(b);
 }

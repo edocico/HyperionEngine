@@ -21,6 +21,9 @@ export interface PrefabNode {
   primParams?: Record<string, number>;
   mesh?: number;
   visible?: boolean;
+  uvRect?: readonly [number, number, number, number];
+  tint?: readonly [number, number, number] | readonly [number, number, number, number];
+  alpha?: number;
   data?: Record<string, unknown>;
 }
 
