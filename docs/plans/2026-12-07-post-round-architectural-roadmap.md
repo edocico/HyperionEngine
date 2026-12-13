@@ -41,8 +41,8 @@ I punti della roadmap in cui una soluzione progettata da zero massimizza il cont
 | Ordine | ID | Titolo | Ambito | Stato | Prerequisiti |
 |---:|---|---|---|---|---|
 | **1°** | **P2** | Completamento ordinato del giro aperto (`8b → 8c → 10 → 9`) | Fisica, Vite build, Lighting SDF, Mode A base, Docs | **completato (portabile + AMD/Chrome)** (`master` @ `b183814`; solo gamba Mac/Safari differita a Mac) | Nessuno |
-| **2°** | **P1** | Quick win correttezza, safety, `L3-4` (A2), parser header immagini, hygiene workspace e CI | Rust FFI, TS queue, WGSL, Texture/Particles, Scanner, `Cargo.toml`, CI | **da fare (prossimo)** | `P2` portabile chiuso |
-| **2°** | **P8a** | Promozione di Mode B a default su `auto` (Mode A opt-in temporaneo) | Threading / `capabilities.ts` | **da fare** | Con `P1` / dopo Step 10 |
+| **2°** | **P1** | Quick win correttezza, safety, `L3-4` (A2), parser header immagini, hygiene workspace e CI | Rust FFI, TS queue, WGSL, Texture/Particles, Scanner, `Cargo.toml`, CI | **completato** (`master` @ `b406d45`, 2026-12-13) | `P2` portabile chiuso |
+| **2°** | **P8a** | Promozione di Mode B a default su `auto` (Mode A opt-in temporaneo) | Threading / `capabilities.ts` | **completato** (`master` @ `b406d45`, 2026-12-13 — deviazione temporanea da `hyperion-masterplan.md` fino a `P8b`) | Con `P1` / dopo Step 10 |
 | **3°** | **P7** | Modello Texture 2.0 & primitiva sprite completa (abilitante per Game Kit) | `Quad`, `TextureManager`, Sampler, `gradient()`, KTX2/Basis ESM | **da fare** | `P2` + `P1` |
 | **4°** | **P4** | Pipeline di Post-Processing componibile & fix definitivo Outline/JFA | `RenderGraph`, Shader Post-FX | **da fare** | `P2` (indipendente da `P3`; richiede verifica GPU) |
 | **4°–5°** | **P3** | `HyperionStore` (sostituzione `hecs`), ottimizzazione CPU/RAM, modularizzazione & HSNP v3 | Rust Store SoA GPU-native, `RenderState`, Snapshots | **da fare** | `P2` (consigliato prima di `P6`) |
@@ -81,7 +81,7 @@ Sequenza consigliata (Milestone):
 
 ### P1 — Quick Win di Correttezza, Safety, Hygiene Workspace & Rafforzamento Preflight/CI
 
-- [ ] **Stato:** **da fare (prossimo, accoppiato a `P8a`)** *(Chiusura 8b–9 completata; notare che `dt` NaN/negativo in `Engine::update` e il clamp `>= 1` su resize/target WebGPU sono già stati risolti nel Passo 9 `1931806`)*
+- [x] **Stato:** **completato (`master` @ `b406d45`, 2026-12-13; piano `docs/plans/2026-12-13-p1-p8a-hardening-plan.md`, evidenze GPU `docs/plans/assets/2026-12-13-p1-p8a/README.md`)** *(Nota: `dt` NaN/negativo in `Engine::update` e il clamp `>= 1` su resize/target WebGPU erano già stati risolti nel Passo 9 `1931806`; `Cargo.toml` usa `[workspace] exclude` mantenendo gli spike su disco)*
 - **Problema risolto:** chiude difetti ad alta severità individuati nel codice: re-init con `ptr::write` senza drop, overflow `usize` su `wasm32`, `static mut` fisici nei test, contraddizione `L3-4` su `MoveCharacter` tra `PrioritizedCommandQueue` e Rust, bug di direzione FXAA in `bloom.wgsl`, split-brain Mode A senza COOP/COEP, falso positivo di `detectSizedBindingArrays`, spawn race in `particle-simulate.wgsl`, URL duplicati / mipmap vuote in `TextureManager`, `~115` crate morti in `Cargo.lock` dagli spike, lacune di `preflight.sh` e assenza di CI remota.
 - **Azioni e moduli coinvolti:**
   - *Rust (`crates/hyperion-core/src/{lib.rs,engine.rs,physics.rs}`, root `Cargo.toml`, `LICENSE`):*
@@ -111,7 +111,7 @@ Sequenza consigliata (Milestone):
 
 ### P8a — `Mode B` default su `auto` (`Mode A` opt-in temporaneo)
 
-- [ ] **Stato:** **da fare** *(Prerequisito: insieme a `P1` o subito dopo Step 10, prima di qualsiasi utilizzo esterno)*
+- [x] **Stato:** **completato (`master` @ `b406d45`, 2026-12-13 — deviazione temporanea esplicita da `hyperion-masterplan.md:45,114-116` fino al completamento di `P8b`)**
 - **Problema risolto:** oggi `selectExecutionMode()` sceglie Mode A di default su Chromium/Electron pur essendo priva di camera, texture/sprite, bloom, outline, particelle, immediate-mode e profiler/probe, provocando la classe di bug *«funziona solo con `?mode=B`»*.
 - **Azioni e moduli coinvolti:**
   - Aggiornare `selectExecutionMode()` in `ts/src/capabilities.ts` (e relative aspettative in `ts/src/hyperion.ts`, harness `/gpu-check`, documentazione) promuovendo **Mode B** a default per `'auto'` e lasciando Mode A esplicitamente opt-in (`preferredMode: 'A'`) con limiti documentati fino a `P8b`.
