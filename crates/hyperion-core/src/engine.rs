@@ -548,7 +548,7 @@ impl Engine {
     /// Cast a solid ray filtered by `(flags, groups, exclude)`.
     #[allow(clippy::too_many_arguments)]
     pub fn physics_raycast(
-        &self,
+        &mut self,
         ox: f32,
         oy: f32,
         dx: f32,
@@ -565,7 +565,7 @@ impl Engine {
     /// Find entities overlapping `[min_x..max_x, min_y..max_y]` filtered by `(flags, groups, exclude)`.
     #[allow(clippy::too_many_arguments)]
     pub fn physics_overlap_aabb(
-        &self,
+        &mut self,
         min_x: f32,
         min_y: f32,
         max_x: f32,
@@ -580,7 +580,7 @@ impl Engine {
 
     /// Find entities overlapping a circle filtered by `(flags, groups, exclude)`.
     pub fn physics_overlap_circle(
-        &self,
+        &mut self,
         cx: f32,
         cy: f32,
         radius: f32,
@@ -594,8 +594,7 @@ impl Engine {
 
     /// Copy the entity IDs collected by the most recent overlap query.
     pub fn physics_overlap_results(&self) -> Vec<u32> {
-        // SAFETY: wasm32 is single-threaded (and tests run this synchronously).
-        unsafe { (&*std::ptr::addr_of!(crate::physics::OVERLAP_RESULTS)).clone() }
+        self.physics.overlap_results.clone()
     }
 
     /// Sorted `[entity_id, grounded | (sliding << 1), ...]` pairs from the last `update()`.

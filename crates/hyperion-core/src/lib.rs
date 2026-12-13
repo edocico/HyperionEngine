@@ -19,32 +19,15 @@ pub mod ring_buffer;
 pub mod systems;
 
 use engine::Engine;
-use ring_buffer::RingBufferConsumer;
 
 static mut ENGINE: Option<Engine> = None;
-#[allow(dead_code)]
-static mut RING_BUFFER: Option<RingBufferConsumer> = None;
 
 /// Initialize the engine. Called once from the Worker.
 #[wasm_bindgen]
 pub fn engine_init() {
     // SAFETY: wasm32 is single-threaded; no concurrent access.
     unsafe {
-        addr_of_mut!(ENGINE).write(Some(Engine::new()));
-    }
-}
-
-/// Attach a ring buffer for command consumption.
-/// Kept for backward compatibility; prefer `engine_push_commands` instead.
-///
-/// # Safety
-/// The SharedArrayBuffer must outlive the engine.
-#[wasm_bindgen]
-#[allow(clippy::not_unsafe_ptr_arg_deref)]
-pub fn engine_attach_ring_buffer(ptr: *mut u8, capacity: usize) {
-    // SAFETY: wasm32 is single-threaded; pointer valid by caller contract.
-    unsafe {
-        addr_of_mut!(RING_BUFFER).write(Some(RingBufferConsumer::new(ptr, capacity)));
+        *addr_of_mut!(ENGINE) = Some(Engine::new());
     }
 }
 
@@ -554,12 +537,6 @@ pub fn engine_memory() -> JsValue {
     wasm_bindgen::memory()
 }
 
-/// Smoke test.
-#[wasm_bindgen]
-pub fn add(a: i32, b: i32) -> i32 {
-    a + b
-}
-
 // ── Physics WASM exports ────────────────────────────────────────
 
 /// Configure the physics world's gravity and scale (`Engine::configure_physics`):
@@ -673,7 +650,7 @@ pub fn engine_physics_raycast(
     // SAFETY: wasm32 is single-threaded.
     unsafe {
         (*addr_of_mut!(ENGINE))
-            .as_ref()
+            .as_mut()
             .map_or(-1, |e| e.physics_raycast(ox, oy, dx, dy, max_toi, flags, groups, exclude))
     }
 }
@@ -683,7 +660,12 @@ pub fn engine_physics_raycast(
 #[cfg(feature = "physics-2d")]
 #[wasm_bindgen]
 pub fn engine_physics_raycast_result_ptr() -> *const f32 {
-    addr_of_mut!(physics::RAYCAST_RESULT) as *const f32
+    // SAFETY: wasm32 is single-threaded.
+    unsafe {
+        (*addr_of_mut!(ENGINE))
+            .as_ref()
+            .map_or(std::ptr::null(), |e| e.physics.raycast_result.as_ptr())
+    }
 }
 
 /// Find all entities whose colliders overlap the given AABB, filtered by
@@ -704,7 +686,7 @@ pub fn engine_physics_overlap_aabb(
     // SAFETY: wasm32 is single-threaded.
     unsafe {
         (*addr_of_mut!(ENGINE))
-            .as_ref()
+            .as_mut()
             .map_or(0, |e| e.physics_overlap_aabb(min_x, min_y, max_x, max_y, flags, groups, exclude))
     }
 }
@@ -725,7 +707,7 @@ pub fn engine_physics_overlap_circle(
     // SAFETY: wasm32 is single-threaded.
     unsafe {
         (*addr_of_mut!(ENGINE))
-            .as_ref()
+            .as_mut()
             .map_or(0, |e| e.physics_overlap_circle(cx, cy, radius, flags, groups, exclude))
     }
 }
@@ -737,8 +719,9 @@ pub fn engine_physics_overlap_circle(
 pub fn engine_physics_overlap_results_ptr() -> *const u32 {
     // SAFETY: wasm32 is single-threaded.
     unsafe {
-        let results = &*addr_of_mut!(physics::OVERLAP_RESULTS);
-        results.as_ptr()
+        (*addr_of_mut!(ENGINE))
+            .as_ref()
+            .map_or(std::ptr::null(), |e| e.physics.overlap_results.as_ptr())
     }
 }
 
@@ -819,7 +802,10 @@ pub fn engine_debug_entity_count() -> u32 {
 #[wasm_bindgen]
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub fn engine_debug_list_entities(out_ptr: *mut u32, out_len: u32, flags: u32) -> u32 {
-    // SAFETY: wasm32 is single-threaded; pointer valid by caller contract.
+    if out_ptr.is_null() || out_len == 0 {
+        return 0;
+    }
+    // SAFETY: wasm32 is single-threaded; non-null pointer valid for `out_len` elements by caller contract.
     unsafe {
         let engine = match &mut *addr_of_mut!(ENGINE) {
             Some(e) => e,
@@ -837,7 +823,10 @@ pub fn engine_debug_list_entities(out_ptr: *mut u32, out_len: u32, flags: u32) -
 #[wasm_bindgen]
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub fn engine_debug_get_components(entity_id: u32, out_ptr: *mut u8, out_len: u32) -> u32 {
-    // SAFETY: wasm32 is single-threaded; pointer valid by caller contract.
+    if out_ptr.is_null() || out_len == 0 {
+        return 0;
+    }
+    // SAFETY: wasm32 is single-threaded; non-null pointer valid for `out_len` bytes by caller contract.
     unsafe {
         let engine = match &mut *addr_of_mut!(ENGINE) {
             Some(e) => e,
@@ -854,17 +843,23 @@ pub fn engine_debug_get_components(entity_id: u32, out_ptr: *mut u8, out_len: u3
 #[wasm_bindgen]
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub fn engine_debug_generate_lines(vert_ptr: *mut f32, color_ptr: *mut f32, max_verts: u32) -> u32 {
-    // SAFETY: wasm32 is single-threaded; pointers valid by caller contract.
+    if vert_ptr.is_null() || color_ptr.is_null() || max_verts == 0 {
+        return 0;
+    }
+    let Some(vert_len) = (max_verts as usize).checked_mul(3) else {
+        return 0;
+    };
+    let Some(color_len) = (max_verts as usize).checked_mul(4) else {
+        return 0;
+    };
+    // SAFETY: wasm32 is single-threaded; non-null pointers valid for checked lengths by caller contract.
     unsafe {
         let engine = match &*addr_of_mut!(ENGINE) {
             Some(e) => e,
             None => return 0,
         };
-        // Widen BEFORE multiplying: the products overflow u32 past
-        // max_verts > u32::MAX/4 and would build a slice shorter than the
-        // caller's buffer (audit 2026-07, P3-13).
-        let verts = std::slice::from_raw_parts_mut(vert_ptr, max_verts as usize * 3);
-        let colors = std::slice::from_raw_parts_mut(color_ptr, max_verts as usize * 4);
+        let verts = std::slice::from_raw_parts_mut(vert_ptr, vert_len);
+        let colors = std::slice::from_raw_parts_mut(color_ptr, color_len);
         engine.debug_generate_lines(verts, colors, max_verts)
     }
 }
@@ -949,15 +944,40 @@ pub fn engine_state_hash() -> u64 {
     }
 }
 
-#[cfg(all(test, feature = "physics-2d"))]
+#[cfg(test)]
 mod tests {
+    #[cfg(any(feature = "physics-2d", feature = "dev-tools"))]
     use super::*;
 
+    #[cfg(feature = "physics-2d")]
     #[test]
     fn missing_controller_returns_255_and_states_table_starts_empty() {
         assert_eq!(engine_character_grounded(999), 255);
         assert_eq!(engine_character_sliding(999), 255);
         assert_eq!(engine_character_states_count(), 0);
         let _ptr = engine_character_states_ptr();
+    }
+
+    #[cfg(feature = "dev-tools")]
+    #[test]
+    fn debug_ffi_exports_reject_null_and_overflow_inputs() {
+        engine_init();
+        // Re-initializing replaces the previous Engine cleanly via ordinary assignment.
+        engine_init();
+        assert_eq!(engine_debug_list_entities(std::ptr::null_mut(), 16, 0), 0);
+        assert_eq!(engine_debug_get_components(1, std::ptr::null_mut(), 16), 0);
+        let mut dummy = [0.0f32; 8];
+        assert_eq!(
+            engine_debug_generate_lines(std::ptr::null_mut(), dummy.as_mut_ptr(), 4),
+            0
+        );
+        assert_eq!(
+            engine_debug_generate_lines(dummy.as_mut_ptr(), std::ptr::null_mut(), 4),
+            0
+        );
+        assert_eq!(
+            engine_debug_generate_lines(dummy.as_mut_ptr(), dummy.as_mut_ptr(), u32::MAX),
+            0
+        );
     }
 }

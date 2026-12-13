@@ -191,11 +191,6 @@ pub use types::*;
 #[cfg(feature = "physics-2d")]
 mod world {
     use rapier2d::prelude::*;
-    use std::ptr::addr_of_mut;
-
-    // SAFETY: wasm32 is single-threaded; static buffers accessed only from main thread.
-    pub(crate) static mut RAYCAST_RESULT: [f32; 3] = [0.0; 3]; // [toi, normal_x, normal_y]
-    pub(crate) static mut OVERLAP_RESULTS: Vec<u32> = Vec::new();
 
     /// Collision event translated to external entity IDs.
     ///
@@ -387,6 +382,10 @@ mod world {
         pub pending_moves: Vec<(u32, f32, f32)>,
         /// Queued body repositions, consumed at the start of `physics_sync_pre`.
         pub pending_teleports: Vec<super::types::PendingTeleport>,
+        /// Result of the most recent raycast query `[toi, normal_x, normal_y]`.
+        pub raycast_result: [f32; 3],
+        /// Entity IDs collected by the most recent overlap query (deduplicated).
+        pub overlap_results: Vec<u32>,
     }
 
     impl HyperionPhysicsWorld {
@@ -456,6 +455,8 @@ mod world {
                 character_map: std::collections::HashMap::new(),
                 pending_moves: Vec::new(),
                 pending_teleports: Vec::new(),
+                raycast_result: [0.0; 3],
+                overlap_results: Vec::new(),
             }
         }
 
@@ -544,9 +545,9 @@ mod world {
         }
 
         /// Cast a ray and return the external entity ID of the closest hit, or -1.
-        /// Results (toi, normal) written to RAYCAST_RESULT static buffer.
+        /// Results (toi, normal) written to `self.raycast_result`.
         /// Uses `QueryFilter::default()` (unfiltered); see `raycast_filtered`.
-        pub fn raycast(&self, ox: f32, oy: f32, dx: f32, dy: f32, max_toi: f32) -> i32 {
+        pub fn raycast(&mut self, ox: f32, oy: f32, dx: f32, dy: f32, max_toi: f32) -> i32 {
             self.raycast_filtered(ox, oy, dx, dy, max_toi, QueryFilter::default())
         }
 
@@ -556,7 +557,7 @@ mod world {
         /// a collider hits that collider immediately at `toi = 0.0` unless it
         /// is filtered out (for example via `QUERY_USE_EXCLUDE`).
         pub fn raycast_filtered(
-            &self,
+            &mut self,
             ox: f32,
             oy: f32,
             dx: f32,
@@ -564,12 +565,6 @@ mod world {
             max_toi: f32,
             filter: QueryFilter<'_>,
         ) -> i32 {
-            let qp = self.broad_phase.as_query_pipeline(
-                self.narrow_phase.query_dispatcher(),
-                &self.rigid_body_set,
-                &self.collider_set,
-                filter,
-            );
             // Normalise the direction so `max_toi` and the reported `toi` are
             // in world units regardless of what the caller passed. Before the
             // 2026-07 audit (P1-14) both were implicitly scaled by |dir|, so an
@@ -580,16 +575,22 @@ mod world {
                 return -1;
             }
             let ray = Ray::new(Vector::new(ox, oy), Vector::new(dx / len, dy / len));
-            match qp.cast_ray_and_get_normal(&ray, max_toi, true) {
+            let hit_opt = {
+                let qp = self.broad_phase.as_query_pipeline(
+                    self.narrow_phase.query_dispatcher(),
+                    &self.rigid_body_set,
+                    &self.collider_set,
+                    filter,
+                );
+                qp.cast_ray_and_get_normal(&ray, max_toi, true)
+            };
+            match hit_opt {
                 Some((col_handle, hit)) => {
-                    // SAFETY: wasm32 is single-threaded
-                    unsafe {
-                        *addr_of_mut!(RAYCAST_RESULT) = [
-                            hit.time_of_impact,
-                            hit.normal.x,
-                            hit.normal.y,
-                        ];
-                    }
+                    self.raycast_result = [
+                        hit.time_of_impact,
+                        hit.normal.x,
+                        hit.normal.y,
+                    ];
                     self.collider_handle_to_entity(col_handle)
                         .map(|id| id as i32)
                         .unwrap_or(-1)
@@ -599,79 +600,79 @@ mod world {
         }
 
         /// Find all entities whose colliders overlap the given AABB.
-        /// Returns the count; entity IDs written to OVERLAP_RESULTS (deduplicated).
-        pub fn overlap_aabb(&self, min_x: f32, min_y: f32, max_x: f32, max_y: f32) -> u32 {
+        /// Returns the count; entity IDs written to `self.overlap_results` (deduplicated).
+        pub fn overlap_aabb(&mut self, min_x: f32, min_y: f32, max_x: f32, max_y: f32) -> u32 {
             self.overlap_aabb_filtered(min_x, min_y, max_x, max_y, QueryFilter::default())
         }
 
         /// Filtered AABB overlap query; see `overlap_aabb`.
         pub fn overlap_aabb_filtered(
-            &self,
+            &mut self,
             min_x: f32,
             min_y: f32,
             max_x: f32,
             max_y: f32,
             filter: QueryFilter<'_>,
         ) -> u32 {
-            let qp = self.broad_phase.as_query_pipeline(
-                self.narrow_phase.query_dispatcher(),
-                &self.rigid_body_set,
-                &self.collider_set,
-                filter,
-            );
+            self.overlap_results.clear();
             let aabb = Aabb::new(Vector::new(min_x, min_y), Vector::new(max_x, max_y));
-            // SAFETY: wasm32 is single-threaded
-            let results = unsafe { &mut *addr_of_mut!(OVERLAP_RESULTS) };
-            results.clear();
             // NOTE: broad-phase conservative — a rotated or round collider whose
             // AABB overlaps but whose actual shape does not is still reported.
             // `overlap_circle` below uses the exact test; the difference is
             // documented rather than "fixed", because an AABB query with exact
             // semantics would need a cuboid shape cast and change the cost
             // profile of what is meant to be the cheap query.
-            for (col_handle, _collider) in qp.intersect_aabb_conservative(aabb) {
-                if let Some(ext_id) = self.collider_handle_to_entity(col_handle) {
-                    results.push(ext_id);
+            {
+                let qp = self.broad_phase.as_query_pipeline(
+                    self.narrow_phase.query_dispatcher(),
+                    &self.rigid_body_set,
+                    &self.collider_set,
+                    filter,
+                );
+                for (col_handle, _collider) in qp.intersect_aabb_conservative(aabb) {
+                    if let Some(&ext_id) = self.collider_to_entity.get(&col_handle) {
+                        self.overlap_results.push(ext_id);
+                    }
                 }
             }
-            results.sort_unstable();
-            results.dedup();
-            results.len() as u32
+            self.overlap_results.sort_unstable();
+            self.overlap_results.dedup();
+            self.overlap_results.len() as u32
         }
 
         /// Find all entities whose colliders overlap a circle at (cx, cy) with given radius.
-        /// Returns the count; entity IDs written to OVERLAP_RESULTS (deduplicated, shared with overlap_aabb).
-        pub fn overlap_circle(&self, cx: f32, cy: f32, radius: f32) -> u32 {
+        /// Returns the count; entity IDs written to `self.overlap_results` (deduplicated, shared with overlap_aabb).
+        pub fn overlap_circle(&mut self, cx: f32, cy: f32, radius: f32) -> u32 {
             self.overlap_circle_filtered(cx, cy, radius, QueryFilter::default())
         }
 
         /// Filtered circle overlap query; see `overlap_circle`.
         pub fn overlap_circle_filtered(
-            &self,
+            &mut self,
             cx: f32,
             cy: f32,
             radius: f32,
             filter: QueryFilter<'_>,
         ) -> u32 {
-            let qp = self.broad_phase.as_query_pipeline(
-                self.narrow_phase.query_dispatcher(),
-                &self.rigid_body_set,
-                &self.collider_set,
-                filter,
-            );
+            self.overlap_results.clear();
             let shape = Ball::new(radius);
             let pose = Pose::translation(cx, cy);
-            // SAFETY: wasm32 is single-threaded
-            let results = unsafe { &mut *addr_of_mut!(OVERLAP_RESULTS) };
-            results.clear();
-            for (col_handle, _collider) in qp.intersect_shape(pose, &shape) {
-                if let Some(ext_id) = self.collider_handle_to_entity(col_handle) {
-                    results.push(ext_id);
+            {
+                let qp = self.broad_phase.as_query_pipeline(
+                    self.narrow_phase.query_dispatcher(),
+                    &self.rigid_body_set,
+                    &self.collider_set,
+                    filter,
+                );
+                for (col_handle, _collider) in qp.intersect_shape(pose, &shape) {
+                    if let Some(&ext_id) = self.collider_to_entity.get(&col_handle) {
+                        self.overlap_results.push(ext_id);
+                    }
                 }
             }
-            results.sort_unstable();
-            results.dedup();
-            results.len() as u32
+            self.overlap_results.sort_unstable();
+            self.overlap_results.dedup();
+            self.overlap_results.len() as u32
         }
 
         // --- Private event translation helpers ---
@@ -2314,7 +2315,7 @@ mod tests {
         let entity_id = pw.raycast(0.0, 0.0, 1.0, 0.0, 200.0);
         assert_eq!(entity_id, 42);
 
-        let result = unsafe { *std::ptr::addr_of!(super::world::RAYCAST_RESULT) };
+        let result = pw.raycast_result;
         assert!((result[0] - 90.0).abs() < 1.0, "toi should be ~90, got {}", result[0]);
     }
 
@@ -2352,7 +2353,7 @@ mod tests {
         let count = pw.overlap_aabb(0.0, -50.0, 100.0, 50.0);
         assert!(count >= 2, "expected at least 2 entities, got {}", count);
 
-        let results = unsafe { &*std::ptr::addr_of!(super::world::OVERLAP_RESULTS) };
+        let results = &pw.overlap_results;
         assert!(results.contains(&10));
         assert!(results.contains(&20));
     }
@@ -2380,7 +2381,7 @@ mod tests {
         pw.step();
 
         let count = pw.overlap_aabb(0.0, -50.0, 100.0, 50.0);
-        let results = unsafe { &*std::ptr::addr_of!(super::world::OVERLAP_RESULTS) };
+        let results = &pw.overlap_results;
         let occurrences = results.iter().filter(|&&id| id == 99).count();
         assert_eq!(occurrences, 1, "entity should be deduplicated, found {} times", occurrences);
         assert_eq!(count as usize, results.len());
@@ -2408,7 +2409,7 @@ mod tests {
 
         let count = pw.overlap_circle(50.0, 0.0, 20.0);
         assert!(count >= 1, "expected at least 1 entity, got {}", count);
-        let results = unsafe { &*std::ptr::addr_of!(super::world::OVERLAP_RESULTS) };
+        let results = &pw.overlap_results;
         assert!(results.contains(&77));
     }
 
@@ -2432,6 +2433,40 @@ mod tests {
 
         let count = pw.overlap_circle(0.0, 0.0, 10.0);
         assert_eq!(count, 0, "expected 0 entities, got {}", count);
+    }
+
+    #[test]
+    fn query_results_are_isolated_per_world_instance() {
+        use rapier2d::prelude::*;
+        let mut pw1 = HyperionPhysicsWorld::new();
+        pw1.gravity = Vector::new(0.0, 0.0);
+        let mut pw2 = HyperionPhysicsWorld::new();
+        pw2.gravity = Vector::new(0.0, 0.0);
+
+        let add_box = |pw: &mut HyperionPhysicsWorld, x: f32, ext_id: u32| {
+            let rb = RigidBodyBuilder::fixed().translation(Vector::new(x, 0.0)).build();
+            let h = pw.rigid_body_set.insert(rb);
+            let ch = pw.collider_set.insert_with_parent(
+                ColliderBuilder::cuboid(5.0, 5.0).build(),
+                h,
+                &mut pw.rigid_body_set,
+            );
+            pw.collider_to_entity.insert(ch, ext_id);
+            pw.step();
+        };
+
+        add_box(&mut pw1, 20.0, 1);
+        add_box(&mut pw2, 50.0, 2);
+
+        assert_eq!(pw1.raycast(0.0, 0.0, 1.0, 0.0, 100.0), 1);
+        assert_eq!(pw2.raycast(0.0, 0.0, 1.0, 0.0, 100.0), 2);
+        assert!((pw1.raycast_result[0] - 15.0).abs() < 0.5);
+        assert!((pw2.raycast_result[0] - 45.0).abs() < 0.5);
+
+        assert_eq!(pw1.overlap_aabb(10.0, -10.0, 30.0, 10.0), 1);
+        assert_eq!(pw2.overlap_aabb(40.0, -10.0, 60.0, 10.0), 1);
+        assert_eq!(pw1.overlap_results, vec![1]);
+        assert_eq!(pw2.overlap_results, vec![2]);
     }
 
     // --- Joint type tests ---
