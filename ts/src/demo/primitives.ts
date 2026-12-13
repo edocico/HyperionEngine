@@ -7,6 +7,7 @@ import type { Hyperion } from '../hyperion';
 import type { DemoSection, TestReporter } from './types';
 import type { EntityHandle } from '../entity-handle';
 import { pixelCheck, near, fmt, frames, fitView, type Rgba } from './probe-checks';
+import { runSpriteChecks } from './sprite-checks';
 
 const entities: EntityHandle[] = [];
 
@@ -292,6 +293,9 @@ const section: DemoSection = {
 
     // ── 6. MSDF text — skip (no font atlas in demo assets) ────────────
     reporter.skip('MSDF text', 'no font atlas in demo assets');
+
+    // ── 7. P7 Sprite / Texture 2.0 / Visibility / Gradient checks ──────
+    await runSpriteChecks(engine, reporter, () => fitView(engine, SCENE_CENTER_X, 0, SCENE_HALF_WIDTH));
   },
 
   teardown(engine: Hyperion) {
