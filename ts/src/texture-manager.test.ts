@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterEach, vi } from "vitest";
-import { selectTier, TIER_SIZES, packTextureIndex, unpackTextureIndex, TextureManager, mipLevelCount } from "./texture-manager";
+import { selectTier, TIER_SIZES, packTextureIndex, unpackTextureIndex, TextureManager, mipLevelCount, mipCopyExtent } from "./texture-manager";
 import { KTX2_MAGIC } from './ktx2-parser';
 
 // Polyfill GPUTextureUsage for Node/vitest environment (browser global)
@@ -259,18 +259,20 @@ describe("Tier growth copies every mip in whole texel blocks", () => {
     ["bc7-rgba-unorm", 0, [64, 32, 16, 8, 4, 4, 4]],
     ["astc-4x4-unorm", 0, [64, 32, 16, 8, 4, 4, 4]],
     ["bc7-rgba-unorm", 3, [512, 256, 128, 64, 32, 16, 8, 4, 4, 4]],
-  ] as const)("%s tier %i: mips below one block are copied as a whole 4x4 block", (format, tier, extents) => {
-    const copies = growAndRecordCopies(format, tier);
-    expect(copies.map((c) => c.mipLevel)).toEqual(extents.map((_, mip) => mip));
-    expect(copies.map((c) => c.width)).toEqual(extents);
-    expect(copies.map((c) => c.height)).toEqual(extents);
-    expect(copies.every((c) => c.layers === 16)).toBe(true);
+  ] as const)("%s tier %i: mipCopyExtent preserves whole 4x4 block extents for compressed mips (P7 contract)", (_format, tier, extents) => {
+    const baseSize = TIER_SIZES[tier];
+    const computed = extents.map((_, mip) => mipCopyExtent(baseSize, mip, true));
+    expect(computed).toEqual(extents);
   });
 
   it("rgba8 (no compression) keeps the logical mip size down to 1x1", () => {
-    const copies = growAndRecordCopies(null, 0);
-    expect(copies.map((c) => c.width)).toEqual([64, 32, 16, 8, 4, 2, 1]);
-    expect(copies.map((c) => c.height)).toEqual([64, 32, 16, 8, 4, 2, 1]);
+    const computed = [0, 1, 2, 3, 4, 5, 6].map((mip) => mipCopyExtent(64, mip, false));
+    expect(computed).toEqual([64, 32, 16, 8, 4, 2, 1]);
+  });
+
+  it("tier resize copies mip level 0 while mipLevelCount is 1", () => {
+    const copies = growAndRecordCopies("bc7-rgba-unorm", 0);
+    expect(copies).toEqual([{ mipLevel: 0, width: 64, height: 64, layers: 16 }]);
   });
 });
 
@@ -479,7 +481,7 @@ describe("mipmap support", () => {
     expect(mipLevelCount(2)).toBe(2);
   });
 
-  it("tier textures are created with correct mipLevelCount", () => {
+  it("tier textures are created with mipLevelCount: 1 (no empty mipmaps before P7)", () => {
     const textures: any[] = [];
     const device = {
       ...createMockDevice(),
@@ -490,12 +492,11 @@ describe("mipmap support", () => {
       },
     } as unknown as GPUDevice;
     const tm = new TextureManager(device);
-    // Allocate tier 0 (size 64 → 7 mips)
     tm.ensureTierCapacity(0, 1);
-    expect(textures[0].desc.mipLevelCount).toBe(7);
+    expect(textures[0].desc.mipLevelCount).toBe(1);
   });
 
-  it("each tier has mipLevelCount matching its size", () => {
+  it("each tier creates textures with mipLevelCount: 1", () => {
     const textures: any[] = [];
     const device = {
       ...createMockDevice(),
@@ -506,17 +507,17 @@ describe("mipmap support", () => {
       },
     } as unknown as GPUDevice;
     const tm = new TextureManager(device);
-    tm.ensureTierCapacity(0, 1); // 64 → 7
-    tm.ensureTierCapacity(1, 1); // 128 → 8
-    tm.ensureTierCapacity(2, 1); // 256 → 9
-    tm.ensureTierCapacity(3, 1); // 512 → 10
-    expect(textures[0].desc.mipLevelCount).toBe(7);
-    expect(textures[1].desc.mipLevelCount).toBe(8);
-    expect(textures[2].desc.mipLevelCount).toBe(9);
-    expect(textures[3].desc.mipLevelCount).toBe(10);
+    tm.ensureTierCapacity(0, 1);
+    tm.ensureTierCapacity(1, 1);
+    tm.ensureTierCapacity(2, 1);
+    tm.ensureTierCapacity(3, 1);
+    expect(textures[0].desc.mipLevelCount).toBe(1);
+    expect(textures[1].desc.mipLevelCount).toBe(1);
+    expect(textures[2].desc.mipLevelCount).toBe(1);
+    expect(textures[3].desc.mipLevelCount).toBe(1);
   });
 
-  it("placeholder texture from getTierView has mipLevelCount", () => {
+  it("placeholder texture from getTierView has mipLevelCount: 1", () => {
     const textures: any[] = [];
     const device = {
       ...createMockDevice(),
@@ -527,11 +528,11 @@ describe("mipmap support", () => {
       },
     } as unknown as GPUDevice;
     const tm = new TextureManager(device);
-    tm.getTierView(2); // tier 2, size 256 → 9 mips
-    expect(textures[0].desc.mipLevelCount).toBe(9);
+    tm.getTierView(2);
+    expect(textures[0].desc.mipLevelCount).toBe(1);
   });
 
-  it("overflow placeholder texture has mipLevelCount", () => {
+  it("overflow placeholder texture has mipLevelCount: 1", () => {
     const textures: any[] = [];
     const device = {
       ...createMockDevice(),
@@ -542,11 +543,11 @@ describe("mipmap support", () => {
       },
     } as unknown as GPUDevice;
     const tm = new TextureManager(device, { compressedFormat: "bc7-rgba-unorm" as GPUTextureFormat });
-    tm.getOverflowTierView(1); // tier 1, size 128 → 8 mips
-    expect(textures[0].desc.mipLevelCount).toBe(8);
+    tm.getOverflowTierView(1);
+    expect(textures[0].desc.mipLevelCount).toBe(1);
   });
 
-  it("overflow capacity texture has mipLevelCount", () => {
+  it("overflow capacity texture has mipLevelCount: 1", () => {
     const textures: any[] = [];
     const device = {
       ...createMockDevice(),
@@ -557,12 +558,12 @@ describe("mipmap support", () => {
       },
     } as unknown as GPUDevice;
     const tm = new TextureManager(device, { compressedFormat: "bc7-rgba-unorm" as GPUTextureFormat });
-    tm.ensureOverflowCapacity(0, 1); // tier 0, size 64 → 7 mips
+    tm.ensureOverflowCapacity(0, 1);
     const overflowTex = textures.find((t) => t.desc.format === "rgba8unorm");
-    expect(overflowTex!.desc.mipLevelCount).toBe(7);
+    expect(overflowTex!.desc.mipLevelCount).toBe(1);
   });
 
-  it("tier resize copies all mip levels", () => {
+  it("tier resize copies mip level 0 without copying unpopulated mip levels", () => {
     const copyArgs: any[] = [];
     const device = {
       createSampler: () => ({}),
@@ -584,17 +585,13 @@ describe("mipmap support", () => {
     // First allocation (16 layers) — no copy
     tm.ensureTierCapacity(0, 1);
     expect(copyArgs.length).toBe(0);
-    // Growth 16 → 32 — should copy all 7 mip levels for tier 0 (size 64)
+    // Growth 16 → 32 — copies only mip 0 (64x64)
     tm.ensureTierCapacity(0, 17);
-    expect(copyArgs.length).toBe(7); // 7 mip levels
-    // Verify mip sizes: 64, 32, 16, 8, 4, 2, 1
-    for (let mip = 0; mip < 7; mip++) {
-      const expectedSize = Math.max(1, 64 >> mip);
-      expect(copyArgs[mip].src.mipLevel).toBe(mip);
-      expect(copyArgs[mip].dst.mipLevel).toBe(mip);
-      expect(copyArgs[mip].size.width).toBe(expectedSize);
-      expect(copyArgs[mip].size.height).toBe(expectedSize);
-    }
+    expect(copyArgs.length).toBe(1);
+    expect(copyArgs[0].src.mipLevel).toBe(0);
+    expect(copyArgs[0].dst.mipLevel).toBe(0);
+    expect(copyArgs[0].size.width).toBe(64);
+    expect(copyArgs[0].size.height).toBe(64);
   });
 
   it("sampler uses trilinear filtering (mipmapFilter: linear)", () => {
@@ -787,5 +784,48 @@ describe("every handle names a layer below its array's used count, layer 0 reser
     const { tier, layer, overflow } = unpackTextureIndex(await tm.loadTexture("cookie.ktx2"));
     expect({ tier, layer, overflow }).toEqual({ tier: 0, layer: 1, overflow: false });
     expect(tm.getLayerCount(tier)).toBeGreaterThan(layer);
+  });
+});
+
+describe("TextureManager inFlight URL deduplication (P1)", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("concurrent loadTexture/loadTextureWithPriority calls for the same URL share one fetch and one handle", async () => {
+    let resolveFetch!: (res: unknown) => void;
+    const fetchMock = vi.fn(
+      () => new Promise((resolve) => { resolveFetch = resolve; }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: 64, height: 64, close: () => {} })));
+
+    const tm = new TextureManager(createMockDevice());
+    const p1 = tm.loadTexture("shared.png");
+    const p2 = tm.loadTexture("shared.png");
+    const p3 = tm.loadTextureWithPriority("shared.png", 10);
+
+    expect(p2).toBe(p1);
+    expect(p3).toBe(p1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(tm.pendingLoads).toBe(1);
+
+    resolveFetch({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) });
+    const [h1, h2, h3] = await Promise.all([p1, p2, p3]);
+    expect(h1).toBe(h2);
+    expect(h3).toBe(h1);
+    expect(tm.getLayerCount(0)).toBe(2); // layer 0 default + 1 allocated layer
+  });
+
+  it("clears inFlight on fetch failure so a subsequent call retries", async () => {
+    const fetchMock = vi.fn()
+      .mockRejectedValueOnce(new Error("network down"))
+      .mockResolvedValueOnce({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) });
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: 64, height: 64, close: () => {} })));
+
+    const tm = new TextureManager(createMockDevice());
+    await expect(tm.loadTexture("flaky.png")).rejects.toThrow("network down");
+    const handle = await tm.loadTexture("flaky.png");
+    expect(handle).toBeGreaterThan(0);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });

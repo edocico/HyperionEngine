@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, basename, extname } from 'node:path';
+import { parseImageDimensions } from './image-dimensions';
 import { parseKTX2Header } from './ktx2-node';
 
 const TEXTURE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.ktx2']);
@@ -29,18 +30,14 @@ export function toPascalCase(name: string): string {
 }
 
 /**
- * Try to get image dimensions using the optional `image-size` package.
- * Returns { width, height } or null if the package is not available.
+ * Extract image dimensions by reading binary headers via pure-TS parser.
+ * Returns { width, height } or null if the file cannot be read or parsed.
  */
 function getImageDimensions(filePath: string): { width: number; height: number } | null {
   try {
-    // image-size is an optional peer dependency — use dynamic import via createRequire
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const { imageSize } = require('image-size') as { imageSize: (path: string) => { width?: number; height?: number } };
-    const dims = imageSize(filePath);
-    return { width: dims.width ?? 0, height: dims.height ?? 0 };
+    const buf = readFileSync(filePath);
+    return parseImageDimensions(buf);
   } catch {
-    // image-size not available — dimensions stay 0
     return null;
   }
 }

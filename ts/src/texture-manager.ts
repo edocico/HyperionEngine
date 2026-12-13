@@ -14,6 +14,16 @@ export function mipLevelCount(size: number): number {
   return Math.floor(Math.log2(size)) + 1;
 }
 
+/**
+ * Compute copy extent for `mip` when transferring layers between tier textures.
+ * Block-compressed formats (BC7 / ASTC 4x4) require extents aligned to at least
+ * one 4x4 block on sub-block mips (Metal validation invariant, preserved for P7).
+ */
+export function mipCopyExtent(baseSize: number, mip: number, isCompressed: boolean): number {
+  const minExtent = isCompressed ? 4 : 1;
+  return Math.max(minExtent, baseSize >> mip);
+}
+
 /** Exponential growth steps for lazy tier allocation. */
 const GROWTH_STEPS = [16, 32, 64, 128, 256] as const;
 
@@ -189,6 +199,7 @@ export class TextureManager {
   private readonly priorityQueue = new TexturePriorityQueue();
   private readonly jobByUrl = new Map<string, FetchJob>();
   private readonly cache = new Map<string, number>();
+  private readonly inFlight = new Map<string, Promise<number>>();
   private readonly bitmapCache = new Map<string, ImageBitmap>();
   private loaded = 0;
   private total = 0;
@@ -255,7 +266,7 @@ export class TextureManager {
           depthOrArrayLayers: 1,
         },
         format: state.format,
-        mipLevelCount: mipLevelCount(size),
+        mipLevelCount: 1, // P1: avoid allocating unpopulated mip levels before P7 GPU mip generation
         usage:
           GPUTextureUsage.TEXTURE_BINDING |
           GPUTextureUsage.COPY_DST |
@@ -318,7 +329,7 @@ export class TextureManager {
       state.overflowTexture = this.device.createTexture({
         size: { width: size, height: size, depthOrArrayLayers: 1 },
         format: "rgba8unorm",
-        mipLevelCount: mipLevelCount(size),
+        mipLevelCount: 1, // P1: avoid allocating unpopulated mip levels before P7 GPU mip generation
         usage:
           GPUTextureUsage.TEXTURE_BINDING |
           GPUTextureUsage.COPY_DST |
@@ -371,8 +382,9 @@ export class TextureManager {
     const oldTexture = state.overflowTexture;
     const oldAllocatedLayers = state.overflowAllocatedLayers;
 
-    // Create the new, larger overflow texture (always rgba8unorm)
-    const mips = mipLevelCount(size);
+    // Create the new, larger overflow texture (always rgba8unorm).
+    // P1: mipLevelCount=1 until P7 implements GPU mipmap generation.
+    const mips = 1;
     const newTexture = this.device.createTexture({
       size: {
         width: size,
@@ -464,9 +476,10 @@ export class TextureManager {
     const oldTexture = state.texture;
     const oldAllocatedLayers = state.allocatedLayers;
 
-    // Create the new, larger texture (compressed formats can't have RENDER_ATTACHMENT)
+    // Create the new, larger texture (compressed formats can't have RENDER_ATTACHMENT).
+    // P1: mipLevelCount=1 until P7 implements GPU mipmap generation.
     const isCompressed = state.format !== "rgba8unorm";
-    const mips = mipLevelCount(size);
+    const mips = 1;
     const newTexture = this.device.createTexture({
       size: {
         width: size,
@@ -506,10 +519,9 @@ export class TextureManager {
       // size is the block. A 2x2 or 1x1 extent is a validation error that kills
       // the encoder, and the old texture, every layer loaded so far, is still
       // destroyed below.
-      const minExtent = isCompressed ? 4 : 1;
       const encoder = this.device.createCommandEncoder();
       for (let mip = 0; mip < mips; mip++) {
-        const mipSize = Math.max(minExtent, size >> mip);
+        const mipSize = mipCopyExtent(size, mip, isCompressed);
         encoder.copyTextureToTexture(
           { texture: oldTexture, mipLevel: mip, origin: { x: 0, y: 0, z: 0 } },
           { texture: newTexture, mipLevel: mip, origin: { x: 0, y: 0, z: 0 } },
@@ -542,19 +554,25 @@ export class TextureManager {
    * If the URL has already been loaded, returns the cached index immediately.
    * An optional tierOverride forces the image into a specific tier.
    */
-  async loadTexture(url: string, tierOverride?: number): Promise<number> {
+  loadTexture(url: string, tierOverride?: number): Promise<number> {
     const cached = this.cache.get(url);
-    if (cached !== undefined) return cached;
+    if (cached !== undefined) return Promise.resolve(cached);
+    if (tierOverride !== undefined && (tierOverride < 0 || tierOverride >= NUM_TIERS)) {
+      return Promise.reject(new Error(`Invalid tier override: ${tierOverride}, must be 0-${NUM_TIERS - 1}`));
+    }
+    const existing = this.inFlight.get(url);
+    if (existing !== undefined) return existing;
+
     this.total++;
-    return new Promise<number>((resolve, reject) => {
-      if (tierOverride !== undefined && (tierOverride < 0 || tierOverride >= NUM_TIERS)) {
-        reject(new Error(`Invalid tier override: ${tierOverride}, must be 0-${NUM_TIERS - 1}`));
-        return;
-      }
+    const promise = new Promise<number>((resolve, reject) => {
       const tier = tierOverride !== undefined ? tierOverride : -1;
       this.fetchQueue.push({ url, tier, priority: Infinity, resolve, reject });
       this.drainFetchQueue();
+    }).finally(() => {
+      this.inFlight.delete(url);
     });
+    this.inFlight.set(url, promise);
+    return promise;
   }
 
   /**
@@ -562,21 +580,30 @@ export class TextureManager {
    * Priority typically represents distance to camera — closer textures load first.
    * If the URL has already been loaded, returns the cached index immediately.
    */
-  async loadTextureWithPriority(url: string, priority: number, tierOverride?: number): Promise<number> {
+  loadTextureWithPriority(url: string, priority: number, tierOverride?: number): Promise<number> {
     const cached = this.cache.get(url);
-    if (cached !== undefined) return cached;
+    if (cached !== undefined) return Promise.resolve(cached);
+    if (tierOverride !== undefined && (tierOverride < 0 || tierOverride >= NUM_TIERS)) {
+      return Promise.reject(new Error(`Invalid tier override: ${tierOverride}, must be 0-${NUM_TIERS - 1}`));
+    }
+    const existing = this.inFlight.get(url);
+    if (existing !== undefined) {
+      this.priorityQueue.updatePriority(url, priority);
+      return existing;
+    }
+
     this.total++;
-    return new Promise<number>((resolve, reject) => {
-      if (tierOverride !== undefined && (tierOverride < 0 || tierOverride >= NUM_TIERS)) {
-        reject(new Error(`Invalid tier override: ${tierOverride}, must be 0-${NUM_TIERS - 1}`));
-        return;
-      }
+    const promise = new Promise<number>((resolve, reject) => {
       const tier = tierOverride !== undefined ? tierOverride : -1;
       const job: FetchJob = { url, tier, priority, resolve, reject };
       this.priorityQueue.enqueue(url, priority);
       this.jobByUrl.set(url, job);
       this.drainFetchQueue();
+    }).finally(() => {
+      this.inFlight.delete(url);
     });
+    this.inFlight.set(url, promise);
+    return promise;
   }
 
   /**
