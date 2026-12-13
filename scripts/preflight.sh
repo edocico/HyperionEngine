@@ -79,21 +79,15 @@ if [ "$FULL" = 1 ]; then
       "cd ts && npm run build && node -e \"const fs=require('fs');const w=fs.readdirSync('dist/assets').filter(f=>f.endsWith('.wasm'));const coreSz=fs.statSync('wasm/hyperion_core_bg.wasm').size;const physSz=fs.statSync('wasm-physics/hyperion_core_bg.wasm').size;const sizes=new Set(w.map(f=>fs.statSync('dist/assets/'+f).size));console.log('dist .wasm:',w);if(!sizes.has(coreSz)||!sizes.has(physSz)){console.error('Expected both core ('+coreSz+') and physics ('+physSz+') wasm assets in ts/dist/assets');process.exit(1)}\""
 else
   run "TypeScript — vitest"         "cd ts && npm test"
+  run "TypeScript — vite build"     "cd ts && npm run build"
 fi
 
+# ── Shader WGSL (Naga su tutti gli shader attivi e composti) ───
+run "WGSL — validazione Naga (attivi + composti + cull-atomic)" \
+    "D=\"\$(mktemp -d)\" && trap 'rm -rf \"\$D\"' EXIT && DUMP_WGSL_DIR=\"\$D\" npx --prefix ts vitest run --root ts src/render/dump-composed-wgsl.test.ts >/dev/null && node scripts/validate-wgsl-naga.mjs --skip=cull.wgsl ts/src/shaders \"\$D\""
+
 # ── Coerenza del protocollo Rust <-> TypeScript ────────────────
-printf '\n%s[--] Coerenza protocollo Rust <-> TypeScript%s\n' "$BOLD" "$OFF"
-# `[0-9]+$` e non `[0-9]+`: senza l'ancora il secondo grep pescherebbe anche
-# l'8 di `u8`, e il confronto fallirebbe su valori in realtà identici.
-RUST_MAX=$(grep -oE 'MAX_COMMAND_TYPE: u8 = [0-9]+' crates/hyperion-core/src/ring_buffer.rs | grep -oE '[0-9]+$')
-TS_MAX=$(grep -oE 'MAX_COMMAND_TYPE = [0-9]+' ts/src/backpressure.ts | grep -oE '[0-9]+$')
-printf '     Rust=%s  TypeScript=%s\n' "$RUST_MAX" "$TS_MAX"
-if [ "$RUST_MAX" = "$TS_MAX" ]; then
-  printf '%s     OK%s\n' "$GREEN" "$OFF"
-else
-  printf '%s     DISALLINEATI — aggiungendo un CommandType vanno aggiornati entrambi%s\n' "$RED" "$OFF"
-  exit 1
-fi
+run "Protocollo Rust <-> TypeScript (CommandType + MAX)" "bash scripts/check-protocol-drift.sh"
 
 printf '\n%s%sTutti i controlli sono verdi.%s\n' "$BOLD" "$GREEN" "$OFF"
 if [ "$FULL" = 0 ]; then

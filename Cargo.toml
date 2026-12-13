@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
-members = ["crates/hyperion-core", "crates/loro-spike", "crates/rapier-spike"]
+members = ["crates/hyperion-core"]
+exclude = ["crates/loro-spike", "crates/rapier-spike"]
 
 [workspace.package]
 version = "0.1.0"

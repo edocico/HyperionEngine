@@ -5,6 +5,8 @@ import { PRIMITIVE_LIBRARIES } from './primitive-shaders';
 import { composedPrimitiveModules } from './primitive-pieces.fixture';
 import transparentGatherSource from '../shaders/transparent-gather.wgsl?raw';
 import transparentSortSource from '../shaders/transparent-sort.wgsl?raw';
+import cullSource from '../shaders/cull.wgsl?raw';
+import { prepareShaderSource } from './passes/cull-pass';
 
 // Dumps every WGSL module the engine composes, so a validator outside the
 // browser can read it: `scripts/validate-wgsl-naga.mjs` runs naga (Firefox's
@@ -46,14 +48,17 @@ describe('composed WGSL modules for external validators', () => {
   });
 });
 
-// Passo 3: the two sort kernels, as the renderer loads them (no preprocessing), for `naga`.
-describe.skipIf(!process.env.DUMP_WGSL_DIR)('dump the transparent-sort kernels (naga)', () => {
-  it('writes transparent-gather.wgsl and transparent-sort.wgsl', () => {
+// Passo 3: the two sort kernels plus preprocessed non-subgroup cull kernel, for `naga`.
+describe.skipIf(!process.env.DUMP_WGSL_DIR)('dump the transparent-sort and cull kernels (naga)', () => {
+  it('writes transparent-gather.wgsl, transparent-sort.wgsl, and cull-atomic.wgsl', () => {
     const dir = process.env.DUMP_WGSL_DIR!;
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'transparent-gather.wgsl'), transparentGatherSource);
     writeFileSync(join(dir, 'transparent-sort.wgsl'), transparentSortSource);
+    const cullAtomic = prepareShaderSource(cullSource, false);
+    writeFileSync(join(dir, 'cull-atomic.wgsl'), cullAtomic);
     expect(transparentGatherSource).toMatch(/fn gather_main\s*\(/);
     expect(transparentSortSource).toMatch(/fn scatter_main\s*\(/);
+    expect(cullAtomic).not.toMatch(/\bsubgroupElect\b/);
   });
 });

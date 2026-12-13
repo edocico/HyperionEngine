@@ -24,6 +24,8 @@ interface HookEntry {
 
 export class GameLoop {
   private readonly tickFn: TickFn;
+  private readonly onError?: (err: unknown) => void;
+  private tickFailures = 0;
   /**
    * `null` is a registration removed while its phase was running: the list is
    * compacted when the phase ends, so no index shifts under the iteration.
@@ -56,8 +58,9 @@ export class GameLoop {
   private dtMax = 0;
   private _systemViews: SystemViews | null = null;
 
-  constructor(tickFn: TickFn) {
+  constructor(tickFn: TickFn, onError?: (err: unknown) => void) {
     this.tickFn = tickFn;
+    this.onError = onError;
   }
 
   get running(): boolean {
@@ -97,6 +100,7 @@ export class GameLoop {
     this._frameTimeMax = 0;
     this.dtSum = 0;
     this.dtMax = 0;
+    this.tickFailures = 0;
     this.rafId = requestAnimationFrame((t) => this.frame(t));
   }
 
@@ -166,7 +170,24 @@ export class GameLoop {
     if (!this._paused) {
       const vPre = this._systemViews ?? undefined;
       this.runHooks('preTick', dt, vPre);
-      this.tickFn(dt);
+      try {
+        this.tickFn(dt);
+        this.tickFailures = 0;
+      } catch (err) {
+        this.tickFailures++;
+        if (this.tickFailures === 1) {
+          console.error('[Hyperion] tickFn threw:', err);
+        }
+        this.onError?.(err);
+        if (this.tickFailures >= MAX_CONSECUTIVE_HOOK_FAILURES) {
+          console.error(
+            `[Hyperion] GameLoop stopped after ${this.tickFailures} consecutive tick failures. Last error:`,
+            err,
+          );
+          this.stop();
+          return;
+        }
+      }
       // Re-read: tickFn may update _systemViews with current frame data
       const vPost = this._systemViews ?? undefined;
       this.runHooks('postTick', dt, vPost);

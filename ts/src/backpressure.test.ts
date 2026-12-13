@@ -906,12 +906,101 @@ describe('character controller commands', () => {
     expect(queue.criticalCount).toBe(0);
   });
 
-  it('MoveCharacter (46) is coalescable — two calls produce one command', () => {
+  it('MoveCharacter (46) is additively coalesced — two calls accumulate dx/dy into one command', () => {
     const queue = new PrioritizedCommandQueue();
-    queue.enqueue(CommandType.MoveCharacter, 1, new Uint8Array(8));
-    queue.enqueue(CommandType.MoveCharacter, 1, new Uint8Array(8));
+    queue.enqueue(CommandType.MoveCharacter, 1, new Float32Array([1.5, -2.5]));
+    queue.enqueue(CommandType.MoveCharacter, 1, new Float32Array([0.5, 4.0]));
     expect(queue.overwriteCount).toBe(1);
     expect(queue.criticalCount).toBe(0);
+
+    const { bp, sab } = createProducer();
+    bp.moveCharacter(1, 1.5, -2.5);
+    bp.moveCharacter(1, 0.5, 4.0);
+    const stats = bp.flush();
+    expect(stats.coalescedCount).toBe(1);
+    expect(stats.writtenCount).toBe(1);
+
+    const { bytes } = extractUnread(sab);
+    expect(bytes.length).toBe(13);
+    expect(bytes[0]).toBe(CommandType.MoveCharacter);
+    const dv = new DataView(bytes.buffer, bytes.byteOffset + 5, 8);
+    expect(dv.getFloat32(0, true)).toBeCloseTo(2.0);
+    expect(dv.getFloat32(4, true)).toBeCloseTo(1.5);
+  });
+
+  it('MoveCharacter (46) ignores non-finite dx or dy without corrupting a pending valid move', () => {
+    const { bp, sab } = createProducer();
+    bp.moveCharacter(1, 3.0, -1.0);
+    bp.moveCharacter(1, Number.NaN, 5.0);
+    bp.moveCharacter(1, 2.0, Number.POSITIVE_INFINITY);
+    bp.moveCharacter(1, Number.NEGATIVE_INFINITY, 0);
+    const stats = bp.flush();
+    expect(stats.writtenCount).toBe(1);
+
+    const { bytes } = extractUnread(sab);
+    const dv = new DataView(bytes.buffer, bytes.byteOffset + 5, 8);
+    expect(dv.getFloat32(0, true)).toBeCloseTo(3.0);
+    expect(dv.getFloat32(4, true)).toBeCloseTo(-1.0);
+
+    const queue = new PrioritizedCommandQueue();
+    queue.enqueue(CommandType.MoveCharacter, 2, new Float32Array([Number.NaN, 1]));
+    expect(queue.overwriteCount).toBe(0);
+  });
+
+  it('DestroyCharacterController and CreateCharacterController supersede pending character overwrites, while create then move keeps both', () => {
+    const { bp, sab } = createProducer();
+    bp.moveCharacter(1, 4.0, 2.0);
+    bp.setCharacterConfig(1, { slide: true });
+    bp.setCharacterUp(1, 0, 1);
+    bp.destroyCharacterController(1);
+    bp.flush();
+
+    const { bytes: afterDestroy } = extractUnread(sab);
+    // Only DestroyCharacterController remains (1 cmd + 4 entity_id = 5 bytes)
+    expect(afterDestroy.length).toBe(5);
+    expect(afterDestroy[0]).toBe(CommandType.DestroyCharacterController);
+
+    // Same-frame create -> config -> move keeps all three in critical-then-overwrite order
+    const { bp: bp2, sab: sab2 } = createProducer();
+    bp2.createCharacterController(2);
+    bp2.setCharacterConfig(2, { slide: true });
+    bp2.moveCharacter(2, 1.0, -0.5);
+    const stats2 = bp2.flush();
+    expect(stats2.writtenCount).toBe(3);
+    const { bytes: afterCreateMove } = extractUnread(sab2);
+    expect(afterCreateMove[0]).toBe(CommandType.CreateCharacterController);
+
+    // Old move queued before CreateCharacterController on the same frame is superseded
+    const { bp: bp3 } = createProducer();
+    bp3.moveCharacter(3, 9.0, 9.0);
+    bp3.createCharacterController(3);
+    const stats3 = bp3.flush();
+    expect(stats3.coalescedCount).toBe(1);
+    expect(stats3.writtenCount).toBe(1);
+  });
+
+  it('MoveCharacter additive coalescing matches Rust f32 step summation parity', () => {
+    const steps: [number, number][] = [
+      [0.1, 0.2],
+      [0.3, -0.5],
+      [-0.15, 0.75],
+    ];
+    let expectedX = Math.fround(0);
+    let expectedY = Math.fround(0);
+    const { bp, sab } = createProducer();
+    for (const [dx, dy] of steps) {
+      expectedX = Math.fround(expectedX + Math.fround(dx));
+      expectedY = Math.fround(expectedY + Math.fround(dy));
+      bp.moveCharacter(7, dx, dy);
+    }
+    const stats = bp.flush();
+    expect(stats.writtenCount).toBe(1);
+    expect(stats.coalescedCount).toBe(2);
+
+    const { bytes } = extractUnread(sab);
+    const dv = new DataView(bytes.buffer, bytes.byteOffset + 5, 8);
+    expect(dv.getFloat32(0, true)).toBe(expectedX);
+    expect(dv.getFloat32(4, true)).toBe(expectedY);
   });
 
   it('createCharacterController serializes 1B payload and writes correct command type', () => {

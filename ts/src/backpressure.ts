@@ -130,6 +130,34 @@ function isPartialUpdate(cmd: CommandType): boolean {
 }
 
 /**
+ * Commands whose queued payloads accumulate additively per entity instead of
+ * replacing the prior queued value (`MoveCharacter` dx/dy).
+ */
+function isAdditiveUpdate(cmd: CommandType): boolean {
+  return cmd === CommandType.MoveCharacter;
+}
+
+function readMoveDelta(payload: Uint8Array): [number, number] {
+  const dv = new DataView(payload.buffer, payload.byteOffset, 8);
+  return [dv.getFloat32(0, true), dv.getFloat32(4, true)];
+}
+
+/**
+ * Sum two queued 8-byte `MoveCharacter` (`[dx: f32, dy: f32]`) payloads into a
+ * fresh 8-byte buffer, matching Rust's step-by-step `f32` accumulation.
+ */
+function mergeAdditiveMovePayload(prev: Uint8Array, next: Uint8Array): Uint8Array {
+  if (prev.byteLength < 8 || next.byteLength < 8) return Uint8Array.from(next);
+  const [prevDx, prevDy] = readMoveDelta(prev);
+  const [nextDx, nextDy] = readMoveDelta(next);
+  const out = new Uint8Array(8);
+  const dv = new DataView(out.buffer);
+  dv.setFloat32(0, prevDx + nextDx, true);
+  dv.setFloat32(4, prevDy + nextDy, true);
+  return out;
+}
+
+/**
  * Compose two queued partial updates of the same (entity, command) into ONE
  * payload whose effect on the Rust handler equals applying `prev` then `next`.
  *
@@ -192,6 +220,16 @@ const SUPERSEDES: Partial<Record<number, readonly number[]>> = {
     CommandType.SetCollisionGroups,
     CommandType.SetColliderEvents,
   ],
+  [CommandType.CreateCharacterController]: [
+    CommandType.MoveCharacter,
+    CommandType.SetCharacterConfig,
+    CommandType.SetCharacterUp,
+  ],
+  [CommandType.DestroyCharacterController]: [
+    CommandType.MoveCharacter,
+    CommandType.SetCharacterConfig,
+    CommandType.SetCharacterUp,
+  ],
 };
 
 // Hot-path command ids as module constants: under a per-file transform (vitest,
@@ -224,6 +262,10 @@ export class PrioritizedCommandQueue {
   get overwriteCount(): number { return this.overwrites.size; }
 
   enqueue(cmd: CommandType, entityId: number, payload?: Float32Array | Uint8Array): void {
+    if (cmd === CommandType.MoveCharacter && payload && payload.byteLength >= 8) {
+      const [dx, dy] = readMoveDelta(asBytes(payload));
+      if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
+    }
     for (const older of SUPERSEDES[cmd] ?? []) {
       if (this.deleteOverwrite(entityId * 256 + older)) this._coalescedCount++;
     }
@@ -240,6 +282,8 @@ export class PrioritizedCommandQueue {
         this._coalescedCount++;
         if (isPartialUpdate(cmd) && prev.payload && payload) {
           payload = mergePartialPayload(cmd, asBytes(prev.payload), asBytes(payload));
+        } else if (isAdditiveUpdate(cmd) && prev.payload && payload) {
+          payload = mergeAdditiveMovePayload(asBytes(prev.payload), asBytes(payload));
         }
         if (cmd === SET_PARENT) this.unindexParent(key, prev.payload);
       }

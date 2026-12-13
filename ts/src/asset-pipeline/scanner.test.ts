@@ -26,23 +26,25 @@ vi.mock('./ktx2-node', () => ({
   parseKTX2Header: vi.fn((): KTX2HeaderInfo | null => null),
 }));
 
-// We need image-size for png/jpg dimensions — mock it
-vi.mock('image-size', () => ({
-  imageSize: vi.fn(() => ({ width: 128, height: 128 })),
-}));
-
 describe('scanTextures', () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
-  it('discovers .png files', async () => {
-    const { readdirSync } = await import('node:fs');
+  it('discovers .png files and extracts real header dimensions without image-size', async () => {
+    const { readdirSync, readFileSync } = await import('node:fs');
+    const png = Buffer.alloc(24);
+    png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+    png.writeUInt32BE(13, 8);
+    png.write('IHDR', 12, 'ascii');
+    png.writeUInt32BE(256, 16);
+    png.writeUInt32BE(128, 20);
     (readdirSync as any).mockReturnValue(['hero.png', 'readme.txt']);
+    (readFileSync as any).mockReturnValue(png);
 
     const entries = scanTextures('/textures');
     expect(entries).toHaveLength(1);
-    expect(entries[0].name).toBe('Hero');
+    expect(entries[0]).toMatchObject({ name: 'Hero', width: 256, height: 128, compressed: false });
   });
 
   it('discovers .ktx2 files', async () => {

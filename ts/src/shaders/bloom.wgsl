@@ -151,31 +151,30 @@ fn resolveComposite(uv: vec2f) -> vec3f {
 // instead of one, plus a tonemap per tap: up to 18 samples and 9 tonemaps in the
 // worst case, against 10 samples and 1 tonemap before.
 fn fxaaComposite(uv: vec2f, ts: vec2f) -> vec3f {
-  let rgbM = resolveComposite(uv);
-  let rgbN = resolveComposite(uv - vec2f(0.0, ts.y));
-  let rgbS = resolveComposite(uv + vec2f(0.0, ts.y));
-  let rgbE = resolveComposite(uv + vec2f(ts.x, 0.0));
-  let rgbW = resolveComposite(uv - vec2f(ts.x, 0.0));
+  let rgbM  = resolveComposite(uv);
+  let rgbNW = resolveComposite(uv + vec2f(-ts.x, -ts.y));
+  let rgbNE = resolveComposite(uv + vec2f( ts.x, -ts.y));
+  let rgbSW = resolveComposite(uv + vec2f(-ts.x,  ts.y));
+  let rgbSE = resolveComposite(uv + vec2f( ts.x,  ts.y));
 
-  let lumaM = luminance(rgbM);
-  let lumaN = luminance(rgbN);
-  let lumaS = luminance(rgbS);
-  let lumaE = luminance(rgbE);
-  let lumaW = luminance(rgbW);
+  let lumaM  = luminance(rgbM);
+  let lumaNW = luminance(rgbNW);
+  let lumaNE = luminance(rgbNE);
+  let lumaSW = luminance(rgbSW);
+  let lumaSE = luminance(rgbSE);
 
-  let rangeMin = min(lumaM, min(min(lumaS, lumaN), min(lumaE, lumaW)));
-  let rangeMax = max(lumaM, max(max(lumaS, lumaN), max(lumaE, lumaW)));
+  let rangeMin = min(lumaM, min(min(lumaNW, lumaNE), min(lumaSW, lumaSE)));
+  let rangeMax = max(lumaM, max(max(lumaNW, lumaNE), max(lumaSW, lumaSE)));
   let range = rangeMax - rangeMin;
 
   if (range < max(0.0312, rangeMax * 0.125)) {
     return rgbM;
   }
 
-  let dir = vec2f(
-    -((lumaN + lumaS) - (lumaE + lumaW)),
-    (lumaN + lumaS) + (lumaE + lumaW) - 4.0 * lumaM,
-  );
-  let dirReduce = max((lumaN + lumaS + lumaE + lumaW) * 0.25 * 0.25, 1.0 / 128.0);
+  let dirSwMinusNe = lumaSW - lumaNE;
+  let dirSeMinusNw = lumaSE - lumaNW;
+  let dir = vec2f(dirSwMinusNe + dirSeMinusNw, dirSwMinusNe - dirSeMinusNw);
+  let dirReduce = max((lumaNW + lumaNE + lumaSW + lumaSE) * 0.25 * 0.25, 1.0 / 128.0);
   let rcpDirMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirReduce);
   let d = clamp(dir * rcpDirMin, vec2f(-8.0), vec2f(8.0)) * ts;
 

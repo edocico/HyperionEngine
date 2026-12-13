@@ -86,7 +86,7 @@ find ts/src/shaders -name '*.wgsl' | wc -l                            # on disk 
 grep -cE "^import .*\.wgsl\?raw" ts/src/renderer.ts                  # imported
 grep -cE "import\.meta\.hot\.accept\('\./shaders/" ts/src/renderer.ts # hot-reloadable
 ```
-A shader can exist on disk yet be a design artifact with no import (`basic-binding-array.wgsl`), or be imported yet not hot-reloadable (`debug-line.wgsl`). The 7 primitive pieces are imported and hot-reloadable but are not standalone modules: they compile only once composed (6 per-type modules + the uber).
+A shader can exist on disk yet be imported and not hot-reloadable (`debug-line.wgsl`). Dead/prototype shaders (`basic-binding-array.wgsl`, `prefix-sum.wgsl`) were archived to `docs/shaders-archive/` so `ts/src/shaders/` contains only active shaders and the 7 primitive pieces. The 7 primitive pieces are imported and hot-reloadable but are not standalone modules: they compile only once composed (6 per-type modules + the uber). Also cross-check protocol drift with `scripts/check-protocol-drift.sh`.
 
 ### 9. Struct sizes and buffer strides
 Prefer an in-repo assertion if one exists — `grep -rn 'size_of::<' crates/hyperion-core/src/` — those are CI-enforced and authoritative. Otherwise sum field widths and check the TS-side consuming `DataView` stride. Flag any case where the Rust size and the TS read stride disagree.

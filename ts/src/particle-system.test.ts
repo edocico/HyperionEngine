@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { ParticleSystem } from './particle-system';
 import { DEFAULT_PARTICLE_CONFIG } from './particle-types';
 import particleRenderSource from './shaders/particle-render.wgsl?raw';
+import particleSimulateSource from './shaders/particle-simulate.wgsl?raw';
 
 function mockDevice(): GPUDevice {
   return {
@@ -203,5 +204,56 @@ describe('ParticleSystem entity tracking', () => {
     ps.forgetEntity(7);
     frame(ps, positions);
     expect(upload.mock.calls[1].slice(1, 3)).toEqual([0, 0]);
+  });
+
+  it('particle-simulate.wgsl uses O(1) atomicAdd slot allocation without linear scan loop in spawn', () => {
+    expect(particleSimulateSource).toContain('atomicAdd(&counter[1], 1u)');
+    const spawnFn = particleSimulateSource.slice(particleSimulateSource.indexOf('fn spawn('));
+    expect(spawnFn).not.toMatch(/for\s*\(\s*var\s+i\s*=\s*0u/);
+  });
+
+  it('update() resets only counter[0] (4 bytes at offset 0) so GPU spawn cursor counter[1] survives frames', () => {
+    const device = mockDevice();
+    const ps = new ParticleSystem(device);
+    ps.setupPipelines('sim', 'render', 'bgra8unorm' as GPUTextureFormat);
+    ps.createEmitter(DEFAULT_PARTICLE_CONFIG);
+    const pass = { setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() {}, setIndexBuffer() {}, drawIndexed() {}, end() {} };
+    const encoder = { beginComputePass: () => pass, beginRenderPass: () => pass } as unknown as GPUCommandEncoder;
+
+    ps.update(encoder, {} as GPUTextureView, new Float32Array(16), 1 / 60);
+    const counterWrite = vi.mocked(device.queue.writeBuffer).mock.calls.find(
+      ([, offset, data]) => offset === 0 && data instanceof Uint32Array,
+    );
+    expect(counterWrite).toBeDefined();
+    expect((counterWrite![2] as Uint32Array).byteLength).toBe(4);
+    expect((counterWrite![2] as Uint32Array)[0]).toBe(0);
+  });
+
+  it('syncEntityPositions tracks only emitter-bound entity IDs in-place and feeds update() with zero per-frame Map allocation', () => {
+    const ps = new ParticleSystem(mockDevice());
+    ps.setupPipelines('sim', 'render', 'bgra8unorm' as GPUTextureFormat);
+    const h = ps.createEmitter(DEFAULT_PARTICLE_CONFIG, 42);
+    const upload = vi.spyOn(ps as unknown as { uploadConfig: (...a: unknown[]) => void }, 'uploadConfig');
+
+    const entityIds = new Uint32Array([10, 42, 99]);
+    const transforms = new Float32Array(3 * 16);
+    transforms[1 * 16 + 12] = 123;
+    transforms[1 * 16 + 13] = -45;
+    transforms[0 * 16 + 12] = 999;
+
+    ps.syncEntityPositions(entityIds, transforms, 3);
+    const pass = { setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() {}, setIndexBuffer() {}, drawIndexed() {}, end() {} };
+    const encoder = { beginComputePass: () => pass, beginRenderPass: () => pass } as unknown as GPUCommandEncoder;
+    ps.update(encoder, {} as GPUTextureView, new Float32Array(16), 1 / 60);
+    expect(upload.mock.calls[0].slice(1, 3)).toEqual([123, -45]);
+
+    transforms[1 * 16 + 12] = 200;
+    transforms[1 * 16 + 13] = 300;
+    ps.syncEntityPositions(entityIds, transforms, 3);
+    ps.update(encoder, {} as GPUTextureView, new Float32Array(16), 1 / 60);
+    expect(upload.mock.calls[1].slice(1, 3)).toEqual([200, 300]);
+
+    ps.destroyEmitter(h);
+    expect((ps as unknown as { trackedPositions: Map<number, unknown> }).trackedPositions.size).toBe(0);
   });
 });
