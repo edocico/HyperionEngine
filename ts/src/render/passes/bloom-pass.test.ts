@@ -161,4 +161,16 @@ describe('bloom composite tonemap', () => {
     expect(code(fxaaTonemapShaderSource)).toBeTruthy();
     expect(code(bloomShaderSource)).toBe(code(fxaaTonemapShaderSource));
   });
+
+  it('samples diagonal corners and computes Lottes edge direction matching FXAATonemapPass', () => {
+    const body = functionBody(bloomShaderSource, 'fxaaComposite') ?? '';
+    expect(body).toContain('lumaNW');
+    expect(body).toContain('lumaNE');
+    expect(body).toContain('lumaSW');
+    expect(body).toContain('lumaSE');
+    expect(body).not.toMatch(/\brgb[NSEW]\b/);
+    // Equivalent to -((NW+NE)-(SW+SE)) and ((NW+SW)-(NE+SE))
+    expect(body).toContain('dirSwMinusNe');
+    expect(body).toContain('dirSeMinusNw');
+  });
 });

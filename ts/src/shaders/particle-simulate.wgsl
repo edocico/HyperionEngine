@@ -94,29 +94,23 @@ fn simulate(@builtin(global_invocation_id) id: vec3u) {
 @compute @workgroup_size(64)
 fn spawn(@builtin(global_invocation_id) id: vec3u) {
   let spawnIdx = id.x;
-  if (spawnIdx >= config.spawnCount) { return; }
+  if (spawnIdx >= config.spawnCount || config.maxParticles == 0u) { return; }
 
-  let startSlot = pcg_hash(spawnIdx * 1000u + atomicLoad(&counter[1])) % config.maxParticles;
-  var slot = startSlot;
-  for (var i = 0u; i < config.maxParticles; i++) {
-    let candidate = (slot + i) % config.maxParticles;
-    let p = particles[candidate];
-    if (p.lifetime <= 0.0 || p.age >= p.lifetime) {
-      let seed = pcg_hash(spawnIdx * 7919u + candidate * 6271u);
-      var np: Particle;
-      np.position = config.emitterPos;
-      np.velocity = vec2f(
-        rand_range(seed, config.velocityMinX, config.velocityMaxX),
-        rand_range(seed + 1u, config.velocityMinY, config.velocityMaxY),
-      );
-      np.color = vec4f(config.colorStartR, config.colorStartG, config.colorStartB, config.colorStartA);
-      np.lifetime = rand_range(seed + 2u, config.lifetimeMin, config.lifetimeMax);
-      np.age = 0.0;
-      np.size = config.sizeStart;
-      np._pad = 0.0;
-      particles[candidate] = np;
-      atomicAdd(&counter[1], 1u);
-      return;
-    }
-  }
+  // O(1) race-free ring-buffer slot allocation using persistent cursor counter[1].
+  let seq = atomicAdd(&counter[1], 1u);
+  let slot = seq % config.maxParticles;
+  let seed = pcg_hash(seq * 7919u + slot * 6271u + spawnIdx * 1013u);
+
+  var np: Particle;
+  np.position = config.emitterPos;
+  np.velocity = vec2f(
+    rand_range(seed, config.velocityMinX, config.velocityMaxX),
+    rand_range(seed + 1u, config.velocityMinY, config.velocityMaxY),
+  );
+  np.color = vec4f(config.colorStartR, config.colorStartG, config.colorStartB, config.colorStartA);
+  np.lifetime = rand_range(seed + 2u, config.lifetimeMin, config.lifetimeMax);
+  np.age = 0.0;
+  np.size = config.sizeStart;
+  np._pad = 0.0;
+  particles[slot] = np;
 }

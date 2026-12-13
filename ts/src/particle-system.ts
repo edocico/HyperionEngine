@@ -23,6 +23,9 @@ const INDEX = 0x0010;
 /** Size of the counter storage buffer: 2 atomic u32 (alive + spawn counter). */
 const COUNTER_BUFFER_SIZE = 8;
 
+/** Reusable 4-byte zero payload for resetting only `counter[0]` (aliveCount). */
+const ZERO_ALIVE_COUNTER = new Uint32Array([0]);
+
 /** Per-emitter GPU state. */
 interface EmitterState {
   config: ParticleEmitterConfig;
@@ -53,6 +56,7 @@ export class ParticleSystem {
   private spawnPipeline: GPUComputePipeline | null = null;
   private renderPipeline: GPURenderPipeline | null = null;
   private indexBuffer: GPUBuffer | null = null;
+  private readonly trackedPositions = new Map<number, [number, number]>();
 
   constructor(device: GPUDevice) {
     this.device = device;
@@ -207,6 +211,9 @@ export class ParticleSystem {
     this.rebuildBindGroups(state);
 
     this.emitters.set(handle, state);
+    if (entityId !== undefined && !this.trackedPositions.has(entityId)) {
+      this.trackedPositions.set(entityId, [0, 0]);
+    }
     return handle;
   }
 
@@ -219,17 +226,48 @@ export class ParticleSystem {
     for (const state of this.emitters.values()) {
       if (state.entityId === entityId) state.entityId = undefined;
     }
+    this.trackedPositions.delete(entityId);
+  }
+
+  private pruneTrackedEntity(entityId: number | undefined): void {
+    if (entityId === undefined) return;
+    for (const state of this.emitters.values()) {
+      if (state.entityId === entityId) return;
+    }
+    this.trackedPositions.delete(entityId);
+  }
+
+  /**
+   * Update emitter world `[x, y]` positions in-place for only the entity IDs
+   * tracked by active emitters, avoiding per-frame Map and pair allocations.
+   */
+  syncEntityPositions(
+    entityIds: Uint32Array,
+    transforms: Float32Array,
+    entityCount: number,
+  ): void {
+    if (this.trackedPositions.size === 0) return;
+    for (let i = 0; i < entityCount; i++) {
+      const pos = this.trackedPositions.get(entityIds[i]);
+      if (pos !== undefined) {
+        const base = i * 16;
+        pos[0] = transforms[base + 12];
+        pos[1] = transforms[base + 13];
+      }
+    }
   }
 
   /** Destroy a specific emitter and its GPU resources. */
   destroyEmitter(handle: ParticleHandle): void {
     const state = this.emitters.get(handle);
     if (!state) return;
+    const entityId = state.entityId;
     state.particleBuffer.destroy();
     state.counterBuffer.destroy();
     state.configBuffer.destroy();
     state.cameraBuffer.destroy();
     this.emitters.delete(handle);
+    this.pruneTrackedEntity(entityId);
   }
 
   /**
@@ -251,12 +289,14 @@ export class ParticleSystem {
     if (!this.simulatePipeline || !this.spawnPipeline || !this.renderPipeline || !this.indexBuffer) return;
     if (this.emitters.size === 0) return;
 
+    const posMap = entityPositions ?? this.trackedPositions;
+
     for (const state of this.emitters.values()) {
       // Resolve emitter position from tracked entity if available
       let emitterX = 0;
       let emitterY = 0;
-      if (state.entityId !== undefined && entityPositions) {
-        const pos = entityPositions.get(state.entityId);
+      if (state.entityId !== undefined) {
+        const pos = posMap.get(state.entityId);
         if (pos) {
           emitterX = pos[0];
           emitterY = pos[1];
@@ -274,8 +314,8 @@ export class ParticleSystem {
       // Upload camera VP for this emitter
       this.device.queue.writeBuffer(state.cameraBuffer, 0, cameraVP as Float32Array<ArrayBuffer>);
 
-      // Reset both counters (alive + spawn) to 0 each frame
-      this.device.queue.writeBuffer(state.counterBuffer, 0, new Uint32Array([0, 0]));
+      // Reset only counter[0] (aliveCount) each frame; preserve counter[1] (spawn ring cursor).
+      this.device.queue.writeBuffer(state.counterBuffer, 0, ZERO_ALIVE_COUNTER);
 
       // --- Compute: simulate ---
       const simPass = encoder.beginComputePass();
@@ -315,6 +355,7 @@ export class ParticleSystem {
     for (const handle of handles) {
       this.destroyEmitter(handle as ParticleHandle);
     }
+    this.trackedPositions.clear();
     this.indexBuffer?.destroy();
     this.indexBuffer = null;
     this.simulatePipeline = null;
