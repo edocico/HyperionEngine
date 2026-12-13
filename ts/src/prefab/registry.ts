@@ -123,6 +123,7 @@ export class PrefabRegistry {
     }
     if (node.texture !== undefined) handle.texture(node.texture);
     if (node.mesh !== undefined) handle.mesh(node.mesh);
+    if (node.visible !== undefined) handle.visible(node.visible);
     if (node.primitive !== undefined) {
       handle.primitive(node.primitive);
       if (node.primParams) {

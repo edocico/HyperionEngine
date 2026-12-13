@@ -924,6 +924,19 @@ fn process_single_command(
             }
         }
 
+        CommandType::SetVisible => {
+            if let Some(entity) = entity_map.get(cmd.entity_id) {
+                if cmd.payload[0] == 0 {
+                    let _ = world.insert_one(entity, Hidden(1));
+                } else {
+                    let _ = world.remove_one::<Hidden>(entity);
+                }
+                if let Some(slot) = render_state.get_slot(entity) {
+                    render_state.dirty_tracker.mark_meta_dirty(slot as usize);
+                }
+            }
+        }
+
         CommandType::SetDepth => {
             if let Some(entity) = entity_map.get(cmd.entity_id) {
                 // Depth is the z a 2D entity lacks; a 3D entity takes its z
@@ -2645,5 +2658,47 @@ mod tests {
             }
             _ => panic!("expected Revolute joint type"),
         }
+    }
+
+    #[test]
+    fn set_visible_toggles_hidden_component_and_marks_meta_dirty() {
+        let mut world = World::new();
+        let mut map = EntityMap::new();
+        let mut rs = RenderState::new();
+        run_commands(&[make_spawn_cmd(0)], &mut world, &mut map, &mut rs);
+        let e = map.get(0).unwrap();
+        let slot = rs.get_slot(e).unwrap() as usize;
+        rs.dirty_tracker.clear();
+
+        let mut hide_payload = [0u8; 16];
+        hide_payload[0] = 0;
+        run_commands(
+            &[Command {
+                cmd_type: CommandType::SetVisible,
+                entity_id: 0,
+                payload: hide_payload,
+            }],
+            &mut world,
+            &mut map,
+            &mut rs,
+        );
+        assert!(world.get::<&crate::components::Hidden>(e).is_ok());
+        assert!(rs.dirty_tracker.is_meta_dirty(slot));
+
+        rs.dirty_tracker.clear();
+        let mut show_payload = [0u8; 16];
+        show_payload[0] = 1;
+        run_commands(
+            &[Command {
+                cmd_type: CommandType::SetVisible,
+                entity_id: 0,
+                payload: show_payload,
+            }],
+            &mut world,
+            &mut map,
+            &mut rs,
+        );
+        assert!(world.get::<&crate::components::Hidden>(e).is_err());
+        assert!(rs.dirty_tracker.is_meta_dirty(slot));
     }
 }

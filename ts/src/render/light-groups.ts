@@ -325,11 +325,12 @@ export function deriveLightGroups(input: LightGroupsInput): LightGroups {
 
   for (let i = 0; i < entityCount; i++) {
     const word = renderMeta[i * 2 + 1];
+    if ((word & 0x80) !== 0) continue;
     const mask = word >>> 16;
     // cull.wgsl's own clamp: a type past the last one is drawn as the last,
     // Light2D. Rust rejects such a type, but the grouping must agree with the
     // GPU on whatever reaches it.
-    const primType = Math.min(word & 0xff, LIGHT2D);
+    const primType = Math.min(word & 0x7f, LIGHT2D);
     if (primType === LIGHT2D) {
       // The cull's own test, radius as is: the light list decides what is drawn.
       const drawn = isSphereInFrustum(planes, bounds[i * 4], bounds[i * 4 + 1], bounds[i * 4 + 2], bounds[i * 4 + 3]);

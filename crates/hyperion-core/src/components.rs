@@ -52,15 +52,14 @@ pub struct Velocity(pub Vec3);
 pub struct ModelMatrix(pub [f32; 16]);
 
 /// Packed texture layer index for per-entity texture lookup.
-/// Encoding: `(overflow << 31) | (tier << 16) | layer`: the tier (bits 16-18)
-/// selects which Texture2DArray, the layer (bits 0-15) the slice within it,
-/// and the overflow bit the rgba8 overflow arrays (a PNG or JPEG on a device
-/// with a compressed format; `packTextureIndex` in texture-manager.ts).
-/// Default 0 = tier 0, layer 0: white on the primitives that sample the
-/// tiers through the prelude's `sampleTierOrWhite` (quad, line, bezier; a
-/// gradient packs stop1's green and blue here, and msdf samples its atlas
-/// raw), and no light at all on a sprite light, whose cookie it is: a sprite
-/// light lights nothing at layer 0 of any array (round step 8).
+/// Encoding: `(overflow << 31) | (nearest << 30) | (generation << 19) | (tier << 16) | layer`:
+/// the tier (bits 16-18) selects which Texture2DArray, the layer (bits 0-15) the
+/// slice within it, bit 30 selects nearest filtering (`texSamplerNearest`), and the
+/// overflow bit (bit 31) the rgba8 overflow arrays (`packTextureIndex` in
+/// texture-manager.ts). Default 0 = tier 0, layer 0: white on primitives that
+/// sample the tiers through `sampleTierOrWhite` (quad, line, bezier; msdf samples
+/// its atlas raw), and no light at all on a sprite light, whose cookie it is: a
+/// sprite light lights nothing at layer 0 of any array (round step 8).
 #[derive(Debug, Clone, Copy, Default, Pod, Zeroable)]
 #[repr(C)]
 pub struct TextureLayerIndex(pub u32);
@@ -94,9 +93,10 @@ pub struct RenderPrimitive(pub u8);
 
 /// Per-entity parameters interpreted by the active RenderPrimitive shader.
 /// 8 f32 (32 bytes) — meaning depends on primitive type:
+///   Quad: [u0, v0, u1, v1, tintR, tintG, tintB, tintA] (all-zero rect -> [0,0,1,1]; all-zero tint -> [1,1,1,1])
 ///   Line: [startX, startY, endX, endY, width, dashLen, gapLen, widthUnit (0 local units, 1 px)]
 ///   SDFGlyph: [atlasU0, atlasV0, atlasU1, atlasV1, screenPxRange, _pad, _pad, _pad]
-///   Gradient: [type, angle, stop0pos, stop0r, stop0g, stop0b, stop1pos, stop1r]
+///   Gradient: [type, angle, stop0Pos, stop1Pos, stop0Rgb24, stop1Rgb24, stop0Alpha, stop1Alpha]
 ///   BoxShadow: [rectW, rectH, cornerRadius, blur, colorR, colorG, colorB, colorA]
 ///   Light2D: [colorR, colorG, colorB, range, innerCos, outerCos, falloff, shadowIntensity]
 ///
@@ -294,15 +294,22 @@ impl Depth {
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct Transparent(pub u8);
 
+/// Marker component for hidden entities (skipped in cull, lighting, and picking). 1 byte.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod, Zeroable)]
+pub struct Hidden(pub u8);
+
 // ─────────────────────────────────────────────────────────────────────────────
 // renderMeta[slot * 2 + 1] bit layout
 // ─────────────────────────────────────────────────────────────────────────────
 //
 // One u32 carries everything the render passes need to classify an entity.
-// Bits 0-8 predate Phase 17; bits 9-31 are the lighting fields.
+// Bits 0-6 hold primType (0..6); bit 7 is Hidden (P7); bit 8 is Transparent;
+// bits 9-31 are the lighting fields.
 //
-//   bits  0-7   primType      0=Quad 1=Line 2=SDFGlyph 3=BezierPath
+//   bits  0-6   primType      0=Quad 1=Line 2=SDFGlyph 3=BezierPath
 //                             4=Gradient 5=BoxShadow 6=Light2D
+//   bit   7     hidden        entity is culled from render, light, and picking
 //   bit   8     transparent   entity goes in the transparent draw buckets
 //   bit   9     castsShadow   entity is rasterised into the occluder seed
 //   bit  10     receivesLight entity samples `light-buffer` in the ForwardPass
@@ -314,8 +321,10 @@ pub struct Transparent(pub u8);
 // is a single OR at each of the three renderMeta write sites rather than five
 // component reads.
 
-/// Bits 0-7 of `renderMeta[slot*2+1]`: the `RenderPrimitive` discriminant.
-pub const RENDER_META_PRIM_TYPE_MASK: u32 = 0x0000_00FF;
+/// Bits 0-6 of `renderMeta[slot*2+1]`: the `RenderPrimitive` discriminant.
+pub const RENDER_META_PRIM_TYPE_MASK: u32 = 0x0000_007F;
+/// Bit 7: the `Hidden` marker.
+pub const RENDER_META_HIDDEN_BIT: u32 = 1 << 7;
 /// Bit 8: the `Transparent` marker.
 pub const RENDER_META_TRANSPARENT_BIT: u32 = 1 << 8;
 /// Bit 9: the entity is rasterised into the occluder seed texture.

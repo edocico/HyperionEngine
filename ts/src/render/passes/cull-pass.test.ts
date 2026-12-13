@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { CullPass, computeWorkgroupSize, prepareShaderSource, NUM_PRIM_TYPES, BUCKETS_PER_TYPE, BLEND_MODES, OPAQUE_DRAW_BUCKETS, TOTAL_DRAW_BUCKETS, TRANSPARENT_BUCKET_OFFSET, extractTransparentFlag, extractPrimType } from './cull-pass';
+import { CullPass, computeWorkgroupSize, prepareShaderSource, NUM_PRIM_TYPES, BUCKETS_PER_TYPE, BLEND_MODES, OPAQUE_DRAW_BUCKETS, TOTAL_DRAW_BUCKETS, TRANSPARENT_BUCKET_OFFSET, extractTransparentFlag, extractHiddenFlag, extractPrimType } from './cull-pass';
 import cullShaderSource from '../../shaders/cull.wgsl?raw';
 import { ResourcePool } from '../resource-pool';
 import type { FrameState } from '../render-pass';
@@ -105,6 +105,14 @@ describe('transparent flag extraction', () => {
     const meta = 3; // primType=3, transparent=false
     expect(extractTransparentFlag(meta)).toBe(false);
     expect(extractPrimType(meta)).toBe(3);
+  });
+
+  it('masks primType to 7 bits (0x7F) and excludes bit 7 hidden flag', () => {
+    const meta = 4 | (1 << 7) | (1 << 8); // Gradient + Hidden + Transparent
+    expect(extractPrimType(meta)).toBe(4);
+    expect(extractHiddenFlag(meta)).toBe(true);
+    expect(extractHiddenFlag(4 | (1 << 8))).toBe(false);
+    expect(extractTransparentFlag(meta)).toBe(true);
   });
 
   it('transparent entities route to correct bucket offset', () => {

@@ -93,6 +93,8 @@ export const enum CommandType {
   SetLightingBackend = 56,
   /** Physics gravity at runtime (gx, gy). Engine-level: entity_id = 0. */
   SetGravity = 57,
+  /** Per-entity visibility toggle (renderMeta bit 7). */
+  SetVisible = 58,
 }
 
 /** Payload sizes in bytes for each command type (excluding type + entity_id). */
@@ -169,6 +171,7 @@ export const PAYLOAD_SIZES: Record<CommandType, number> = {
   [CommandType.SetAmbientLight]: 16,           // r + g + b + intensity (4 × f32)
   [CommandType.SetLightingBackend]: 1,         // backend id (u8)
   [CommandType.SetGravity]: 8,                 // gx + gy (2 × f32)
+  [CommandType.SetVisible]: 1,                 // visible flag (u8: 0=hidden, !=0=visible)
 };
 
 export class RingBufferProducer {
@@ -362,6 +365,10 @@ export class RingBufferProducer {
   setDepth(entityId: number, z: number): boolean {
     const payload = new Float32Array([z]);
     return this.writeCommand(CommandType.SetDepth, entityId, payload);
+  }
+
+  setVisible(entityId: number, visible: boolean): boolean {
+    return this.writeCommand(CommandType.SetVisible, entityId, new Uint8Array([visible ? 1 : 0]));
   }
 }
 

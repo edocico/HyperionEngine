@@ -98,9 +98,14 @@ export function extractTransparentFlag(meta: number): boolean {
     return (meta & 0x100) !== 0;
 }
 
-/** Extract the primitive type (bits 0-7) from a renderMeta entry. */
+/** Extract the hidden flag (bit 7) from a renderMeta entry. */
+export function extractHiddenFlag(meta: number): boolean {
+    return (meta & 0x80) !== 0;
+}
+
+/** Extract the primitive type (bits 0-6) from a renderMeta entry. */
 export function extractPrimType(meta: number): number {
-    return meta & 0xFF;
+    return meta & 0x7F;
 }
 
 /**

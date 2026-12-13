@@ -487,6 +487,23 @@ export class EntityHandle implements Disposable {
     return this;
   }
 
+  /** Set per-entity visibility (`renderMeta` bit 7). Hidden entities skip draw, lighting/shadows, and picking. Returns `this` for chaining. */
+  visible(flag: boolean): this {
+    this.check();
+    this._producer!.setVisible(this._id, flag);
+    return this;
+  }
+
+  /** Hide this entity (`visible(false)`). Returns `this` for chaining. */
+  hide(): this {
+    return this.visible(false);
+  }
+
+  /** Show this entity (`visible(true)`). Returns `this` for chaining. */
+  show(): this {
+    return this.visible(true);
+  }
+
   /**
    * Set the entity's texture: a handle from `engine.loadTexture()`. A quad or
    * a bezier shows the image upright in its local frame (round step 8): its

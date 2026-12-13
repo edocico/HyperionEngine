@@ -44,6 +44,7 @@ function mockHandle(): EntityHandle {
     scale: vi.fn().mockReturnThis(),
     texture: vi.fn().mockReturnThis(),
     mesh: vi.fn().mockReturnThis(),
+    visible: vi.fn().mockReturnThis(),
     primitive: vi.fn().mockReturnThis(),
     parent: vi.fn().mockReturnThis(),
     unparent: vi.fn().mockReturnThis(),
@@ -124,6 +125,17 @@ describe('PrefabRegistry', () => {
     expect(inst.root).toBe(handles[0]);
     expect(handles[0].position).toHaveBeenCalledWith(1, 2, 3);
     expect(handles[0].velocity).toHaveBeenCalledWith(4, 5, 6);
+  });
+
+  it('applies node.visible when defined', () => {
+    const handles: EntityHandle[] = [];
+    const engine = {
+      spawn: vi.fn(() => { const h = mockHandle(); handles.push(h); return h; }),
+    } as unknown as Hyperion;
+    const reg = new PrefabRegistry(engine);
+    reg.register('ghost', { root: { visible: false } });
+    reg.spawn('ghost');
+    expect(handles[0].visible).toHaveBeenCalledWith(false);
   });
 
   it('spawns prefab with children attached to root', () => {

@@ -145,9 +145,9 @@ describe('uber module', () => {
   it('clamps the type like cull.wgsl, and culls type 6 (Light2D) in the vertex stage', () => {
     const cull = readFileSync(new URL('../shaders/cull.wgsl', import.meta.url), 'utf8');
     const numPrimTypes = Number(/const NUM_PRIM_TYPES\s*:\s*u32\s*=\s*(\d+)u;/.exec(cull)?.[1]);
-    expect(cull).toMatch(/min\(metaVal & 0xFFu, NUM_PRIM_TYPES - 1u\)/);
+    expect(cull).toMatch(/min\(metaVal & 0x7Fu, NUM_PRIM_TYPES - 1u\)/);
     const vs = functionBody(uber, 'vs_main')!;
-    const clamp = /min\(renderMeta\[entityIdx \* 2u \+ 1u\] & 0xFFu, (\d+)u\)/.exec(vs);
+    const clamp = /min\(renderMeta\[entityIdx \* 2u \+ 1u\] & 0x7Fu, (\d+)u\)/.exec(vs);
     expect(Number(clamp?.[1])).toBe(numPrimTypes - 1);
     expect(Number(clamp?.[1])).toBe(RenderPrimitiveType.Light2D);
     for (const l of PRIMITIVE_LIBRARIES) {

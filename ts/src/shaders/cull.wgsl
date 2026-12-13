@@ -91,17 +91,21 @@ fn cull_main(@builtin(global_invocation_id) gid: vec3u) {
 
         if (visible) {
             let metaVal = renderMeta[idx * 2u + 1u];
-            primType = min(metaVal & 0xFFu, NUM_PRIM_TYPES - 1u);
+            if ((metaVal & 0x80u) != 0u) {
+                visible = false;
+            } else {
+                primType = min(metaVal & 0x7Fu, NUM_PRIM_TYPES - 1u);
 
-            // Bit 8 of renderMeta = transparency flag
-            isTransparent = (metaVal & 0x100u) != 0u;
+                // Bit 8 of renderMeta = transparency flag
+                isTransparent = (metaVal & 0x100u) != 0u;
 
-            // Determine texture tier bucket from packed texture index:
-            // bit 31 = overflow flag, bits 18-16 = tier, bits 15-0 = layer
-            let texIdx = texIndices[idx];
-            let tier = (texIdx >> 16u) & 7u;
-            let isOverflow = (texIdx >> 31u) & 1u;
-            bucket = select(0u, 1u, tier > 0u || isOverflow > 0u);
+                // Determine texture tier bucket from packed texture index:
+                // bit 31 = overflow flag, bits 18-16 = tier, bits 15-0 = layer
+                let texIdx = texIndices[idx];
+                let tier = (texIdx >> 16u) & 7u;
+                let isOverflow = (texIdx >> 31u) & 1u;
+                bucket = select(0u, 1u, tier > 0u || isOverflow > 0u);
+            }
         }
     }
 

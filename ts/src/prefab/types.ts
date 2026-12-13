@@ -20,6 +20,7 @@ export interface PrefabNode {
   primitive?: number;
   primParams?: Record<string, number>;
   mesh?: number;
+  visible?: boolean;
   data?: Record<string, unknown>;
 }
 

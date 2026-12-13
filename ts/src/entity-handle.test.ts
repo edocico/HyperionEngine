@@ -14,6 +14,7 @@ function mockProducer(): BackpressuredProducer {
     setScale: vi.fn(() => true),
     setDepth: vi.fn(() => true),
     setTransparent: vi.fn(() => true),
+    setVisible: vi.fn(() => true),
     setTextureLayer: vi.fn(() => true),
     setMeshHandle: vi.fn(() => true),
     setRenderPrimitive: vi.fn(() => true),
@@ -136,6 +137,17 @@ describe('EntityHandle', () => {
     const result = h.opaque();
     expect(result).toBe(h);
     expect(p.setTransparent).toHaveBeenCalledWith(2, 0);
+  });
+
+  it('visible(), hide(), and show() send SetVisible (P7)', () => {
+    const p = mockProducer();
+    const h = new EntityHandle(9, p);
+    expect((h as any).visible(false)).toBe(h);
+    expect((p as any).setVisible).toHaveBeenLastCalledWith(9, false);
+    expect((h as any).show()).toBe(h);
+    expect((p as any).setVisible).toHaveBeenLastCalledWith(9, true);
+    expect((h as any).hide()).toBe(h);
+    expect((p as any).setVisible).toHaveBeenLastCalledWith(9, false);
   });
 
   it('fluent texture returns this', () => {

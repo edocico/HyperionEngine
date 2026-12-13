@@ -43,15 +43,14 @@ struct CameraUniform {
 // keep the default, and the checks on it fold away. Declared here, not in the
 // generated entry points: line_vs reads it too, also in the uber module.
 override OCCLUDER_PASS: bool = false;
-// renderMeta[slot*2+1] bit 9 (castsShadow). It must match
-// RENDER_META_CASTS_SHADOW_BIT in components.rs; occluder-seed-stage.test.ts
-// compares the two.
+// renderMeta[slot*2+1] bit 7 (hidden) and bit 9 (castsShadow).
+const HIDDEN_BIT: u32 = 1u << 7u;
 const CASTS_SHADOW_BIT: u32 = 1u << 9u;
-// Whether an entity is in the occluder set being seeded: it casts, and its
-// mask (renderMeta bits 16-31, 0 = every layer) meets the set's layers.
+// Whether an entity is in the occluder set being seeded: it is visible, it
+// casts, and its mask (renderMeta bits 16-31, 0 = every layer) meets the set's layers.
 fn castsInto(meta1: u32, layers: u32) -> bool {
     let mask = select(meta1 >> 16u, 0xFFFFu, (meta1 >> 16u) == 0u);
-    return (meta1 & CASTS_SHADOW_BIT) != 0u && (mask & layers) != 0u;
+    return (meta1 & HIDDEN_BIT) == 0u && (meta1 & CASTS_SHADOW_BIT) != 0u && (mask & layers) != 0u;
 }
 // renderMeta[slot*2+1] bit 10 (receivesLight), RENDER_META_RECEIVES_LIGHT_BIT
 // in components.rs; forward-pass.test.ts compares the two.

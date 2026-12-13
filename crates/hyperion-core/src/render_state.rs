@@ -7,9 +7,9 @@
 use hecs::World;
 
 use crate::components::{
-    Active, BoundingRadius, Depth, ExternalId, LightFlags, MeshHandle, ModelMatrix, Parent,
+    Active, BoundingRadius, Depth, ExternalId, Hidden, LightFlags, MeshHandle, ModelMatrix, Parent,
     Position, PrimitiveParams, RenderPrimitive, TextureLayerIndex, Transform2D, Transparent,
-    RENDER_META_TRANSPARENT_BIT,
+    RENDER_META_HIDDEN_BIT, RENDER_META_PRIM_TYPE_MASK, RENDER_META_TRANSPARENT_BIT,
 };
 
 /// Compact bitset for tracking dirty flags per entity slot.
@@ -350,6 +350,9 @@ impl RenderState {
             // flags, exactly as `write_slot` does — the population paths used to
             // disagree here (audit 2026-07, P3-1).
             self.gpu_render_meta.push(mesh.0);
+            let prim_word = (prim.0 as u32) & RENDER_META_PRIM_TYPE_MASK;
+            let hidden_bit =
+                u32::from(world.get::<&Hidden>(entity).is_ok()) * RENDER_META_HIDDEN_BIT;
             let transparent_bit =
                 u32::from(world.get::<&Transparent>(entity).is_ok()) * RENDER_META_TRANSPARENT_BIT;
             let light_bits = world
@@ -357,7 +360,7 @@ impl RenderState {
                 .map(|f| f.bits())
                 .unwrap_or(0);
             self.gpu_render_meta
-                .push(prim.0 as u32 | transparent_bit | light_bits);
+                .push(prim_word | hidden_bit | transparent_bit | light_bits);
 
             // Texture indices (1 u32)
             self.gpu_tex_indices.push(tex.0);
@@ -659,16 +662,18 @@ impl RenderState {
         // bit 8 (audit 2026-07, P3-2).
         let prim_word = world
             .get::<&RenderPrimitive>(entity)
-            .map(|p| p.0 as u32)
+            .map(|p| (p.0 as u32) & RENDER_META_PRIM_TYPE_MASK)
             .unwrap_or(0);
-        // Bit 8 = Transparent, bits 9-31 = LightFlags.
+        // Bit 7 = Hidden, bit 8 = Transparent, bits 9-31 = LightFlags.
+        let hidden_bit =
+            u32::from(world.get::<&Hidden>(entity).is_ok()) * RENDER_META_HIDDEN_BIT;
         let transparent_bit =
             u32::from(world.get::<&Transparent>(entity).is_ok()) * RENDER_META_TRANSPARENT_BIT;
         let light_bits = world
             .get::<&LightFlags>(entity)
             .map(|f| f.bits())
             .unwrap_or(0);
-        self.gpu_render_meta[s * 2 + 1] = prim_word | transparent_bit | light_bits;
+        self.gpu_render_meta[s * 2 + 1] = prim_word | hidden_bit | transparent_bit | light_bits;
 
         if let Ok(tex) = world.get::<&TextureLayerIndex>(entity) {
             self.gpu_tex_indices[s] = tex.0;
@@ -752,16 +757,18 @@ impl RenderState {
         // bit 8 (audit 2026-07, P3-2).
         let prim_word = world
             .get::<&RenderPrimitive>(entity)
-            .map(|p| p.0 as u32)
+            .map(|p| (p.0 as u32) & RENDER_META_PRIM_TYPE_MASK)
             .unwrap_or(0);
-        // Bit 8 = Transparent, bits 9-31 = LightFlags.
+        // Bit 7 = Hidden, bit 8 = Transparent, bits 9-31 = LightFlags.
+        let hidden_bit =
+            u32::from(world.get::<&Hidden>(entity).is_ok()) * RENDER_META_HIDDEN_BIT;
         let transparent_bit =
             u32::from(world.get::<&Transparent>(entity).is_ok()) * RENDER_META_TRANSPARENT_BIT;
         let light_bits = world
             .get::<&LightFlags>(entity)
             .map(|f| f.bits())
             .unwrap_or(0);
-        self.gpu_render_meta[s * 2 + 1] = prim_word | transparent_bit | light_bits;
+        self.gpu_render_meta[s * 2 + 1] = prim_word | hidden_bit | transparent_bit | light_bits;
         if let Ok(tex) = world.get::<&TextureLayerIndex>(entity) {
             self.gpu_tex_indices[s] = tex.0;
         }
@@ -1055,7 +1062,10 @@ impl RenderState {
         let n = self.gpu_count as usize;
         self.transparent_count = self.gpu_render_meta[..n * 2]
             .chunks_exact(2)
-            .filter(|row| row[1] & RENDER_META_TRANSPARENT_BIT != 0)
+            .filter(|row| {
+                (row[1] & RENDER_META_TRANSPARENT_BIT != 0)
+                    && (row[1] & RENDER_META_HIDDEN_BIT == 0)
+            })
             .count() as u32;
     }
 
@@ -2307,6 +2317,39 @@ mod tests {
         ));
         rs.write_slot(slot, &world, plain);
         assert_eq!(rs.gpu_render_meta[slot as usize * 2 + 1], 0);
+    }
+
+    #[test]
+    fn hidden_bit_7_encoded_in_all_paths_and_excluded_from_recount_transparent() {
+        use crate::components::Hidden;
+        let mut world = World::new();
+        let ent = world.spawn((
+            Position(Vec3::ZERO),
+            Rotation(Quat::IDENTITY),
+            Scale(Vec3::ONE),
+            ModelMatrix([0.0; 16]),
+            BoundingRadius(1.0),
+            TextureLayerIndex(0),
+            MeshHandle(0),
+            RenderPrimitive(4),
+            PrimitiveParams([0.0; 8]),
+            ExternalId(1),
+            Active,
+            Transparent(1),
+            Hidden(1),
+        ));
+        let mut legacy = RenderState::new();
+        legacy.collect_gpu(&world);
+        assert_eq!(legacy.gpu_render_meta[1] & (1 << 7), 1 << 7);
+        assert_eq!(legacy.transparent_count(), 0, "hidden transparent excluded from recount");
+
+        let mut retained = RenderState::new();
+        let slot = retained.assign_slot(ent);
+        retained.write_slot(slot, &world, ent);
+        retained.recount_transparent();
+        assert_eq!(retained.gpu_render_meta[slot as usize * 2 + 1] & (1 << 7), 1 << 7);
+        assert_eq!(retained.gpu_render_meta[slot as usize * 2 + 1] & 0x7F, 4);
+        assert_eq!(retained.transparent_count(), 0);
     }
 
     // --- Depth SoA column tests ---
