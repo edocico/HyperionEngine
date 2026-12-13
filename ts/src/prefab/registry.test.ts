@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { PrefabRegistry } from './registry';
 import type { Hyperion } from '../hyperion';
+import type { TextureHandle } from '../types';
 import type { EntityHandle } from '../entity-handle';
 import type { BackpressuredProducer } from '../backpressure';
 import type { PrefabTemplate } from './types';
@@ -246,7 +247,7 @@ describe('PrefabRegistry', () => {
       spawn: vi.fn(() => { const h = mockHandle(); handles.push(h); return h; }),
     } as unknown as Hyperion;
     const reg = new PrefabRegistry(engine);
-    reg.register('textured', { root: { texture: 42, mesh: 7, primitive: RenderPrimitiveType.Quad } });
+    reg.register('textured', { root: { texture: 42 as TextureHandle, mesh: 7, primitive: RenderPrimitiveType.Quad } });
     reg.spawn('textured');
     expect(handles[0].texture).toHaveBeenCalledWith(42);
     expect(handles[0].mesh).toHaveBeenCalledWith(7);

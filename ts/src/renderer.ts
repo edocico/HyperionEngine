@@ -419,6 +419,7 @@ export async function createRenderer(
   registerTextureViews();
   textureManager.onViewsChanged = registerTextureViews;
   resources.setSampler('texSampler', textureManager.getSampler());
+  resources.setSampler('texSamplerNearest', textureManager.getNearestSampler());
 
   // --- 5. Create intermediate scene-hdr texture for post-processing ---
   const initWidth = Math.max(1, Math.floor(canvas.width || 1));

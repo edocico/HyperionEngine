@@ -1,5 +1,22 @@
 export { Hyperion } from './hyperion';
-export type { HyperionConfig, ResolvedConfig, HyperionStats, MemoryStats, CompactOptions, TextureHandle, SpawnOptions, PhysicsConfigOptions, ResolvedPhysicsConfig } from './types';
+export type {
+  HyperionConfig,
+  ResolvedConfig,
+  HyperionStats,
+  MemoryStats,
+  CompactOptions,
+  TextureHandle,
+  LoadTextureOptions,
+  TextureInfo,
+  TiledTexture,
+  TiledTextureTile,
+  StandaloneTexture,
+  KTX2Variants,
+  SpawnOptions,
+  PhysicsConfigOptions,
+  ResolvedPhysicsConfig,
+} from './types';
+export { withNearestFilter, packTextureIndex, unpackTextureIndex } from './texture-manager';
 export {
   WasmBuildError,
   WorkerStartError,

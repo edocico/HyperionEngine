@@ -353,8 +353,10 @@ describe('behaviour kept from the six shaders', () => {
   });
 
   it('quad, line and bezier answer packed index 0 white; gradient and box shadow never sample', () => {
-    const answersWhite = (l: (typeof PRIMITIVE_LIBRARIES)[number]) => reachableFrom(typeModules[l.type], `${l.prefix}shade`).has('sampleTierOrWhite');
-    const samples = (l: (typeof PRIMITIVE_LIBRARIES)[number]) => reachableFrom(typeModules[l.type], `${l.prefix}shade`).has('sampleTier');
+    const answersWhite = (l: (typeof PRIMITIVE_LIBRARIES)[number]) =>
+      reachableFrom(typeModules[l.type], `${l.prefix}shade`).has('sampleTierOrWhiteLod');
+    const samples = (l: (typeof PRIMITIVE_LIBRARIES)[number]) =>
+      reachableFrom(typeModules[l.type], `${l.prefix}shade`).has('sampleTierLod');
     expect(PRIMITIVE_LIBRARIES.filter(answersWhite).map((l) => l.name)).toEqual(['quad', 'line', 'bezier']);
     expect(PRIMITIVE_LIBRARIES.filter(samples).map((l) => l.name)).toEqual(['quad', 'line', 'msdf-text', 'bezier']);
   });

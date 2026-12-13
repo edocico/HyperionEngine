@@ -46,6 +46,7 @@ function setUpOnPool(
     pool.setTextureView(name, { name } as unknown as GPUTextureView);
   }
   pool.setSampler('texSampler', {} as GPUSampler);
+  pool.setSampler('texSamplerNearest', {} as GPUSampler);
 
   const savedSources = { ...ForwardPass.SHADER_SOURCES };
   const savedUber = ForwardPass.UBER_SOURCE;
@@ -218,7 +219,7 @@ describe('ForwardPass @group(2): the light buffer', () => {
     const { pipelineLayouts, layouts } = setUpForward();
     expect(pipelineLayouts.length).toBeGreaterThan(0);
     for (const pl of pipelineLayouts) expect([...pl.bindGroupLayouts]).toHaveLength(3);
-    // Group 0 has 6 entries, group 1 has 9: group 2 is the one with 3.
+    // Group 0 has 6 entries, group 1 has 10: group 2 is the one with 3.
     const group2 = layouts.find((l) => [...l.entries].length === 3)!;
     const entries = [...group2.entries].sort((a, b) => a.binding - b.binding);
     expect(entries.map((e) => e.binding)).toEqual([0, 1, 2]);
@@ -376,28 +377,28 @@ const WHITE_AT_INDEX_0: PrimitiveLibraryName[] = ['quad', 'line', 'bezier'];
 
 describe('packed index 0: white in every tier-sampling primitive, no light in light-accum.wgsl (layer 0 there)', () => {
   it('sampleTierOrWhite returns white for packed index 0 before it samples a tier', () => {
-    const fn = body(prelude, 'sampleTierOrWhite');
+    const fn = body(prelude, 'sampleTierOrWhiteLod');
     // The untextured check returns white itself, as the per-file shaders did.
     const untextured = fn.search(/in\.isOverflow == 0u && in\.texTier == 0u && in\.texLayer == 0u\s*\)\s*\{\s*return vec4f\(1\.0\);/);
     expect(untextured, 'the untextured early return').toBeGreaterThan(-1);
-    expect(fn.indexOf('sampleTier(image)')).toBeGreaterThan(untextured);
+    expect(fn.indexOf('sampleTierLod(image, lod)')).toBeGreaterThan(untextured);
     expect(fn).not.toMatch(/textureSample/);
   });
 
   // Round step 8 (sub-decision 2 (e)): a tier image is drawn upright in its
   // primitive's local frame, its first row along local +y. The local uv grows
   // toward +y (quad_vs: position + 0.5) and texture memory keeps the image's
-  // row order (no flipY at upload), so sampleTierOrWhite turns v over once,
+  // row order (no flipY at upload), so sampleTierOrWhiteLod turns v over once,
   // after the white answer. No library changes its vertex uv, and msdf, whose
   // atlas rect is in texture coordinates, keeps the raw sampleTier.
-  it('a tier image is drawn upright: sampleTierOrWhite turns v over after the white answer, the one turn-over of every composed module, and no vertex uv changes', () => {
-    const fn = body(prelude, 'sampleTierOrWhite');
+  it('a tier image is drawn upright: sampleTierOrWhiteLod turns v over after the white answer, the one turn-over of every composed module, and no vertex uv changes', () => {
+    const fn = body(prelude, 'sampleTierOrWhiteLod');
     const white = fn.search(/in\.isOverflow == 0u && in\.texTier == 0u && in\.texLayer == 0u\s*\)\s*\{\s*return vec4f\(1\.0\);\s*\}/);
-    const flip = fn.search(/var image = in;\s*image\.uv = vec2f\(in\.uv\.x, 1\.0 - in\.uv\.y\);\s*return sampleTier\(image\);/);
+    const flip = fn.search(/var image = in;\s*image\.uv = vec2f\(in\.uv\.x, 1\.0 - in\.uv\.y\);\s*return sampleTierLod\(image, lod\);/);
     expect(white, 'the white answer').toBeGreaterThan(-1);
     expect(flip, 'the flip, then the raw sample').toBeGreaterThan(white);
-    expect(body(prelude, 'sampleTier'), 'sampleTier stays in texture coordinates').not.toMatch(/1\.0 - in\.uv/);
-    // Once per composed module, in sampleTierOrWhite: a second turn-over in a library's <p>_shade or <p>_fs would
+    expect(body(prelude, 'sampleTierLod'), 'sampleTierLod stays in texture coordinates').not.toMatch(/1\.0 - in\.uv/);
+    // Once per composed module, in sampleTierOrWhiteLod: a second turn-over in a library's <p>_shade or <p>_fs would
     // draw that library's images upside down again, and no other headless test sees it (on the GPU, 2D Twins reads
     // a textured quad and a textured line only). Match any `<ident>.uv.y` so a flip on a copy is caught too (5h).
     const flips = (text: string): number => text.match(/1\.0\s*-\s*\w+\.uv\.y/g)?.length ?? 0;
@@ -408,7 +409,7 @@ describe('packed index 0: white in every tier-sampling primitive, no light in li
       count: flips(src),
       in: topLevelDecls(src).filter((d) => d.kind === 'fn' && flips(body(src, d.name)) > 0).map((d) => d.name),
     }));
-    expect(found).toEqual(composed.map(([name]) => ({ module: name, count: 1, in: ['sampleTierOrWhite'] })));
+    expect(found).toEqual(composed.map(([name]) => ({ module: name, count: 1, in: ['sampleTierOrWhiteLod'] })));
     for (const name of ['quad', 'bezier'] as PrimitiveLibraryName[]) {
       expect(body(moduleOf(name), fnOf(name, 'vs'))).toMatch(/unitQuadVertex\(position, entityIdx, position\.xy \+ 0\.5\)/);
     }
@@ -417,21 +418,23 @@ describe('packed index 0: white in every tier-sampling primitive, no light in li
     expect(body(moduleOf('msdf-text'), fnOf('msdf-text', 'shade'))).toMatch(/let msdf = sampleTier\(in\);/);
   });
 
-  it('sampleTier is the one function that samples the tiers: all eight, with textureSampleLevel', () => {
-    const fn = body(prelude, 'sampleTier');
+  it('sampleTierLod is the one function that samples the tiers: all eight x 2 samplers, with textureSampleLevel', () => {
+    const fn = body(prelude, 'sampleTierLod');
     for (const tier of TIERS) {
-      expect(fn).toMatch(new RegExp(`textureSampleLevel\\(\\s*${tier}\\s*,\\s*texSampler\\s*,\\s*in\\.uv\\s*,\\s*in\\.texLayer\\s*,\\s*0\\.0\\s*\\)`));
+      expect(fn).toMatch(new RegExp(`textureSampleLevel\\(\\s*${tier}\\s*,\\s*texSampler\\s*,\\s*in\\.uv\\s*,\\s*in\\.texLayer\\s*,\\s*lod\\s*\\)`));
+      expect(fn).toMatch(new RegExp(`textureSampleLevel\\(\\s*${tier}\\s*,\\s*texSamplerNearest\\s*,\\s*in\\.uv\\s*,\\s*in\\.texLayer\\s*,\\s*0\\.0\\s*\\)`));
     }
     const samplers = [...callGraph(uber)].filter(([, refs]) => TIERS.some((t) => refs.has(t))).map(([name]) => name);
-    expect(samplers).toEqual(['sampleTier']);
+    expect(samplers).toEqual(['sampleTierLod']);
   });
 
-  it.each(WHITE_AT_INDEX_0)('%s: its coverage function takes the colour from sampleTierOrWhite, never sampleTier', (name) => {
+  it.each(WHITE_AT_INDEX_0)('%s: its coverage function takes the colour from sampleTierOrWhite(Lod), never sampleTier(Lod)', (name) => {
     for (const src of [moduleOf(name), uber]) {
       const refs = callGraph(src).get(fnOf(name, 'shade'));
       expect(refs, fnOf(name, 'shade')).toBeDefined();
-      expect(refs!.has('sampleTierOrWhite')).toBe(true);
+      expect(refs!.has('sampleTierOrWhite') || refs!.has('sampleTierOrWhiteLod')).toBe(true);
       expect(refs!.has('sampleTier')).toBe(false);
+      expect(refs!.has('sampleTierLod')).toBe(false);
     }
   });
 
@@ -470,15 +473,17 @@ describe('packed index 0: white in every tier-sampling primitive, no light in li
     expect(untextured, 'the untextured early return').toBeGreaterThan(-1);
     expect(untextured).toBeLessThan(vs.indexOf('out.uv = position.xy + 0.5;'));
     expect(light).not.toMatch(/sampleTierOrWhite/);
-    // sampleTier samples the tiers; cookieLayers only counts their layers.
+    // sampleTierLod samples the tiers; cookieLayers only counts their layers.
     const readers = [...callGraph(light)].filter(([, refs]) => TIERS.some((t) => refs.has(t))).map(([name]) => name);
-    expect(readers).toEqual(['sampleTier', 'cookieLayers']);
+    expect(readers).toEqual(['sampleTierLod', 'cookieLayers']);
     expect(body(light, 'cookieLayers')).not.toMatch(/textureSample/);
     expect(reachableFrom(light, 'fs_main').has('sampleTier')).toBe(true);
+    expect(reachableFrom(light, 'fs_main').has('sampleTierLod')).toBe(true);
     expect(reachableFrom(light, 'fs_main').has('cookieLayers')).toBe(true);
-    expect(reachableFrom(light, 'vs_main').has('sampleTier')).toBe(false);
+    expect(reachableFrom(light, 'vs_main').has('sampleTierLod')).toBe(false);
     for (const tier of TIERS) {
-      expect(body(light, 'sampleTier')).toMatch(new RegExp(`textureSampleLevel\\(\\s*${tier}\\s*,\\s*texSampler\\s*,\\s*in\\.uv\\s*,\\s*in\\.texLayer\\s*,\\s*0\\.0\\s*\\)`));
+      expect(body(light, 'sampleTierLod')).toMatch(new RegExp(`textureSampleLevel\\(\\s*${tier}\\s*,\\s*texSampler\\s*,\\s*in\\.uv\\s*,\\s*in\\.texLayer\\s*,\\s*lod\\s*\\)`));
+      expect(body(light, 'sampleTierLod')).toMatch(new RegExp(`textureSampleLevel\\(\\s*${tier}\\s*,\\s*texSamplerNearest\\s*,\\s*in\\.uv\\s*,\\s*in\\.texLayer\\s*,\\s*0\\.0\\s*\\)`));
     }
   });
 });

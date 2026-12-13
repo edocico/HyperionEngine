@@ -595,13 +595,13 @@ describe("mipmap support", () => {
   });
 
   it("sampler uses trilinear filtering (mipmapFilter: linear)", () => {
-    let samplerDesc: any = null;
+    const samplerDescs: any[] = [];
     const device = {
       ...createMockDevice(),
-      createSampler: (desc: any) => { samplerDesc = desc; return {}; },
+      createSampler: (desc: any) => { samplerDescs.push(desc); return {}; },
     } as unknown as GPUDevice;
     new TextureManager(device);
-    expect(samplerDesc.mipmapFilter).toBe("linear");
+    expect(samplerDescs.find((s) => s.magFilter === "linear")?.mipmapFilter).toBe("linear");
   });
 });
 
@@ -827,5 +827,201 @@ describe("TextureManager inFlight URL deduplication (P1)", () => {
     const handle = await tm.loadTexture("flaky.png");
     expect(handle).toBeGreaterThan(0);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("TextureManager 2.0 (P7): nearest, generational freeList, unload/compact, aspect, mipmaps, tiling, KTX2", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("packs/unpacks nearest bit (bit 30) and 11-bit generation (bits 29-19) while preserving legacy bit patterns", () => {
+    const packed = packTextureIndex(2, 15, true, true, 123);
+    const u = unpackTextureIndex(packed);
+    expect(u).toEqual({ tier: 2, layer: 15, overflow: true, nearest: true, generation: 123 });
+    expect(packTextureIndex(2, 10)).toBe((2 << 16) | 10);
+  });
+
+  it("creates both linear and nearest samplers", () => {
+    const samplerDescs: GPUSamplerDescriptor[] = [];
+    const dev = {
+      createSampler: (d: GPUSamplerDescriptor) => { samplerDescs.push(d); return { d }; },
+      createTexture: (d: any) => ({ desc: d, createView: () => ({}), destroy: () => {} }),
+      queue: { writeTexture: () => {}, copyExternalImageToTexture: () => {}, submit: () => {} },
+      createCommandEncoder: () => ({ copyTextureToTexture: () => {}, finish: () => ({}) }),
+    } as unknown as GPUDevice;
+    const tm = new TextureManager(dev);
+    expect((tm as any).getNearestSampler()).toBeDefined();
+    expect(samplerDescs.some((s) => s.magFilter === "nearest" && s.minFilter === "nearest")).toBe(true);
+  });
+
+  it("reuses freed layers via freeList across >300 cyclic load/unload cycles without hitting MAX_LAYERS_PER_TIER", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) })));
+    vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: 64, height: 64, close: () => {} })));
+    const tm = new TextureManager(createMockDevice());
+
+    const seenLayers = new Set<number>();
+    const gens: number[] = [];
+    for (let i = 0; i < 320; i++) {
+      const h = await tm.loadTexture(`cycle-${i}.png`);
+      const u = unpackTextureIndex(h);
+      seenLayers.add(u.layer);
+      gens.push(u.generation);
+      expect((tm as any).unloadTexture(h)).toBe(true);
+      // Stale handle cannot be unloaded a second time
+      expect((tm as any).unloadTexture(h)).toBe(false);
+    }
+    expect(tm.getAllocatedLayers(0)).toBe(16);
+    expect(seenLayers.size).toBe(1); // Reused the exact slot after unload
+    expect(gens[0]).toBe(0);
+    expect(gens[1]).toBe(1);
+    expect(gens[2]).toBe(2);
+  });
+
+  it("ref-counts repeated URL loads and preserves ABA generation safety on getTextureInfo", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) })));
+    vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: 64, height: 64, close: () => {} })));
+    const tm = new TextureManager(createMockDevice());
+
+    const h1 = await tm.loadTexture("hero.png");
+    const h2 = await tm.loadTexture("hero.png");
+    expect((tm as any).getTextureInfo(h1)).not.toBeNull();
+    // 1st unload decrements refCount from 2 -> 1
+    expect((tm as any).unloadTexture(h1)).toBe(true);
+    expect((tm as any).getTextureInfo(h2)).not.toBeNull();
+    // 2nd unload releases the layer and bumps generation
+    expect((tm as any).unloadTexture(h2)).toBe(true);
+    expect((tm as any).getTextureInfo(h1)).toBeNull();
+  });
+
+  it("shrinkUnusedTiers destroys empty tiers and shrinks partially used tiers while firing onViewsChanged", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) })));
+    vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: 64, height: 64, close: () => {} })));
+    const tm = new TextureManager(createMockDevice());
+    const changed = vi.fn();
+    tm.onViewsChanged = changed;
+
+    const handles = [];
+    for (let i = 0; i < 20; i++) handles.push(await tm.loadTexture(`s-${i}.png`));
+    expect(tm.getAllocatedLayers(0)).toBe(32);
+
+    // Unload trailing 10 -> active high-water drops <= 16
+    for (let i = 10; i < 20; i++) expect((tm as any).unloadTexture(handles[i])).toBe(true);
+    (tm as any).shrinkUnusedTiers();
+    expect(tm.getAllocatedLayers(0)).toBe(16);
+
+    // Unload remaining 10 -> empty tier destroys texture and drops allocated to 0
+    for (let i = 0; i < 10; i++) expect((tm as any).unloadTexture(handles[i])).toBe(true);
+    (tm as any).shrinkUnusedTiers();
+    expect(tm.getAllocatedLayers(0)).toBe(0);
+    expect(changed.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("preserveAspect uploads non-square images without stretching and records normalized uvRect", async () => {
+    const createBitmapMock = vi.fn(async (_blob: any, opts?: any) => ({
+      width: opts?.resizeWidth ?? 120,
+      height: opts?.resizeHeight ?? 60,
+      close: () => {},
+    }));
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) })));
+    vi.stubGlobal("createImageBitmap", createBitmapMock);
+    const tm = new TextureManager(createMockDevice());
+
+    const h = await (tm as any).loadTexture("sheet.png", { preserveAspect: true, filter: "nearest" });
+    const u = unpackTextureIndex(h);
+    expect(u.tier).toBe(1); // max(120, 60) -> 128px tier
+    expect(u.nearest).toBe(true);
+    const info = (tm as any).getTextureInfo(h);
+    expect(info.width).toBe(120);
+    expect(info.height).toBe(60);
+    expect(info.uvRect).toEqual([0, 0, 120 / 128, 60 / 128]);
+    // 120x60 fits in 128 without resizing to square 128x128
+    expect(createBitmapMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("enables opt-in GPU mipmap generation on rgba8unorm tiers", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) })));
+    vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: 64, height: 64, close: () => {} })));
+    const created: GPUTextureDescriptor[] = [];
+    const dev = {
+      createSampler: () => ({}),
+      createShaderModule: () => ({}),
+      createRenderPipeline: () => ({}),
+      createBindGroup: () => ({}),
+      createTexture: (d: GPUTextureDescriptor) => {
+        created.push(d);
+        return { desc: d, createView: () => ({}), destroy: () => {} };
+      },
+      queue: { writeTexture: () => {}, copyExternalImageToTexture: () => {}, submit: () => {} },
+      createCommandEncoder: () => ({
+        copyTextureToTexture: () => {},
+        beginRenderPass: () => ({ setPipeline() {}, setBindGroup() {}, draw() {}, end() {} }),
+        finish: () => ({}),
+      }),
+    } as unknown as GPUDevice;
+    const tm = new TextureManager(dev);
+    const h = await (tm as any).loadTexture("mip.png", { mipmaps: true });
+    expect((tm as any).getTextureInfo(h).mipCount).toBe(mipLevelCount(64));
+    expect(created.some((d) => d.mipLevelCount === mipLevelCount(64))).toBe(true);
+  });
+
+  it("loadTiledTexture splits >512px image into Tier 3 tiles and unloadTiledTexture frees them", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) })));
+    vi.stubGlobal("createImageBitmap", vi.fn(async (_b: any, sx?: any, _sy?: number, sw?: number, sh?: number) => {
+      if (typeof sx === "number") return { width: sw!, height: sh!, close: () => {} };
+      return { width: 1200, height: 700, close: () => {} };
+    }));
+    const tm = new TextureManager(createMockDevice());
+    const tiled = await (tm as any).loadTiledTexture("world.png");
+    expect(tiled.cols).toBe(3);
+    expect(tiled.rows).toBe(2);
+    expect(tiled.tiles).toHaveLength(6);
+    expect(tiled.tiles[5].uvRect).toEqual([0, 0, 176 / 512, 188 / 512]);
+    expect((tm as any).unloadTiledTexture(tiled)).toBe(true);
+  });
+
+  it("selectKTX2Variant chooses format-matching variant", () => {
+    const bc7 = new TextureManager(createMockDevice(), { compressedFormat: "bc7-rgba-unorm" });
+    const astc = new TextureManager(createMockDevice(), { compressedFormat: "astc-4x4-unorm" });
+    const raw = new TextureManager(createMockDevice(), { compressedFormat: null });
+    const v = { bc7: "a.bc7.ktx2", astc: "a.astc.ktx2", rgba8: "a.rgba8.ktx2", fallback: "a.png" };
+    expect(bc7.selectKTX2Variant(v)).toBe("a.bc7.ktx2");
+    expect(astc.selectKTX2Variant(v)).toBe("a.astc.ktx2");
+    expect(raw.selectKTX2Variant(v)).toBe("a.rgba8.ktx2");
+    expect(bc7.selectKTX2Variant({ fallback: "a.png" })).toBe("a.png");
+  });
+
+  it("uploads pre-compressed R8G8B8A8 KTX2 directly to rgba8unorm tier and supports standalone textures", async () => {
+    const headerSize = 80;
+    const buf = new ArrayBuffer(headerSize + 24 + 64 * 64 * 4);
+    const view = new DataView(buf);
+    new Uint8Array(buf).set(KTX2_MAGIC, 0);
+    view.setUint32(12, 37, true); // VK_FORMAT.R8G8B8A8_UNORM
+    view.setUint32(20, 64, true);
+    view.setUint32(24, 64, true);
+    view.setUint32(40, 1, true);
+    view.setUint32(44, 0, true);
+    view.setBigUint64(headerSize, BigInt(headerSize + 24), true);
+    view.setBigUint64(headerSize + 8, BigInt(64 * 64 * 4), true);
+    view.setBigUint64(headerSize + 16, BigInt(64 * 64 * 4), true);
+
+    const destroyed: unknown[] = [];
+    const dev = {
+      ...createMockDevice(),
+      createTexture: (desc: any) => {
+        const t = { desc, createView: () => ({}), destroy: () => { destroyed.push(t); } };
+        return t;
+      },
+    } as unknown as GPUDevice;
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, arrayBuffer: async () => buf })));
+    const tm = new TextureManager(dev, { compressedFormat: null });
+    const h = await tm.loadTexture("raw.ktx2");
+    expect(unpackTextureIndex(h).layer).toBe(1);
+
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) })));
+    vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: 2048, height: 1024, close: () => {} })));
+    const st = await tm.loadStandaloneTexture("bg.png");
+    expect(st.width).toBe(2048);
+    expect(st.height).toBe(1024);
+    st.destroy();
+    expect(destroyed.length).toBeGreaterThanOrEqual(1);
   });
 });

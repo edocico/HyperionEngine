@@ -19,6 +19,8 @@ export interface KTX2Container {
 /** Well-known Vulkan format values used by KTX2. */
 export const VK_FORMAT = {
   UNDEFINED: 0,
+  R8G8B8A8_UNORM: 37,
+  R8G8B8A8_SRGB: 43,
   BC7_UNORM_BLOCK: 145,
   BC7_SRGB_BLOCK: 146,
   ASTC_4x4_UNORM_BLOCK: 157,
@@ -51,6 +53,9 @@ export function parseKTX2(buffer: ArrayBuffer): KTX2Container {
   const levelCount = view.getUint32(40, true);
   const supercompressionScheme = view.getUint32(44, true);
 
+  if (levelCount === 0) {
+    throw new Error('Invalid KTX2: levelCount must be > 0');
+  }
   const requiredSize = HEADER_SIZE + levelCount * LEVEL_INDEX_ENTRY_SIZE;
   if (buffer.byteLength < requiredSize) {
     throw new Error('Invalid KTX2: buffer too small for level index');
@@ -61,6 +66,9 @@ export function parseKTX2(buffer: ArrayBuffer): KTX2Container {
     const base = HEADER_SIZE + i * LEVEL_INDEX_ENTRY_SIZE;
     const byteOffset = Number(view.getBigUint64(base, true));
     const byteLength = Number(view.getBigUint64(base + 8, true));
+    if (byteOffset < 0 || byteLength < 0 || byteOffset + byteLength > buffer.byteLength) {
+      throw new Error(`Invalid KTX2: level ${i} extends past buffer bounds`);
+    }
     levels.push({ offset: byteOffset, length: byteLength });
   }
 

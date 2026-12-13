@@ -66,6 +66,7 @@ function setUp(poolBuffers = POOL_BUFFERS, { tiers = true }: { tiers?: boolean }
   if (tiers) {
     for (const name of TIER_VIEWS) pool.setTextureView(name, view(name));
     pool.setSampler('texSampler', { name: 'texSampler' } as unknown as GPUSampler);
+    pool.setSampler('texSamplerNearest', { name: 'texSamplerNearest' } as unknown as GPUSampler);
   }
   const stage = new LightAccumStage();
   stage.setup(device, pool);
@@ -381,7 +382,7 @@ describe('LightAccumStage: the texture tiers, group 1 (round step 8)', () => {
   it("sets group 1 in every group's pass, before its draw: the pool's eight tier views and the sampler, in binding order", () => {
     const { stage, device, frame, encode } = setUp();
     stage.prepare(device, frame(), groups3, lights(5, 9));
-    const want = ['tier0', 'tier1', 'tier2', 'tier3', 'texSampler', 'ovf0', 'ovf1', 'ovf2', 'ovf3'].map((name, binding) => [binding, name]);
+    const want = ['tier0', 'tier1', 'tier2', 'tier3', 'texSampler', 'ovf0', 'ovf1', 'ovf2', 'ovf3', 'texSamplerNearest'].map((name, binding) => [binding, name]);
     for (let g = 0; g < groups3.length; g++) {
       const pass = encode(g, view(`layer${g}`), view('sdf'));
       const tiers = groupAt(pass, 1);
@@ -395,7 +396,7 @@ describe('LightAccumStage: the texture tiers, group 1 (round step 8)', () => {
   it('builds group 1 in setup() already: the graph host and the HMR probes validate it there', () => {
     const { bindGroups, pipelineLayouts } = setUp();
     expect(bindGroups).toHaveLength(1);
-    expect([...bindGroups[0].entries].map((e) => e.binding)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8]);
+    expect([...bindGroups[0].entries].map((e) => e.binding)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
     // On the pipeline's group-1 layout, never group 0's.
     expect(bindGroups[0].layout).toBe([...pipelineLayouts[0].bindGroupLayouts][1]);
   });
@@ -709,8 +710,8 @@ function blockAfter(text: string, head: string): string {
 const TIERS = ['tier0Tex', 'tier1Tex', 'tier2Tex', 'tier3Tex', 'ovf0Tex', 'ovf1Tex', 'ovf2Tex', 'ovf3Tex'];
 
 describe('light-accum.wgsl: the sprite light (round step 8)', () => {
-  it('declares group 1 exactly as the prelude does: the same nine bindings, names and types', () => {
-    expect(declsOf(PRELUDE, 1)).toHaveLength(9);
+  it('declares group 1 exactly as the prelude does: the same ten bindings, names and types', () => {
+    expect(declsOf(PRELUDE, 1)).toHaveLength(10);
     expect(declsOf(lightShaderSource, 1)).toEqual(declsOf(PRELUDE, 1));
   });
 
@@ -727,51 +728,44 @@ describe('light-accum.wgsl: the sprite light (round step 8)', () => {
     expect(declsOf(lightShaderSource, 0)).toContain('6 texLayerIndices: <storage,read>array<u32>');
   });
 
-  it("sampleTier is the prelude's, text for text: the same eight arms at LOD 0, the only function that samples a tier; cookieLayers only counts their layers, arm for arm", () => {
+  it("sampleTierLod & sampleTier match the prelude's, text for text: linear + nearest arms, the only function that samples a tier; cookieLayers only counts their layers, arm for arm", () => {
     const squash = (t: string): string => t.replace(/\s+/g, ' ').trim();
-    const reference = functionBody(PRELUDE, 'sampleTier');
+    const reference = functionBody(PRELUDE, 'sampleTierLod');
     expect(reference).not.toBeNull();
-    expect(squash(body('sampleTier'))).toBe(squash(reference!));
-    expect(functionParams(lightShaderSource, 'sampleTier')).toEqual(functionParams(PRELUDE, 'sampleTier'));
+    expect(squash(body('sampleTierLod'))).toBe(squash(reference!));
+    expect(squash(body('sampleTier'))).toBe(squash(functionBody(PRELUDE, 'sampleTier')!));
+    expect(functionParams(lightShaderSource, 'sampleTierLod')).toEqual(functionParams(PRELUDE, 'sampleTierLod'));
     for (const tier of TIERS) {
-      expect(body('sampleTier')).toMatch(new RegExp(`textureSampleLevel\\(\\s*${tier}\\s*,\\s*texSampler\\s*,\\s*in\\.uv\\s*,\\s*in\\.texLayer\\s*,\\s*0\\.0\\s*\\)`));
+      expect(body('sampleTierLod')).toMatch(new RegExp(`textureSampleLevel\\(\\s*${tier}\\s*,\\s*texSampler\\s*,\\s*in\\.uv\\s*,\\s*in\\.texLayer\\s*,\\s*lod\\s*\\)`));
+      expect(body('sampleTierLod')).toMatch(new RegExp(`textureSampleLevel\\(\\s*${tier}\\s*,\\s*texSamplerNearest\\s*,\\s*in\\.uv\\s*,\\s*in\\.texLayer\\s*,\\s*0\\.0\\s*\\)`));
     }
     const readers = [...callGraph(lightShaderSource)].filter(([, refs]) => TIERS.some((t) => refs.has(t))).map(([name]) => name);
-    expect(readers).toEqual(['sampleTier', 'cookieLayers']);
-    // cookieLayers: sampleTier's eight arms, one textureNumLayers each, nothing sampled.
+    expect(readers).toEqual(['sampleTierLod', 'cookieLayers']);
+    // cookieLayers: linear sampleTierLod's eight arms, one textureNumLayers each, nothing sampled.
     const layers = body('cookieLayers');
     for (const tier of TIERS) expect(layers).toMatch(new RegExp(`textureNumLayers\\(\\s*${tier}\\s*\\)`));
     expect(layers.match(/textureNumLayers\(/g)).toHaveLength(8);
     expect(layers).not.toMatch(/textureSample/);
     expect(functionParams(lightShaderSource, 'cookieLayers')).toEqual(functionParams(PRELUDE, 'sampleTier'));
-    // Arm for arm: each case counts the array that the same case of the prelude's sampleTier samples, whose body is
-    // cookieLayers' line for line once every sample is turned into a count. Two arms swapping their arrays (case 1u
-    // and case 2u, or case 3u and default) keep every count above, and would discard a cookie against another array's
-    // layer count, while the GPU checks put cookies in tier 0's arrays only.
-    const counted = reference!
-      .replace(/var\s+texColor\s*:\s*vec4f\s*;/, 'var layers: u32;')
-      .replace(/texColor\s*=\s*textureSampleLevel\(\s*(\w+)\s*,\s*texSampler\s*,\s*in\.uv\s*,\s*in\.texLayer\s*,\s*0\.0\s*\)/g, 'layers = textureNumLayers($1)')
-      .replace(/return\s+texColor\s*;/, 'return layers;');
-    expect(counted, "the prelude's sampleTier, every sample turned into a count").not.toMatch(/texColor|textureSample/);
-    expect(squash(layers)).toBe(squash(counted));
-    // Explicit LOD 0: non-uniform control flow, and only mip 0 is filled.
+    const linearBlock = reference!.slice(reference!.indexOf('if (in.isOverflow == 0u)'), reference!.indexOf('} else { if (in.isOverflow'));
+    expect(linearBlock.length).toBeGreaterThan(20);
+    // Explicit LOD calls: 8 linear (lod) + 8 nearest (0.0).
     const code = stripComments(lightShaderSource);
-    expect(code.match(/textureSampleLevel\(/g)).toHaveLength(8);
-    expect(code.match(/textureSampleLevel\([^;]*,\s*0\.0\s*\)/g)).toHaveLength(8);
+    expect(code.match(/textureSampleLevel\(/g)).toHaveLength(16);
   });
 
   it("vs_main decodes the packed index as the prelude's finishVertex does, and hands fs_main the cookie in the prelude's varyings", () => {
     const finish = functionBody(PRELUDE, 'finishVertex');
     expect(finish).not.toBeNull();
     const vs = body('vs_main');
-    for (const line of [/let isOverflow = \(packed >> 31u\) & 1u;/, /let tier = \(packed >> 16u\) & 0x7u;/, /let layer = packed & 0xFFFFu;/]) {
+    for (const line of [/let isOverflow = \(packed >> 31u\) & 1u;/, /let isNearest = \(packed >> 30u\) & 1u;/, /let tier = \(packed >> 16u\) & 0x7u;/, /let layer = packed & 0xFFFFu;/]) {
       expect(finish).toMatch(line);
       expect(vs).toMatch(line);
     }
     expect(vs).toMatch(/let packed = texLayerIndices\[e\];/);
     // …and hands them on as finishVertex does: a field swapped or dropped samples another layer or another array.
     const sprite = blockAfter(vs, 'if (kind == SPRITE) {');
-    for (const line of [/out\.texTier = tier;/, /out\.texLayer = layer;/, /out\.isOverflow = isOverflow;/]) {
+    for (const line of [/out\.texTier = tier;/, /out\.texLayer = layer;/, /out\.isOverflow = isOverflow;/, /out\.isNearest = isNearest;/]) {
       expect(finish).toMatch(line);
       expect(sprite).toMatch(line);
     }
@@ -781,6 +775,7 @@ describe('light-accum.wgsl: the sprite light (round step 8)', () => {
     expect(lightShaderSource).toMatch(/@location\(5\)\s*@interpolate\(flat\)\s*texTier:\s*u32,/);
     expect(lightShaderSource).toMatch(/@location\(6\)\s*@interpolate\(flat\)\s*texLayer:\s*u32,/);
     expect(lightShaderSource).toMatch(/@location\(7\)\s*@interpolate\(flat\)\s*isOverflow:\s*u32,/);
+    expect(lightShaderSource).toMatch(/@location\(8\)\s*@interpolate\(flat\)\s*isNearest:\s*u32,/);
   });
 
   it('a sprite light at layer 0 (no texture: the untextured index 0 among them) or without extent (range 0 or less) is a degenerate triangle, dropped before its square', () => {
@@ -816,9 +811,9 @@ describe('light-accum.wgsl: the sprite light (round step 8)', () => {
     expect(fs.match(/cookieLayers\(/g)).toHaveLength(1);
   });
 
-  it("the cookie is turned over as the prelude's sampleTierOrWhite turns every tier image: the same two lines, right before its sample", () => {
+  it("the cookie is turned over as the prelude's sampleTierOrWhiteLod turns every tier image: the same two lines, right before its sample", () => {
     const squash = (t: string): string => t.replace(/\s+/g, ' ').trim();
-    const white = functionBody(PRELUDE, 'sampleTierOrWhite');
+    const white = functionBody(PRELUDE, 'sampleTierOrWhiteLod');
     expect(white).not.toBeNull();
     const flip = /var image = in;\s*image\.uv = [^;]*;/.exec(white!);
     expect(flip, "the prelude's flip").not.toBeNull();

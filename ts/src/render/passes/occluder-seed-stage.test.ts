@@ -55,6 +55,7 @@ function setUp(sources: Record<number, string>) {
     pool.setTextureView(name, { name } as unknown as GPUTextureView);
   }
   pool.setSampler('texSampler', {} as GPUSampler);
+  pool.setSampler('texSamplerNearest', {} as GPUSampler);
 
   const stage = new OccluderSeedStage(sources);
   stage.setup(device, pool);

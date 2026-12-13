@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { EntityHandle } from './entity-handle';
 import { ImmediateState } from './immediate-state';
 import type { BackpressuredProducer } from './backpressure';
+import type { TextureHandle } from './types';
 
 function mockProducer(): BackpressuredProducer {
   return {
@@ -153,7 +154,7 @@ describe('EntityHandle', () => {
   it('fluent texture returns this', () => {
     const p = mockProducer();
     const h = new EntityHandle(0, p);
-    const result = h.texture(123);
+    const result = h.texture(123 as TextureHandle);
     expect(result).toBe(h);
     expect(p.setTextureLayer).toHaveBeenCalledWith(0, 123);
   });

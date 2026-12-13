@@ -18,6 +18,7 @@
 // (reload the page), and a PNG or JPEG of 64 px or less loaded later takes
 // a layer past them.
 import type { Hyperion } from '../hyperion';
+import type { TextureHandle } from '../types';
 import type { EntityHandle, LightOptions } from '../entity-handle';
 import type { TestReporter } from './types';
 import { maxChannelDiff, over, straight, type Rgb } from './blend-expect';
@@ -543,7 +544,7 @@ export async function checkSprite(
     for (const name of NAMES) reporter.skip(name, 'pixel probe unavailable: production build');
     return;
   }
-  const load = async (url: string, tierIndex?: number): Promise<number> => {
+  const load = async (url: string, tierIndex?: number): Promise<TextureHandle> => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(new Error(`timed out after ${loadTimeoutMs} ms`)), loadTimeoutMs);
@@ -556,7 +557,7 @@ export async function checkSprite(
   };
   // Before the first load: a first allocation replaces a placeholder too.
   const witness = gpuErrorWitness(engine);
-  let cookie: number;
+  let cookie: TextureHandle;
   try {
     cookie = await load(COOKIE_URL);
   } catch (err) {

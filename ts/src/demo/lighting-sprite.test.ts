@@ -667,7 +667,13 @@ describe('checkSprite', () => {
     expect(r.plugins.size).toBe(0);
     expect(r.restoreView).toHaveBeenCalledTimes(1);
     // K's cookie is the first texture, layer 1 of overflow tier 0, on K and L both.
-    expect(unpackTextureIndex(r.handles[1].tex)).toEqual({ overflow: true, tier: 0, layer: 1 });
+    expect(unpackTextureIndex(r.handles[1].tex)).toEqual({
+      overflow: true,
+      tier: 0,
+      layer: 1,
+      nearest: false,
+      generation: 0,
+    });
     expect(r.handles[2].tex).toBe(r.handles[1].tex);
   });
 
