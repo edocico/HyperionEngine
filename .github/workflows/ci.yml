@@ -1,0 +1,39 @@
+name: Hyperion CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: ts/package-lock.json
+
+      - name: Install wasm-pack, binaryen (wasm-opt), and naga-cli
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y binaryen
+          curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
+          cargo install naga-cli --locked
+
+      - name: Install TypeScript dependencies
+        run: npm --prefix ts ci
+
+      - name: Run full preflight validation
+        run: bash scripts/preflight.sh --full

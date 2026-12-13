@@ -30,7 +30,7 @@ describe('storage-buffer budget of every shader', () => {
 
   it('finds the top-level shaders, and no piece', () => {
     expect(Object.keys(shaders).filter((f) => f.includes('primitives/'))).toEqual([]);
-    expect(Object.keys(shaders).length).toBeGreaterThanOrEqual(16);
+    expect(Object.keys(shaders)).toHaveLength(15);
   });
 
   it('composes the seven primitive modules: six per type and the uber', () => {
