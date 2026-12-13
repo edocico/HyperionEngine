@@ -410,4 +410,62 @@ describe('GameLoop', () => {
       expect(broken).toHaveBeenCalledTimes(2 * MAX_CONSECUTIVE_HOOK_FAILURES - 1);
     });
   });
+
+  describe('tickFn error isolation', () => {
+    function runFrames(count: number) {
+      let t = 0;
+      for (let i = 0; i < count; i++) {
+        t += 16.67;
+        const cb = rafCallbacks.shift();
+        if (!cb) break;
+        cb(t);
+      }
+    }
+
+    it('keeps loop alive on transient tickFn throw, notifies onError, and resets count on success', () => {
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        let shouldThrow = true;
+        const onError = vi.fn();
+        const tickFn = vi.fn(() => {
+          if (shouldThrow) throw new Error('boom');
+        });
+        const loop = new GameLoop(tickFn, onError);
+        loop.start();
+
+        runFrames(3);
+        expect(loop.running).toBe(true);
+        expect(onError).toHaveBeenCalledTimes(3);
+
+        shouldThrow = false;
+        runFrames(1);
+        shouldThrow = true;
+        // Resetting count means another MAX - 1 errors still do not stop the loop.
+        runFrames(MAX_CONSECUTIVE_HOOK_FAILURES - 1);
+        expect(loop.running).toBe(true);
+      } finally {
+        errorSpy.mockRestore();
+      }
+    });
+
+    it('stops the loop after MAX_CONSECUTIVE_HOOK_FAILURES consecutive tickFn throws', () => {
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        const onError = vi.fn();
+        const tickFn = vi.fn(() => {
+          throw new Error('persistent tick failure');
+        });
+        const loop = new GameLoop(tickFn, onError);
+        loop.start();
+
+        runFrames(MAX_CONSECUTIVE_HOOK_FAILURES);
+        expect(tickFn).toHaveBeenCalledTimes(MAX_CONSECUTIVE_HOOK_FAILURES);
+        expect(onError).toHaveBeenCalledTimes(MAX_CONSECUTIVE_HOOK_FAILURES);
+        expect(loop.running).toBe(false);
+        expect(rafCallbacks).toHaveLength(0);
+      } finally {
+        errorSpy.mockRestore();
+      }
+    });
+  });
 });

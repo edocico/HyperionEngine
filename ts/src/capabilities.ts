@@ -45,9 +45,10 @@ export function detectCapabilities(): Capabilities {
 }
 
 export function selectExecutionMode(caps: Capabilities): ExecutionMode {
-  if (caps.sharedArrayBuffer && caps.webgpuInWorker && caps.offscreenCanvas) {
-    return ExecutionMode.FullIsolation;
-  }
+  // P8a temporary deviation from hyperion-masterplan.md (lines 45, 114-116):
+  // default 'auto' to Mode B (PartialIsolation) until P8b finishes Mode A
+  // worker lifecycle and ring-buffer hardening. Mode A remains opt-in via
+  // preferredMode: 'A'.
   if (caps.sharedArrayBuffer && caps.webgpu) {
     return ExecutionMode.PartialIsolation;
   }
@@ -123,42 +124,72 @@ export interface SizedBindingArraySupport {
 }
 
 /**
- * Detect WebGPU sized binding arrays support.
- * Uses try/catch on createBindGroupLayout with bindingArraySize.
- * W3C proposal hasn't finalized the limit name, so maxSize is probed empirically.
+ * Probe whether `device` accepts a WGSL `binding_array<texture_2d<f32>, N>` and
+ * a matching `BindGroupLayout` with `bindingArraySize: N` inside an error scope
+ * so unsupported browsers do not emit uncaptured validation errors.
  */
-export function detectSizedBindingArrays(device: GPUDevice): SizedBindingArraySupport {
+async function probeBindingArraySize(device: GPUDevice, size: number): Promise<boolean> {
   // Use numeric constant 0x2 for GPUShaderStage.FRAGMENT to avoid
   // ReferenceError in environments without WebGPU globals (e.g., tests).
   const FRAGMENT = 0x2;
+  const hasScope = typeof device.pushErrorScope === "function" && typeof device.popErrorScope === "function";
+  if (hasScope) {
+    device.pushErrorScope("validation");
+  }
+  let syncFailed = false;
+  let shaderError = false;
   try {
-    device.createBindGroupLayout({
-      entries: [{
-        binding: 0,
-        visibility: FRAGMENT,
-        texture: { bindingArraySize: 256 } as any,
-      }],
-    });
-    // Probe max size: try 256, 512, 1024
-    let maxSize = 256;
-    for (const size of [512, 1024]) {
-      try {
-        device.createBindGroupLayout({
-          entries: [{
-            binding: 0,
-            visibility: FRAGMENT,
-            texture: { bindingArraySize: size } as any,
-          }],
-        });
-        maxSize = size;
-      } catch {
-        break;
+    if (typeof device.createShaderModule === "function") {
+      const mod = device.createShaderModule({
+        code: `@group(0) @binding(0) var textures: binding_array<texture_2d<f32>, ${size}>;\n@fragment fn fs() -> @location(0) vec4<f32> { return vec4<f32>(0.0); }`,
+      });
+      if (mod && typeof mod.getCompilationInfo === "function") {
+        const info = await mod.getCompilationInfo();
+        if (info.messages.some((m) => m.type === "error")) {
+          shaderError = true;
+        }
       }
     }
-    return { supported: true, maxSize };
+    if (!shaderError) {
+      device.createBindGroupLayout({
+        entries: [{
+          binding: 0,
+          visibility: FRAGMENT,
+          texture: { bindingArraySize: size } as any,
+        }],
+      });
+    }
   } catch {
+    syncFailed = true;
+  }
+  let validationError: GPUError | null = null;
+  if (hasScope) {
+    try {
+      validationError = await device.popErrorScope();
+    } catch {
+      return false;
+    }
+  }
+  return !syncFailed && !shaderError && validationError === null;
+}
+
+/**
+ * Detect WebGPU sized binding arrays support asynchronously using WebGPU
+ * validation error scopes (`pushErrorScope('validation')` / `popErrorScope()`).
+ * W3C proposal hasn't finalized the limit name, so maxSize is probed empirically.
+ */
+export async function detectSizedBindingArrays(device: GPUDevice): Promise<SizedBindingArraySupport> {
+  if (!(await probeBindingArraySize(device, 256))) {
     return { supported: false, maxSize: 0 };
   }
+  let maxSize = 256;
+  for (const size of [512, 1024]) {
+    if (!(await probeBindingArraySize(device, size))) {
+      break;
+    }
+    maxSize = size;
+  }
+  return { supported: true, maxSize };
 }
 
 /**

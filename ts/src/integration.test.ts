@@ -88,7 +88,7 @@ describe("Integration: Mode Selection", () => {
       webgpu: true,
       webgpuInWorker: true,
     };
-    expect(selectExecutionMode(full)).toBe(ExecutionMode.FullIsolation);
+    expect(selectExecutionMode(full)).toBe(ExecutionMode.PartialIsolation);
 
     const noWorkerGpu: Capabilities = { ...full, webgpuInWorker: false };
     expect(selectExecutionMode(noWorkerGpu)).toBe(ExecutionMode.PartialIsolation);

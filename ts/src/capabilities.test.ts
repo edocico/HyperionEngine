@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import {
   selectExecutionMode,
   ExecutionMode,
@@ -25,8 +25,8 @@ function makeCaps(overrides: Partial<Capabilities> = {}): Capabilities {
 }
 
 describe("selectExecutionMode", () => {
-  it("selects Mode A when all capabilities present", () => {
-    expect(selectExecutionMode(makeCaps())).toBe(ExecutionMode.FullIsolation);
+  it("selects Mode B by default when SharedArrayBuffer and WebGPU are available (P8a)", () => {
+    expect(selectExecutionMode(makeCaps())).toBe(ExecutionMode.PartialIsolation);
   });
 
   it("selects Mode B when WebGPU in Worker is unavailable", () => {
@@ -136,54 +136,105 @@ describe("detectSubgroupSupport v2 (subgroup_id builtins)", () => {
 });
 
 describe("detectSizedBindingArrays", () => {
-  it("returns supported=false and maxSize=0 when feature not available", () => {
+  it("returns supported=false and maxSize=0 when createBindGroupLayout throws synchronously", async () => {
     const mockDevice = {
       features: new Set(),
       createBindGroupLayout: () => { throw new Error("not supported"); },
     } as unknown as GPUDevice;
-    const result = detectSizedBindingArrays(mockDevice);
+    const result = await detectSizedBindingArrays(mockDevice);
     expect(result.supported).toBe(false);
     expect(result.maxSize).toBe(0);
   });
 
-  it("returns supported=true when createBindGroupLayout accepts bindingArraySize", () => {
+  it("returns supported=false and catches validation errors via pushErrorScope/popErrorScope", async () => {
+    const pushErrorScope = vi.fn();
+    const popErrorScope = vi.fn(async () => ({ message: "bindingArraySize not supported" } as GPUError));
+    const mockDevice = {
+      features: new Set(),
+      pushErrorScope,
+      popErrorScope,
+      createShaderModule: vi.fn(() => ({
+        getCompilationInfo: async () => ({ messages: [] }),
+      })),
+      createBindGroupLayout: vi.fn(() => ({})),
+    } as unknown as GPUDevice;
+    const result = await detectSizedBindingArrays(mockDevice);
+    expect(result.supported).toBe(false);
+    expect(result.maxSize).toBe(0);
+    expect(pushErrorScope).toHaveBeenCalledWith("validation");
+    expect(popErrorScope).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns supported=false when WGSL shader compilation reports an error", async () => {
+    const popErrorScope = vi.fn(async () => null);
+    const mockDevice = {
+      features: new Set(),
+      pushErrorScope: vi.fn(),
+      popErrorScope,
+      createShaderModule: vi.fn(() => ({
+        getCompilationInfo: async () => ({ messages: [{ type: "error", message: "unknown binding_array" }] }),
+      })),
+      createBindGroupLayout: vi.fn(() => ({})),
+    } as unknown as GPUDevice;
+    const result = await detectSizedBindingArrays(mockDevice);
+    expect(result.supported).toBe(false);
+    expect(result.maxSize).toBe(0);
+    expect(popErrorScope).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns supported=true when shader compilation and layout creation succeed cleanly", async () => {
     const mockLayout = {};
     const mockDevice = {
       features: new Set(),
+      pushErrorScope: vi.fn(),
+      popErrorScope: vi.fn(async () => null),
+      createShaderModule: vi.fn(() => ({
+        getCompilationInfo: async () => ({ messages: [] }),
+      })),
       createBindGroupLayout: () => mockLayout,
     } as unknown as GPUDevice;
-    const result = detectSizedBindingArrays(mockDevice);
+    const result = await detectSizedBindingArrays(mockDevice);
     expect(result.supported).toBe(true);
     expect(result.maxSize).toBeGreaterThanOrEqual(256);
   });
 
-  it("probes maxSize up to 1024", () => {
+  it("probes maxSize up to 1024", async () => {
     let callCount = 0;
     const mockDevice = {
       features: new Set(),
+      pushErrorScope: vi.fn(),
+      popErrorScope: vi.fn(async () => null),
+      createShaderModule: vi.fn(() => ({
+        getCompilationInfo: async () => ({ messages: [] }),
+      })),
       createBindGroupLayout: () => {
         callCount++;
         return {};
       },
     } as unknown as GPUDevice;
-    const result = detectSizedBindingArrays(mockDevice);
+    const result = await detectSizedBindingArrays(mockDevice);
     expect(result.supported).toBe(true);
     expect(result.maxSize).toBe(1024);
     // Initial probe (256) + 2 size probes (512, 1024) = 3 calls
     expect(callCount).toBe(3);
   });
 
-  it("stops probing at first failure", () => {
+  it("stops probing at first failure (sync throw or validation error)", async () => {
     let callCount = 0;
     const mockDevice = {
       features: new Set(),
+      pushErrorScope: vi.fn(),
+      popErrorScope: vi.fn(async () => null),
+      createShaderModule: vi.fn(() => ({
+        getCompilationInfo: async () => ({ messages: [] }),
+      })),
       createBindGroupLayout: () => {
         callCount++;
         if (callCount > 1) throw new Error("too large");
         return {};
       },
     } as unknown as GPUDevice;
-    const result = detectSizedBindingArrays(mockDevice);
+    const result = await detectSizedBindingArrays(mockDevice);
     expect(result.supported).toBe(true);
     expect(result.maxSize).toBe(256);
   });

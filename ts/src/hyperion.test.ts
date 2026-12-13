@@ -1786,6 +1786,7 @@ describe('Hyperion.create Mode A onDeviceLost & P16 fallback rules (step 10)', (
   function stubModeAEnv() {
     vi.stubGlobal('crossOriginIsolated', true);
     vi.stubGlobal('SharedArrayBuffer', SharedArrayBuffer);
+    vi.stubGlobal('OffscreenCanvas', class OffscreenCanvas {});
     vi.stubGlobal('navigator', {
       gpu: { requestAdapter: vi.fn(async () => ({ features: new Set(), info: {} })) },
     });
@@ -1850,6 +1851,51 @@ describe('Hyperion.create Mode A onDeviceLost & P16 fallback rules (step 10)', (
     expect(aFail.destroy).toHaveBeenCalledTimes(1);
     expect(createWorkerBridge).not.toHaveBeenCalled();
     expect(createDirectBridge).not.toHaveBeenCalled();
+  });
+
+  it('skips Mode A without touching requestAdapter when SharedArrayBuffer or OffscreenCanvas is unavailable', async () => {
+    const requestAdapter = vi.fn(async () => ({ features: new Set(), info: {} }));
+    vi.stubGlobal('crossOriginIsolated', false);
+    vi.stubGlobal('OffscreenCanvas', class OffscreenCanvas {});
+    vi.stubGlobal('navigator', { gpu: { requestAdapter } });
+    const cOk = makeBridge(ExecutionMode.SingleThread);
+    vi.mocked(createDirectBridge).mockResolvedValueOnce(cOk);
+    const canvas = { addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as HTMLCanvasElement;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const engine = await Hyperion.create({ canvas, preferredMode: 'A' });
+    try {
+      expect(createFullIsolationBridge).not.toHaveBeenCalled();
+      expect(createWorkerBridge).not.toHaveBeenCalled();
+      // Only createRenderer calls requestAdapter() once on Mode C fallback; Mode A skipped before probing.
+      expect(requestAdapter).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('SharedArrayBuffer or OffscreenCanvas unavailable, skipping Mode A'));
+      expect(engine.mode).toBe(ExecutionMode.SingleThread);
+    } finally {
+      warn.mockRestore();
+      engine.destroy();
+    }
+
+    // OffscreenCanvas missing, SharedArrayBuffer present -> skips A cleanly to Mode B
+    requestAdapter.mockClear();
+    vi.stubGlobal('crossOriginIsolated', true);
+    vi.stubGlobal('SharedArrayBuffer', SharedArrayBuffer);
+    vi.stubGlobal('OffscreenCanvas', undefined);
+    const bOk = makeBridge(ExecutionMode.PartialIsolation);
+    vi.mocked(createWorkerBridge).mockReturnValueOnce(bOk);
+    const warn2 = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const engine2 = await Hyperion.create({ canvas, preferredMode: 'A' });
+    try {
+      expect(createFullIsolationBridge).not.toHaveBeenCalled();
+      expect(requestAdapter).toHaveBeenCalledTimes(1);
+      expect(warn2).toHaveBeenCalledWith(expect.stringContaining('SharedArrayBuffer or OffscreenCanvas unavailable, skipping Mode A'));
+      expect(createWorkerBridge).toHaveBeenCalledTimes(1);
+      expect(engine2.mode).toBe(ExecutionMode.PartialIsolation);
+    } finally {
+      warn2.mockRestore();
+      engine2.destroy();
+    }
   });
 
   it('resize() ignores non-positive/non-finite dimensions and updates Mode A lighting.groups canvasSize', () => {

@@ -221,6 +221,10 @@ export class Hyperion implements Disposable {
     for (const mode of fallbackChain) {
       try {
         if (mode === ExecutionMode.FullIsolation) {
+          if (!caps.sharedArrayBuffer || !caps.offscreenCanvas) {
+            console.warn('[Hyperion] SharedArrayBuffer or OffscreenCanvas unavailable, skipping Mode A');
+            continue;
+          }
           // Quick adapter check — transferControlToOffscreen is irreversible,
           // so verify WebGPU works before committing the canvas to a worker.
           const adapter = await navigator.gpu?.requestAdapter();
