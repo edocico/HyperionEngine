@@ -4,7 +4,9 @@ use wasm_bindgen::prelude::*;
 
 pub mod command_processor;
 pub mod components;
+pub mod dirty_tracker;
 pub mod engine;
+pub mod entity_map;
 #[cfg(feature = "physics-2d")]
 pub mod physics;
 /// Re-export of the Rapier2D types the physics API exposes, so integration
@@ -16,6 +18,7 @@ pub use rapier2d;
 pub mod physics_commands;
 pub mod render_state;
 pub mod ring_buffer;
+pub mod store;
 pub mod systems;
 
 use engine::Engine;
