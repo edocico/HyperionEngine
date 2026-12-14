@@ -1,6 +1,6 @@
 import type { ResourcePool } from '../resource-pool';
 import { JFA_FORMAT } from '../formats';
-import { JFAPass } from './jfa-pass';
+import { jfaIterationsForDimension } from './outline-pass';
 import { SLICE } from './light-accum-stage';
 
 /** JFAParams: stepSize, texelSizeX, texelSizeY, pad. */
@@ -33,12 +33,12 @@ export class SdfChainStage {
 
   /** Passes in the chain for a target whose larger side is `maxDim` texels. */
   static chainLength(maxDim: number): number {
-    return 1 + JFAPass.iterationsForDimension(maxDim);
+    return 1 + jfaIterationsForDimension(maxDim);
   }
 
   /** The step sizes: 1 (the load pass), then 2^(m-1) … 1. */
   static steps(maxDim: number): number[] {
-    const m = JFAPass.iterationsForDimension(maxDim);
+    const m = jfaIterationsForDimension(maxDim);
     return [1, ...Array.from({ length: m }, (_, i) => 2 ** (m - 1 - i))];
   }
 

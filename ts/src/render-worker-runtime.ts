@@ -1,5 +1,6 @@
 import { Camera } from './camera';
 import type { LightingQuality } from './lighting-api';
+import type { PostProcessingOptions } from './types';
 import type { AcquiredWebGpuDevice, Renderer } from './renderer';
 import { toGPURenderState, type WorkerRenderState } from './worker-render-state';
 
@@ -15,6 +16,10 @@ export type RenderWorkerInMessage =
   | {
       readonly type: 'lighting-quality';
       readonly quality: LightingQuality;
+    }
+  | {
+      readonly type: 'post-processing';
+      readonly options: PostProcessingOptions;
     }
   | {
       readonly type: 'resize';
@@ -62,6 +67,7 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
   let offscreenCanvas: OffscreenCanvas | null = null;
   let latestRenderState: WorkerRenderState | null = null;
   let pendingQuality: LightingQuality | null = null;
+  let pendingPostProcessing: PostProcessingOptions | null = null;
   let pendingResize: { width: number; height: number } | null = null;
   let deviceLost = false;
   let loopStarted = false;
@@ -111,6 +117,9 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
           if (pendingQuality) {
             renderer.setLightingQuality(pendingQuality);
           }
+          if (pendingPostProcessing) {
+            renderer.setPostProcessing(pendingPostProcessing);
+          }
 
           const finalWidth = pendingResize?.width ?? width;
           const finalHeight = pendingResize?.height ?? height;
@@ -140,6 +149,12 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
         break;
       }
 
+      case 'post-processing': {
+        pendingPostProcessing = msg.options;
+        renderer?.setPostProcessing(pendingPostProcessing);
+        break;
+      }
+
       case 'resize': {
         const w = clampExtent(msg.width);
         const h = clampExtent(msg.height);
@@ -156,7 +171,7 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
 
   return {
     onMessage(msg: RenderWorkerInMessage): Promise<void> {
-      if (msg.type === 'lighting-quality' || msg.type === 'resize') {
+      if (msg.type === 'lighting-quality' || msg.type === 'post-processing' || msg.type === 'resize') {
         return handleMessage(msg);
       }
       const next = queue.then(() => handleMessage(msg));

@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { SdfChainStage } from './sdf-chain-stage';
-import { JFAPass } from './jfa-pass';
+import { jfaIterationsForDimension } from './outline-pass';
 import { JFA_FORMAT } from '../formats';
 import type { ResourcePool } from '../resource-pool';
 import sdfShaderSource from '../../shaders/sdf-jfa.wgsl?raw';
@@ -66,7 +66,7 @@ describe('SdfChainStage', () => {
   it('reaches every texel of any target up to the next power of two', () => {
     for (const maxDim of [1, 2, 3, 100, 400, 511, 512, 513, 960, 1300, 4096]) {
       const reach = SdfChainStage.steps(maxDim).slice(1).reduce((sum, s) => sum + s, 0);
-      expect(reach, `maxDim ${maxDim}`).toBeGreaterThanOrEqual(2 ** JFAPass.iterationsForDimension(maxDim) - 1);
+      expect(reach, `maxDim ${maxDim}`).toBeGreaterThanOrEqual(2 ** jfaIterationsForDimension(maxDim) - 1);
     }
   });
 

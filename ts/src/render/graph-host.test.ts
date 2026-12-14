@@ -2,11 +2,9 @@ import { describe, it, expect, vi } from 'vitest';
 import { RenderGraphHost, createGpuValidation, type GpuValidation } from './graph-host';
 import type { GraphMode, GraphPassFactories } from './graph-assembly';
 import type { RenderPass } from './render-pass';
-import { FXAATonemapPass } from './passes/fxaa-tonemap-pass';
+import { FinalCompositePass } from './passes/fxaa-tonemap-pass';
 import { BloomPass } from './passes/bloom-pass';
-import { SelectionSeedPass } from './passes/selection-seed-pass';
-import { JFAPass } from './passes/jfa-pass';
-import { OutlineCompositePass } from './passes/outline-composite-pass';
+import { OutlinePass } from './passes/outline-pass';
 import { DebugLinePass, LineBatchPass } from './passes/debug-line-pass';
 
 // GPU validation is asynchronous in WebGPU (error scopes resolve later), so
@@ -32,6 +30,7 @@ function mockPass(name: string, reads: string[], writes: string[]): RenderPass {
 const FXAA: GraphMode = { outlines: false, bloom: false, lighting: false };
 const BLOOM: GraphMode = { outlines: false, bloom: true, lighting: false };
 const OUTLINES: GraphMode = { outlines: true, bloom: false, lighting: false };
+const BOTH: GraphMode = { outlines: true, bloom: true, lighting: false };
 
 /** A host over real composite/overlay classes; every scene build is recorded. */
 function makeHost(opts: { setup?: (p: RenderPass) => void } = {}) {
@@ -42,16 +41,9 @@ function makeHost(opts: { setup?: (p: RenderPass) => void } = {}) {
       scenes.push(passes);
       return passes;
     },
-    outline() {
-      const n = JFAPass.iterationsForDimension(256);
-      return [
-        new SelectionSeedPass(),
-        ...Array.from({ length: n }, (_, i) => new JFAPass(i, n, 256)),
-        new OutlineCompositePass(JFAPass.finalOutputResource(n)),
-      ];
-    },
+    outline: () => [new OutlinePass()],
     bloom: () => new BloomPass(),
-    fxaaTonemap: () => new FXAATonemapPass(),
+    fxaaTonemap: () => new FinalCompositePass(),
     lighting: () => [
       mockPass('light-groups', [], ['light-buffer']),
     ],
@@ -85,10 +77,19 @@ describe('RenderGraphHost', () => {
 
     runs.shift()!([]);
     expect(await result).toEqual({ outcome: 'swapped', errors: [] });
-    expect(host.graph.compile()).toEqual(['forward', 'bloom']);
+    expect(host.graph.compile()).toEqual(['forward', 'bloom', 'fxaa-tonemap']);
     expect(host.mode).toEqual(BLOOM);
     expect(scenes[0][0].destroy).toHaveBeenCalledTimes(1); // old graph retired
     expect(host.isPending).toBe(false);
+  });
+
+  it('supports combined Bloom + Outline mode cleanly', async () => {
+    const { host, runs } = makeHost();
+    const result = host.request(BOTH);
+    runs.shift()!([]);
+    expect(await result).toEqual({ outcome: 'swapped', errors: [] });
+    expect(host.graph.compile()).toEqual(['forward', 'bloom', 'outline', 'fxaa-tonemap']);
+    expect(host.mode).toEqual(BOTH);
   });
 
   it('a GPU error — a broken shader — rejects the request and keeps the live graph', async () => {
@@ -126,7 +127,7 @@ describe('RenderGraphHost', () => {
 
     runs.shift()!([]);
     expect((await second).outcome).toBe('swapped');
-    expect(host.graph.compile()).toContain('outline-composite');
+    expect(host.graph.compile()).toContain('outline');
   });
 
   it('a setup that throws leaves nothing behind and the live graph untouched', () => {
@@ -141,10 +142,10 @@ describe('RenderGraphHost', () => {
 
   it('a request whose build throws leaves an earlier pending request intact', async () => {
     const { host, runs } = makeHost({
-      setup: (p) => { if (p.name === 'outline-composite') throw new Error('no composite shader'); },
+      setup: (p) => { if (p.name === 'outline') throw new Error('no outline shader'); },
     });
     const bloom = host.request(BLOOM);
-    expect(() => host.request(OUTLINES)).toThrow('no composite shader');
+    expect(() => host.request(OUTLINES)).toThrow('no outline shader');
     expect(host.isPending).toBe(true);
     runs.shift()!([]);
     expect((await bloom).outcome).toBe('swapped');
@@ -155,7 +156,7 @@ describe('RenderGraphHost', () => {
       const { host, setup } = makeHost();
       setup.mockClear();
       expect(() => host.addExternal(new LineBatchPass('bloom', 8))).toThrow(/bloom mode/);
-      expect(() => host.addExternal(mockPass('stamp', [], ['selection-seed']))).toThrow(/outlines mode/);
+      expect(() => host.addExternal(new LineBatchPass('outline', 8))).toThrow(/outlines mode/);
       // Lighting is orthogonal to the composite: a clash with the light chain
       // must be caught whatever composite is live.
       expect(() => host.addExternal(new LineBatchPass('light-groups', 8))).toThrow(/lighting/);
@@ -191,7 +192,7 @@ describe('RenderGraphHost', () => {
       expect(host.graph.compile()).toContain('physics-debug'); // ...and joins the live graph
       runs[0]([]); // then the request
       await result;
-      expect(host.graph.compile()).toEqual(['forward', 'bloom', 'physics-debug']);
+      expect(host.graph.compile()).toEqual(['forward', 'bloom', 'fxaa-tonemap', 'physics-debug']);
     });
 
     it('is not drawn until the GPU has validated its setup', async () => {
@@ -241,7 +242,7 @@ describe('RenderGraphHost', () => {
       runs.shift()!([]); // request
       await result;
 
-      expect(host.graph.compile()).toEqual(['forward', 'bloom']);
+      expect(host.graph.compile()).toEqual(['forward', 'bloom', 'fxaa-tonemap']);
       expect(destroy).not.toHaveBeenCalled();
     });
 

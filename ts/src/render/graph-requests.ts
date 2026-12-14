@@ -138,14 +138,8 @@ export class GraphRequests<O, B> {
       if (this.deps.host.mode.outlines) this.deps.applyOutlineOptions(options);
       return;
     }
-    const hadBloom = this.wanted.mode.bloom;
-    const mode = { ...this.wanted.mode, outlines: true, bloom: false };
-    void this.requestGraph({ mode, outlineOptions: options }, 'Outlines')
-      .then((r) => {
-        if (r.outcome === 'swapped' && hadBloom) {
-          this.deps.log.warn('[Hyperion] Bloom and outlines are mutually exclusive. Disabled bloom.');
-        }
-      });
+    const mode = { ...this.wanted.mode, outlines: true };
+    void this.requestGraph({ ...this.wanted, mode, outlineOptions: options }, 'Outlines');
   }
 
   disableOutlines(): void {
@@ -159,14 +153,8 @@ export class GraphRequests<O, B> {
       if (this.deps.host.mode.bloom) this.deps.applyBloomConfig(config);
       return;
     }
-    const hadOutlines = this.wanted.mode.outlines;
-    const mode = { ...this.wanted.mode, outlines: false, bloom: true };
-    void this.requestGraph({ mode, bloomConfig: config }, 'Bloom')
-      .then((r) => {
-        if (r.outcome === 'swapped' && hadOutlines) {
-          this.deps.log.warn('[Hyperion] Bloom and outlines are mutually exclusive. Disabled outlines.');
-        }
-      });
+    const mode = { ...this.wanted.mode, bloom: true };
+    void this.requestGraph({ ...this.wanted, mode, bloomConfig: config }, 'Bloom');
   }
 
   disableBloom(): void {
@@ -390,10 +378,13 @@ export class GraphRequests<O, B> {
   }
 
   private setOptions(options: Partial<Pick<GraphRequest<O, B>, 'outlineOptions' | 'bloomConfig'>>): void {
-    const liveIsWanted = this.live.mode.outlines === this.wanted.mode.outlines
-      && this.live.mode.bloom === this.wanted.mode.bloom;
     this.wanted = { ...this.wanted, ...options };
-    if (liveIsWanted) this.live = { ...this.live, ...options };
+    if (options.outlineOptions !== undefined && this.live.mode.outlines) {
+      this.live = { ...this.live, outlineOptions: options.outlineOptions };
+    }
+    if ('bloomConfig' in options && this.live.mode.bloom) {
+      this.live = { ...this.live, bloomConfig: options.bloomConfig };
+    }
   }
 
   private disable(feature: Feature, what: string): void {
@@ -469,12 +460,14 @@ export class GraphRequests<O, B> {
   }
 
   /**
-   * The wanted request with `feature` off. Dropping a composite drops its
-   * options too; dropping lighting keeps the composite's.
+   * The wanted request with `feature` off, preserving all orthogonal features and their options.
    */
   private without(feature: Feature, from: GraphRequest<O, B> = this.wanted): GraphRequest<O, B> {
     const mode = { ...from.mode, [feature]: false };
-    return feature === 'lighting' ? { ...from, mode } : { mode };
+    const next: GraphRequest<O, B> = { ...from, mode };
+    if (feature === 'outlines') delete next.outlineOptions;
+    if (feature === 'bloom') delete next.bloomConfig;
+    return next;
   }
 
   private snapshotSources(): Map<string, string> {

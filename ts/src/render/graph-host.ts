@@ -81,6 +81,7 @@ const COMPOSITES: ReadonlyArray<readonly [label: string, mode: Omit<GraphMode, '
   ['fxaa-tonemap', { outlines: false, bloom: false }],
   ['outlines', { outlines: true, bloom: false }],
   ['bloom', { outlines: false, bloom: true }],
+  ['bloom + outlines', { outlines: true, bloom: true }],
 ];
 
 /** Every graph the renderer can build: each composite, with and without lighting. */

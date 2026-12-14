@@ -27,7 +27,7 @@ import type { SelectionManager } from './selection';
 import type {
   ResolvedConfig, HyperionConfig, TextureHandle, HyperionStats, MemoryStats,
   CompactOptions, SpawnOptions, LoadTextureOptions, TextureInfo,
-  TiledTexture, StandaloneTexture, KTX2Variants,
+  TiledTexture, StandaloneTexture, KTX2Variants, PostProcessingOptions,
 } from './types';
 import { validateConfig, spawnIs2D } from './types';
 import { EntityIdAllocator, type IdOwner } from './entity-id-allocator';
@@ -829,11 +829,11 @@ export class Hyperion implements Disposable {
     }
   }
 
-  /** Enable or configure post-processing. */
-  enablePostProcessing(_options: { fxaa?: boolean; tonemapping?: 'none' | 'pbr-neutral' | 'aces' }): void {
+  /** Configure display-space tonemapping and FXAA on the final composite pass. */
+  enablePostProcessing(options: PostProcessingOptions): void {
     this.checkDestroyed();
-    // For now, this is a stub that can be wired to the renderer later.
-    // The FXAATonemapPass already runs in the pipeline by default with tonemapMode=0 (passthrough).
+    if (this.renderer) this.renderer.setPostProcessing(options);
+    else this.bridge.setPostProcessing?.(options);
   }
 
   /** Show a performance profiler overlay on the canvas. */
@@ -942,20 +942,16 @@ export class Hyperion implements Disposable {
     this.renderer.enableOutlines(options);
   }
 
-  /**
-   * Disable selection outlines. The render graph is rebuilt without the
-   * outline chain, and FXAATonemapPass is the final composite again.
-   */
+  /** Disable selection outlines while keeping any active bloom intact. */
   disableOutlines(): void {
     this.checkDestroyed();
     this.renderer?.disableOutlines();
   }
 
   /**
-   * Enable Dual Kawase bloom post-processing.
-   * Mutually exclusive with outlines (enabling bloom disables outlines).
+   * Enable Dual Kawase bloom post-processing (linear HDR, composable with outlines).
    *
-   * @param config - Optional bloom configuration (threshold, intensity, tonemapMode)
+   * @param config - Optional bloom configuration (threshold, intensity)
    * @throws If no renderer is available (headless mode)
    */
   enableBloom(config?: BloomConfig): void {
@@ -964,9 +960,7 @@ export class Hyperion implements Disposable {
     this.renderer.enableBloom(config);
   }
 
-  /**
-   * Disable bloom post-processing. Restores the standard FXAA/tonemap pipeline.
-   */
+  /** Disable bloom post-processing while keeping outlines and FinalCompositePass intact. */
   disableBloom(): void {
     this.checkDestroyed();
     this.renderer?.disableBloom();

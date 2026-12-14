@@ -102,6 +102,8 @@ function mockRenderer(): Renderer {
     getGpuFrameTiming: vi.fn(() => null),
     lightingEnabled: false,
     setLightingQuality: vi.fn(),
+    setPostProcessing: vi.fn(),
+    postProcessing: { fxaa: true, tonemapping: 'none' },
     debugProbe: null,
     sortProbe: null,
     destroy: vi.fn(),
@@ -959,6 +961,22 @@ describe('Hyperion lighting quality', () => {
     expect(toWorker).toHaveBeenCalledWith(expect.objectContaining({ shadowSteps: 12 }));
     expect(engine.lighting._needsRebuild).toBe(false);
     engine.destroy();
+  });
+
+  it('enablePostProcessing forwards options to local renderer in Modes B/C and to bridge in Mode A', () => {
+    const renderer = mockRenderer();
+    const engineB = Hyperion.fromParts(defaultConfig(), mockBridge(), renderer);
+    engineB.enablePostProcessing({ fxaa: false, tonemapping: 'aces' });
+    expect(renderer.setPostProcessing).toHaveBeenCalledWith({ fxaa: false, tonemapping: 'aces' });
+    engineB.destroy();
+
+    const bridge = mockBridge();
+    const toWorker = vi.fn();
+    (bridge as EngineBridge).setPostProcessing = toWorker;
+    const engineA = Hyperion.fromParts(defaultConfig(), bridge, null);
+    engineA.enablePostProcessing({ fxaa: true, tonemapping: 'pbr-neutral' });
+    expect(toWorker).toHaveBeenCalledWith({ fxaa: true, tonemapping: 'pbr-neutral' });
+    engineA.destroy();
   });
 
   it("engine.lighting.groups reads the main-thread renderer's texture counts: a sprite light at or past its array's used layers is untextured (round step 8)", () => {

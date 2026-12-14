@@ -808,10 +808,13 @@ describe('ForwardPass: the uber draw of the sorted transparents', () => {
       alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
     });
     expect(d.depthStencil).toEqual({ format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' });
-    expect(d.primitive).toEqual({ topology: 'triangle-list', cullMode: 'back' });
+    expect(d.primitive).toEqual({ topology: 'triangle-list', cullMode: 'none' });
     expect([...d.vertex.buffers!][0]).toEqual({ arrayStride: 12, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }] });
-    // The same three-group layout as every opaque pipeline.
-    for (const p of pipelines) expect(p.desc.layout).toBe(d.layout);
+    // The same three-group layout and double-sided primitive state on every pipeline.
+    for (const p of pipelines) {
+      expect(p.desc.layout).toBe(d.layout);
+      expect(p.desc.primitive).toEqual({ topology: 'triangle-list', cullMode: 'none' });
+    }
     expect((d.layout as unknown as { groups: unknown[] }).groups).toHaveLength(3);
   });
 

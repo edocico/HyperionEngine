@@ -102,6 +102,7 @@ describe('OccluderSeedStage', () => {
       expect(p.vertex.constants).toEqual({ OCCLUDER_PASS: 1 });
       expect(p.fragment?.entryPoint).toBe('fs_occluder');
       expect([...(p.fragment?.targets ?? [])][0]?.format).toBe(JFA_FORMAT);
+      expect(p.primitive).toEqual({ topology: 'triangle-list', cullMode: 'none' });
     }
   });
 

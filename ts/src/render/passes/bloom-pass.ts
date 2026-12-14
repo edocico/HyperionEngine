@@ -4,151 +4,142 @@ import { SCENE_HDR_FORMAT } from '../formats';
 
 /** extract, 2 downsamples, 2 upsamples, composite. */
 const SUB_PASSES = 6;
-/** BloomParams is 32 bytes; each sub-pass gets its own slice, aligned for binding offsets. */
-const PARAMS_SIZE = 32;
-const PARAMS_STRIDE = 256; // minUniformBufferOffsetAlignment
+/** BloomParams is 16 bytes; each sub-pass gets its own 256-byte aligned slice. */
+const PARAMS_SIZE = 16;
+const PARAMS_STRIDE = 256;
 
 export interface BloomConfig {
   threshold?: number;
   intensity?: number;
   /** Number of blur levels (currently fixed at 3; reserved for future use). */
   levels?: number;
+  /** @deprecated Display-space tonemapping is now controlled by `engine.enablePostProcessing`. */
   tonemapMode?: number;
 }
 
 /**
- * Dual Kawase Bloom post-process pass.
+ * Dual Kawase Bloom post-process pass (linear HDR read-modify-write).
  *
- * Pipeline: extract bright pixels -> downsample chain -> upsample chain -> composite.
- * Reads scene-hdr and writes to swapchain. When active it is the graph's final
- * composite, replacing FXAATonemapPass (see render/graph-assembly.ts).
- *
- * Bloom intermediate textures (half, quarter, eighth resolution) are managed by the
- * renderer coordinator, not by this pass. The pass reads/writes them from the ResourcePool.
+ * Pipeline: extract bright pixels -> downsample chain -> upsample chain -> additive blend into scene-hdr.
+ * Owns its private mip textures (`half`, `quarter`, `eighth`) and caches GPUBindGroups per sub-pass,
+ * rebuilding only when input views or buffer sizes change.
  */
 export class BloomPass implements RenderPass {
   static SHADER_SOURCE = '';
 
   readonly name = 'bloom';
   readonly reads = ['scene-hdr'];
-  readonly writes = ['swapchain'];
+  readonly writes = ['scene-hdr'];
   readonly optional = true;
 
   threshold: number;
   intensity: number;
   levels: number;
+  /** @deprecated Retained for API backwards compatibility only. */
   tonemapMode: number;
 
   private extractPipeline: GPURenderPipeline | null = null;
   private downsamplePipeline: GPURenderPipeline | null = null;
   private upsamplePipeline: GPURenderPipeline | null = null;
   private compositePipeline: GPURenderPipeline | null = null;
+  private bgl: GPUBindGroupLayout | null = null;
   private paramBuffer: GPUBuffer | null = null;
-  private placeholder: GPUTexture | null = null;
-  private placeholderView: GPUTextureView | null = null;
+  private readonly paramData = new ArrayBuffer(SUB_PASSES * PARAMS_STRIDE);
   private sampler: GPUSampler | null = null;
   private device: GPUDevice | null = null;
+
+  private halfTex: GPUTexture | null = null;
+  private quarterTex: GPUTexture | null = null;
+  private eighthTex: GPUTexture | null = null;
+  private halfView: GPUTextureView | null = null;
+  private quarterView: GPUTextureView | null = null;
+  private eighthView: GPUTextureView | null = null;
+  private texWidth = 0;
+  private texHeight = 0;
+
+  private readonly bindGroups = new Map<number, { group: GPUBindGroup; input: GPUTextureView }>();
 
   constructor(config?: BloomConfig) {
     this.threshold = 0.7;
     this.intensity = 1.0;
     this.levels = 3;
-    this.tonemapMode = 1;
+    this.tonemapMode = 0;
     this.configure(config);
   }
 
-  /**
-   * Apply a config in place — omitted fields take their defaults, exactly as
-   * in the constructor. The parameters are uploaded every frame, so a live
-   * pass picks this up without a graph rebuild.
-   */
   configure(config?: BloomConfig): void {
     this.threshold = config?.threshold ?? 0.7;
     this.intensity = config?.intensity ?? 1.0;
     this.levels = config?.levels ?? 3;
-    this.tonemapMode = config?.tonemapMode ?? 1;
+    if (config?.tonemapMode !== undefined) {
+      this.tonemapMode = config.tonemapMode;
+    }
   }
 
   setup(device: GPUDevice, _resources: ResourcePool): void {
     this.device = device;
+    this.bindGroups.clear();
 
     if (!BloomPass.SHADER_SOURCE) {
       throw new Error('BloomPass.SHADER_SOURCE must be set before setup()');
     }
 
     const module = device.createShaderModule({ code: BloomPass.SHADER_SOURCE });
-    const format = navigator.gpu.getPreferredCanvasFormat();
 
-    // Bind group layout shared by all sub-passes:
-    // binding 0: uniform params
-    // binding 1: input texture
-    // binding 2: bloom texture (used by composite, dummy for others)
-    // binding 3: sampler
-    const bgl = device.createBindGroupLayout({
+    this.bgl = device.createBindGroupLayout({
       entries: [
-        { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', minBindingSize: PARAMS_SIZE } },
         { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
-        { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
-        { binding: 3, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
+        { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
       ],
     });
 
-    const layout = device.createPipelineLayout({ bindGroupLayouts: [bgl] });
+    const layout = device.createPipelineLayout({ bindGroupLayouts: [this.bgl] });
     const vertex = { module, entryPoint: 'vs_main' };
-
-    // Extract and downsample/upsample write to the HDR intermediates, which
-    // must match the format of `scene-hdr` they are derived from.
-    const hdrFormat: GPUTextureFormat = SCENE_HDR_FORMAT;
 
     this.extractPipeline = device.createRenderPipeline({
       layout,
       vertex,
-      fragment: { module, entryPoint: 'fs_extract', targets: [{ format: hdrFormat }] },
+      fragment: { module, entryPoint: 'fs_extract', targets: [{ format: SCENE_HDR_FORMAT }] },
       primitive: { topology: 'triangle-list' },
     });
 
     this.downsamplePipeline = device.createRenderPipeline({
       layout,
       vertex,
-      fragment: { module, entryPoint: 'fs_downsample', targets: [{ format: hdrFormat }] },
+      fragment: { module, entryPoint: 'fs_downsample', targets: [{ format: SCENE_HDR_FORMAT }] },
       primitive: { topology: 'triangle-list' },
     });
 
     this.upsamplePipeline = device.createRenderPipeline({
       layout,
       vertex,
-      fragment: { module, entryPoint: 'fs_upsample', targets: [{ format: hdrFormat }] },
+      fragment: { module, entryPoint: 'fs_upsample', targets: [{ format: SCENE_HDR_FORMAT }] },
       primitive: { topology: 'triangle-list' },
     });
 
-    // Composite writes to swapchain (preferred canvas format)
+    // Additive blend directly onto linear `scene-hdr` so downstream Outline/FinalComposite compose cleanly.
     this.compositePipeline = device.createRenderPipeline({
       layout,
       vertex,
-      fragment: { module, entryPoint: 'fs_composite', targets: [{ format }] },
+      fragment: {
+        module,
+        entryPoint: 'fs_composite',
+        targets: [{
+          format: SCENE_HDR_FORMAT,
+          blend: {
+            color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+            alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+          },
+        }],
+      },
       primitive: { topology: 'triangle-list' },
     });
 
-    // One slice per sub-pass. `queue.writeBuffer` is a queue operation, so
-    // every write in a frame lands before the command buffer runs. A single
-    // shared slice left all six sub-passes reading the composite's params:
-    // full-resolution texel sizes, so the blur was 2-8x narrower than designed.
     this.paramBuffer = device.createBuffer({
       size: SUB_PASSES * PARAMS_STRIDE,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
-
-    // Binding 2 is in the shared layout, so the sub-passes that do not read it
-    // still need something bound there. The placeholder is never a render
-    // target. It used to be bloom-eighth, which the third sub-pass renders
-    // into: sampling and rendering the same texture in one pass invalidates
-    // the whole command buffer, so every frame with bloom on was dropped.
-    this.placeholder = device.createTexture({
-      size: [1, 1],
-      format: SCENE_HDR_FORMAT,
-      usage: GPUTextureUsage.TEXTURE_BINDING,
-    });
-    this.placeholderView = this.placeholder.createView();
 
     this.sampler = device.createSampler({
       magFilter: 'linear',
@@ -156,111 +147,154 @@ export class BloomPass implements RenderPass {
     });
   }
 
-  prepare(_device: GPUDevice, _frame: FrameState): void {
-    // Params are written once per frame in execute(), one slice per sub-pass.
-  }
-
-  execute(encoder: GPUCommandEncoder, frame: FrameState, resources: ResourcePool): void {
-    if (!this.device || !this.extractPipeline || !this.paramBuffer || !this.sampler || !this.placeholderView) return;
-
-    const sceneView = resources.getTextureView('scene-hdr');
-    const swapchainView = resources.getTextureView('swapchain');
-    const bloomHalfView = resources.getTextureView('bloom-half');
-    const bloomQuarterView = resources.getTextureView('bloom-quarter');
-    const bloomEighthView = resources.getTextureView('bloom-eighth');
-
-    if (!sceneView || !swapchainView || !bloomHalfView || !bloomQuarterView || !bloomEighthView) return;
-
-    const device = this.device;
-    const paramBuffer = this.paramBuffer;
-    const placeholder = this.placeholderView;
-    const params = new ArrayBuffer(SUB_PASSES * PARAMS_STRIDE);
-    let subPass = 0;
-
-    const w = frame.canvasWidth;
-    const h = frame.canvasHeight;
-
-    const runPass = (
-      pipeline: GPURenderPipeline,
-      inputView: GPUTextureView,
-      bloomView: GPUTextureView,
-      outputView: GPUTextureView,
-      texelW: number,
-      texelH: number,
-    ): void => {
-      const offset = subPass++ * PARAMS_STRIDE;
-      const f32 = new Float32Array(params, offset, 4);
-      const u32 = new Uint32Array(params, offset + 16, 4);
-      f32[0] = texelW;
-      f32[1] = texelH;
+  prepare(device: GPUDevice, frame: FrameState): void {
+    if (!this.paramBuffer) return;
+    const w = Math.max(1, Math.floor(frame.canvasWidth));
+    const h = Math.max(1, Math.floor(frame.canvasHeight));
+    const divisors = [2, 4, 8, 4, 2, 1];
+    for (let i = 0; i < SUB_PASSES; i++) {
+      const f32 = new Float32Array(this.paramData, i * PARAMS_STRIDE, 4);
+      f32[0] = 1.0 / (w / divisors[i]);
+      f32[1] = 1.0 / (h / divisors[i]);
       f32[2] = this.threshold;
       f32[3] = this.intensity;
-      u32[0] = this.tonemapMode;
+    }
+    device.queue.writeBuffer(this.paramBuffer, 0, this.paramData);
+  }
 
-      const bindGroup = device.createBindGroup({
-        layout: pipeline.getBindGroupLayout(0),
-        entries: [
-          { binding: 0, resource: { buffer: paramBuffer, offset, size: PARAMS_SIZE } },
-          { binding: 1, resource: inputView },
-          { binding: 2, resource: bloomView },
-          { binding: 3, resource: this.sampler! },
-        ],
-      });
+  execute(
+    encoder: GPUCommandEncoder,
+    frame: FrameState,
+    resources: ResourcePool,
+    stage?: (name: string) => void,
+  ): void {
+    if (
+      !this.device || !this.extractPipeline || !this.downsamplePipeline ||
+      !this.upsamplePipeline || !this.compositePipeline || !this.paramBuffer ||
+      !this.sampler || !this.bgl
+    ) {
+      return;
+    }
 
-      const pass = encoder.beginRenderPass({
-        colorAttachments: [{
-          view: outputView,
-          loadOp: 'clear' as GPULoadOp,
-          storeOp: 'store' as GPUStoreOp,
-          clearValue: { r: 0, g: 0, b: 0, a: 0 },
-        }],
-      });
+    const sceneView = resources.getTextureView('scene-hdr');
+    if (!sceneView) return;
+
+    this.ensureTargets(frame.canvasWidth, frame.canvasHeight);
+    if (!this.halfView || !this.quarterView || !this.eighthView) return;
+
+    const runSubPass = (
+      index: number,
+      pipeline: GPURenderPipeline,
+      inputView: GPUTextureView,
+      outputView: GPUTextureView,
+      loadOp: GPULoadOp,
+    ): void => {
+      const group = this.bindGroupFor(index, inputView);
+      if (!group) return;
+      const colorAttachment: GPURenderPassColorAttachment = loadOp === 'clear'
+        ? {
+            view: outputView,
+            loadOp: 'clear',
+            storeOp: 'store',
+            clearValue: { r: 0, g: 0, b: 0, a: 0 },
+          }
+        : {
+            view: outputView,
+            loadOp: 'load',
+            storeOp: 'store',
+          };
+      const pass = encoder.beginRenderPass({ colorAttachments: [colorAttachment] });
       pass.setPipeline(pipeline);
-      pass.setBindGroup(0, bindGroup);
+      pass.setBindGroup(0, group);
       pass.draw(3);
       pass.end();
     };
 
-    // 1. Extract: scene-hdr -> bloom-half
-    runPass(this.extractPipeline!, sceneView, placeholder, bloomHalfView,
-            1.0 / (w / 2), 1.0 / (h / 2));
+    stage?.('extract');
+    runSubPass(0, this.extractPipeline, sceneView, this.halfView, 'clear');
 
-    // 2. Downsample: bloom-half -> bloom-quarter
-    runPass(this.downsamplePipeline!, bloomHalfView, placeholder, bloomQuarterView,
-            1.0 / (w / 4), 1.0 / (h / 4));
+    stage?.('downsample');
+    runSubPass(1, this.downsamplePipeline, this.halfView, this.quarterView, 'clear');
+    runSubPass(2, this.downsamplePipeline, this.quarterView, this.eighthView, 'clear');
 
-    // 3. Downsample: bloom-quarter -> bloom-eighth
-    runPass(this.downsamplePipeline!, bloomQuarterView, placeholder, bloomEighthView,
-            1.0 / (w / 8), 1.0 / (h / 8));
+    stage?.('upsample');
+    runSubPass(3, this.upsamplePipeline, this.eighthView, this.quarterView, 'clear');
+    runSubPass(4, this.upsamplePipeline, this.quarterView, this.halfView, 'clear');
 
-    // 4. Upsample: bloom-eighth -> bloom-quarter
-    runPass(this.upsamplePipeline!, bloomEighthView, placeholder, bloomQuarterView,
-            1.0 / (w / 4), 1.0 / (h / 4));
+    stage?.('composite');
+    runSubPass(5, this.compositePipeline, this.halfView, sceneView, 'load');
+  }
 
-    // 5. Upsample: bloom-quarter -> bloom-half
-    runPass(this.upsamplePipeline!, bloomQuarterView, placeholder, bloomHalfView,
-            1.0 / (w / 2), 1.0 / (h / 2));
+  private ensureTargets(requestedW: number, requestedH: number): void {
+    if (!this.device) return;
+    const w = Math.max(1, Math.floor(requestedW));
+    const h = Math.max(1, Math.floor(requestedH));
+    if (this.halfTex && this.texWidth === w && this.texHeight === h) return;
 
-    // 6. Composite: scene-hdr + bloom-half -> swapchain
-    runPass(this.compositePipeline!, sceneView, bloomHalfView, swapchainView,
-            1.0 / w, 1.0 / h);
+    this.halfTex?.destroy();
+    this.quarterTex?.destroy();
+    this.eighthTex?.destroy();
 
-    device.queue.writeBuffer(paramBuffer, 0, params);
+    const make = (label: string, div: number) => this.device!.createTexture({
+      size: {
+        width: Math.max(1, Math.floor(w / div)),
+        height: Math.max(1, Math.floor(h / div)),
+      },
+      format: SCENE_HDR_FORMAT,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+      label,
+    });
+
+    this.halfTex = make('bloom-half', 2);
+    this.quarterTex = make('bloom-quarter', 4);
+    this.eighthTex = make('bloom-eighth', 8);
+    this.halfView = this.halfTex.createView();
+    this.quarterView = this.quarterTex.createView();
+    this.eighthView = this.eighthTex.createView();
+    this.texWidth = w;
+    this.texHeight = h;
+    this.bindGroups.clear();
+  }
+
+  private bindGroupFor(index: number, input: GPUTextureView): GPUBindGroup | null {
+    if (!this.device || !this.bgl || !this.paramBuffer || !this.sampler) return null;
+    const cached = this.bindGroups.get(index);
+    if (cached && cached.input === input) return cached.group;
+    const group = this.device.createBindGroup({
+      layout: this.bgl,
+      entries: [
+        { binding: 0, resource: { buffer: this.paramBuffer, offset: index * PARAMS_STRIDE, size: PARAMS_SIZE } },
+        { binding: 1, resource: input },
+        { binding: 2, resource: this.sampler },
+      ],
+    });
+    this.bindGroups.set(index, { group, input });
+    return group;
   }
 
   resize(_w: number, _h: number): void {
-    // Bloom textures are managed by the renderer coordinator
+    // Private targets track canvasWidth/canvasHeight dynamically inside execute().
   }
 
   destroy(): void {
     this.paramBuffer?.destroy();
-    this.placeholder?.destroy();
-    this.placeholder = null;
-    this.placeholderView = null;
+    this.halfTex?.destroy();
+    this.quarterTex?.destroy();
+    this.eighthTex?.destroy();
+    this.halfTex = null;
+    this.quarterTex = null;
+    this.eighthTex = null;
+    this.halfView = null;
+    this.quarterView = null;
+    this.eighthView = null;
+    this.texWidth = 0;
+    this.texHeight = 0;
+    this.bindGroups.clear();
     this.extractPipeline = null;
     this.downsamplePipeline = null;
     this.upsamplePipeline = null;
     this.compositePipeline = null;
+    this.bgl = null;
     this.paramBuffer = null;
     this.sampler = null;
     this.device = null;

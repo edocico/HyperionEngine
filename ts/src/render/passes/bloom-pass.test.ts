@@ -2,9 +2,8 @@ import { describe, it, expect, vi } from 'vitest';
 import { BloomPass } from './bloom-pass';
 import type { FrameState } from '../render-pass';
 import type { ResourcePool } from '../resource-pool';
+import { SCENE_HDR_FORMAT } from '../formats';
 import bloomShaderSource from '../../shaders/bloom.wgsl?raw';
-import fxaaTonemapShaderSource from '../../shaders/fxaa-tonemap.wgsl?raw';
-import { functionBody } from '../../shaders/wgsl-analysis';
 
 describe('BloomPass', () => {
   it('should be optional (dead-pass culled when unused)', () => {
@@ -12,10 +11,10 @@ describe('BloomPass', () => {
     expect(pass.optional).toBe(true);
   });
 
-  it('should read scene-hdr and write swapchain', () => {
+  it('reads and writes scene-hdr in linear HDR (read-modify-write)', () => {
     const pass = new BloomPass();
-    expect(pass.reads).toContain('scene-hdr');
-    expect(pass.writes).toContain('swapchain');
+    expect(pass.reads).toEqual(['scene-hdr']);
+    expect(pass.writes).toEqual(['scene-hdr']);
   });
 
   it('should have name "bloom"', () => {
@@ -34,28 +33,15 @@ describe('BloomPass', () => {
     expect(pass.threshold).toBe(0.7);
     expect(pass.intensity).toBe(1.0);
   });
-
-  it('execute() should not throw with valid resources', () => {
-    const pass = new BloomPass();
-    expect(typeof pass.execute).toBe('function');
-  });
-
-  it('setTonemapMode updates the mode', () => {
-    const pass = new BloomPass();
-    pass.tonemapMode = 2;
-    expect(pass.tonemapMode).toBe(2);
-  });
 });
 
-// ── What each sub-pass actually binds ──────────────────────────────
-//
-// Both defects below are invisible to setup-time validation: WebGPU checks
-// them at draw time, and with bloom on it then drops every frame's command
-// buffer. They stayed hidden until 2026-09-26, because until then no graph with
-// bloom in it ever went live. This fake device keeps the semantics that matter:
-// `queue.writeBuffer` is a queue operation, so every write in a frame lands
-// before the command buffer that reads it runs.
-function recordBloomFrame(width = 800, height = 600) {
+interface RecordedPass {
+  attachment: GPURenderPassColorAttachment;
+  entries: GPUBindGroupEntry[];
+  pipeline: { desc: GPURenderPipelineDescriptor };
+}
+
+function makeBloomHarness() {
   const g = globalThis as Record<string, unknown>;
   g.GPUShaderStage ??= { VERTEX: 0x1, FRAGMENT: 0x2, COMPUTE: 0x4 };
   g.GPUBufferUsage ??= { COPY_DST: 0x0008, UNIFORM: 0x0040 };
@@ -63,16 +49,47 @@ function recordBloomFrame(width = 800, height = 600) {
   vi.stubGlobal('navigator', { gpu: { getPreferredCanvasFormat: () => 'bgra8unorm' } });
 
   type FakeBuffer = { bytes: Uint8Array };
-  const passes: Array<{ target: unknown; entries: GPUBindGroupEntry[] }> = [];
+  const bgls: GPUBindGroupLayoutDescriptor[] = [];
+  const pipelines: Array<{ desc: GPURenderPipelineDescriptor; getBindGroupLayout: () => object }> = [];
+  const textures: Array<{ label?: string; width: number; height: number; format: GPUTextureFormat; destroyed: boolean; view: object }> = [];
+  const bindGroups: GPUBindGroupDescriptor[] = [];
+  const passes: RecordedPass[] = [];
+  const stages: string[] = [];
+
   const device = {
     createShaderModule: () => ({}),
-    createBindGroupLayout: () => ({}),
+    createBindGroupLayout: (d: GPUBindGroupLayoutDescriptor) => {
+      bgls.push(d);
+      return d;
+    },
     createPipelineLayout: () => ({}),
-    createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+    createRenderPipeline: (desc: GPURenderPipelineDescriptor) => {
+      const p = { desc, getBindGroupLayout: () => ({}) };
+      pipelines.push(p);
+      return p;
+    },
     createSampler: () => ({ kind: 'sampler' }),
-    createBuffer: (d: GPUBufferDescriptor): FakeBuffer => ({ bytes: new Uint8Array(d.size) }),
-    createTexture: (d: GPUTextureDescriptor) => ({ createView: () => ({ texture: d }) }),
-    createBindGroup: (d: GPUBindGroupDescriptor) => ({ entries: [...d.entries] }),
+    createBuffer: (d: GPUBufferDescriptor): FakeBuffer => ({ bytes: new Uint8Array(d.size), destroy: () => {} } as unknown as FakeBuffer),
+    createTexture: (d: GPUTextureDescriptor) => {
+      const s = d.size as { width: number; height: number };
+      const rec = {
+        label: d.label,
+        width: s.width,
+        height: s.height,
+        format: d.format,
+        destroyed: false,
+        view: { label: d.label ?? `${s.width}x${s.height}` },
+      };
+      textures.push(rec);
+      return {
+        createView: () => rec.view,
+        destroy: () => { rec.destroyed = true; },
+      };
+    },
+    createBindGroup: (d: GPUBindGroupDescriptor) => {
+      bindGroups.push(d);
+      return { entries: [...d.entries] };
+    },
     queue: {
       writeBuffer: (b: FakeBuffer, offset: number, data: ArrayBuffer | ArrayBufferView) => {
         const src = data instanceof ArrayBuffer
@@ -82,95 +99,152 @@ function recordBloomFrame(width = 800, height = 600) {
       },
     },
   } as unknown as GPUDevice;
+
   const encoder = {
     beginRenderPass: (d: GPURenderPassDescriptor) => {
-      const rec = { target: [...d.colorAttachments][0]!.view, entries: [] as GPUBindGroupEntry[] };
+      let currentPipeline!: { desc: GPURenderPipelineDescriptor };
+      const rec: RecordedPass = {
+        attachment: [...d.colorAttachments][0]!,
+        entries: [],
+        get pipeline() { return currentPipeline; },
+      };
       passes.push(rec);
       return {
-        setPipeline() {},
+        setPipeline(p: { desc: GPURenderPipelineDescriptor }) { currentPipeline = p; },
         setBindGroup: (_i: number, bg: { entries: GPUBindGroupEntry[] }) => { rec.entries = bg.entries; },
         draw() {},
         end() {},
       };
     },
   } as unknown as GPUCommandEncoder;
-  const views: Record<string, object> = {};
-  const resources = {
-    getTextureView: (name: string) => (views[name] ??= { name }),
+
+  let sceneHdrView = { label: 'scene-hdr-1' };
+  const pool = {
+    getTextureView: (name: string) => (name === 'scene-hdr' ? sceneHdrView : null),
   } as unknown as ResourcePool;
 
   const saved = BloomPass.SHADER_SOURCE;
   BloomPass.SHADER_SOURCE = 'stub';
-  try {
-    const pass = new BloomPass();
-    pass.setup(device, resources);
-    pass.prepare(device, { canvasWidth: width, canvasHeight: height } as FrameState);
-    pass.execute(encoder, { canvasWidth: width, canvasHeight: height } as FrameState, resources);
-  } finally {
-    BloomPass.SHADER_SOURCE = saved;
-    vi.unstubAllGlobals();
-  }
-  return { passes, views };
+  const pass = new BloomPass({ threshold: 0.7, intensity: 0.5 });
+  pass.setup(device, pool);
+
+  const runFrame = (width = 800, height = 600) => {
+    passes.length = 0;
+    stages.length = 0;
+    const frame = { canvasWidth: width, canvasHeight: height } as FrameState;
+    pass.prepare(device, frame);
+    pass.execute(encoder, frame, pool, (name) => stages.push(name));
+  };
+
+  return {
+    pass,
+    bgls,
+    pipelines,
+    textures,
+    bindGroups,
+    passes,
+    stages,
+    runFrame,
+    setSceneView: (v: { label: string }) => { sceneHdrView = v; },
+    cleanup: () => {
+      pass.destroy();
+      BloomPass.SHADER_SOURCE = saved;
+      vi.unstubAllGlobals();
+    },
+  };
 }
 
-describe('BloomPass sub-passes', () => {
-  it('runs the six sub-passes of the dual Kawase chain', () => {
-    const { passes, views } = recordBloomFrame();
-    expect(passes.map((p) => (p.target as { name: string }).name)).toEqual(
-      ['bloom-half', 'bloom-quarter', 'bloom-eighth', 'bloom-quarter', 'bloom-half', 'swapchain'],
-    );
-    expect(views['swapchain']).toBeDefined();
-  });
-
-  it('never samples the texture a sub-pass renders into', () => {
-    // Binding 2 is in the shared layout, so a pass that does not use it still
-    // needs a placeholder. It used to be bloom-eighth, which pass 3 renders into.
-    const { passes } = recordBloomFrame();
-    passes.forEach((p, i) => {
-      const sampled = p.entries.filter((e) => e.binding === 1 || e.binding === 2).map((e) => e.resource);
-      expect(sampled, `sub-pass ${i + 1}`).not.toContain(p.target);
-    });
-  });
-
-  it('gives each sub-pass the texel size of its own target', () => {
-    // All params are written before the single submit. A shared buffer at one
-    // offset therefore left every sub-pass reading the composite's full-res texel size.
-    const w = 800, h = 600;
-    const { passes } = recordBloomFrame(w, h);
-    const divisors = [2, 4, 8, 4, 2, 1];
-    passes.forEach((p, i) => {
-      const ub = p.entries.find((e) => e.binding === 0)!.resource as GPUBufferBinding & { buffer: { bytes: Uint8Array } };
-      const f32 = new Float32Array(ub.buffer.bytes.buffer, ub.offset ?? 0, 2);
-      expect([f32[0], f32[1]], `sub-pass ${i + 1}`).toEqual([
-        Math.fround(1 / (w / divisors[i])), Math.fround(1 / (h / divisors[i])),
+describe('BloomPass linear HDR sub-passes, private textures, and BindGroup cache', () => {
+  it('runs the 6 sub-passes targeting private mip textures then additive-blends into scene-hdr', () => {
+    const h = makeBloomHarness();
+    try {
+      h.runFrame(800, 600);
+      expect(h.passes).toHaveLength(6);
+      expect(h.passes.map((p) => (p.attachment.view as { label: string }).label)).toEqual([
+        'bloom-half', 'bloom-quarter', 'bloom-eighth', 'bloom-quarter', 'bloom-half', 'scene-hdr-1',
       ]);
-    });
-  });
-});
+      expect(h.stages).toEqual(['extract', 'downsample', 'upsample', 'composite']);
 
-describe('bloom composite tonemap', () => {
-  // The bloom composite replaces FXAATonemapPass as the graph's final pass, and
-  // both call their curve "Khronos PBR Neutral". Until 2026-09-29 bloom.wgsl
-  // implemented another curve under that name (wgsl-validator on the Mac M2, F4):
-  // a grey of 2.0 came out 1.314 against the reference's 0.960, a grey of 0.5
-  // 0.5 against 0.46. fxaa-tonemap.wgsl holds the Khronos reference. (The two
-  // composites still differ by DEFAULT: FXAATonemapPass clamps, mode 0, and
-  // BloomPass applies this curve, mode 1.)
-  it('applies the same PBR Neutral as FXAATonemapPass', () => {
-    const code = (src: string) => functionBody(src, 'pbrNeutralTonemap')?.replace(/\s+/g, '');
-    expect(code(fxaaTonemapShaderSource)).toBeTruthy();
-    expect(code(bloomShaderSource)).toBe(code(fxaaTonemapShaderSource));
+      // Sub-pass 1..5 clear private targets; sub-pass 6 preserves scene-hdr via loadOp: 'load'.
+      for (let i = 0; i < 5; i++) expect(h.passes[i].attachment.loadOp).toBe('clear');
+      const comp = h.passes[5];
+      expect(comp.attachment.loadOp).toBe('load');
+
+      // Composite pipeline writes SCENE_HDR_FORMAT with hardware additive blend.
+      const target = [...comp.pipeline.desc.fragment!.targets][0]!;
+      expect(target.format).toBe(SCENE_HDR_FORMAT);
+      expect(target.blend).toEqual({
+        color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+        alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+      });
+
+      // Never samples its own render target; uniform binding declares minBindingSize 16.
+      const bglEntries = [...h.bgls[0].entries];
+      expect(bglEntries).toHaveLength(3);
+      expect(bglEntries.find((e) => e.binding === 0)!.buffer?.minBindingSize).toBe(16);
+      h.passes.forEach((p, i) => {
+        const sampled = p.entries.filter((e) => e.binding === 1).map((e) => e.resource);
+        expect(sampled, `sub-pass ${i + 1}`).not.toContain(p.attachment.view);
+      });
+    } finally {
+      h.cleanup();
+    }
   });
 
-  it('samples diagonal corners and computes Lottes edge direction matching FXAATonemapPass', () => {
-    const body = functionBody(bloomShaderSource, 'fxaaComposite') ?? '';
-    expect(body).toContain('lumaNW');
-    expect(body).toContain('lumaNE');
-    expect(body).toContain('lumaSW');
-    expect(body).toContain('lumaSE');
-    expect(body).not.toMatch(/\brgb[NSEW]\b/);
-    // Equivalent to -((NW+NE)-(SW+SE)) and ((NW+SW)-(NE+SE))
-    expect(body).toContain('dirSwMinusNe');
-    expect(body).toContain('dirSeMinusNw');
+  it('writes 16B texel sizes + threshold/intensity per 256B slice for each sub-pass', () => {
+    const h = makeBloomHarness();
+    try {
+      const w = 800;
+      const hgt = 600;
+      h.runFrame(w, hgt);
+      const divisors = [2, 4, 8, 4, 2, 1];
+      h.passes.forEach((p, i) => {
+        const ub = p.entries.find((e) => e.binding === 0)!.resource as GPUBufferBinding & { buffer: { bytes: Uint8Array } };
+        const f32 = new Float32Array(ub.buffer.bytes.buffer, ub.offset ?? 0, 4);
+        expect([f32[0], f32[1], f32[2], f32[3]], `sub-pass ${i + 1}`).toEqual([
+          Math.fround(1 / (w / divisors[i])),
+          Math.fround(1 / (hgt / divisors[i])),
+          Math.fround(0.7),
+          Math.fround(0.5),
+        ]);
+      });
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('caches BindGroups across steady-state frames and rebuilds only on texture/view change', () => {
+    const h = makeBloomHarness();
+    try {
+      h.runFrame(800, 600);
+      expect(h.textures).toHaveLength(3);
+      expect(h.bindGroups).toHaveLength(6);
+
+      // Same size + same scene-hdr view -> zero new textures, zero new bindGroups!
+      h.runFrame(800, 600);
+      expect(h.textures).toHaveLength(3);
+      expect(h.bindGroups).toHaveLength(6);
+
+      // Resize -> destroys old 3 textures, allocates 3 new ones, rebuilds affected bind groups
+      h.setSceneView({ label: 'scene-hdr-2' });
+      h.runFrame(1024, 512);
+      expect(h.textures.slice(0, 3).every((t) => t.destroyed)).toBe(true);
+      expect(h.textures).toHaveLength(6);
+      expect(h.textures.slice(3).map((t) => [t.width, t.height])).toEqual([[512, 256], [256, 128], [128, 64]]);
+      const countAfterResize = h.bindGroups.length;
+      expect(countAfterResize).toBeGreaterThan(6);
+
+      // Steady state at new size -> zero new bindGroups again
+      h.runFrame(1024, 512);
+      expect(h.bindGroups).toHaveLength(countAfterResize);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('bloom.wgsl outputs linear HDR bloom only (no tonemapping, no FXAA)', () => {
+    expect(bloomShaderSource).not.toContain('pbrNeutralTonemap');
+    expect(bloomShaderSource).not.toContain('acesTonemap');
+    expect(bloomShaderSource).not.toContain('fxaaComposite');
   });
 });

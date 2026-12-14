@@ -6,9 +6,10 @@
 @group(0) @binding(2) var<uniform> params: FxaaParams;
 
 struct FxaaParams {
-    texelSize: vec2f,     // 1.0 / resolution
+    texelSizeX: f32,      // 1.0 / width
+    texelSizeY: f32,      // 1.0 / height
     tonemapMode: u32,     // 0=none, 1=PBR-neutral, 2=ACES
-    _pad: u32,
+    fxaaEnabled: u32,     // 0=off, 1=on
 };
 
 struct VertexOutput {
@@ -106,10 +107,16 @@ fn resolveTexel(uv: vec2f) -> vec3f {
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     let uv = in.uv;
-    let ts = params.texelSize;
+    let ts = vec2f(params.texelSizeX, params.texelSizeY);
+
+    // Sample center texel in display space first so toggling FXAA off avoids the
+    // four diagonal neighborhood fetches while still applying tonemapping.
+    let rgbM  = resolveTexel(uv);
+    if (params.fxaaEnabled == 0u) {
+        return vec4f(rgbM, 1.0);
+    }
 
     // --- FXAA (Lottes, simplified) ---
-    let rgbM  = resolveTexel(uv);
     let rgbNW = resolveTexel(uv + vec2f(-ts.x, -ts.y));
     let rgbNE = resolveTexel(uv + vec2f( ts.x, -ts.y));
     let rgbSW = resolveTexel(uv + vec2f(-ts.x,  ts.y));
