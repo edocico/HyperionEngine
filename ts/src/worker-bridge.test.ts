@@ -42,6 +42,7 @@ class FakeWorker {
 class FakeChannel {
   static last: FakeChannel | null = null;
   port1 = {
+    onmessage: null as ((ev: { data: unknown }) => void) | null,
     postMessage: vi.fn((msg: unknown, transfer?: unknown) => {
       const abTransfer = Array.isArray(transfer)
         ? transfer.filter((t): t is ArrayBuffer => t instanceof ArrayBuffer)
@@ -1179,5 +1180,165 @@ describe('Mode A Step 10: empty world, device-lost forwarding, and P16 two-phase
       scatterThreshold: 0.72,
     });
     bA.destroy();
+  });
+
+  it('Mode B, Mode A, and Mode C maintain RenderStateShadow, recycle buffers across threads, and classify scatter/none uploads (P6a)', async () => {
+    vi.stubGlobal('Worker', FakeWorker);
+    vi.stubGlobal('MessageChannel', FakeChannel);
+    vi.stubGlobal('crossOriginIsolated', true);
+    vi.stubGlobal('window', { devicePixelRatio: 1 });
+
+    // --- Mode B: full -> scatter -> unchanged + recycle ---
+    FakeWorker.all = [];
+    const bB = createWorkerBridge({ scatterThreshold: 0.35 });
+    const wB = FakeWorker.all[0];
+    expect(wB.postMessage.mock.calls[0][0]).toMatchObject({ type: 'init', scatterThreshold: 0.35 });
+
+    const tBuf = new Float32Array(2 * 16).fill(1).buffer;
+    const bBuf = new Float32Array(2 * 4).fill(2).buffer;
+    const mBuf = new Uint32Array(2 * 2).fill(3).buffer;
+    const tiBuf = new Uint32Array(2).fill(4).buffer;
+    const ppBuf = new Float32Array(2 * 8).fill(5).buffer;
+    const idsBuf = new Uint32Array([10, 20]).buffer;
+
+    wB.deliver({
+      type: 'tick-done', seq: 1, tickCount: 1,
+      renderState: {
+        kind: 'full', entityCount: 2,
+        transforms: tBuf, bounds: bBuf, renderMeta: mBuf, texIndices: tiBuf, primParams: ppBuf, entityIds: idsBuf,
+        listenerX: 0, listenerY: 0, listenerZ: 0,
+        ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0,
+        transparentCount: 0, entityIdsGeneration: 1,
+      },
+    }, [tBuf, bBuf, mBuf, tiBuf, ppBuf, idsBuf]);
+
+    // Mode B must recycle the received buffers back to the engine worker
+    const recycleB = wB.postMessage.mock.calls.find((c) => (c[0] as { type: string }).type === 'recycle');
+    expect(recycleB).toBeDefined();
+    expect((recycleB![0] as { buffers: ArrayBuffer[] }).buffers).toHaveLength(6);
+    expect(bB.latestRenderState?.consumeGpuUpload?.(0.35).mode).toBe('full');
+
+    // Deliver scatter delta touching slot 1 only
+    const staging = new Uint32Array(32).fill(0);
+    staging[12] = new Uint32Array(new Float32Array([99]).buffer)[0];
+    const dIdx = new Uint32Array([1]);
+    wB.deliver({
+      type: 'tick-done', seq: 2, tickCount: 2,
+      renderState: {
+        kind: 'scatter', entityCount: 2, dirtyCount: 1, dirtyRatio: 0.2,
+        stagingData: staging.buffer, dirtyIndices: dIdx.buffer,
+        listenerX: 0, listenerY: 0, listenerZ: 0,
+        ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0,
+        transparentCount: 0, entityIdsGeneration: 1,
+      },
+    }, [staging.buffer, dIdx.buffer]);
+
+    expect(bB.latestRenderState?.transforms[1 * 16 + 12]).toBe(99);
+    expect(bB.latestRenderState?.consumeGpuUpload?.(0.35).mode).toBe('scatter');
+    bB.destroy();
+
+    // --- Mode A: main shadow + forwards delta + relays recycle from port1 to ecsWorker ---
+    FakeWorker.all = [];
+    const { canvas } = createMockCanvas();
+    const bA = createFullIsolationBridge(canvas, { scatterThreshold: 0.4 });
+    const ecsA = FakeWorker.all.find((w) => w.url.href.includes('engine-worker'))!;
+    expect(ecsA.postMessage.mock.calls[0][0]).toMatchObject({ type: 'init', scatterThreshold: 0.4 });
+
+    const stA = new Uint32Array(32).buffer;
+    const diA = new Uint32Array([0]).buffer;
+    // Deliver baseline full then scatter delta
+    ecsA.deliver({
+      type: 'tick-done', seq: 1, tickCount: 1,
+      renderState: wireState({ kind: 'full' }),
+    });
+    ecsA.deliver({
+      type: 'tick-done', seq: 2, tickCount: 2,
+      renderState: {
+        kind: 'scatter', entityCount: 1, dirtyCount: 1, dirtyRatio: 0.1,
+        stagingData: stA, dirtyIndices: diA,
+        listenerX: 0, listenerY: 0, listenerZ: 0,
+        ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0,
+        transparentCount: 0, entityIdsGeneration: 1,
+      },
+    }, [stA, diA]);
+
+    const fwdScatter = FakeChannel.last!.port1.postMessage.mock.calls[1] as [{ renderState: { kind: string } }, Transferable[]];
+    expect(fwdScatter[0].renderState.kind).toBe('scatter');
+    expect(fwdScatter[1]).toHaveLength(2);
+
+    const recBuf = new ArrayBuffer(256);
+    FakeChannel.last!.port1.onmessage?.({ data: { type: 'recycle', buffers: [recBuf] } });
+    const relayCall = ecsA.postMessage.mock.calls.find((c) => (c[0] as { type: string }).type === 'recycle');
+    expect(relayCall).toBeDefined();
+    expect(relayCall![1]).toHaveLength(1);
+    bA.destroy();
+
+    // --- Mode C: direct WASM skips SoA pointer reads on scatter & unchanged ---
+    const mem = new WebAssembly.Memory({ initial: 2 });
+    const BASE = 4096;
+    const tPtr = BASE;
+    const bPtr = BASE + 2 * 64;
+    const rmPtr = bPtr + 2 * 16;
+    const tiPtr = rmPtr + 2 * 8;
+    const ppPtr = tiPtr + 2 * 4;
+    const idsPtr = ppPtr + 2 * 32;
+    const stagePtr = idsPtr + 2 * 4 + 256;
+    const idxPtr = stagePtr + 32 * 4;
+    new Float32Array(mem.buffer, tPtr, 2 * 16).fill(1);
+    new Uint32Array(mem.buffer, idsPtr, 2).set([10, 20]);
+    const stView = new Float32Array(mem.buffer, stagePtr, 32);
+    stView[12] = 42;
+    new Uint32Array(mem.buffer, idxPtr, 1).set([1]);
+
+    let dirtyCount = 0;
+    let dirtyRatio = 0;
+    let transformsPtrCalls = 0;
+    const glueC: Record<string, unknown> = {
+      engine_init: () => {},
+      engine_push_commands: () => {},
+      engine_update: () => {},
+      engine_tick_count: () => 1n,
+      engine_gpu_entity_count: () => 2,
+      engine_gpu_transforms_ptr: () => { transformsPtrCalls++; return tPtr; },
+      engine_gpu_transforms_f32_len: () => 2 * 16,
+      engine_gpu_bounds_ptr: () => bPtr,
+      engine_gpu_bounds_f32_len: () => 2 * 4,
+      engine_gpu_render_meta_ptr: () => rmPtr,
+      engine_gpu_render_meta_len: () => 2 * 2,
+      engine_gpu_tex_indices_ptr: () => tiPtr,
+      engine_gpu_tex_indices_len: () => 2,
+      engine_gpu_prim_params_ptr: () => ppPtr,
+      engine_gpu_prim_params_f32_len: () => 2 * 8,
+      engine_gpu_entity_ids_ptr: () => idsPtr,
+      engine_gpu_entity_ids_len: () => 2,
+      engine_gpu_transparent_count: () => 0,
+      engine_gpu_entity_ids_generation: () => 1,
+      engine_gpu_lighting_generation: () => 1,
+      engine_dirty_count: () => dirtyCount,
+      engine_dirty_ratio: () => dirtyRatio,
+      engine_staging_ptr: () => (dirtyCount > 0 ? stagePtr : 0),
+      engine_staging_u32_len: () => dirtyCount * 32,
+      engine_staging_indices_ptr: () => (dirtyCount > 0 ? idxPtr : 0),
+      engine_staging_indices_len: () => dirtyCount,
+      engine_listener_x: () => 0, engine_listener_y: () => 0, engine_listener_z: () => 0,
+      memory: mem,
+    };
+
+    const bC = await createDirectBridge(async () => ({ glue: glueC, output: {} }), { scatterThreshold: 0.3 });
+    bC.tick(1 / 60); // baseline full
+    expect(transformsPtrCalls).toBe(1);
+    expect(bC.latestRenderState?.consumeGpuUpload?.(0.3).mode).toBe('full');
+
+    dirtyCount = 1; dirtyRatio = 0.2;
+    bC.tick(1 / 60); // scatter: must NOT call engine_gpu_transforms_ptr again!
+    expect(transformsPtrCalls).toBe(1);
+    expect(bC.latestRenderState?.transforms[1 * 16 + 12]).toBe(42);
+    expect(bC.latestRenderState?.consumeGpuUpload?.(0.3).mode).toBe('scatter');
+
+    dirtyCount = 0; dirtyRatio = 0;
+    bC.tick(1 / 60); // unchanged: must NOT call engine_gpu_transforms_ptr again!
+    expect(transformsPtrCalls).toBe(1);
+    expect(bC.latestRenderState?.consumeGpuUpload?.(0.3).mode).toBe('none');
+    bC.destroy();
   });
 });

@@ -33,7 +33,7 @@ import { BloomPass } from './render/passes/bloom-pass';
 import type { BloomConfig } from './render/passes/bloom-pass';
 import { ScatterPass } from './render/passes/scatter-pass';
 import { TransparentSortPass } from './render/passes/transparent-sort-pass';
-import { CAP as SORT_CAPACITY, HEADER_BYTES as SORT_HEADER_BYTES } from './render/passes/transparent-sort-constants';
+import { HEADER_BYTES as SORT_HEADER_BYTES } from './render/passes/transparent-sort-constants';
 import { LightGroupsPass } from './render/passes/light-groups-pass';
 import { SdfChainStage } from './render/passes/sdf-chain-stage';
 import { LightAccumStage } from './render/passes/light-accum-stage';
@@ -51,7 +51,7 @@ import type { FrameState, RenderPass } from './render/render-pass';
 import type { GraphMode, GraphPassFactories } from './render/graph-assembly';
 import { RenderGraphHost, createGpuValidation } from './render/graph-host';
 import { GraphRequests, type ShaderSlot } from './render/graph-requests';
-import type { GPURenderState } from './worker-bridge';
+import type { GPURenderState, GpuUploadPlan } from './worker-bridge';
 import { SCENE_HDR_FORMAT } from './render/formats';
 import { GpuProfiler, type GpuFrameTiming, type PassTiming } from './render/gpu-profiler';
 import { DebugProbe } from './render/debug-probe';
@@ -63,8 +63,71 @@ import {
 import { MAX_GPU_ENTITIES, type PostProcessingOptions } from './types';
 import pixelProbeShaderCode from './shaders/pixel-probe.wgsl?raw';
 
-// 28 draw entries (14 opaque + 14 transparent) x 5 u32 x 4 bytes = 560 bytes
+// 24 draw entries (12 opaque + 12 transparent) x 5 u32 x 4 bytes = 480 bytes
 const INDIRECT_BUFFER_SIZE = TOTAL_DRAW_BUCKETS * 5 * 4;
+
+const NO_GPU_UPLOAD: GpuUploadPlan = {
+  mode: 'none',
+  dirtyCount: 0,
+  dirtyRatio: 0,
+  stagingData: null,
+  dirtyIndices: null,
+};
+
+/** Resolve the GPU upload plan (`'full'`, `'scatter'`, or `'none'`) for a frame (P6a). */
+export function resolveGpuUploadPlan(
+  state: Pick<GPURenderState, 'consumeGpuUpload' | 'dirtyCount' | 'dirtyRatio' | 'stagingData' | 'dirtyIndices'>,
+  safeCount: number,
+  scatterThreshold: number,
+  hasScatterPass: boolean,
+  gpuInitialized: boolean,
+  forceFullUpload: boolean,
+): GpuUploadPlan {
+  const consumed = state.consumeGpuUpload
+    ? state.consumeGpuUpload(scatterThreshold)
+    : ((state.dirtyCount > 0 && state.dirtyRatio <= scatterThreshold && state.stagingData && state.dirtyIndices)
+      ? {
+          mode: 'scatter' as const,
+          dirtyCount: state.dirtyCount,
+          dirtyRatio: state.dirtyRatio,
+          stagingData: state.stagingData,
+          dirtyIndices: state.dirtyIndices,
+        }
+      : {
+          mode: safeCount > 0 ? ('full' as const) : ('none' as const),
+          dirtyCount: 0,
+          dirtyRatio: 0,
+          stagingData: null,
+          dirtyIndices: null,
+        });
+
+  if (safeCount <= 0) return NO_GPU_UPLOAD;
+  if (!gpuInitialized || forceFullUpload) {
+    return {
+      mode: 'full',
+      dirtyCount: 0,
+      dirtyRatio: 0,
+      stagingData: null,
+      dirtyIndices: null,
+    };
+  }
+  if (consumed.mode === 'scatter' && (!hasScatterPass || !consumed.stagingData || !consumed.dirtyIndices || consumed.dirtyCount <= 0)) {
+    return {
+      mode: 'full',
+      dirtyCount: 0,
+      dirtyRatio: 0,
+      stagingData: null,
+      dirtyIndices: null,
+    };
+  }
+  return consumed;
+}
+
+/** Normalize user `maxEntities` config into [1, MAX_GPU_ENTITIES]. */
+export function normalizeMaxEntities(maxEntities?: number): number {
+  if (maxEntities === undefined || !Number.isFinite(maxEntities)) return MAX_GPU_ENTITIES;
+  return Math.max(1, Math.min(MAX_GPU_ENTITIES, Math.floor(maxEntities)));
+}
 
 /**
  * The primitive shader pieces (design 2026-09-27 §3): the prelude and one
@@ -105,6 +168,7 @@ export interface Renderer {
     state: GPURenderState,
     camera: { viewProjection: Float32Array },
     dt?: number,
+    forceFullUpload?: boolean,
   ): void;
   readonly textureManager: TextureManager;
   readonly selectionManager: SelectionManager;
@@ -212,6 +276,10 @@ export interface Renderer {
    * TransparentSortPass takes one request per frame.
    */
   readonly sortProbe: TransparentSortProbe | null;
+  /** Configured GPU slot capacity (`normalizeMaxEntities(config.maxEntities)`). */
+  readonly maxEntities?: number;
+  /** Current total GPU buffer bytes allocated for entity SoA, cull, sort, scatter, and selection. */
+  readonly gpuBufferBytes?: number;
 
   destroy(): void;
 }
@@ -305,7 +373,9 @@ export async function createRenderer(
   onDeviceLost?: (reason: string) => void,
   scatterThreshold?: number,
   preAcquired?: AcquiredWebGpuDevice,
+  maxEntities: number = MAX_GPU_ENTITIES,
 ): Promise<Renderer> {
+  const gpuCap = normalizeMaxEntities(maxEntities);
   // --- 1. Initialize WebGPU ---
   const { device, compressedFormat, useSubgroups, hasSubgroupId, timestampSupported } =
     preAcquired ?? (await acquireWebGpuDevice());
@@ -326,85 +396,100 @@ export async function createRenderer(
 
   // --- 2. Create TextureManager + SelectionManager ---
   const textureManager = new TextureManager(device, { compressedFormat });
-  const selectionManager = new SelectionManager(MAX_GPU_ENTITIES);
+  const selectionManager = new SelectionManager(gpuCap);
 
   // --- 3. Create shared GPU buffers in ResourcePool ---
   const resources = new ResourcePool();
 
-  resources.setBuffer('entity-transforms', device.createBuffer({
-    size: MAX_GPU_ENTITIES * 16 * 4,
+  const transformsBuffer = device.createBuffer({
+    size: gpuCap * 16 * 4,
     // COPY_SRC in dev builds: engine.debug.readEntityTransforms reads it back.
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | (dev ? GPUBufferUsage.COPY_SRC : 0),
-  }));
+  });
+  resources.setBuffer('entity-transforms', transformsBuffer);
   const debugProbe = dev ? new DebugProbe(device, pixelProbeShaderCode) : null;
   // Built with the pixel probe, dev only. It must exist before the graph
   // factories below: the scene factory hands it to every TransparentSortPass.
-  const sortProbe = debugProbe ? new TransparentSortProbe(device) : null;
+  const sortProbe = debugProbe ? new TransparentSortProbe(device, gpuCap) : null;
 
-  resources.setBuffer('entity-bounds', device.createBuffer({
-    size: MAX_GPU_ENTITIES * 4 * 4,
-    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-  }));
-
-  resources.setBuffer('visible-indices', device.createBuffer({
-    size: TOTAL_DRAW_BUCKETS * MAX_GPU_ENTITIES * 4,  // 28 regions x 100k x u32 = 11.2 MB
-    usage: GPUBufferUsage.STORAGE,
-  }));
-
-  resources.setBuffer('indirect-args', device.createBuffer({
-    size: INDIRECT_BUFFER_SIZE,
-    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST,
-  }));
-
-  resources.setBuffer('tex-indices', device.createBuffer({
-    size: MAX_GPU_ENTITIES * 4,
-    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-  }));
-
-  resources.setBuffer('render-meta', device.createBuffer({
-    size: MAX_GPU_ENTITIES * 2 * 4,  // 2 u32/entity
-    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-  }));
-
-  resources.setBuffer('prim-params', device.createBuffer({
-    size: MAX_GPU_ENTITIES * 8 * 4,  // 8 f32/entity
-    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-  }));
-
-  // Selection mask buffer: 1 u32 per entity (0=unselected, 1=selected)
-  const selectionMaskBuffer = device.createBuffer({
-    size: MAX_GPU_ENTITIES * 4,
+  const boundsBuffer = device.createBuffer({
+    size: gpuCap * 4 * 4,
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
   });
-  resources.setBuffer('selection-mask', selectionMaskBuffer);
+  resources.setBuffer('entity-bounds', boundsBuffer);
+
+  const visibleIndicesBuffer = device.createBuffer({
+    size: TOTAL_DRAW_BUCKETS * gpuCap * 4,  // 24 regions x gpuCap x u32
+    usage: GPUBufferUsage.STORAGE,
+  });
+  resources.setBuffer('visible-indices', visibleIndicesBuffer);
+
+  const indirectArgsBuffer = device.createBuffer({
+    size: INDIRECT_BUFFER_SIZE,
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST,
+  });
+  resources.setBuffer('indirect-args', indirectArgsBuffer);
+
+  const texIndicesBuffer = device.createBuffer({
+    size: gpuCap * 4,
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+  });
+  resources.setBuffer('tex-indices', texIndicesBuffer);
+
+  const renderMetaBuffer = device.createBuffer({
+    size: gpuCap * 2 * 4,  // 2 u32/entity
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+  });
+  resources.setBuffer('render-meta', renderMetaBuffer);
+
+  const primParamsBuffer = device.createBuffer({
+    size: gpuCap * 8 * 4,  // 8 f32/entity
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+  });
+  resources.setBuffer('prim-params', primParamsBuffer);
+
+  // Selection mask buffer (P6b lazy): allocated on first enableOutlines().
+  let selectionMaskBuffer: GPUBuffer | null = null;
+  const ensureSelectionMaskBuffer = (): GPUBuffer => {
+    if (selectionMaskBuffer) return selectionMaskBuffer;
+    selectionMaskBuffer = device.createBuffer({
+      size: gpuCap * 4,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    resources.setBuffer('selection-mask', selectionMaskBuffer);
+    selectionManager.markDirty();
+    return selectionMaskBuffer;
+  };
 
   // Slot -> external id (phase 5b §4.3): the transparent sort breaks z ties
   // by id. Renderer-owned like every pool buffer: graph swaps and hot-reload
   // probes re-run their passes' setup(), so a pass-owned buffer would come
   // back empty while `uploadedIdsGeneration` still said "uploaded".
   const entityIdsBuffer = device.createBuffer({
-    size: MAX_GPU_ENTITIES * 4,
+    size: gpuCap * 4,
     // COPY_SRC in dev builds (design §4.3), like entity-transforms.
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | (dev ? GPUBufferUsage.COPY_SRC : 0),
     label: 'entity-ids',
   });
   resources.setBuffer('entity-ids', entityIdsBuffer);
 
-  // Transparent sort (Phase 5b). Renderer-owned on purpose: a hot-reload probe
-  // runs TransparentSortPass.setup() and then destroy() on this LIVE pool, so a
-  // pass that registered them would destroy the live graph's buffers. COPY_SRC
-  // in dev builds: engine.debug.readTransparentSort() copies them out.
-  resources.setBuffer('transparent-order', device.createBuffer({
-    label: 'transparent-order',
-    size: SORT_CAPACITY * 4,  // the sorted slots; the uber draw reads them (step 4)
+  // Transparent sort (Phase 5b + P6b lazy). Starts as a 4-byte placeholder so
+  // ForwardPass.setup() validates cleanly without allocating gpuCap * 4 B upfront.
+  // Promoted to gpuCap * 4 B on the first frame with transparentCount > 0.
+  let transparentOrderBuffer = device.createBuffer({
+    label: 'transparent-order-placeholder',
+    size: 4,
     usage: GPUBufferUsage.STORAGE | (dev ? GPUBufferUsage.COPY_SRC : 0),
-  }));
-  resources.setBuffer('transparent-args', device.createBuffer({
+  });
+  let transparentOrderAllocated = false;
+  resources.setBuffer('transparent-order', transparentOrderBuffer);
+  const transparentArgsBuffer = device.createBuffer({
     label: 'transparent-args',
     size: SORT_HEADER_BYTES,  // draw args, dispatch args at 20 B, raw/limit/overflow/stamp
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST
       | (dev ? GPUBufferUsage.COPY_SRC : 0),
-  }));
+  });
+  resources.setBuffer('transparent-args', transparentArgsBuffer);
 
   // --- 4. Populate texture views + sampler in ResourcePool ---
   // A tier that grows replaces its view and destroys the old texture, so the
@@ -460,6 +545,7 @@ export async function createRenderer(
   // --- 6b. ScatterPass for partial GPU upload (created with the graph, step 8c) ---
   ScatterPass.SHADER_SOURCE = scatterShaderCode;
   let scatterPass: ScatterPass | null = null;
+  let transparentSortPass: TransparentSortPass | null = null;
   const resolvedScatterThreshold = scatterThreshold ?? 0.3;
 
   // --- 6c. TransparentSortPass: gather + GPU radix sort of the transparents (created with the graph) ---
@@ -513,6 +599,7 @@ export async function createRenderer(
   // uploads the entity ids; a renderer ever put back under a re-initialised
   // engine (whose generation restarts at 0) must reset this marker to NaN.
   let uploadedIdsGeneration = NaN;
+  let gpuInitialized = false;
   let frameStamp = 0; // the first render() stamps 1
   let warnedMissingSortInputs = false;
   let warnedOverCapacity = false;
@@ -539,8 +626,9 @@ export async function createRenderer(
   const graphFactories: GraphPassFactories = {
     // The sort sits between the cull (its input regions) and the forward pass
     // (which reads its order, and so keeps it alive).
-    scene: (mode) => [new ScatterPass(), new CullPass(), new TransparentSortPass(sortProbe), new ForwardPass({ lit: mode.lighting })],
+    scene: (mode) => [new ScatterPass(), new CullPass(gpuCap), new TransparentSortPass(sortProbe, gpuCap), new ForwardPass({ lit: mode.lighting })],
     outline() {
+      ensureSelectionMaskBuffer();
       const pass = new OutlinePass();
       const options = graphRequests?.requested.outlineOptions;
       if (options) {
@@ -567,6 +655,7 @@ export async function createRenderer(
     validation: gpuValidation,
     onSwap(graph, owned) {
       scatterPass = owned.find((p): p is ScatterPass => p instanceof ScatterPass) ?? null;
+      transparentSortPass = owned.find((p): p is TransparentSortPass => p instanceof TransparentSortPass) ?? null;
       outlinePass = owned.find((p): p is OutlinePass => p instanceof OutlinePass) ?? null;
       bloomPass = owned.find((p): p is BloomPass => p instanceof BloomPass) ?? null;
       finalCompositePass = owned.find((p): p is FXAATonemapPass => p instanceof FXAATonemapPass) ?? null;
@@ -643,7 +732,7 @@ export async function createRenderer(
       read: () => CullPass.SHADER_SOURCE,
       write: (src) => { CullPass.SHADER_SOURCE = src; },
       prepare: (src) => prepareShaderSource(src, useSubgroups, useSubgroups && hasSubgroupId),
-      probe: probe(() => new CullPass()),
+      probe: probe(() => new CullPass(gpuCap)),
       usedBy: inEveryMode,
     },
     ...primitiveSlots,
@@ -658,13 +747,13 @@ export async function createRenderer(
     'transparent-gather': {
       read: () => TransparentSortPass.GATHER_SOURCE,
       write: (src) => { TransparentSortPass.GATHER_SOURCE = src; },
-      probe: probe(() => new TransparentSortPass()),
+      probe: probe(() => new TransparentSortPass(null, gpuCap)),
       usedBy: inEveryMode,
     },
     'transparent-sort': {
       read: () => TransparentSortPass.SORT_SOURCE,
       write: (src) => { TransparentSortPass.SORT_SOURCE = src; },
-      probe: probe(() => new TransparentSortPass()),
+      probe: probe(() => new TransparentSortPass(null, gpuCap)),
       usedBy: inEveryMode,
     },
     'fxaa-tonemap': {
@@ -799,6 +888,7 @@ export async function createRenderer(
     },
 
     enableOutlines(options: OutlineOptions): void {
+      ensureSelectionMaskBuffer();
       requests.enableOutlines(options);
     },
 
@@ -869,7 +959,7 @@ export async function createRenderer(
       void requests.reloadShader(passName === 'basic' ? 'quad' : passName, shaderCode);
     },
 
-    render(state: GPURenderState, camera: { viewProjection: Float32Array }, dt?: number) {
+    render(state: GPURenderState, camera: { viewProjection: Float32Array }, dt?: number, forceFullUpload = false) {
       frameStamp = nextFrameStamp(frameStamp);
       followBackend(state.lightingBackend);
       if (dev && !warnedMissingSortInputs) {
@@ -880,57 +970,68 @@ export async function createRenderer(
         }
       }
       if (!warnedOverCapacity) {
-        const overCapacity = overCapacityWarning(state.entityCount);
+        const overCapacity = overCapacityWarning(state.entityCount, gpuCap);
         if (overCapacity) {
           warnedOverCapacity = true;
           console.warn(overCapacity);
         }
       }
+      const safeCount = Math.min(state.entityCount, gpuCap);
+      if (safeCount === 0) {
+        gpuInitialized = false;
+      }
       // No early return on an empty world: its frame is the clear (CullPass
       // skips its dispatch, the indirect draws count zero). Returning here left
       // the last image on screen after the last entity was destroyed.
 
-      // Scatter/full upload branching:
-      // When dirty ratio is below threshold and scatter pass is available,
-      // upload only dirty entities via GPU compute scatter. Otherwise, fall
-      // back to full writeBuffer uploads for all SoA buffers.
-      const useScatter = state.dirtyCount > 0
-        && state.dirtyRatio <= resolvedScatterThreshold
-        && scatterPass
-        && state.stagingData
-        && state.dirtyIndices;
+      // Upload branching (P6a):
+      // - 'scatter': upload only dirty entities via GPU compute ScatterPass
+      // - 'full': upload dense SoA columns (baseline, > threshold, forced, or uninitialized)
+      // - 'none': static frame — reuse persistent GPU buffers with zero writeBuffer calls
+      const plan = resolveGpuUploadPlan(
+        state,
+        safeCount,
+        resolvedScatterThreshold,
+        scatterPass !== null,
+        gpuInitialized,
+        forceFullUpload,
+      );
+      const useScatter = plan.mode === 'scatter' && scatterPass && plan.stagingData && plan.dirtyIndices;
+      let usedScatter = false;
 
       if (useScatter) {
         // Scatter path: upload only dirty data via GPU compute
         scatterPass!.prepareDirtyData(
           device,
           resources,
-          state.stagingData!,
-          state.dirtyIndices!,
-          state.dirtyCount,
+          plan.stagingData!,
+          plan.dirtyIndices!,
+          plan.dirtyCount,
         );
+        usedScatter = true;
+        gpuInitialized = true;
         // ScatterPass.execute() will be called by RenderGraph
-      } else if (state.entityCount > 0) {
+      } else if (plan.mode === 'full' && safeCount > 0) {
         // Full upload path: write entire SoA buffers to GPU
         const transformBuf = resources.getBuffer('entity-transforms')!;
         device.queue.writeBuffer(
           transformBuf, 0,
           state.transforms as Float32Array<ArrayBuffer>, 0,
-          state.entityCount * 16,
+          safeCount * 16,
         );
 
         const boundsBuf = resources.getBuffer('entity-bounds')!;
         device.queue.writeBuffer(
           boundsBuf, 0,
           state.bounds as Float32Array<ArrayBuffer>, 0,
-          state.entityCount * 4,
+          safeCount * 4,
         );
 
         const texBuf = resources.getBuffer('tex-indices')!;
         device.queue.writeBuffer(
           texBuf, 0,
           state.texIndices as Uint32Array<ArrayBuffer>, 0,
-          state.entityCount,
+          safeCount,
         );
 
         // Upload render meta
@@ -938,7 +1039,7 @@ export async function createRenderer(
         device.queue.writeBuffer(
           renderMetaBuf, 0,
           state.renderMeta as Uint32Array<ArrayBuffer>, 0,
-          state.entityCount * 2,
+          safeCount * 2,
         );
 
         // Upload prim params
@@ -947,24 +1048,39 @@ export async function createRenderer(
           device.queue.writeBuffer(
             primParamsBuf, 0,
             state.primParams as Float32Array<ArrayBuffer>, 0,
-            state.entityCount * 8,
+            safeCount * 8,
           );
         }
+        gpuInitialized = true;
       }
 
       // Entity ids: on EVERY frame kind, outside the if/else above — the
       // scatter staging carries no id, and a swap-remove moves rows between
       // slots. Only when the slot -> id mapping changed (its generation).
-      const idsUpload = uploadEntityIds(device.queue, entityIdsBuffer, state, uploadedIdsGeneration);
+      const idsState = safeCount === state.entityCount ? state : { ...state, entityCount: safeCount };
+      const idsUpload = uploadEntityIds(device.queue, entityIdsBuffer, idsState, uploadedIdsGeneration);
       uploadedIdsGeneration = idsUpload.generation;
       if (dev && idsUpload.warning && !warnedShortEntityIds) {
         warnedShortEntityIds = true;
         console.warn(idsUpload.warning);
       }
 
-      // Upload selection mask if dirty
+      // Upload selection mask if dirty (buffer created lazily on enableOutlines)
       if (requests.requested.mode.outlines || host.mode.outlines) {
-        selectionManager.uploadMask(device, selectionMaskBuffer, state.entityIds, state.entityCount);
+        selectionManager.uploadMask(device, ensureSelectionMaskBuffer(), state.entityIds, safeCount);
+      }
+
+      const normalizedTransparentCount = normalizeTransparentCount(state.transparentCount, safeCount);
+      if (normalizedTransparentCount > 0 && !transparentOrderAllocated) {
+        const oldPlaceholder = transparentOrderBuffer;
+        transparentOrderBuffer = device.createBuffer({
+          label: 'transparent-order',
+          size: gpuCap * 4,
+          usage: GPUBufferUsage.STORAGE | (dev ? GPUBufferUsage.COPY_SRC : 0),
+        });
+        resources.setBuffer('transparent-order', transparentOrderBuffer);
+        oldPlaceholder.destroy();
+        transparentOrderAllocated = true;
       }
 
       const cw = Math.max(1, Math.floor(canvas.width || 1));
@@ -1001,7 +1117,7 @@ export async function createRenderer(
 
       // Build FrameState
       const frameState: FrameState = {
-        entityCount: state.entityCount,
+        entityCount: safeCount,
         transforms: state.transforms,
         bounds: state.bounds,
         renderMeta: state.renderMeta,
@@ -1017,9 +1133,12 @@ export async function createRenderer(
         shadowSteps: lightingQuality.shadowSteps,
         sdfOversize: lightingQuality.sdfOversize,
         maxTextureDimension2D: device.limits?.maxTextureDimension2D,
-        transparentCount: normalizeTransparentCount(state.transparentCount, state.entityCount),
+        transparentCount: normalizedTransparentCount,
         frameStamp,
         textureLayersUsed: textureLayerCounts(textureManager, textureLayersUsed),
+        lightSlots: state.lightSlots,
+        occluderSlots: state.occluderSlots,
+        receiverSlots: state.receiverSlots,
       };
       // Light layers: which layers share a light buffer and an SDF, this frame.
       if (host.mode.lighting) {
@@ -1079,7 +1198,7 @@ export async function createRenderer(
         transparentCount: frameState.transparentCount,
         idsGeneration: idsUpload.generation,
         idsUploaded: idsUpload.uploaded,
-        usedScatter: Boolean(useScatter),
+        usedScatter,
         viewProjection: camera.viewProjection,
         bounds: state.bounds,
         entityIds: state.entityIds,
@@ -1090,7 +1209,7 @@ export async function createRenderer(
       // --- Particle system: simulate + render AFTER the scene graph ---
       if (particleSystem.emitterCount > 0) {
         if (state.entityIds) {
-          particleSystem.syncEntityPositions(state.entityIds, state.transforms, state.entityCount);
+          particleSystem.syncEntityPositions(state.entityIds, state.transforms, safeCount);
         }
 
         const swapchainView = resources.getTextureView('swapchain')!;
@@ -1109,9 +1228,26 @@ export async function createRenderer(
         buffer: resources.getBuffer('entity-transforms')!,
         transforms: state.transforms,
         entityIds: state.entityIds,
-        entityCount: state.entityCount,
-        usedScatter: Boolean(useScatter),
+        entityCount: safeCount,
+        usedScatter,
       }, swapchainSampled);
+    },
+
+    get maxEntities() { return gpuCap; },
+    get gpuBufferBytes() {
+      return transformsBuffer.size
+        + boundsBuffer.size
+        + visibleIndicesBuffer.size
+        + indirectArgsBuffer.size
+        + texIndicesBuffer.size
+        + renderMetaBuffer.size
+        + primParamsBuffer.size
+        + entityIdsBuffer.size
+        + transparentArgsBuffer.size
+        + transparentOrderBuffer.size
+        + (selectionMaskBuffer?.size ?? 0)
+        + (scatterPass?.gpuBufferBytes ?? 0)
+        + (transparentSortPass?.gpuBufferBytes ?? 0);
     },
 
     get gpuProfilingSupported() { return timestampSupported; },

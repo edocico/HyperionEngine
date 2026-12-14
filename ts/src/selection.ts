@@ -70,6 +70,11 @@ export class SelectionManager {
     return this.selected.values();
   }
 
+  /** Mark the mask dirty so the next upload refreshes GPU state (e.g. after lazy mask creation). */
+  markDirty(): void {
+    this.dirty = true;
+  }
+
   /**
    * Upload the selection mask: `mask[slot] = 1` where the frame's
    * `entityIds[slot]` is selected. It used to be indexed by entity id, which
@@ -83,7 +88,9 @@ export class SelectionManager {
   uploadMask(device: GPUDevice, buffer: GPUBuffer, entityIds?: Uint32Array, entityCount = 0): void {
     if (this.selected.size === 0) {
       if (!this.dirty) return;
-      device.queue.writeBuffer(buffer, 0, new Uint32Array(this.maxEntities), 0, this.maxEntities);
+      if (this.slotMask.length < this.maxEntities) this.slotMask = new Uint32Array(this.maxEntities);
+      else this.slotMask.fill(0, 0, this.maxEntities);
+      device.queue.writeBuffer(buffer, 0, this.slotMask, 0, this.maxEntities);
       this.dirty = false;
       return;
     }

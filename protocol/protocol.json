@@ -88,6 +88,7 @@
   ],
   "primitives": {
     "bucketsPerType": 2,
+    "drawablePrimTypes": 6,
     "types": [
       { "id": 0, "name": "Quad", "constName": "QUAD" },
       { "id": 1, "name": "Line", "constName": "LINE" },
@@ -158,6 +159,13 @@
     { "name": "engine_gpu_entity_ids_len", "arity": 0, "params": [], "returnType": "number", "group": "core" },
     { "name": "engine_gpu_transparent_count", "arity": 0, "params": [], "returnType": "number", "group": "coreOptional" },
     { "name": "engine_gpu_entity_ids_generation", "arity": 0, "params": [], "returnType": "number", "group": "coreOptional" },
+    { "name": "engine_gpu_light_slots_ptr", "arity": 0, "params": [], "returnType": "number", "group": "coreOptional" },
+    { "name": "engine_gpu_light_slots_len", "arity": 0, "params": [], "returnType": "number", "group": "coreOptional" },
+    { "name": "engine_gpu_occluder_slots_ptr", "arity": 0, "params": [], "returnType": "number", "group": "coreOptional" },
+    { "name": "engine_gpu_occluder_slots_len", "arity": 0, "params": [], "returnType": "number", "group": "coreOptional" },
+    { "name": "engine_gpu_receiver_slots_ptr", "arity": 0, "params": [], "returnType": "number", "group": "coreOptional" },
+    { "name": "engine_gpu_receiver_slots_len", "arity": 0, "params": [], "returnType": "number", "group": "coreOptional" },
+    { "name": "engine_lighting_index_generation", "arity": 0, "params": [], "returnType": "number", "group": "coreOptional" },
     { "name": "engine_dirty_count", "arity": 0, "params": [], "returnType": "number", "group": "staging" },
     { "name": "engine_dirty_ratio", "arity": 0, "params": [], "returnType": "number", "group": "staging" },
     { "name": "engine_staging_ptr", "arity": 0, "params": [], "returnType": "number", "group": "staging" },

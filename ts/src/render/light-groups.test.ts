@@ -257,12 +257,9 @@ describe('deriveLightGroups', () => {
     expect(renderer).not.toMatch(/ForwardPass\.SHADER_SOURCES\s*=(?!=)/);
   });
 
-  it('classifies the primitive type exactly as cull.wgsl does: anything past Light2D is a light', () => {
-    // Rust now rejects SetRenderPrimitive > 6, but a value that still arrives
-    // (an old snapshot) is drawn by LightAccumStage as a light: the grouping
-    // must count it as one, or it lights layers its group was not keyed for.
+  it('classifies the primitive type as LightAccumStage does: Light2D (6) and past are dropped from cull.wgsl and grouped as lights', () => {
     const cull = readFileSync(new URL('../shaders/cull.wgsl', import.meta.url), 'utf8');
-    expect(cull).toMatch(/primType = min\(metaVal & PRIM_TYPE_MASK, NUM_PRIM_TYPES - 1u\);/);
+    expect(cull).toMatch(/rawPrimType >= DRAWABLE_PRIM_TYPES/);
     const PAST_LAST = LIGHT2D + 1;
     const g = deriveLightGroups(scene([light(0xffff), drawable(RECV, 0b01), drawable(RECV, 0b10), drawable(PAST_LAST | CAST, 0b10)]));
     expect(g.lightMasks).toContain(0b10);
@@ -939,5 +936,98 @@ describe('deriveLightGroups — SDF oversize and occluderOrder', () => {
     expect(g.lightMasks).toEqual([0xffff]);
     expect(g.occluderMasks).toEqual([0b01]);
     expect(g.groups).toHaveLength(1);
+  });
+
+  it('produces bit-identical output with compact lightSlots/occluderSlots/receiverSlots even in swap-removed order', () => {
+    const HIDDEN = 1 << 7;
+    const LINE = 1, GRADIENT = 4, BOX_SHADOW = 5;
+    const s = scene([
+      drawable(0, 0),                                                  // 0: plain sprite (unlit, non-caster)
+      light(0b0011, 1, { id: 400, z: 0.4, blend: ADD }),               // 1: point light
+      drawable(CAST | RECV | GRADIENT, 0b0110, { id: 200 }),           // 2: multi-bit gradient receiver + caster
+      drawable(CAST | LINE, 0b0001, { id: 201, x: -12.4, r: 0.6 }),    // 3: off-screen line caster in oversize margin
+      light(0b0001, 1, { type: SPRITE, tex: 0, id: 500, z: 0.2 }),     // 4: untextured sprite light
+      drawable(RECV | HIDDEN, 0b0001, { id: 202 }),                    // 5: hidden receiver
+      drawable(RECV | BOX_SHADOW, 0b1000, { id: 203 }),                // 6: unlit primType with RECV flag
+      light(0xffff, 1, { type: GLOBAL, id: 600 }),                     // 7: global shadowed light
+      drawable(CAST | 0, 0, { id: 204 }),                              // 8: quad caster (mask 0 -> all layers)
+      drawable(RECV, 0b0001, { id: 205 }),                             // 9: quad receiver
+    ]);
+    const fullInput: LightGroupsInput = {
+      ...s,
+      sdfOversize: 1.2,
+      canvasWidth: 1920,
+      canvasHeight: 1080,
+    };
+    const expected = deriveLightGroups(fullInput);
+
+    // Permuted slot lists simulating O(1) swap-remove compaction order from HyperionStore
+    const indexed = deriveLightGroups({
+      ...fullInput,
+      lightSlots: Uint32Array.from([7, 4, 1]),
+      occluderSlots: Uint32Array.from([8, 3, 2]),
+      receiverSlots: Uint32Array.from([9, 6, 5, 2]),
+    });
+
+    expect(indexed).toEqual(expected);
+  });
+
+  it('iterates O(L + O + R) instead of O(N) over 100k unlit entities when compact slot lists are supplied', () => {
+    const N = 100_000;
+    const renderMeta = new Uint32Array(N * 2);
+    const primParams = new Float32Array(N * 8);
+    const bounds = new Float32Array(N * 4);
+    const entityIds = new Uint32Array(N);
+    for (let i = 0; i < N; i++) {
+      bounds[i * 4 + 3] = 1;
+      entityIds[i] = i;
+    }
+    // 2 lights, 3 occluders, 4 receivers scattered across 100k slots
+    const lightIndices = [5, 88_000];
+    const occluderIndices = [10, 42_000, 99_990];
+    const receiverIndices = [11, 25_000, 50_000, 99_999];
+    for (const i of lightIndices) {
+      renderMeta[i * 2 + 1] = LIGHT | (0xffff << 16);
+      primParams[i * 8 + 3] = 50;
+      primParams[i * 8 + 7] = 1;
+    }
+    for (const i of occluderIndices) renderMeta[i * 2 + 1] = CAST | (0b01 << 16);
+    for (const i of receiverIndices) renderMeta[i * 2 + 1] = RECV | (0b01 << 16);
+
+    let metaReads = 0;
+    const trackedMeta = new Proxy(renderMeta, {
+      get(target, prop) {
+        if (typeof prop === 'string' && /^\d+$/.test(prop)) metaReads++;
+        const val = Reflect.get(target, prop, target);
+        return typeof val === 'function' ? val.bind(target) : val;
+      },
+    });
+    // Also guard Proxy passing typed-array view checks inside deriveLightGroups
+    const vp = new Float32Array([0.1, 0, 0, 0, 0, 0.1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+    const gIndexed = deriveLightGroups({
+      entityCount: N,
+      renderMeta: trackedMeta,
+      primParams,
+      bounds,
+      cameraViewProjection: vp,
+      entityIds,
+      lightSlots: Uint32Array.from(lightIndices),
+      occluderSlots: Uint32Array.from(occluderIndices),
+      receiverSlots: Uint32Array.from(receiverIndices),
+    });
+    const indexedReads = metaReads;
+
+    const gFull = deriveLightGroups({
+      entityCount: N,
+      renderMeta,
+      primParams,
+      bounds,
+      cameraViewProjection: vp,
+      entityIds,
+    });
+
+    expect(gIndexed).toEqual(gFull);
+    // O(L + O + R): strictly bounded by a tiny multiple of active lighting slots, nowhere near N = 100,000
+    expect(indexedReads).toBeLessThan(50);
   });
 });

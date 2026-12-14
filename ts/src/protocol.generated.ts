@@ -237,10 +237,11 @@ export const RenderPrimitiveType = {
 export type RenderPrimitiveType = (typeof RenderPrimitiveType)[keyof typeof RenderPrimitiveType];
 
 export const NUM_PRIM_TYPES = 7;
+export const DRAWABLE_PRIM_TYPES = 6;
 export const BUCKETS_PER_TYPE = 2;
-export const OPAQUE_DRAW_BUCKETS = 14;
-export const TOTAL_DRAW_BUCKETS = 28;
-export const FIRST_TRANSPARENT_ARG = 14;
+export const OPAQUE_DRAW_BUCKETS = 12;
+export const TOTAL_DRAW_BUCKETS = 24;
+export const FIRST_TRANSPARENT_ARG = 12;
 export const GATHER_REGIONS = 12;
 export const LAST_SORTED_TYPE = 5;
 export const LIGHT2D = 6;
@@ -326,6 +327,13 @@ export interface OptionalCoreWasmExports {
   engine_rejected_command_count?(): number;
   engine_gpu_transparent_count?(): number;
   engine_gpu_entity_ids_generation?(): number;
+  engine_gpu_light_slots_ptr?(): number;
+  engine_gpu_light_slots_len?(): number;
+  engine_gpu_occluder_slots_ptr?(): number;
+  engine_gpu_occluder_slots_len?(): number;
+  engine_gpu_receiver_slots_ptr?(): number;
+  engine_gpu_receiver_slots_len?(): number;
+  engine_lighting_index_generation?(): number;
   engine_ambient_r?(): number;
   engine_ambient_g?(): number;
   engine_ambient_b?(): number;

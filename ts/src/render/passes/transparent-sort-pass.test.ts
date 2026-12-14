@@ -245,23 +245,18 @@ describe('TransparentSortPass.setup', () => {
     for (const spy of spies) expect(spy).not.toHaveBeenCalled();
   });
 
-  it('allocates its private buffers at CAP, with COPY_SRC in dev for the readback', () => {
-    const { buffers, byLabel } = setUp();
-    expect(buffers).toHaveLength(6);
-    expect(byLabel('sort-keys-a')).toMatchObject({ size: 2 * CAP * 4, usage: USAGE.STORAGE | USAGE.COPY_SRC });
-    expect(byLabel('sort-keys-b')).toMatchObject({ size: 2 * CAP * 4, usage: USAGE.STORAGE | USAGE.COPY_SRC });
-    expect(byLabel('sort-vals-a')).toMatchObject({ size: CAP * 4, usage: USAGE.STORAGE | USAGE.COPY_SRC });
-    expect(byLabel('sort-hist')).toMatchObject({
-      size: HIST_WORDS * 4, usage: USAGE.STORAGE | USAGE.COPY_DST | USAGE.COPY_SRC,
-    });
-    expect(HIST_WORDS * 4).toBe(107_584);
+  it('allocates only the two uniform param buffers in setup() — storage sort buffers wait lazily for transparentCount > 0 (P6b)', () => {
+    const { pass, buffers, byLabel } = setUp();
+    expect(buffers).toHaveLength(2);
     expect(byLabel('sort-gather-params')).toMatchObject({ size: 16, usage: USAGE.UNIFORM | USAGE.COPY_DST });
     expect(byLabel('sort-pass-params')).toMatchObject({
       size: PASSES * PASS_PARAMS_STRIDE, usage: USAGE.UNIFORM | USAGE.COPY_DST,
     });
+    expect(buffers.find((b) => b.label === 'sort-keys-a')).toBeUndefined();
+    expect(pass.gpuBufferBytes).toBe(16 + PASSES * PASS_PARAMS_STRIDE);
   });
 
-  it('writes the 7 PassParams slices once, slice p = {p, 0, 0, 0} at 256·p, and nothing else', () => {
+  it('writes the 7 PassParams slices once, slice p = {p, cap, 0, 0} at 256·p, and nothing else', () => {
     const { writes, byLabel } = setUp();
     const params = byLabel('sort-pass-params');
     expect(writes).toHaveLength(1);
@@ -269,7 +264,7 @@ describe('TransparentSortPass.setup', () => {
     expect(writes[0].offset).toBe(0);
     const W = PASS_PARAMS_STRIDE / 4;
     expect(writes[0].words).toHaveLength(PASSES * W);
-    for (let p = 0; p < PASSES; p++) expect(writes[0].words.slice(p * W, p * W + 4)).toEqual([p, 0, 0, 0]);
+    for (let p = 0; p < PASSES; p++) expect(writes[0].words.slice(p * W, p * W + 4)).toEqual([p, CAP, 0, 0]);
   });
 
   it('builds the four pipelines on their entry points: gather on its layout, the three stages on the other', () => {
@@ -285,8 +280,8 @@ describe('TransparentSortPass.setup', () => {
     for (const p of pipelines.slice(1)) expect(groupLayouts(p)[0]).toBe(byName('transparent-sort'));
   });
 
-  it('gives every layout entry a minBindingSize, and binds buffers at least that big', () => {
-    const { layouts, groups } = setUp();
+  it('gives every layout entry a minBindingSize, and binds buffers at least that big on first transparent prepare', () => {
+    const { pass, device, layouts, groups } = setUp();
     expect(layouts).toHaveLength(2);
     for (const l of layouts) {
       for (const e of l.desc.entries) {
@@ -294,6 +289,9 @@ describe('TransparentSortPass.setup', () => {
         expect(e.visibility).toBe(STAGE.COMPUTE);
       }
     }
+    expect(groups).toHaveLength(0);
+    pass.prepare(device, frameOf(1, 1));
+    expect(groups).toHaveLength(1 + PASSES);
     for (const g of groups) {
       const layout = (g.desc.layout as unknown as Layout).desc;
       for (const e of g.desc.entries) {
@@ -328,8 +326,18 @@ describe('TransparentSortPass.setup', () => {
     },
   );
 
-  it('creates 8 bind groups: the gather\'s, then one per pass with its slice and its direction', () => {
-    const { groups, named } = setUp();
+  it('lazily creates the 4 storage buffers (at CAP with COPY_SRC in dev) and 8 bind groups on first transparent prepare', () => {
+    const { pass, device, buffers, groups, named, byLabel } = setUp();
+    expect(groups).toHaveLength(0);
+    pass.prepare(device, frameOf(10, 1));
+    expect(buffers).toHaveLength(6);
+    expect(byLabel('sort-keys-a')).toMatchObject({ size: 2 * CAP * 4, usage: USAGE.STORAGE | USAGE.COPY_SRC });
+    expect(byLabel('sort-keys-b')).toMatchObject({ size: 2 * CAP * 4, usage: USAGE.STORAGE | USAGE.COPY_SRC });
+    expect(byLabel('sort-vals-a')).toMatchObject({ size: CAP * 4, usage: USAGE.STORAGE | USAGE.COPY_SRC });
+    expect(byLabel('sort-hist')).toMatchObject({
+      size: HIST_WORDS * 4, usage: USAGE.STORAGE | USAGE.COPY_DST | USAGE.COPY_SRC,
+    });
+    expect(HIST_WORDS * 4).toBe(107_584);
     expect(groups).toHaveLength(1 + PASSES);
     expect([0, 1, 2, 3, 4, 5, 6, 7].map((b) => bufferOf(groups[0], b).label)).toEqual([
       'sort-gather-params', 'indirect-args', 'visible-indices', 'entity-bounds', 'entity-ids',
@@ -350,23 +358,23 @@ describe('TransparentSortPass.setup', () => {
 });
 
 describe('TransparentSortPass.prepare', () => {
-  it('writes GatherParams, the header reset and the zeroed diag — once each, every frame', () => {
+  it('writes GatherParams ([bound, stamp, cap, 0]), the header reset and the zeroed diag — once each per transparent frame', () => {
     const { pass, device, writes } = setUp();
     const before = writes.length;
     pass.prepare(device, frameOf(1234, 42));
     const w = writes.slice(before);
-    expect(w.map((x) => x.buffer.label)).toEqual(['sort-gather-params', 'transparent-args', 'sort-hist']);
-    expect(w[0]).toMatchObject({ offset: 0, words: [1234, 42, 0, 0] });
-    expect(w[1]).toMatchObject({
+    expect(w.map((x) => x.buffer.label)).toEqual(['transparent-args', 'sort-gather-params', 'sort-hist']);
+    expect(w[0]).toMatchObject({
       offset: 0, words: [6, 0, 0, 0, 0, 0, 1, 1, 0, 1234, 0, STAMP_SENTINEL, 0, 0, 0, 0],
     });
+    expect(w[1]).toMatchObject({ offset: 0, words: [1234, 42, CAP, 0] });
     expect(w[2]).toMatchObject({ offset: 0, words: new Array(DIAG_WORDS).fill(0) });
 
     pass.prepare(device, frameOf(5, 43));
     const w2 = writes.slice(before + 3);
     expect(w2).toHaveLength(3);
-    expect(w2[0].words).toEqual([5, 43, 0, 0]);
-    expect(w2[1].words[9]).toBe(5);
+    expect(w2[0].words[9]).toBe(5);
+    expect(w2[1].words).toEqual([5, 43, CAP, 0]);
   });
 
   it('bounds the gather at CAP', () => {
@@ -374,41 +382,81 @@ describe('TransparentSortPass.prepare', () => {
     const before = writes.length;
     pass.prepare(device, frameOf(250_000, 1));
     const w = writes.slice(before);
-    expect(w[0].words[0]).toBe(CAP);
-    expect(w[1].words[9]).toBe(CAP);
+    expect(w[0].words[9]).toBe(CAP);
+    expect(w[1].words[0]).toBe(CAP);
   });
 
-  it('still resets the header at count 0: the draw args say 0 instances', () => {
-    const { pass, device, writes } = setUp();
-    const before = writes.length;
+  it('still resets the header at count 0 without allocating internal sort storage buffers', () => {
+    const { pass, device, writes, buffers } = setUp();
+    const beforeWrites = writes.length;
+    const beforeBufs = buffers.length;
     pass.prepare(device, frameOf(0, 2));
-    const w = writes.slice(before);
-    expect(w).toHaveLength(3);
-    expect(w[1].words.slice(0, 5)).toEqual([6, 0, 0, 0, 0]);
+    const w = writes.slice(beforeWrites);
+    expect(w).toHaveLength(1);
+    expect(w[0].buffer.label).toBe('transparent-args');
+    expect(w[0].words.slice(0, 5)).toEqual([6, 0, 0, 0, 0]);
+    expect(buffers).toHaveLength(beforeBufs);
+  });
+
+  it('supports dynamic cap < CAP (e.g. 1024) and writes PassParams/GatherParams with that cap', () => {
+    const SMALL_CAP = 1024;
+    const gpu = makeDevice();
+    const pool = new ResourcePool();
+    const makeSmall = (name: string, size: number) => {
+      const b = fakeBuffer(name, size);
+      pool.setBuffer(name, b as unknown as GPUBuffer);
+      return b;
+    };
+    makeSmall('indirect-args', TOTAL_DRAW_BUCKETS * 5 * 4);
+    makeSmall('visible-indices', TOTAL_DRAW_BUCKETS * SMALL_CAP * 4);
+    makeSmall('entity-bounds', SMALL_CAP * 16);
+    makeSmall('entity-ids', SMALL_CAP * 4);
+    makeSmall('transparent-args', HEADER_BYTES);
+    makeSmall('transparent-order', SMALL_CAP * 4);
+
+    const pass = new TransparentSortPass(null, SMALL_CAP);
+    pass.setup(gpu.device, pool);
+    // Setup allocates only uniforms
+    expect(gpu.buffers).toHaveLength(2);
+    expect(gpu.writes[0].words.slice(0, 4)).toEqual([0, SMALL_CAP, 0, 0]);
+
+    // Frame with 0 transparents keeps storage unallocated
+    pass.prepare(gpu.device, frameOf(0, 1));
+    expect(gpu.buffers).toHaveLength(2);
+
+    // Frame with >0 transparents allocates dynamically sized buffers (2 * 4KB + 2 * 8KB etc.)
+    pass.prepare(gpu.device, frameOf(500, 2));
+    expect(gpu.buffers).toHaveLength(6);
+    expect(gpu.byLabel('sort-keys-a').size).toBe(2 * SMALL_CAP * 4);
+    expect(gpu.byLabel('sort-vals-a').size).toBe(SMALL_CAP * 4);
+    expect(pass.gpuBufferBytes).toBeLessThan(64_000);
   });
 });
 
 describe('TransparentSortPass.execute', () => {
   it('at 100000: one compute pass — gather 391, then per pass upsweep and scatter indirect at 20, scan 1', () => {
-    const { pass, device, pool, groups, named } = setUp();
+    const { pass, device, pool, byLabel } = setUp();
     const f = frameOf(100_000);
     pass.prepare(device, f);
+    expect(byLabel('sort-keys-a')).toBeDefined();
+    expect(byLabel('sort-vals-a')).toBeDefined();
+    expect(byLabel('sort-hist')).toBeDefined();
     const { encoder, cmds } = record();
     pass.execute(encoder, f, pool);
     expect(cmds.filter((c) => c.kind === 'pass')).toHaveLength(1);
     const d = dispatches(cmds);
     expect(d).toHaveLength(1 + 3 * PASSES);
     expect(d[0]).toMatchObject({ entry: 'gather_main', x: 391 });
-    expect(d[0].group).toBe(groups[0]);
     expect(DISPATCH_OFFSET_BYTES).toBe(20);
     for (let p = 0; p < PASSES; p++) {
       const [up, scan, scatter] = d.slice(1 + 3 * p, 4 + 3 * p);
       expect(up.entry).toBe('upsweep_main');
-      expect(up.indirect).toEqual({ buffer: named['transparent-args'], offset: 20 });
+      expect(up.indirect).toMatchObject({ offset: 20 });
       expect(scan).toMatchObject({ entry: 'scan_main', x: 1 });
       expect(scatter.entry).toBe('scatter_main');
-      expect(scatter.indirect).toEqual({ buffer: named['transparent-args'], offset: 20 });
-      for (const s of [up, scan, scatter]) expect(s.group).toBe(groups[1 + p]);
+      expect(scatter.indirect).toMatchObject({ offset: 20 });
+      expect(up.group).toBe(scan.group);
+      expect(scan.group).toBe(scatter.group);
     }
   });
 
@@ -518,9 +566,9 @@ describe('TransparentSortPass.execute', () => {
       const target = fakeTarget(4);
       const probe = { take: vi.fn((_stamp: number): SortReadbackTarget | null => target) };
       const { pass, device, pool, byLabel } = setUp(probe);
-      expect(byLabel('sort-keys-a').usage & USAGE.COPY_SRC).toBe(0);
       const f = frameOf(3000, 4);
       pass.prepare(device, f);
+      expect(byLabel('sort-keys-a').usage & USAGE.COPY_SRC).toBe(0);
       for (const withStage of [false, true]) {
         const { encoder, cmds, stage } = record();
         pass.execute(encoder, f, pool, withStage ? stage : undefined);
@@ -587,13 +635,13 @@ describe('renderer wiring', () => {
   });
 
   it('runs the sort between cull and forward in the scene factory', () => {
-    expect(renderer).toMatch(/new CullPass\(\), new TransparentSortPass\([^)]*\), new ForwardPass\(/);
+    expect(renderer).toMatch(/new CullPass\([^)]*\), new TransparentSortPass\([^)]*\), new ForwardPass\(/);
   });
 
   it('gives each kernel a hot-reload slot probed by a throwaway pass, and an accept block', () => {
     for (const name of ['transparent-gather', 'transparent-sort']) {
       expect(renderer).toMatch(new RegExp(
-        `'${name}': \\{[\\s\\S]*?probe: probe\\(\\(\\) => new TransparentSortPass\\(\\)\\),[\\s\\S]*?usedBy: inEveryMode`,
+        `'${name}': \\{[\\s\\S]*?probe: probe\\(\\(\\) => new TransparentSortPass\\([^)]*\\)\\),[\\s\\S]*?usedBy: inEveryMode`,
       ));
       expect(renderer).toContain(`import.meta.hot.accept('./shaders/${name}.wgsl?raw'`);
       expect(renderer).toContain(`recompileShader('${name}', mod.default)`);

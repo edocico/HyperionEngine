@@ -899,4 +899,24 @@ describe('ForwardPass: the uber draw of the sorted transparents', () => {
     expect(createTexSizes.filter((s) => s.width === 0 || s.height === 0)).toHaveLength(0);
     expect(createTexSizes.some((s) => s.width === 1 && s.height === 1)).toBe(true);
   });
+
+  it('rebinds bindGroup0Sorted once when transparent-order is promoted from lazy placeholder to full buffer (P6b)', () => {
+    const { pool, draw } = setUpForward();
+    const firstCalls = draw();
+    const initialGroup0s = firstCalls.filter((c) => c.op === 'group' && c.index === 0);
+    expect(initialGroup0s).toHaveLength(4);
+    const oldOrder = pool.getBuffer('transparent-order')!;
+    expect((initialGroup0s[3].group!.entries.find((e) => e.binding === 2)!.resource as GPUBufferBinding).buffer).toBe(oldOrder);
+
+    const realBuf = { label: 'real-transparent-order' } as unknown as GPUBuffer;
+    pool.setBuffer('transparent-order', realBuf);
+    const secondCalls = draw();
+    const secondSortedGroup = secondCalls.filter((c) => c.op === 'group' && c.index === 0)[3].group!;
+    expect((secondSortedGroup.entries.find((e) => e.binding === 2)!.resource as GPUBufferBinding).buffer).toBe(realBuf);
+
+    // Calling draw() again with the same buffer reuses the exact cached bindGroup0Sorted instance
+    const thirdCalls = draw();
+    const thirdSortedGroup = thirdCalls.filter((c) => c.op === 'group' && c.index === 0)[3].group!;
+    expect(thirdSortedGroup).toBe(secondSortedGroup);
+  });
 });

@@ -271,6 +271,7 @@ impl CommandType {
 }
 
 pub const NUM_PRIM_TYPES: u8 = 7;
+pub const DRAWABLE_PRIM_TYPES: u8 = 6;
 pub const PRIM_TYPE_QUAD: u8 = 0;
 pub const PRIM_TYPE_LINE: u8 = 1;
 pub const PRIM_TYPE_SDF_GLYPH: u8 = 2;

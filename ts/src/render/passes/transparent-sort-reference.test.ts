@@ -149,10 +149,10 @@ function zGenerator(dist: Distribution, count: number, rand: () => number): (e: 
   }
 }
 
-const TOTAL_ARGS = 28;
+const TOTAL_ARGS = 24;
 const TRANSPARENT_BUCKETS = identity(GATHER_REGIONS).map((k) => FIRST_TRANSPARENT_ARG + k);
-/** Opaque buckets and the transparent Light2D ones: filled on purpose, never read. */
-const POISON_BUCKETS = [...identity(FIRST_TRANSPARENT_ARG), 26, 27];
+/** Opaque buckets: filled on purpose, never read (Light2D buckets removed at 24). */
+const POISON_BUCKETS = identity(FIRST_TRANSPARENT_ARG);
 const POISON_PER_BUCKET = 5;
 /** Between regions: a slot no row has, so reading one is an out-of-range read. */
 const GAP_WORD = 0xFFFFFFFF;
@@ -363,7 +363,15 @@ describe('transparent-sort constants', () => {
     expect(DISPATCH_OFFSET_BYTES).toBe(H_DISPATCH * 4);
     expect(HIST_WORDS * 4).toBe(107_584);
     expect(TILES_OFFSET).toBe(DIGIT_BASE_OFFSET + PASSES * RADIX);
-    expect(FIRST_TRANSPARENT_ARG + GATHER_REGIONS).toBe(26); // records 26/27 are Light2D
+    expect(FIRST_TRANSPARENT_ARG + GATHER_REGIONS).toBe(24);
+  });
+
+  it('cpuGather/Upsweep/Scatter sort correctly with dynamic cap = 1024 (P6b)', () => {
+    const s = buildScene(300, 'distinct', { limit: 1024 });
+    const bufs = runSortModel(s.input, undefined, 1024);
+    expect(bufs.valsA.length).toBe(1024);
+    expect(bufs.keysA.length).toBe(2048);
+    expectSorted(s, bufs);
   });
 });
 

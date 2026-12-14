@@ -27,6 +27,7 @@ fn scatter(@builtin(global_invocation_id) gid: vec3u) {
     if (i >= uniforms.dirty_count) { return; }
 
     let dst = dirty_indices[i];
+    if (dst >= arrayLength(&tex_indices)) { return; }
     let src = i * STAGING_STRIDE;
 
     // Transforms: 16 u32 (Format 1 pre-computed mat4x4; word 31 reserved / 1u)

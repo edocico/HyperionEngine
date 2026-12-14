@@ -83,6 +83,12 @@ export class ForwardPass implements RenderPass {
   private bindGroup0: GPUBindGroup | null = null;
   /** `bindGroup0` with binding 2 = `transparent-order`: the uber draw's instance i is the i-th slot back to front. */
   private bindGroup0Sorted: GPUBindGroup | null = null;
+  private bindGroupLayout0: GPUBindGroupLayout | null = null;
+  private transformBuffer: GPUBuffer | null = null;
+  private texIndexBuffer: GPUBuffer | null = null;
+  private renderMetaBuffer: GPUBuffer | null = null;
+  private primParamsBuffer: GPUBuffer | null = null;
+  private boundTransparentOrder: GPUBuffer | null = null;
   private bindGroup1: GPUBindGroup | null = null;
   private tierBinding: TextureTierBinding | null = null;
   private vertexBuffer: GPUBuffer | null = null;
@@ -103,6 +109,7 @@ export class ForwardPass implements RenderPass {
   private boundLightView: GPUTextureView | null = null;
   private lightSampler: GPUSampler | null = null;
   private lightingBuffer: GPUBuffer | null = null;
+  private readonly lightingData = new Uint32Array(4);
   private placeholderTexture: GPUTexture | null = null;
   private placeholderView: GPUTextureView | null = null;
 
@@ -200,6 +207,11 @@ export class ForwardPass implements RenderPass {
 
     // --- Group 0: vertex-stage data + storage buffers ---
     const bindGroupLayout0 = device.createBindGroupLayout({ entries: primitiveGroup0LayoutEntries() });
+    this.bindGroupLayout0 = bindGroupLayout0;
+    this.transformBuffer = transformBuffer;
+    this.texIndexBuffer = texIndexBuffer;
+    this.renderMetaBuffer = renderMetaBuffer;
+    this.primParamsBuffer = primParamsBuffer;
 
     // --- Group 1: fragment-stage textures ---
     const bindGroupLayout1 = device.createBindGroupLayout({ entries: textureTierLayoutEntries() });
@@ -294,21 +306,27 @@ export class ForwardPass implements RenderPass {
 
     // Two group 0s, identical but for binding 2: the cull's visible indices
     // for the opaque draws, the sorted order for the uber draw. The shaders
-    // read `visibleIndices[instance_index]` either way. Both buffers are
-    // created once by the renderer at a fixed size, so neither group is rebuilt.
-    const cameraBuffer = this.cameraBuffer;
-    const group0Entries = (visible: GPUBuffer): GPUBindGroupEntry[] => [
-      { binding: 0, resource: { buffer: cameraBuffer } },
-      { binding: 1, resource: { buffer: transformBuffer } },
-      { binding: 2, resource: { buffer: visible } },
-      { binding: 3, resource: { buffer: texIndexBuffer } },
-      { binding: 4, resource: { buffer: renderMetaBuffer } },
-      { binding: 5, resource: { buffer: primParamsBuffer } },
-    ];
-    this.bindGroup0 = device.createBindGroup({ layout: bindGroupLayout0, entries: group0Entries(visibleIndicesBuffer) });
-    this.bindGroup0Sorted = device.createBindGroup({ layout: bindGroupLayout0, entries: group0Entries(transparentOrderBuffer) });
+    // read `visibleIndices[instance_index]` either way. `transparent-order`
+    // may start as a 4-byte lazy placeholder and be replaced once transparents appear.
+    this.bindGroup0 = this.createGroup0(device, visibleIndicesBuffer);
+    this.bindGroup0Sorted = this.createGroup0(device, transparentOrderBuffer);
+    this.boundTransparentOrder = transparentOrderBuffer;
 
     this.bindGroup1 = this.tierBinding.current(device, resources);
+  }
+
+  private createGroup0(device: GPUDevice, visible: GPUBuffer): GPUBindGroup {
+    return device.createBindGroup({
+      layout: this.bindGroupLayout0!,
+      entries: [
+        { binding: 0, resource: { buffer: this.cameraBuffer! } },
+        { binding: 1, resource: { buffer: this.transformBuffer! } },
+        { binding: 2, resource: { buffer: visible } },
+        { binding: 3, resource: { buffer: this.texIndexBuffer! } },
+        { binding: 4, resource: { buffer: this.renderMetaBuffer! } },
+        { binding: 5, resource: { buffer: this.primParamsBuffer! } },
+      ],
+    });
   }
 
   prepare(device: GPUDevice, frame: FrameState): void {
@@ -320,13 +338,24 @@ export class ForwardPass implements RenderPass {
     device.queue.writeBuffer(this.cameraBuffer, 0, this.cameraData);
     if (this.lightingBuffer) {
       const [lo, hi] = frame.lightGroups?.layerToGroup ?? [0, 0];
-      device.queue.writeBuffer(this.lightingBuffer, 0, new Uint32Array([this.lit ? 1 : 0, lo, hi, 0]));
+      this.lightingData[0] = this.lit ? 1 : 0;
+      this.lightingData[1] = lo;
+      this.lightingData[2] = hi;
+      this.lightingData[3] = 0;
+      device.queue.writeBuffer(this.lightingBuffer, 0, this.lightingData);
     }
   }
 
   execute(encoder: GPUCommandEncoder, frame: FrameState, resources: ResourcePool): void {
     if (this.device && this.tierBinding) this.bindGroup1 = this.tierBinding.current(this.device, resources);
     const bindGroup2 = this.lightBindGroup(resources);
+    if (frame.transparentCount !== 0 && this.device && this.bindGroupLayout0) {
+      const tOrder = resources.getBuffer('transparent-order');
+      if (tOrder && tOrder !== this.boundTransparentOrder) {
+        this.bindGroup0Sorted = this.createGroup0(this.device, tOrder);
+        this.boundTransparentOrder = tOrder;
+      }
+    }
     if (this.opaquePipelines.size === 0 || !this.uberPipeline || !this.vertexBuffer || !this.indexBuffer
       || !this.bindGroup0 || !this.bindGroup0Sorted || !this.bindGroup1 || !bindGroup2
       || !this.indirectBuffer || !this.transparentArgsBuffer) return;
@@ -456,6 +485,12 @@ export class ForwardPass implements RenderPass {
     this.uberPipeline = null;
     this.bindGroup0 = null;
     this.bindGroup0Sorted = null;
+    this.bindGroupLayout0 = null;
+    this.transformBuffer = null;
+    this.texIndexBuffer = null;
+    this.renderMetaBuffer = null;
+    this.primParamsBuffer = null;
+    this.boundTransparentOrder = null;
     this.bindGroup1 = null;
     this.tierBinding = null;
     // Pool buffers: owned by the renderer, never destroyed here.

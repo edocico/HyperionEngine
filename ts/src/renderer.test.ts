@@ -115,3 +115,45 @@ describe('createRenderer device.lost & startup error guard (Step 10)', () => {
     expect(errSpy).toHaveBeenCalledTimes(2);
   });
 });
+
+describe('resolveGpuUploadPlan (Phase 6a static skip & scatter branching)', () => {
+  it('forces full upload on first uninitialized frame or forceFullUpload, allows none/scatter afterwards, and skips when safeCount === 0', async () => {
+    const mod = await import('./renderer');
+    const fn = (mod as unknown as {
+      resolveGpuUploadPlan?: (
+        state: any,
+        safeCount: number,
+        scatterThreshold: number,
+        hasScatterPass: boolean,
+        gpuInitialized: boolean,
+        forceFullUpload: boolean,
+      ) => { mode: string };
+    }).resolveGpuUploadPlan;
+    expect(typeof fn).toBe('function');
+
+    const staticPlan = { mode: 'none' as const, dirtyCount: 0, dirtyRatio: 0, stagingData: null, dirtyIndices: null };
+    const scatterPlan = { mode: 'scatter' as const, dirtyCount: 1, dirtyRatio: 0.1, stagingData: new Uint32Array(32), dirtyIndices: new Uint32Array([0]) };
+    let nextPlan: any = staticPlan;
+    const state = {
+      dirtyCount: 0,
+      dirtyRatio: 0,
+      stagingData: null,
+      dirtyIndices: null,
+      consumeGpuUpload: () => nextPlan,
+    };
+
+    // Uninitialized GPU overrides 'none' -> 'full'
+    expect(fn!(state, 5, 0.3, true, false, false).mode).toBe('full');
+    // Initialized GPU with static frame -> 'none' (skips writeBuffer!)
+    expect(fn!(state, 5, 0.3, true, true, false).mode).toBe('none');
+    // forceFullUpload (ImmediateState active or just cleared) -> 'full'
+    expect(fn!(state, 5, 0.3, true, true, true).mode).toBe('full');
+    // Initialized GPU with scatter delta -> 'scatter'
+    nextPlan = scatterPlan;
+    expect(fn!(state, 5, 0.3, true, true, false).mode).toBe('scatter');
+    // Without ScatterPass, scatter promotes to 'full'
+    expect(fn!(state, 5, 0.3, false, true, false).mode).toBe('full');
+    // Empty world always skips upload ('none')
+    expect(fn!(state, 0, 0.3, true, true, true).mode).toBe('none');
+  });
+});

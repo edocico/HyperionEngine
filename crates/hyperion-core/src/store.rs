@@ -5,8 +5,9 @@
 //! swap-remove on despawn while preserving external IDs through `EntityMap`.
 
 use crate::components::{
-    PRIM_TYPE_LIGHT2D, RENDER_META_HIDDEN_BIT, RENDER_META_LIGHT_MASK_MASK,
-    RENDER_META_LIGHT_MASK_SHIFT, RENDER_META_PRIM_TYPE_MASK, RENDER_META_TRANSPARENT_BIT,
+    PRIM_TYPE_LIGHT2D, RENDER_META_CASTS_SHADOW_BIT, RENDER_META_HIDDEN_BIT,
+    RENDER_META_LIGHT_MASK_MASK, RENDER_META_LIGHT_MASK_SHIFT, RENDER_META_PRIM_TYPE_MASK,
+    RENDER_META_RECEIVES_LIGHT_BIT, RENDER_META_TRANSPARENT_BIT,
 };
 use crate::dirty_tracker::DirtyTracker;
 use crate::entity_map::{EntityMap, MAX_EXTERNAL_ID};
@@ -58,9 +59,13 @@ pub struct HyperionStore {
     pub(crate) next_sibling_ext: Vec<u32>,
     pub(crate) prev_sibling_ext: Vec<u32>,
 
-    // ── Compact Light2D index & O(1) counters ────────────────────
+    // ── Compact lighting indices & O(1) counters ───────────────────
     slot_to_light_idx: Vec<u32>,
     gpu_light_slots: Vec<u32>,
+    slot_to_occluder_idx: Vec<u32>,
+    gpu_occluder_slots: Vec<u32>,
+    slot_to_receiver_idx: Vec<u32>,
+    gpu_receiver_slots: Vec<u32>,
     count: u32,
     parented_count: u32,
     nonzero_velocity_count: u32,
@@ -70,6 +75,7 @@ pub struct HyperionStore {
     pub entity_map: EntityMap,
     pub dirty_tracker: DirtyTracker,
     ids_changed: bool,
+    lighting_changed: bool,
     staging_cache: Vec<u32>,
     staging_indices_cache: Vec<u32>,
     staging_dirty_count: u32,
@@ -101,6 +107,10 @@ impl HyperionStore {
             prev_sibling_ext: Vec::new(),
             slot_to_light_idx: Vec::new(),
             gpu_light_slots: Vec::new(),
+            slot_to_occluder_idx: Vec::new(),
+            gpu_occluder_slots: Vec::new(),
+            slot_to_receiver_idx: Vec::new(),
+            gpu_receiver_slots: Vec::new(),
             count: 0,
             parented_count: 0,
             nonzero_velocity_count: 0,
@@ -108,6 +118,7 @@ impl HyperionStore {
             entity_map: EntityMap::new(),
             dirty_tracker: DirtyTracker::new(),
             ids_changed: false,
+            lighting_changed: false,
             staging_cache: Vec::new(),
             staging_indices_cache: Vec::new(),
             staging_dirty_count: 0,
@@ -135,6 +146,8 @@ impl HyperionStore {
         self.next_sibling_ext.reserve(additional);
         self.prev_sibling_ext.reserve(additional);
         self.slot_to_light_idx.reserve(additional);
+        self.slot_to_occluder_idx.reserve(additional);
+        self.slot_to_receiver_idx.reserve(additional);
         self.dirty_tracker
             .ensure_capacity(self.count as usize + additional);
     }
@@ -303,6 +316,58 @@ impl HyperionStore {
         &self.gpu_light_slots
     }
 
+    #[inline]
+    pub fn gpu_light_slots_ptr(&self) -> *const u32 {
+        if self.gpu_light_slots.is_empty() {
+            std::ptr::null()
+        } else {
+            self.gpu_light_slots.as_ptr()
+        }
+    }
+
+    #[inline]
+    pub fn gpu_light_slots_len(&self) -> u32 {
+        self.gpu_light_slots.len() as u32
+    }
+
+    #[inline]
+    pub fn gpu_occluder_slots(&self) -> &[u32] {
+        &self.gpu_occluder_slots
+    }
+
+    #[inline]
+    pub fn gpu_occluder_slots_ptr(&self) -> *const u32 {
+        if self.gpu_occluder_slots.is_empty() {
+            std::ptr::null()
+        } else {
+            self.gpu_occluder_slots.as_ptr()
+        }
+    }
+
+    #[inline]
+    pub fn gpu_occluder_slots_len(&self) -> u32 {
+        self.gpu_occluder_slots.len() as u32
+    }
+
+    #[inline]
+    pub fn gpu_receiver_slots(&self) -> &[u32] {
+        &self.gpu_receiver_slots
+    }
+
+    #[inline]
+    pub fn gpu_receiver_slots_ptr(&self) -> *const u32 {
+        if self.gpu_receiver_slots.is_empty() {
+            std::ptr::null()
+        } else {
+            self.gpu_receiver_slots.as_ptr()
+        }
+    }
+
+    #[inline]
+    pub fn gpu_receiver_slots_len(&self) -> u32 {
+        self.gpu_receiver_slots.len() as u32
+    }
+
     /// Spawn a new entity with external ID `ext_id`. Returns its dense `slot`,
     /// or `None` if `ext_id > MAX_EXTERNAL_ID`.
     /// If `ext_id` was already bound, the previous entity is despawned first.
@@ -339,6 +404,8 @@ impl HyperionStore {
         self.next_sibling_ext.push(NO_LINK);
         self.prev_sibling_ext.push(NO_LINK);
         self.slot_to_light_idx.push(NO_LINK);
+        self.slot_to_occluder_idx.push(NO_LINK);
+        self.slot_to_receiver_idx.push(NO_LINK);
 
         self.dirty_tracker.mark_all_dirty(slot);
         Some(slot)
@@ -372,7 +439,7 @@ impl HyperionStore {
             }
         }
 
-        // 3. Decrement counters & compact Light2D index for removed slot
+        // 3. Decrement counters & remove slot from compact lighting indices
         let word1 = self.gpu_render_meta[slot * 2 + 1];
         if (word1 & RENDER_META_TRANSPARENT_BIT != 0) && (word1 & RENDER_META_HIDDEN_BIT == 0) {
             self.transparent_count -= 1;
@@ -380,7 +447,7 @@ impl HyperionStore {
         if self.flags[slot] & FLAG_HAS_VELOCITY != 0 {
             self.nonzero_velocity_count -= 1;
         }
-        self.remove_light_slot(slot_u32);
+        self.remove_from_all_lighting_lists(slot_u32);
 
         // 4. Swap-remove `last` into `slot`
         let last = self.count as usize - 1;
@@ -388,10 +455,7 @@ impl HyperionStore {
             self.copy_slot(last, slot);
             let moved_ext = self.gpu_entity_ids[slot];
             self.entity_map.remap(moved_ext, slot as u32);
-            let moved_light_idx = self.slot_to_light_idx[slot];
-            if moved_light_idx != NO_LINK {
-                self.gpu_light_slots[moved_light_idx as usize] = slot as u32;
-            }
+            self.remap_moved_lighting_slots(slot);
             self.dirty_tracker.mark_all_dirty(slot);
         }
 
@@ -426,6 +490,8 @@ impl HyperionStore {
         self.next_sibling_ext[dst] = self.next_sibling_ext[src];
         self.prev_sibling_ext[dst] = self.prev_sibling_ext[src];
         self.slot_to_light_idx[dst] = self.slot_to_light_idx[src];
+        self.slot_to_occluder_idx[dst] = self.slot_to_occluder_idx[src];
+        self.slot_to_receiver_idx[dst] = self.slot_to_receiver_idx[src];
     }
 
     fn truncate_slots(&mut self, new_count: usize) {
@@ -445,35 +511,79 @@ impl HyperionStore {
         self.next_sibling_ext.truncate(new_count);
         self.prev_sibling_ext.truncate(new_count);
         self.slot_to_light_idx.truncate(new_count);
+        self.slot_to_occluder_idx.truncate(new_count);
+        self.slot_to_receiver_idx.truncate(new_count);
     }
 
-    fn add_light_slot(&mut self, slot: u32) {
-        if self.slot_to_light_idx[slot as usize] != NO_LINK {
-            return;
+    fn add_compact_slot(slots: &mut Vec<u32>, slot_to_idx: &mut [u32], slot: u32) -> bool {
+        if slot_to_idx[slot as usize] != NO_LINK {
+            return false;
         }
-        let idx = self.gpu_light_slots.len() as u32;
-        self.gpu_light_slots.push(slot);
-        self.slot_to_light_idx[slot as usize] = idx;
+        let idx = slots.len() as u32;
+        slots.push(slot);
+        slot_to_idx[slot as usize] = idx;
+        true
     }
 
-    fn remove_light_slot(&mut self, slot: u32) {
-        let idx = self.slot_to_light_idx[slot as usize];
+    fn remove_compact_slot(slots: &mut Vec<u32>, slot_to_idx: &mut [u32], slot: u32) -> bool {
+        let idx = slot_to_idx[slot as usize];
         if idx == NO_LINK {
-            return;
+            return false;
         }
-        self.slot_to_light_idx[slot as usize] = NO_LINK;
+        slot_to_idx[slot as usize] = NO_LINK;
         let idx_usize = idx as usize;
-        let last_idx = self.gpu_light_slots.len() - 1;
+        let last_idx = slots.len() - 1;
         if idx_usize != last_idx {
-            let moved_slot = self.gpu_light_slots[last_idx];
-            self.gpu_light_slots[idx_usize] = moved_slot;
-            self.slot_to_light_idx[moved_slot as usize] = idx;
+            let moved_slot = slots[last_idx];
+            slots[idx_usize] = moved_slot;
+            slot_to_idx[moved_slot as usize] = idx;
         }
-        self.gpu_light_slots.pop();
+        slots.pop();
+        true
+    }
+
+    fn remove_from_all_lighting_lists(&mut self, slot: u32) {
+        if Self::remove_compact_slot(&mut self.gpu_light_slots, &mut self.slot_to_light_idx, slot) {
+            self.lighting_changed = true;
+        }
+        if Self::remove_compact_slot(
+            &mut self.gpu_occluder_slots,
+            &mut self.slot_to_occluder_idx,
+            slot,
+        ) {
+            self.lighting_changed = true;
+        }
+        if Self::remove_compact_slot(
+            &mut self.gpu_receiver_slots,
+            &mut self.slot_to_receiver_idx,
+            slot,
+        ) {
+            self.lighting_changed = true;
+        }
+    }
+
+    fn remap_moved_lighting_slots(&mut self, new_slot: usize) {
+        let s32 = new_slot as u32;
+        let li = self.slot_to_light_idx[new_slot];
+        if li != NO_LINK {
+            self.gpu_light_slots[li as usize] = s32;
+            self.lighting_changed = true;
+        }
+        let oi = self.slot_to_occluder_idx[new_slot];
+        if oi != NO_LINK {
+            self.gpu_occluder_slots[oi as usize] = s32;
+            self.lighting_changed = true;
+        }
+        let ri = self.slot_to_receiver_idx[new_slot];
+        if ri != NO_LINK {
+            self.gpu_receiver_slots[ri as usize] = s32;
+            self.lighting_changed = true;
+        }
     }
 
     /// Update `gpu_render_meta[slot * 2 + 1]` while keeping `transparent_count`,
-    /// `gpu_light_slots`, and `meta_dirty` exact in `O(1)`.
+    /// `gpu_light_slots`, `gpu_occluder_slots`, `gpu_receiver_slots`, and
+    /// `meta_dirty` exact in `O(1)`.
     pub fn set_render_meta_word1(&mut self, slot: usize, new_word1: u32) {
         let old = self.gpu_render_meta[slot * 2 + 1];
         if old == new_word1 {
@@ -491,11 +601,61 @@ impl HyperionStore {
 
         let was_light = (old & RENDER_META_PRIM_TYPE_MASK) == u32::from(PRIM_TYPE_LIGHT2D);
         let now_light = (new_word1 & RENDER_META_PRIM_TYPE_MASK) == u32::from(PRIM_TYPE_LIGHT2D);
+        let s32 = slot as u32;
         if was_light != now_light {
-            if now_light {
-                self.add_light_slot(slot as u32);
+            let changed = if now_light {
+                Self::add_compact_slot(&mut self.gpu_light_slots, &mut self.slot_to_light_idx, s32)
             } else {
-                self.remove_light_slot(slot as u32);
+                Self::remove_compact_slot(
+                    &mut self.gpu_light_slots,
+                    &mut self.slot_to_light_idx,
+                    s32,
+                )
+            };
+            if changed {
+                self.lighting_changed = true;
+            }
+        }
+
+        let was_occluder = !was_light && (old & RENDER_META_CASTS_SHADOW_BIT != 0);
+        let now_occluder = !now_light && (new_word1 & RENDER_META_CASTS_SHADOW_BIT != 0);
+        if was_occluder != now_occluder {
+            let changed = if now_occluder {
+                Self::add_compact_slot(
+                    &mut self.gpu_occluder_slots,
+                    &mut self.slot_to_occluder_idx,
+                    s32,
+                )
+            } else {
+                Self::remove_compact_slot(
+                    &mut self.gpu_occluder_slots,
+                    &mut self.slot_to_occluder_idx,
+                    s32,
+                )
+            };
+            if changed {
+                self.lighting_changed = true;
+            }
+        }
+
+        let was_receiver = !was_light && (old & RENDER_META_RECEIVES_LIGHT_BIT != 0);
+        let now_receiver = !now_light && (new_word1 & RENDER_META_RECEIVES_LIGHT_BIT != 0);
+        if was_receiver != now_receiver {
+            let changed = if now_receiver {
+                Self::add_compact_slot(
+                    &mut self.gpu_receiver_slots,
+                    &mut self.slot_to_receiver_idx,
+                    s32,
+                )
+            } else {
+                Self::remove_compact_slot(
+                    &mut self.gpu_receiver_slots,
+                    &mut self.slot_to_receiver_idx,
+                    s32,
+                )
+            };
+            if changed {
+                self.lighting_changed = true;
             }
         }
 
@@ -658,7 +818,15 @@ impl HyperionStore {
     /// Reset all entities while keeping allocated backing buffers reusable.
     pub fn clear(&mut self) {
         self.truncate_slots(0);
+        if !self.gpu_light_slots.is_empty()
+            || !self.gpu_occluder_slots.is_empty()
+            || !self.gpu_receiver_slots.is_empty()
+        {
+            self.lighting_changed = true;
+        }
         self.gpu_light_slots.clear();
+        self.gpu_occluder_slots.clear();
+        self.gpu_receiver_slots.clear();
         self.count = 0;
         self.parented_count = 0;
         self.nonzero_velocity_count = 0;
@@ -690,6 +858,10 @@ impl HyperionStore {
         self.prev_sibling_ext.shrink_to_fit();
         self.slot_to_light_idx.shrink_to_fit();
         self.gpu_light_slots.shrink_to_fit();
+        self.slot_to_occluder_idx.shrink_to_fit();
+        self.gpu_occluder_slots.shrink_to_fit();
+        self.slot_to_receiver_idx.shrink_to_fit();
+        self.gpu_receiver_slots.shrink_to_fit();
         self.entity_map.shrink_to_fit();
         self.dirty_tracker.shrink_to_fit(self.count as usize);
         self.staging_cache.shrink_to_fit();
@@ -700,6 +872,13 @@ impl HyperionStore {
     pub fn take_ids_changed(&mut self) -> bool {
         let changed = self.ids_changed;
         self.ids_changed = false;
+        changed
+    }
+
+    #[inline]
+    pub fn take_lighting_changed(&mut self) -> bool {
+        let changed = self.lighting_changed;
+        self.lighting_changed = false;
         changed
     }
 
@@ -908,11 +1087,15 @@ impl HyperionStore {
         assert_eq!(self.next_sibling_ext.len(), n);
         assert_eq!(self.prev_sibling_ext.len(), n);
         assert_eq!(self.slot_to_light_idx.len(), n);
+        assert_eq!(self.slot_to_occluder_idx.len(), n);
+        assert_eq!(self.slot_to_receiver_idx.len(), n);
 
         let mut actual_parented = 0u32;
         let mut actual_nonzero_vel = 0u32;
         let mut actual_transp = 0u32;
         let mut actual_lights = 0usize;
+        let mut actual_occluders = 0usize;
+        let mut actual_receivers = 0usize;
         let mut mapped = 0usize;
 
         for (ext, slot) in self.entity_map.iter_mapped() {
@@ -958,7 +1141,8 @@ impl HyperionStore {
             if (w1 & RENDER_META_TRANSPARENT_BIT != 0) && (w1 & RENDER_META_HIDDEN_BIT == 0) {
                 actual_transp += 1;
             }
-            if (w1 & RENDER_META_PRIM_TYPE_MASK) == u32::from(PRIM_TYPE_LIGHT2D) {
+            let is_light = (w1 & RENDER_META_PRIM_TYPE_MASK) == u32::from(PRIM_TYPE_LIGHT2D);
+            if is_light {
                 let li = self.slot_to_light_idx[s];
                 assert_ne!(li, NO_LINK);
                 assert_eq!(self.gpu_light_slots[li as usize], s as u32);
@@ -966,12 +1150,30 @@ impl HyperionStore {
             } else {
                 assert_eq!(self.slot_to_light_idx[s], NO_LINK);
             }
+            if !is_light && (w1 & RENDER_META_CASTS_SHADOW_BIT != 0) {
+                let oi = self.slot_to_occluder_idx[s];
+                assert_ne!(oi, NO_LINK);
+                assert_eq!(self.gpu_occluder_slots[oi as usize], s as u32);
+                actual_occluders += 1;
+            } else {
+                assert_eq!(self.slot_to_occluder_idx[s], NO_LINK);
+            }
+            if !is_light && (w1 & RENDER_META_RECEIVES_LIGHT_BIT != 0) {
+                let ri = self.slot_to_receiver_idx[s];
+                assert_ne!(ri, NO_LINK);
+                assert_eq!(self.gpu_receiver_slots[ri as usize], s as u32);
+                actual_receivers += 1;
+            } else {
+                assert_eq!(self.slot_to_receiver_idx[s], NO_LINK);
+            }
         }
 
         assert_eq!(actual_parented, self.parented_count);
         assert_eq!(actual_nonzero_vel, self.nonzero_velocity_count);
         assert_eq!(actual_transp, self.transparent_count);
         assert_eq!(actual_lights, self.gpu_light_slots.len());
+        assert_eq!(actual_occluders, self.gpu_occluder_slots.len());
+        assert_eq!(actual_receivers, self.gpu_receiver_slots.len());
     }
 }
 
@@ -1069,5 +1271,74 @@ mod tests {
         assert_eq!(s.dirty_count(), 1);
         assert_eq!(p1, p2, "staging buffer should reuse allocation");
         assert_eq!(s.staging_u32_len(), 32);
+    }
+
+    #[test]
+    fn compact_lighting_indices_track_spawn_meta_despawn_and_generation() {
+        use crate::components::{RENDER_META_CASTS_SHADOW_BIT, RENDER_META_RECEIVES_LIGHT_BIT};
+
+        let mut s = HyperionStore::new();
+        let s0 = s.spawn(100, true).unwrap();
+        let s1 = s.spawn(101, true).unwrap();
+        let s2 = s.spawn(102, true).unwrap();
+        let s3 = s.spawn(103, true).unwrap();
+        // Plain spawns do not populate lighting indices.
+        assert!(!s.take_lighting_changed());
+        assert!(s.gpu_light_slots().is_empty());
+        assert!(s.gpu_occluder_slots().is_empty());
+        assert!(s.gpu_receiver_slots().is_empty());
+
+        // s0: occluder + receiver (Quad)
+        s.set_render_meta_word1(
+            s0,
+            RENDER_META_CASTS_SHADOW_BIT | RENDER_META_RECEIVES_LIGHT_BIT,
+        );
+        assert!(s.take_lighting_changed());
+        // s1: Light2D even if shadow/receiver bits are also set -> tracked ONLY in gpu_light_slots
+        s.set_render_meta_word1(
+            s1,
+            u32::from(PRIM_TYPE_LIGHT2D)
+                | RENDER_META_CASTS_SHADOW_BIT
+                | RENDER_META_RECEIVES_LIGHT_BIT,
+        );
+        // s2: receiver only (Quad)
+        s.set_render_meta_word1(s2, RENDER_META_RECEIVES_LIGHT_BIT);
+        // s3: occluder only (Line = 1)
+        s.set_render_meta_word1(s3, 1 | RENDER_META_CASTS_SHADOW_BIT);
+        assert!(s.take_lighting_changed());
+
+        assert_eq!(s.gpu_light_slots(), &[1]);
+        assert_eq!(s.gpu_occluder_slots(), &[0, 3]);
+        assert_eq!(s.gpu_receiver_slots(), &[0, 2]);
+        s.assert_invariants();
+
+        // Pure movement does NOT mark lighting changed.
+        s.pos[s0][0] = 42.0;
+        assert!(!s.take_lighting_changed());
+
+        // Transition s0 from occluder+receiver -> Light2D
+        s.set_render_meta_word1(s0, u32::from(PRIM_TYPE_LIGHT2D));
+        assert!(s.take_lighting_changed());
+        assert_eq!(s.gpu_light_slots().len(), 2);
+        assert_eq!(s.gpu_occluder_slots(), &[3]);
+        assert_eq!(s.gpu_receiver_slots(), &[2]);
+        s.assert_invariants();
+
+        // Despawn s0 (slot 0): last slot (s3=3, ext 103) swap-removes into slot 0!
+        assert!(s.despawn(100));
+        assert!(s.take_lighting_changed());
+        assert_eq!(s.slot_of(103), Some(0));
+        assert_eq!(s.gpu_occluder_slots(), &[0]);
+        assert_eq!(s.gpu_light_slots(), &[1]);
+        assert_eq!(s.gpu_receiver_slots(), &[2]);
+        s.assert_invariants();
+
+        // Clear empties all compact indices cleanly.
+        s.clear();
+        assert!(s.take_lighting_changed());
+        assert!(s.gpu_light_slots().is_empty());
+        assert!(s.gpu_occluder_slots().is_empty());
+        assert!(s.gpu_receiver_slots().is_empty());
+        s.assert_invariants();
     }
 }

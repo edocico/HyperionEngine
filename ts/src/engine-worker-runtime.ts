@@ -1,3 +1,4 @@
+import { ArrayBufferPool } from './buffer-pool';
 import { extractUnread, HEARTBEAT_W1_OFFSET } from './ring-buffer';
 import type { ResolvedPhysicsConfig } from './types';
 import {
@@ -13,6 +14,7 @@ import {
 } from './wasm-loader';
 import {
   captureRenderState,
+  createWorkerRenderStateDeltaTracker,
   type WasmEngine,
   type WorkerRenderState,
 } from './worker-render-state';
@@ -36,6 +38,11 @@ export type EngineWorkerInMessage =
       readonly commandBuffer: SharedArrayBuffer;
       readonly build?: WasmBuild;
       readonly physicsConfig?: ResolvedPhysicsConfig;
+      readonly scatterThreshold?: number;
+    }
+  | {
+      readonly type: 'recycle';
+      readonly buffers: readonly ArrayBuffer[];
     }
   | {
       readonly type: 'tick';
@@ -72,6 +79,7 @@ export type EngineWorkerOutMessage =
       readonly dt: number;
       readonly seq?: number;
       readonly tickCount: number;
+      readonly wasmHeapBytes?: number;
       readonly renderState: WorkerRenderState;
       /**
        * Main-thread-only physics frame shipped BESIDE `renderState` (never inside
@@ -106,6 +114,9 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
   let features: WasmFeatures = EMPTY_WASM_FEATURES;
   let loadedBuild: WasmBuild = 'core';
   let commandBuffer: SharedArrayBuffer | null = null;
+  let scatterThreshold = 0.3;
+  const bufferPool = new ArrayBufferPool();
+  const deltaTracker = createWorkerRenderStateDeltaTracker();
   let queue: Promise<void> = Promise.resolve();
 
   const handleMessage = async (msg: EngineWorkerInMessage): Promise<void> => {
@@ -138,6 +149,9 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
             wasm = instance;
             features = detected;
             commandBuffer = msg.commandBuffer;
+            scatterThreshold = msg.scatterThreshold ?? 0.3;
+            deltaTracker.reset();
+            bufferPool.clear();
             deps.post({ type: 'ready', features });
           } catch (e) {
             wasm = null;
@@ -216,7 +230,12 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
             const tickCount = Number(wasm.engine_tick_count());
             // One message per tick, empty world included (its renderState carries
             // no arrays and transfers nothing): see worker-render-state.ts.
-            const { renderState, transfer } = captureRenderState(wasm);
+            const { renderState, transfer } = captureRenderState(
+              wasm,
+              bufferPool,
+              deltaTracker,
+              scatterThreshold,
+            );
             const allTransfer: Transferable[] = [...transfer];
             let physics: PhysicsFrame | undefined;
             if (features.physics2d) {
@@ -229,8 +248,8 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
 
             deps.post(
               physics
-                ? { type: 'tick-done', dt: msg.dt, seq: msg.seq, tickCount, renderState, physics }
-                : { type: 'tick-done', dt: msg.dt, seq: msg.seq, tickCount, renderState },
+                ? { type: 'tick-done', dt: msg.dt, seq: msg.seq, tickCount, wasmHeapBytes: wasm.memory.buffer.byteLength, renderState, physics }
+                : { type: 'tick-done', dt: msg.dt, seq: msg.seq, tickCount, wasmHeapBytes: wasm.memory.buffer.byteLength, renderState },
               allTransfer,
             );
           } catch (e) {
@@ -243,6 +262,10 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
 
   return {
     onMessage(msg: EngineWorkerInMessage): Promise<void> {
+      if (msg.type === 'recycle') {
+        bufferPool.releaseAll(msg.buffers);
+        return Promise.resolve();
+      }
       const next = queue.then(() => handleMessage(msg));
       queue = next.catch(() => {});
       return next;

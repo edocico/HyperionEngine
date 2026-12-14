@@ -116,6 +116,10 @@ export function validateSchema(schema) {
   if (!Array.isArray(primitives.types) || primitives.types.length === 0) {
     throw new Error('primitives.types must be non-empty');
   }
+  const drawablePrimTypes = primitives.drawablePrimTypes ?? primitives.types.length;
+  if (!Number.isInteger(drawablePrimTypes) || drawablePrimTypes <= 0 || drawablePrimTypes > primitives.types.length) {
+    throw new Error('Invalid primitives.drawablePrimTypes');
+  }
   for (let i = 0; i < primitives.types.length; i++) {
     if (primitives.types[i].id !== i) {
       throw new Error(`Primitive '${primitives.types[i].name}' has id ${primitives.types[i].id}, expected ${i}`);
@@ -252,6 +256,7 @@ export function renderRustProtocol(schema) {
     '}',
     '',
     `pub const NUM_PRIM_TYPES: u8 = ${primitives.types.length};`,
+    `pub const DRAWABLE_PRIM_TYPES: u8 = ${primitives.drawablePrimTypes ?? primitives.types.length};`,
     ...primitives.types.map((p) => `pub const PRIM_TYPE_${p.constName}: u8 = ${p.id};`),
     '',
     `pub const RENDER_META_PRIM_TYPE_MASK: u32 = ${rustHex32(primTypeMask)};`,
@@ -321,12 +326,13 @@ export function renderTsProtocol(schema) {
   validateSchema(schema);
   const { simulation, ringBuffer, limits, commands, primitives, renderMeta, textureHandle, wasmExports } = schema;
   const numPrimTypes = primitives.types.length;
+  const drawablePrimTypes = primitives.drawablePrimTypes ?? numPrimTypes;
   const bucketsPerType = primitives.bucketsPerType;
-  const opaqueBuckets = numPrimTypes * bucketsPerType;
+  const opaqueBuckets = drawablePrimTypes * bucketsPerType;
   const totalBuckets = opaqueBuckets * 2;
-  const lastSortedType = numPrimTypes - 2;
+  const lastSortedType = drawablePrimTypes - 1;
   const light2dId = numPrimTypes - 1;
-  const gatherRegions = (lastSortedType + 1) * bucketsPerType;
+  const gatherRegions = drawablePrimTypes * bucketsPerType;
 
   const primTypeMask = maskOf(renderMeta.primTypeBits);
   const lightTypeMask = maskOf(renderMeta.lightTypeBits);
@@ -399,6 +405,7 @@ export function renderTsProtocol(schema) {
     'export type RenderPrimitiveType = (typeof RenderPrimitiveType)[keyof typeof RenderPrimitiveType];',
     '',
     `export const NUM_PRIM_TYPES = ${numPrimTypes};`,
+    `export const DRAWABLE_PRIM_TYPES = ${drawablePrimTypes};`,
     `export const BUCKETS_PER_TYPE = ${bucketsPerType};`,
     `export const OPAQUE_DRAW_BUCKETS = ${opaqueBuckets};`,
     `export const TOTAL_DRAW_BUCKETS = ${totalBuckets};`,
@@ -557,8 +564,9 @@ export function renderWgslSection(section, schema) {
   validateSchema(schema);
   const { limits, primitives, renderMeta, textureHandle } = schema;
   const numPrim = primitives.types.length;
+  const drawablePrim = primitives.drawablePrimTypes ?? numPrim;
   const buckets = primitives.bucketsPerType;
-  const opaqueBuckets = numPrim * buckets;
+  const opaqueBuckets = drawablePrim * buckets;
   const lineId = primitives.types.find((p) => p.name === 'Line')?.id;
   const light2dId = primitives.types.find((p) => p.name === 'Light2D')?.id;
   const primTypeMask = `0x${maskOf(renderMeta.primTypeBits).toString(16).toUpperCase()}u`;
@@ -567,15 +575,16 @@ export function renderWgslSection(section, schema) {
   const lightMaskMask = `0x${maskOf(renderMeta.lightMaskBits).toString(16).toUpperCase()}u`;
   const texLayerMask = `0x${maskOf(textureHandle.layerBits).toString(16).toUpperCase()}u`;
   const texTierMask = `0x${maskOf(textureHandle.tierBits).toString(16).toUpperCase()}u`;
-  const gatherRegions = (numPrim - 1) * buckets;
+  const gatherRegions = drawablePrim * buckets;
 
   switch (section) {
     case 'cull':
       return [
         GENERATED_HEADER,
         `const NUM_PRIM_TYPES: u32 = ${numPrim}u;`,
+        `const DRAWABLE_PRIM_TYPES: u32 = ${drawablePrim}u;`,
         `const BUCKETS_PER_TYPE: u32 = ${buckets}u;   // bucket 0 = tier0 compressed, bucket 1 = other tiers`,
-        'const OPAQUE_BUCKETS: u32 = NUM_PRIM_TYPES * BUCKETS_PER_TYPE;',
+        'const OPAQUE_BUCKETS: u32 = DRAWABLE_PRIM_TYPES * BUCKETS_PER_TYPE;',
         'const TOTAL_BUCKETS: u32 = OPAQUE_BUCKETS * 2u;',
         `const PRIM_TYPE_MASK: u32 = ${primTypeMask};`,
         `const HIDDEN_BIT: u32 = 1u << ${renderMeta.hiddenBit}u;`,

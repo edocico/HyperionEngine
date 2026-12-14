@@ -44,6 +44,10 @@ export interface FrameState {
   sdfOversize?: number;
   /** Device `maxTextureDimension2D` used to clamp padded SDF textures. */
   maxTextureDimension2D?: number;
+  /** Compact slot indices from `HyperionStore` (P6c) for O(L+O+R) lighting grouping. */
+  lightSlots?: Uint32Array;
+  occluderSlots?: Uint32Array;
+  receiverSlots?: Uint32Array;
   /**
    * Light layers (design 2026-09-26): the light groups and SDF sets of this
    * frame, from `deriveLightGroups`. Set by the renderer only while the live

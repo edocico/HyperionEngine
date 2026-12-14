@@ -2,7 +2,8 @@ import { Camera } from './camera';
 import type { LightingQuality } from './lighting-api';
 import type { PostProcessingOptions } from './types';
 import type { AcquiredWebGpuDevice, Renderer } from './renderer';
-import { toGPURenderState, type WorkerRenderState } from './worker-render-state';
+import { RenderStateShadow } from './render-state-shadow';
+import { collectRecyclableWorkerBuffers, type WorkerRenderState } from './worker-render-state';
 
 export type RenderWorkerInMessage =
   | { readonly type: 'prepare' }
@@ -13,6 +14,7 @@ export type RenderWorkerInMessage =
       readonly height: number;
       readonly ecsPort: MessagePort;
       readonly scatterThreshold?: number;
+      readonly maxEntities?: number;
     }
   | {
       readonly type: 'lighting-quality';
@@ -30,7 +32,8 @@ export type RenderWorkerInMessage =
 
 export type RenderWorkerOutMessage =
   | { readonly type: 'prepared' }
-  | { readonly type: 'ready' }
+  | { readonly type: 'ready'; readonly gpuBufferBytes?: number }
+  | { readonly type: 'gpu-stats'; readonly gpuBufferBytes: number }
   | { readonly type: 'error'; readonly error: string }
   | { readonly type: 'device-lost'; readonly reason: string };
 
@@ -42,6 +45,7 @@ export interface RenderWorkerRuntimeDeps {
     onDeviceLost?: (reason: string) => void,
     scatterThreshold?: number,
     preAcquired?: AcquiredWebGpuDevice,
+    maxEntities?: number,
   ) => Promise<Renderer>;
   readonly requestFrame?: (cb: FrameRequestCallback) => number;
 }
@@ -66,18 +70,29 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
   let preAcquired: AcquiredWebGpuDevice | undefined;
   let renderer: Renderer | null = null;
   let offscreenCanvas: OffscreenCanvas | null = null;
-  let latestRenderState: WorkerRenderState | null = null;
+  const shadow = new RenderStateShadow();
   let pendingQuality: LightingQuality | null = null;
   let pendingPostProcessing: PostProcessingOptions | null = null;
   let pendingResize: { width: number; height: number } | null = null;
   let deviceLost = false;
   let loopStarted = false;
+  let lastReportedGpuBytes = -1;
   let queue: Promise<void> = Promise.resolve();
+
+  function reportGpuBytesIfChanged(): void {
+    if (!renderer || typeof renderer.gpuBufferBytes !== 'number') return;
+    const bytes = renderer.gpuBufferBytes;
+    if (bytes !== lastReportedGpuBytes) {
+      lastReportedGpuBytes = bytes;
+      deps.post({ type: 'gpu-stats', gpuBufferBytes: bytes });
+    }
+  }
 
   function renderFrame(): void {
     if (deviceLost) return;
-    if (renderer && latestRenderState) {
-      renderer.render(toGPURenderState(latestRenderState), camera);
+    if (renderer && shadow.hasReceivedFrame) {
+      renderer.render(shadow.toGPURenderState(), camera);
+      reportGpuBytesIfChanged();
     }
     scheduleFrame(renderFrame);
   }
@@ -105,16 +120,14 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
           offscreenCanvas.width = width;
           offscreenCanvas.height = height;
 
-          renderer = await deps.createRenderer(
-            offscreenCanvas,
-            (reason) => {
-              if (deviceLost) return;
-              deviceLost = true;
-              deps.post({ type: 'device-lost', reason });
-            },
-            msg.scatterThreshold,
-            acquired,
-          );
+          const onLost = (reason: string) => {
+            if (deviceLost) return;
+            deviceLost = true;
+            deps.post({ type: 'device-lost', reason });
+          };
+          renderer = msg.maxEntities !== undefined
+            ? await deps.createRenderer(offscreenCanvas, onLost, msg.scatterThreshold, acquired, msg.maxEntities)
+            : await deps.createRenderer(offscreenCanvas, onLost, msg.scatterThreshold, acquired);
           if (pendingQuality) {
             renderer.setLightingQuality(pendingQuality);
           }
@@ -128,7 +141,12 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
 
           msg.ecsPort.onmessage = (e: MessageEvent) => {
             if (e.data && 'renderState' in e.data && e.data.renderState) {
-              latestRenderState = e.data.renderState as WorkerRenderState;
+              const rs = e.data.renderState as WorkerRenderState;
+              shadow.applyWorkerState(rs);
+              const recyclable = collectRecyclableWorkerBuffers(rs);
+              if (recyclable.length > 0 && typeof msg.ecsPort.postMessage === 'function') {
+                msg.ecsPort.postMessage({ type: 'recycle', buffers: recyclable }, recyclable);
+              }
             }
           };
 
@@ -136,7 +154,12 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
             loopStarted = true;
             scheduleFrame(renderFrame);
           }
-          deps.post({ type: 'ready' });
+          if (typeof renderer.gpuBufferBytes === 'number') {
+            lastReportedGpuBytes = renderer.gpuBufferBytes;
+            deps.post({ type: 'ready', gpuBufferBytes: renderer.gpuBufferBytes });
+          } else {
+            deps.post({ type: 'ready' });
+          }
         } catch (e) {
           try { acquired?.device.destroy(); } catch {}
           deps.post({ type: 'error', error: String(e) });

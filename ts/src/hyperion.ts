@@ -102,6 +102,7 @@ export class Hyperion implements Disposable {
   private warnedRawDespawn = false;
   private warnedAbsentPhysics = false;
   private entityCount = 0;
+  private hadImmediateOverrides = false;
   private destroyed = false;
   private profiler: ProfilerOverlay | null = null;
   private profilerHook: ((dt: number) => void) | null = null;
@@ -223,6 +224,7 @@ export class Hyperion implements Disposable {
       commandBufferSize: config.commandBufferSize,
       backpressure: config.backpressure,
       onOverflow: config.onOverflow,
+      maxEntities: config.maxEntities,
     };
 
     let bridge: EngineBridge | null = null;
@@ -309,7 +311,13 @@ export class Hyperion implements Disposable {
     let renderer: Renderer | null = null;
     if (rendererOnMain && caps.webgpu) {
       try {
-        renderer = await createRenderer(config.canvas, config.onDeviceLost, config.scatterThreshold);
+        renderer = await createRenderer(
+          config.canvas,
+          config.onDeviceLost,
+          config.scatterThreshold,
+          undefined,
+          config.maxEntities,
+        );
       } catch {
         renderer = null;
       }
@@ -564,8 +572,8 @@ export class Hyperion implements Disposable {
   /** Memory statistics snapshot. */
   get memoryStats(): MemoryStats {
     return {
-      wasmHeapBytes: 0,
-      gpuBufferBytes: 0,
+      wasmHeapBytes: this.bridge.wasmHeapBytes ?? 0,
+      gpuBufferBytes: this.renderer?.gpuBufferBytes ?? this.bridge.gpuBufferBytes ?? 0,
       entityMapUtilization: this.entityCount / this.config.maxEntities,
       tierUtilization: this.renderer?.textureManager?.getTierUtilization?.() ?? [],
     };
@@ -1073,10 +1081,6 @@ export class Hyperion implements Disposable {
       });
     }
 
-    if (state && state.entityIds && this.immediateState.count > 0) {
-      this.immediateState.patchTransforms(state.transforms, state.entityIds, state.entityCount);
-      this.immediateState.patchBounds(state.bounds, state.entityIds, state.entityCount);
-    }
     // Quality is renderer-side only: nothing crosses the ring buffer for it.
     // In Mode A the renderer is in the render worker, reached via the bridge.
     if (this.lightingApi._needsRebuild) {
@@ -1088,7 +1092,21 @@ export class Hyperion implements Disposable {
     // An empty world renders too: the frame is the clear. Skipping it left the
     // last image on screen after the last entity was destroyed.
     if (this.renderer && state) {
-      this.renderer.render(state, this.camera, dt);
+      let patchedImmediate = false;
+      if (state.entityIds && this.immediateState.count > 0) {
+        patchedImmediate = this.immediateState.patchAndCapture(
+          state.transforms,
+          state.bounds,
+          state.entityIds,
+          state.entityCount,
+        );
+      }
+      const forceFull = patchedImmediate || this.hadImmediateOverrides;
+      this.hadImmediateOverrides = patchedImmediate;
+      this.renderer.render(state, this.camera, dt, forceFull);
+      if (patchedImmediate) {
+        this.immediateState.restore(state.transforms, state.bounds);
+      }
     }
     this.inputManager.resetFrame();
 
