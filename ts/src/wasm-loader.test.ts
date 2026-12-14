@@ -1,7 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   PHYSICS_EXPORTS,
   DEV_TOOLS_EXPORT,
@@ -9,7 +10,9 @@ import {
   WasmBuildError,
   WorkerStartError,
   featuresOf,
+  instantiateWasmUrl,
   loadEngineGlue,
+  wrapWasmExports,
 } from './wasm-loader';
 
 function makePhysicsStubs(overrides: Record<string, (...args: never[]) => unknown> = {}): Record<string, unknown> {
@@ -84,41 +87,173 @@ describe('PHYSICS_EXPORTS and featuresOf (step 8b, P4)', () => {
   });
 });
 
-describe('loadEngineGlue (step 8b, P3, P9)', () => {
-  it('loads the selected build, calls default() once, and returns { glue, output }', async () => {
-    const fakeOutput = { memory: new WebAssembly.Memory({ initial: 1 }) };
-    const defaultFn = vi.fn(async () => fakeOutput);
-    const coreGlue = { default: defaultFn, engine_init: vi.fn() };
-    const physicsGlue = { default: vi.fn(async () => fakeOutput), engine_init: vi.fn() };
-
-    const res = await loadEngineGlue('core', {
-      core: async () => coreGlue,
-      physics: async () => physicsGlue,
-    });
-    expect(defaultFn).toHaveBeenCalledTimes(1);
-    expect(res).toEqual({ glue: coreGlue, output: fakeOutput });
-    expect(physicsGlue.default).not.toHaveBeenCalled();
+describe('wrapWasmExports (P5b pure C-ABI adapters)', () => {
+  it('requires linear memory export and throws if missing', () => {
+    expect(() => wrapWasmExports({})).toThrow(/memory/i);
   });
 
-  it('maps import failures and default() rejections to WasmBuildError with reason load', async () => {
+  it('routes engine_push_commands via CMD_SCRATCH without reserve below cap, and re-reads memory.buffer after memory.grow() in reserve', () => {
+    const memory = new WebAssembly.Memory({ initial: 1 });
+    let scratchPtr = 1024;
+    let scratchCap = 8;
+    const processed: Uint8Array[] = [];
+    const reserveSpy = vi.fn((minBytes: number) => {
+      // Simulate WASM heap allocation growing linear memory (detaches prior memory.buffer!).
+      memory.grow(1);
+      scratchPtr = 65_536;
+      scratchCap = Math.max(scratchCap, minBytes);
+      return scratchPtr;
+    });
+
+    const raw = {
+      memory,
+      engine_cmd_scratch_ptr: () => scratchPtr,
+      engine_cmd_scratch_cap: () => scratchCap,
+      engine_cmd_scratch_reserve: reserveSpy,
+      engine_process_cmd_scratch: (byteLen: number) => {
+        processed.push(new Uint8Array(memory.buffer, scratchPtr, byteLen).slice());
+      },
+    };
+    const wrapped = wrapWasmExports(raw);
+
+    // Empty push is a no-op
+    (wrapped.engine_push_commands as (b: Uint8Array) => void)(new Uint8Array(0));
+    expect(reserveSpy).not.toHaveBeenCalled();
+    expect(processed).toHaveLength(0);
+
+    // Small push (<= 8 B) reuses existing scratch without calling reserve
+    const small = new Uint8Array([1, 2, 3, 4]);
+    (wrapped.engine_push_commands as (b: Uint8Array) => void)(small);
+    expect(reserveSpy).not.toHaveBeenCalled();
+    expect(processed[0]).toEqual(small);
+
+    // Oversized push (> 8 B) invokes reserve, survives memory.grow(), and copies into new buffer
+    const big = new Uint8Array([9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 42]);
+    (wrapped.engine_push_commands as (b: Uint8Array) => void)(big);
+    expect(reserveSpy).toHaveBeenCalledExactlyOnceWith(big.byteLength);
+    expect(processed[1]).toEqual(big);
+  });
+
+  it('wraps engine_physics_configure u32 (1/0) to boolean while preserving arity 3 for featuresOf()', () => {
+    const memory = new WebAssembly.Memory({ initial: 1 });
+    const raw = {
+      memory,
+      ...makePhysicsStubs({
+        engine_physics_configure: (_gx: number, _gy: number, upm: number) => (upm > 0 ? 1 : 0),
+      }),
+    };
+    const wrapped = wrapWasmExports(raw);
+    const fn = wrapped.engine_physics_configure as (gx: number, gy: number, upm: number) => boolean;
+    expect(fn.length).toBe(3);
+    expect(fn(0, -9.81, 100)).toBe(true);
+    expect(fn(0, -9.81, 0)).toBe(false);
+    expect(featuresOf(wrapped).physics2d).toBe(true);
+  });
+
+  it('wraps dev-tools snapshot C-ABI exports into snapshotCreate/snapshotRestore across memory.grow()', () => {
+    const memory = new WebAssembly.Memory({ initial: 1 });
+    let snapPtr = 512;
+    let snapLen = 0;
+    let stored = new Uint8Array(0);
+    const raw = {
+      memory,
+      engine_snapshot_create: () => {
+        const bytes = new Uint8Array([0x48, 0x53, 0x4e, 0x50, 7, 8, 9]);
+        new Uint8Array(memory.buffer, snapPtr, bytes.length).set(bytes);
+        snapLen = bytes.length;
+        return snapLen;
+      },
+      engine_snapshot_ptr: () => snapPtr,
+      engine_snapshot_len: () => snapLen,
+      engine_snapshot_alloc: (byteLen: number) => {
+        memory.grow(1); // Detach old buffer before JS copies input snapshot bytes!
+        snapPtr = 65_536;
+        snapLen = byteLen;
+        return snapPtr;
+      },
+      engine_snapshot_restore: (byteLen: number) => {
+        stored = new Uint8Array(memory.buffer, snapPtr, byteLen).slice();
+        return stored[0] === 0x48 ? 1 : 0;
+      },
+    };
+    const wrapped = wrapWasmExports(raw);
+    const created = (wrapped.snapshotCreate as () => Uint8Array)();
+    expect(created).toEqual(new Uint8Array([0x48, 0x53, 0x4e, 0x50, 7, 8, 9]));
+    expect((wrapped.snapshotRestore as (d: Uint8Array) => boolean)(created)).toBe(true);
+    expect(stored).toEqual(created);
+    expect((wrapped.snapshotRestore as (d: Uint8Array) => boolean)(new Uint8Array([0x00]))).toBe(false);
+  });
+});
+
+describe('instantiateWasmUrl and loadEngineGlue (step 8b, P3, P5b, P9)', () => {
+  // Minimal valid WASM module: exports `memory` (1 page), 0 imports.
+  const MINIMAL_WASM = new Uint8Array([
+    0x00, 0x61, 0x73, 0x6d, // \0asm
+    0x01, 0x00, 0x00, 0x00, // version 1
+    0x05, 0x03, 0x01, 0x00, 0x01, // memory section: 1 memory, min=1 page
+    0x07, 0x0a, 0x01, 0x06, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00, // export "memory"
+  ]);
+
+  it('instantiates a minimal zero-import .wasm file URL cleanly and wraps memory', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hyperion-wasm-loader-'));
+    try {
+      const wasmPath = join(dir, 'test.wasm');
+      writeFileSync(wasmPath, MINIMAL_WASM);
+      const { glue, output } = await instantiateWasmUrl(pathToFileURL(wasmPath));
+      expect(glue.memory).toBeInstanceOf(WebAssembly.Memory);
+      expect((output as WebAssembly.Exports).memory).toBe(glue.memory);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('loads the selected asset build, invokes instantiate once, and returns { glue, output }', async () => {
+    const fakeOutput = { memory: new WebAssembly.Memory({ initial: 1 }) };
+    const wrappedGlue = { memory: fakeOutput.memory, engine_init: vi.fn() };
+    const coreUrl = new URL('file:///tmp/core.wasm');
+    const physicsUrl = new URL('file:///tmp/physics.wasm');
+    const instantiateFn = vi.fn(async () => ({ glue: wrappedGlue, output: fakeOutput }));
+
+    const res = await loadEngineGlue(
+      'core',
+      {
+        core: async () => ({ wasmUrl: coreUrl }),
+        physics: async () => ({ wasmUrl: physicsUrl }),
+      },
+      instantiateFn,
+    );
+    expect(instantiateFn).toHaveBeenCalledExactlyOnceWith(coreUrl);
+    expect(res).toEqual({ glue: wrappedGlue, output: fakeOutput });
+  });
+
+  it('maps asset import failures and instantiation rejections to WasmBuildError with reason load', async () => {
     const boom = new Error('404 Not Found');
     await expect(
-      loadEngineGlue('physics', {
-        core: async () => ({ default: async () => ({}) }),
-        physics: async () => { throw boom; },
-      }),
+      loadEngineGlue(
+        'physics',
+        {
+          core: async () => ({ wasmUrl: new URL('file:///tmp/core.wasm') }),
+          physics: async () => { throw boom; },
+        },
+        vi.fn(),
+      ),
     ).rejects.toMatchObject({
       name: 'WasmBuildError',
       build: 'physics',
       reason: 'load',
+      specifier: '../wasm-physics/hyperion_core.wasm',
       npmScript: 'build:wasm:physics',
     });
 
     await expect(
-      loadEngineGlue('core', {
-        core: async () => ({ default: async () => { throw new Error('bad wasm'); } }),
-        physics: async () => ({ default: async () => ({}) }),
-      }),
+      loadEngineGlue(
+        'core',
+        {
+          core: async () => ({ wasmUrl: new URL('file:///tmp/core.wasm') }),
+          physics: async () => ({ wasmUrl: new URL('file:///tmp/physics.wasm') }),
+        },
+        async () => { throw new Error('bad wasm'); },
+      ),
     ).rejects.toBeInstanceOf(WasmBuildError);
   });
 
@@ -129,11 +264,16 @@ describe('loadEngineGlue (step 8b, P3, P9)', () => {
   });
 });
 
-describe('WASM import isolation and worker bundler format (step 8b, P8, P9)', () => {
-  it('allows only wasm-glue-core.ts, wasm-glue-physics.ts and real-wasm.fixture.ts to load ts/wasm* glues in ts/src', () => {
+describe('WASM import isolation and worker bundler format (step 8b, P5b, P8, P9)', () => {
+  it('removes legacy wasm-glue-*.ts and allows only wasm-asset-*.ts and real-wasm.fixture.ts to reference ts/wasm*/hyperion_core.wasm', () => {
     const srcRoot = fileURLToPath(new URL('.', import.meta.url));
-    const wasmImportRe = /(?:from\s+|import\s+|import\s*\([^)]*|new\s+URL\s*\(\s*)['"](?:\.\.\/)+wasm(?:-physics)?\/hyperion_core\.js['"]/;
-    const offenders: string[] = [];
+    expect(existsSync(join(srcRoot, 'wasm-glue-core.ts'))).toBe(false);
+    expect(existsSync(join(srcRoot, 'wasm-glue-physics.ts'))).toBe(false);
+
+    const legacyRe = /hyperion_core\.js|hyperion_core_bg\.wasm/;
+    const wasmAssetRe = /(?:from\s+|import\s+|import\s*\([^)]*|new\s+URL\s*\(\s*)['"](?:\.\.\/)+wasm(?:-physics)?\/hyperion_core\.wasm['"]/;
+    const legacyOffenders: string[] = [];
+    const assetRefs: string[] = [];
 
     function walk(dir: string) {
       for (const entry of readdirSync(dir)) {
@@ -142,18 +282,22 @@ describe('WASM import isolation and worker bundler format (step 8b, P8, P9)', ()
           walk(full);
           continue;
         }
-        if (!entry.endsWith('.ts')) continue;
+        if (!entry.endsWith('.ts') || entry.endsWith('.test.ts')) continue;
         const text = readFileSync(full, 'utf8');
-        if (wasmImportRe.test(text)) {
-          offenders.push(full.slice(srcRoot.length));
+        if (legacyRe.test(text)) {
+          legacyOffenders.push(full.slice(srcRoot.length));
+        }
+        if (wasmAssetRe.test(text)) {
+          assetRefs.push(full.slice(srcRoot.length));
         }
       }
     }
     walk(srcRoot);
-    expect(offenders.sort()).toEqual([
+    expect(legacyOffenders).toEqual([]);
+    expect(assetRefs.sort()).toEqual([
       'real-wasm.fixture.ts',
-      'wasm-glue-core.ts',
-      'wasm-glue-physics.ts',
+      'wasm-asset-core.ts',
+      'wasm-asset-physics.ts',
     ]);
   });
 

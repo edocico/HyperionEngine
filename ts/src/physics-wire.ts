@@ -120,22 +120,22 @@ export type { PhysicsWireWasm };
  * Capture collision events, contact force events, and sorted character controller
  * states into isolated `ArrayBuffer` slices.
  *
- * All WASM count/ptr exports run before `engine_memory().buffer` is read once,
+ * All WASM count/ptr exports run before `memory.buffer` is read once,
  * preventing detached-buffer errors if any export grows linear memory (P4).
  */
 export function capturePhysicsFrame(glue: PhysicsWireWasm): PhysicsFrame {
-  const colCount = glue.engine_collision_events_count();
-  const colPtr = glue.engine_collision_events_ptr();
-  const forceCount = glue.engine_contact_force_events_count();
-  const forcePtr = glue.engine_contact_force_events_ptr();
-  const charCount = glue.engine_character_states_count();
-  const charPtr = glue.engine_character_states_ptr();
+  const colCount = glue.engine_collision_events_count() >>> 0;
+  const colPtr = glue.engine_collision_events_ptr() >>> 0;
+  const forceCount = glue.engine_contact_force_events_count() >>> 0;
+  const forcePtr = glue.engine_contact_force_events_ptr() >>> 0;
+  const charCount = glue.engine_character_states_count() >>> 0;
+  const charPtr = glue.engine_character_states_ptr() >>> 0;
 
   if (colCount === 0 && forceCount === 0 && charCount === 0) {
     return EMPTY_PHYSICS_FRAME;
   }
 
-  const buf = glue.engine_memory().buffer;
+  const buf = glue.memory.buffer;
   return {
     collisions:
       colCount > 0 && colPtr !== 0
@@ -212,8 +212,8 @@ export function servePhysicsQuery(
       if (entityId < 0) {
         return { ok: true, type: 'raycast', hit: null };
       }
-      const ptr = glue.engine_physics_raycast_result_ptr();
-      const view = new Float32Array(glue.engine_memory().buffer, ptr, 3);
+      const ptr = glue.engine_physics_raycast_result_ptr() >>> 0;
+      const view = new Float32Array(glue.memory.buffer, ptr, 3);
       return {
         ok: true,
         type: 'raycast',
@@ -248,8 +248,8 @@ export function servePhysicsQuery(
     if (count === 0) {
       return { ok: true, type: query.type, entities: [] };
     }
-    const ptr = glue.engine_physics_overlap_results_ptr();
-    const view = new Uint32Array(glue.engine_memory().buffer, ptr, count);
+    const ptr = glue.engine_physics_overlap_results_ptr() >>> 0;
+    const view = new Uint32Array(glue.memory.buffer, ptr, count);
     return { ok: true, type: query.type, entities: Array.from(view) };
   } catch (err) {
     return {

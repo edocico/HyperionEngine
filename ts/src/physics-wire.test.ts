@@ -17,7 +17,7 @@ describe('physics-wire', () => {
     expect(physicsFrameTransferables(EMPTY_PHYSICS_FRAME)).toEqual([]);
   });
 
-  it('capturePhysicsFrame calls all counts and ptrs before reading engine_memory().buffer once and slices exact sizes', () => {
+  it('capturePhysicsFrame calls all counts and ptrs before reading memory.buffer once and slices exact sizes', () => {
     const mem = new WebAssembly.Memory({ initial: 1 });
     const dv = new DataView(mem.buffer);
 
@@ -50,11 +50,11 @@ describe('physics-wire', () => {
       engine_character_states_count: () => { callOrder.push('charCount'); return 2; },
       engine_character_states_ptr: () => {
         callOrder.push('charPtr');
-        // Grow WASM memory right before engine_memory() is read: detaches previous ArrayBuffer.
+        // Grow WASM memory right before memory.buffer is read: detaches previous ArrayBuffer.
         mem.grow(1);
         return 256;
       },
-      engine_memory: () => { callOrder.push('memory'); return mem; },
+      get memory() { callOrder.push('memory'); return mem; },
       engine_physics_raycast: () => -1,
       engine_physics_raycast_result_ptr: () => 0,
       engine_physics_overlap_aabb: () => 0,
@@ -134,7 +134,7 @@ describe('physics-wire', () => {
       engine_contact_force_events_ptr: () => 0,
       engine_character_states_count: () => 0,
       engine_character_states_ptr: () => 0,
-      engine_memory: () => mem,
+      memory: mem,
       engine_physics_raycast: raycastSpy,
       engine_physics_raycast_result_ptr: () => 32,
       engine_physics_overlap_aabb: aabbSpy,

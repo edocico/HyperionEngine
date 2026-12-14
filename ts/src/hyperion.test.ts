@@ -1404,7 +1404,7 @@ describe('Hyperion.create build selection, fallback chain, and wasmFeatures (ste
     stubEnv();
     const bFail = okBridge(ExecutionMode.PartialIsolation);
     const buildErr = new WasmBuildError({
-      build: 'physics', reason: 'load', specifier: '../wasm-physics/hyperion_core.js', npmScript: 'build:wasm:physics',
+      build: 'physics', reason: 'load', specifier: '../wasm-physics/hyperion_core.wasm', npmScript: 'build:wasm:physics',
     });
     bFail.ready = vi.fn(async () => { throw buildErr; });
     vi.mocked(createWorkerBridge).mockReturnValueOnce(bFail);

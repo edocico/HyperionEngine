@@ -14,7 +14,6 @@ function fakeWasm(count: number, sort?: { transparent: number; generation: numbe
   new Uint32Array(memory.buffer, IDS_PTR, count).set(Array.from({ length: count }, (_, i) => 10 + i));
   const zero = () => 0;
   const wasm = {
-    default: async () => {},
     engine_init() {}, engine_push_commands() {}, engine_update() {},
     engine_tick_count: () => 1n,
     engine_gpu_entity_count: () => count,
@@ -26,7 +25,7 @@ function fakeWasm(count: number, sort?: { transparent: number; generation: numbe
     engine_gpu_entity_ids_ptr: () => (count > 0 ? IDS_PTR : 0),
     engine_gpu_entity_ids_len: () => count,
     engine_listener_x: zero, engine_listener_y: zero, engine_listener_z: zero,
-    engine_memory: () => memory,
+    memory,
   } as WasmEngine;
   if (sort) {
     wasm.engine_gpu_transparent_count = () => sort.transparent;

@@ -1,15 +1,18 @@
 import { describe, it, expect, afterEach } from 'vitest';
-import { mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createTestReporter } from './demo/types';
 import { checkPhysics, gravityVerdict, PHYSICS_CHECK_NAMES, type GravitySample } from './demo/physics';
 import type { SystemViews } from './system-views';
+import type { DirectWasmEngine } from './protocol.generated';
 import {
   checkRealWasmFreshness,
   createHeadlessRealEngine,
   destroyTrackedEngines,
   evaluateRealWasmGate,
+  loadNodeRealWasm,
   realWasmBuildsAvailable,
   requireRealWasmOrSkip,
   runRawCommandParity,
@@ -50,12 +53,9 @@ describe('real-WASM L2 gate contract (step 8b, P9)', () => {
       utimesSync(cargoToml, tOld, tOld);
       utimesSync(rsFile, tOld, tOld);
       for (const b of ['wasm', 'wasm-physics']) {
-        const w = join(dir, 'ts', b, 'hyperion_core_bg.wasm');
-        const g = join(dir, 'ts', b, 'hyperion_core.js');
+        const w = join(dir, 'ts', b, 'hyperion_core.wasm');
         writeFileSync(w, new Uint8Array([0x00, 0x61, 0x73, 0x6d]));
-        writeFileSync(g, 'export default async function() {}');
         utimesSync(w, tNew, tNew);
-        utimesSync(g, tNew, tNew);
       }
       expect(evaluateRealWasmGate(dir, undefined).shouldRun).toBe(true);
 
@@ -245,5 +245,41 @@ describe.skipIf(!runRealTests)('real core vs physics SoA parity (step 8b, L2, P9
     expect(Array.from(new Uint8Array(phys.texIndices))).toEqual(Array.from(new Uint8Array(core.texIndices)));
     expect(Array.from(new Uint8Array(phys.primParams))).toEqual(Array.from(new Uint8Array(core.primParams)));
     expect(Array.from(new Uint8Array(phys.entityIds))).toEqual(Array.from(new Uint8Array(core.entityIds)));
+  });
+
+  it('ships zero WASM host imports on both builds, grows CMD_SCRATCH past 64 KB without truncation, and returns boolean false for invalid physics config', async () => {
+    const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
+    for (const rel of ['ts/wasm/hyperion_core.wasm', 'ts/wasm-physics/hyperion_core.wasm']) {
+      const mod = new WebAssembly.Module(readFileSync(join(repoRoot, rel)));
+      expect(WebAssembly.Module.imports(mod)).toEqual([]);
+    }
+
+    // 1. > 64 KB command packet (~12,000 SpawnEntity packets = 72,000 B > 65,536 B INITIAL_CMD_SCRATCH_CAP)
+    const { glue: coreGlue } = await loadNodeRealWasm('core');
+    const engine = coreGlue as unknown as DirectWasmEngine;
+    engine.engine_init();
+    const spawnCount = 12_000;
+    const packet = new Uint8Array(spawnCount * 6);
+    const dv = new DataView(packet.buffer);
+    for (let i = 0; i < spawnCount; i++) {
+      const off = i * 6;
+      packet[off] = 1; // CommandType.SpawnEntity
+      dv.setUint32(off + 1, i + 1, true);
+      packet[off + 5] = 1; // 2D
+    }
+    expect(packet.byteLength).toBe(72_000);
+    engine.engine_push_commands(packet);
+    engine.engine_update(1 / 60);
+    expect(engine.engine_dropped_command_bytes?.()).toBe(0);
+    expect(engine.engine_rejected_command_count?.()).toBe(0);
+    expect(engine.engine_gpu_entity_count()).toBe(spawnCount);
+    expect(engine.engine_cmd_scratch_cap?.()).toBeGreaterThanOrEqual(72_000);
+
+    // 2. engine_physics_configure returns real JS boolean false (not numeric 0) on invalid inputs
+    const { glue: physGlue } = await loadNodeRealWasm('physics');
+    const physEngine = physGlue as unknown as DirectWasmEngine;
+    physEngine.engine_init();
+    expect(physEngine.engine_physics_configure?.(0, Number.NaN, 100)).toBe(false);
+    expect(physEngine.engine_physics_configure?.(0, -9.81, 100)).toBe(true);
   });
 });
