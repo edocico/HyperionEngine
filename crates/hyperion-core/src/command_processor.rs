@@ -297,8 +297,11 @@ pub fn apply_core_command(cmd: &Command, store: &mut HyperionStore) {
         | CommandType::SetListenerPosition
         | CommandType::SetPhysicsDebugRender
         | CommandType::SetAmbientLight
-        | CommandType::SetLightingBackend
-        | CommandType::CreateRigidBody
+        | CommandType::SetLightingBackend => {}
+
+        // Physics commands — handled in physics_commands::process_commands_with_physics.
+        // Without physics, they are no-ops.
+        CommandType::CreateRigidBody
         | CommandType::DestroyRigidBody
         | CommandType::CreateCollider
         | CommandType::DestroyCollider

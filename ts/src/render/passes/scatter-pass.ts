@@ -15,7 +15,7 @@ import type { ResourcePool } from '../resource-pool';
  *   [20..21] renderMeta (2 u32)
  *   [22]     texIndices  (1 u32)
  *   [23..30] primParams (8 u32)
- *   [31]     format flag (0 = compressed 2D, 1 = pre-computed mat4x4)
+ *   [31]     format flag (1 = pre-computed mat4x4)
  */
 export class ScatterPass implements RenderPass {
   readonly name = 'scatter';
