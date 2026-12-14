@@ -45,7 +45,7 @@ I punti della roadmap in cui una soluzione progettata da zero massimizza il cont
 | **2°** | **P8a** | Promozione di Mode B a default su `auto` (Mode A opt-in temporaneo) | Threading / `capabilities.ts` | **completato** (`master` @ `b406d45`, 2026-12-13 — deviazione temporanea da `hyperion-masterplan.md` fino a `P8b`) | Con `P1` / dopo Step 10 |
 | **3°** | **P7** | Modello Texture 2.0 & primitiva sprite completa (abilitante per Game Kit) | `Quad`, `TextureManager`, Sampler, `gradient()`, KTX2/Basis ESM | **completato** (`master` @ `4574d54`, 2026-12-13) | `P2` + `P1` |
 | **4°** | **P4** | Pipeline di Post-Processing componibile & fix definitivo Outline/JFA | `RenderGraph`, Shader Post-FX | **completato** (`master` @ `3405832`, 2026-12-14) | `P2` (indipendente da `P3`; verificato su GPU) |
-| **4°–5°** | **P3** | `HyperionStore` (sostituzione `hecs`), ottimizzazione CPU/RAM, modularizzazione & HSNP v3 | Rust Store SoA GPU-native, `RenderState`, Snapshots | **da fare** | `P2` (consigliato prima di `P6`) |
+| **4°–5°** | **P3** | `HyperionStore` (sostituzione `hecs`), ottimizzazione CPU/RAM, modularizzazione & HSNP v4 | Rust Store SoA GPU-native, `RenderState`, Snapshots | **completato** (`master` @ `2cd8ab1`, 2026-12-14) | `P2` (consigliato prima di `P6`) |
 | **5°** | **P5** | Single Source of Truth protocollo/layout & pulizia `HyperionConfig` | Cross-layer Rust/TS/WGSL, API pubblica | **da fare** | `P2` / `P3` (prima di `P6` bucket cull e `P9`) |
 | **5°–6°** | **P5b** | ABI WASM `extern "C"` pura + loader ESM custom (rimozione `wasm-bindgen` / `wasm-pack`) | `lib.rs` FFI, `wasm-loader.ts`, Scratch Buffer, Build | **da fare** | `P5` (prepara `P6` comandi zero-malloc e `P9` packaging) |
 | **6°** | **P6** | Trasporto pooled/SAB zero-churn, `ScatterPass` in A/B, VRAM dinamica & `gpu_light_slots` | Bridge, Worker, GPU Memory, Lighting CPU | **da fare** | `P3` + `P5` (`P5b` consigliato) |
@@ -161,7 +161,7 @@ Sequenza consigliata (Milestone):
 
 ### P3 — `HyperionStore` (sostituzione `hecs`), Colli di Bottiglia CPU/Memoria e Modularizzazione del Core Rust
 
-- [ ] **Stato:** **da fare** *(Prerequisito: `P2`; consigliato prima di `P6`)*
+- [x] **Stato:** **completato** (`master` @ `2cd8ab1`, 2026-12-14; piano `docs/plans/2026-12-14-p3-hyperion-store-plan.md`, evidenze benchmark/WASM/GPU AMD Phoenix1 in `docs/plans/assets/2026-12-14-p3/README.md`) *(Prerequisito: `P2`; consigliato prima di `P6`; zero nuove deviazioni da `hyperion-masterplan.md`; Core WASM `-72.8%` raw / `-69.5%` gzip, Physics WASM `-18.8%` raw / `-16.2%` gzip; 100k spawn `5.55×`, moving10 `10.68×`, hier `72.20×`, RSS `-38.2..-51.4%`)*
 - **Problema risolto:** elimina il doppio storage e il costo strutturale di `hecs` (`hecs`, `hashbrown`, `foldhash`, `spin`) su un insieme chiuso di ~22 struct (`components.rs`) + 5 componenti ponte (`physics.rs`): rimuove ~20–30 MB di RAM sprecata a 100k entità (~45–60% del core), la doppia copia continua `hecs -> RenderState`, le migrazioni di archetipo costose su flag singoli (`setTransparent`, `setDepth`, `setBoundsOverride`, `setLightFlags`, `createRigidBody`), l'allocazione per-frame di ~2,2 MB di `HashMap` in `Engine::update`, la tripla trigonometria di Format 0, i bug HSNP v3 (`BoundsOverride`, residui di stato pre-restore, float non validati) e la manutenzione onerosa dei monoliti da 2.600–3.300 LOC.
 - **Azioni e moduli coinvolti (`crates/hyperion-core/src/*`, `crates/hyperion-core/Cargo.toml`, `ts/src/debug/tlv-parser.ts`):**
   - *`HyperionStore` SoA GPU-native (progettato da zero al posto di `hecs`):*
