@@ -1,7 +1,7 @@
 // Selection seed pass: renders selected entities (all primitive types 0..5,
 // opaque + transparent, excluding hidden bit 7 and Light2D type 6) into a
-// JFA seed texture. Selected pixels write (uv.x, uv.y, 1.0, 1.0) matched to
-// fragment pixel centers; unselected/hidden/Light2D instances emit degenerate triangles.
+// JFA seed texture. Selected pixels write relative texel delta (0.0, 0.0, 1.0, 1.0)
+// without normalized UV quantization; unselected/hidden/Light2D instances emit degenerate triangles.
 
 struct CameraUniform {
     viewProjection: mat4x4f,
@@ -92,8 +92,7 @@ fn vs_main(
 }
 
 @fragment
-fn fs_main(in: VertexOutput) -> @location(0) vec4f {
-    let viewport = vec2f(max(camera.viewportWidth, 1.0), max(camera.viewportHeight, 1.0));
-    let uv = in.clipPosition.xy / viewport;
-    return vec4f(uv.x, uv.y, 1.0, 1.0);
+fn fs_main(_in: VertexOutput) -> @location(0) vec4f {
+    // Relative texel delta (0, 0), valid = 1.0, inside = 1.0 (bit-exact in f16).
+    return vec4f(0.0, 0.0, 1.0, 1.0);
 }

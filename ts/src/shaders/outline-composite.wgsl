@@ -28,16 +28,13 @@ fn vs_main(@builtin(vertex_index) vertexIndex: u32) -> VertexOutput {
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4f {
-    let texSize = vec2f(textureDimensions(jfaTex));
     let texel = vec2i(in.position.xy);
-    let here = (vec2f(texel) + 0.5) / texSize;
-
     let jfa = textureLoad(jfaTex, texel, 0);
-    if (jfa.b < 0.5) {
+    if (jfa.b < 0.5 || jfa.a > 0.5) {
         discard;
     }
 
-    let dist = length((here - jfa.rg) * texSize);
+    let dist = length(jfa.rg);
     if (dist < 0.5) {
         discard;
     }
