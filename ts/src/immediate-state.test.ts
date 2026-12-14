@@ -211,4 +211,28 @@ describe('ImmediateState — a shadow without z (2D entities)', () => {
     expect([transforms[12], transforms[13], transforms[14]]).toEqual([5, 6, -4]);
     expect(Array.from(bounds)).toEqual([5, 6, -4, 1]);
   });
+
+  it('patchAndCapture patches transforms+bounds and restore brings back the exact shadow values', () => {
+    const imm = new ImmediateState();
+    const transforms = new Float32Array(2 * 16);
+    transforms[12] = 1; transforms[13] = 2; transforms[14] = 3;
+    transforms[16 + 12] = 4; transforms[16 + 13] = 5; transforms[16 + 14] = -6;
+    const bounds = new Float32Array([1, 2, 3, 1.5, 4, 5, -6, 2.5]);
+    const entityIds = new Uint32Array([10, 20]);
+
+    imm.set(10, 100, 200, 300);
+    imm.set(20, 400, 500, null);
+    imm.set(999, 1, 1, 1); // absent from live slots -> ignored
+
+    const changed = (imm as any).patchAndCapture(transforms, bounds, entityIds, 2);
+    expect(changed).toBe(true);
+    expect([transforms[12], transforms[13], transforms[14]]).toEqual([100, 200, 300]);
+    expect([transforms[16 + 12], transforms[16 + 13], transforms[16 + 14]]).toEqual([400, 500, -6]);
+    expect(Array.from(bounds)).toEqual([100, 200, 300, 1.5, 400, 500, -6, 2.5]);
+
+    (imm as any).restore(transforms, bounds);
+    expect([transforms[12], transforms[13], transforms[14]]).toEqual([1, 2, 3]);
+    expect([transforms[16 + 12], transforms[16 + 13], transforms[16 + 14]]).toEqual([4, 5, -6]);
+    expect(Array.from(bounds)).toEqual([1, 2, 3, 1.5, 4, 5, -6, 2.5]);
+  });
 });

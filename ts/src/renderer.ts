@@ -51,7 +51,7 @@ import type { FrameState, RenderPass } from './render/render-pass';
 import type { GraphMode, GraphPassFactories } from './render/graph-assembly';
 import { RenderGraphHost, createGpuValidation } from './render/graph-host';
 import { GraphRequests, type ShaderSlot } from './render/graph-requests';
-import type { GPURenderState } from './worker-bridge';
+import type { GPURenderState, GpuUploadPlan } from './worker-bridge';
 import { SCENE_HDR_FORMAT } from './render/formats';
 import { GpuProfiler, type GpuFrameTiming, type PassTiming } from './render/gpu-profiler';
 import { DebugProbe } from './render/debug-probe';
@@ -65,6 +65,63 @@ import pixelProbeShaderCode from './shaders/pixel-probe.wgsl?raw';
 
 // 24 draw entries (12 opaque + 12 transparent) x 5 u32 x 4 bytes = 480 bytes
 const INDIRECT_BUFFER_SIZE = TOTAL_DRAW_BUCKETS * 5 * 4;
+
+const NO_GPU_UPLOAD: GpuUploadPlan = {
+  mode: 'none',
+  dirtyCount: 0,
+  dirtyRatio: 0,
+  stagingData: null,
+  dirtyIndices: null,
+};
+
+/** Resolve the GPU upload plan (`'full'`, `'scatter'`, or `'none'`) for a frame (P6a). */
+export function resolveGpuUploadPlan(
+  state: Pick<GPURenderState, 'consumeGpuUpload' | 'dirtyCount' | 'dirtyRatio' | 'stagingData' | 'dirtyIndices'>,
+  safeCount: number,
+  scatterThreshold: number,
+  hasScatterPass: boolean,
+  gpuInitialized: boolean,
+  forceFullUpload: boolean,
+): GpuUploadPlan {
+  const consumed = state.consumeGpuUpload
+    ? state.consumeGpuUpload(scatterThreshold)
+    : ((state.dirtyCount > 0 && state.dirtyRatio <= scatterThreshold && state.stagingData && state.dirtyIndices)
+      ? {
+          mode: 'scatter' as const,
+          dirtyCount: state.dirtyCount,
+          dirtyRatio: state.dirtyRatio,
+          stagingData: state.stagingData,
+          dirtyIndices: state.dirtyIndices,
+        }
+      : {
+          mode: safeCount > 0 ? ('full' as const) : ('none' as const),
+          dirtyCount: 0,
+          dirtyRatio: 0,
+          stagingData: null,
+          dirtyIndices: null,
+        });
+
+  if (safeCount <= 0) return NO_GPU_UPLOAD;
+  if (!gpuInitialized || forceFullUpload) {
+    return {
+      mode: 'full',
+      dirtyCount: 0,
+      dirtyRatio: 0,
+      stagingData: null,
+      dirtyIndices: null,
+    };
+  }
+  if (consumed.mode === 'scatter' && (!hasScatterPass || !consumed.stagingData || !consumed.dirtyIndices || consumed.dirtyCount <= 0)) {
+    return {
+      mode: 'full',
+      dirtyCount: 0,
+      dirtyRatio: 0,
+      stagingData: null,
+      dirtyIndices: null,
+    };
+  }
+  return consumed;
+}
 
 /** Normalize user `maxEntities` config into [1, MAX_GPU_ENTITIES]. */
 export function normalizeMaxEntities(maxEntities?: number): number {
@@ -111,6 +168,7 @@ export interface Renderer {
     state: GPURenderState,
     camera: { viewProjection: Float32Array },
     dt?: number,
+    forceFullUpload?: boolean,
   ): void;
   readonly textureManager: TextureManager;
   readonly selectionManager: SelectionManager;
@@ -541,6 +599,7 @@ export async function createRenderer(
   // uploads the entity ids; a renderer ever put back under a re-initialised
   // engine (whose generation restarts at 0) must reset this marker to NaN.
   let uploadedIdsGeneration = NaN;
+  let gpuInitialized = false;
   let frameStamp = 0; // the first render() stamps 1
   let warnedMissingSortInputs = false;
   let warnedOverCapacity = false;
@@ -900,7 +959,7 @@ export async function createRenderer(
       void requests.reloadShader(passName === 'basic' ? 'quad' : passName, shaderCode);
     },
 
-    render(state: GPURenderState, camera: { viewProjection: Float32Array }, dt?: number) {
+    render(state: GPURenderState, camera: { viewProjection: Float32Array }, dt?: number, forceFullUpload = false) {
       frameStamp = nextFrameStamp(frameStamp);
       followBackend(state.lightingBackend);
       if (dev && !warnedMissingSortInputs) {
@@ -918,31 +977,41 @@ export async function createRenderer(
         }
       }
       const safeCount = Math.min(state.entityCount, gpuCap);
+      if (safeCount === 0) {
+        gpuInitialized = false;
+      }
       // No early return on an empty world: its frame is the clear (CullPass
       // skips its dispatch, the indirect draws count zero). Returning here left
       // the last image on screen after the last entity was destroyed.
 
-      // Scatter/full upload branching:
-      // When dirty ratio is below threshold and scatter pass is available,
-      // upload only dirty entities via GPU compute scatter. Otherwise, fall
-      // back to full writeBuffer uploads for all SoA buffers.
-      const useScatter = state.dirtyCount > 0
-        && state.dirtyRatio <= resolvedScatterThreshold
-        && scatterPass
-        && state.stagingData
-        && state.dirtyIndices;
+      // Upload branching (P6a):
+      // - 'scatter': upload only dirty entities via GPU compute ScatterPass
+      // - 'full': upload dense SoA columns (baseline, > threshold, forced, or uninitialized)
+      // - 'none': static frame — reuse persistent GPU buffers with zero writeBuffer calls
+      const plan = resolveGpuUploadPlan(
+        state,
+        safeCount,
+        resolvedScatterThreshold,
+        scatterPass !== null,
+        gpuInitialized,
+        forceFullUpload,
+      );
+      const useScatter = plan.mode === 'scatter' && scatterPass && plan.stagingData && plan.dirtyIndices;
+      let usedScatter = false;
 
       if (useScatter) {
         // Scatter path: upload only dirty data via GPU compute
         scatterPass!.prepareDirtyData(
           device,
           resources,
-          state.stagingData!,
-          state.dirtyIndices!,
-          state.dirtyCount,
+          plan.stagingData!,
+          plan.dirtyIndices!,
+          plan.dirtyCount,
         );
+        usedScatter = true;
+        gpuInitialized = true;
         // ScatterPass.execute() will be called by RenderGraph
-      } else if (safeCount > 0) {
+      } else if (plan.mode === 'full' && safeCount > 0) {
         // Full upload path: write entire SoA buffers to GPU
         const transformBuf = resources.getBuffer('entity-transforms')!;
         device.queue.writeBuffer(
@@ -982,6 +1051,7 @@ export async function createRenderer(
             safeCount * 8,
           );
         }
+        gpuInitialized = true;
       }
 
       // Entity ids: on EVERY frame kind, outside the if/else above — the
@@ -1128,7 +1198,7 @@ export async function createRenderer(
         transparentCount: frameState.transparentCount,
         idsGeneration: idsUpload.generation,
         idsUploaded: idsUpload.uploaded,
-        usedScatter: Boolean(useScatter),
+        usedScatter,
         viewProjection: camera.viewProjection,
         bounds: state.bounds,
         entityIds: state.entityIds,
@@ -1159,7 +1229,7 @@ export async function createRenderer(
         transforms: state.transforms,
         entityIds: state.entityIds,
         entityCount: safeCount,
-        usedScatter: Boolean(useScatter),
+        usedScatter,
       }, swapchainSampled);
     },
 

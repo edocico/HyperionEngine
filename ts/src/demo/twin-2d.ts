@@ -718,9 +718,9 @@ const section: DemoSection = {
           }
         }
       }
-      // Only Mode C uploads through the scatter pass; there the compressed
-      // rows are the point of the check.
-      const needScatter = engine.mode === 'C';
+      // Both Mode B and Mode C upload deltas through the scatter pass; Mode A
+      // runs the scatter inside its render worker where readTransforms is unavailable.
+      const needScatter = engine.mode === 'B' || engine.mode === 'C';
       return {
         ok: worst < 1e-5 && (!needScatter || scatterFrames > 0),
         detail: `${frameCount} frames, ${scatterFrames} via scatter (Mode ${engine.mode}); worst GPU/CPU difference ${worst.toExponential(1)}`,

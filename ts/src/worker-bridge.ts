@@ -1,7 +1,10 @@
 import { ExecutionMode } from "./capabilities";
 import type { LightingQuality } from "./lighting-api";
 import type { ResolvedPhysicsConfig } from "./types";
-import { RING_DEFAULT_CAPACITY, type DirectWasmEngine } from "./protocol.generated";
+import { RING_DEFAULT_CAPACITY, STAGING_STRIDE, type DirectWasmEngine } from "./protocol.generated";
+import { collectUniqueTransferables } from "./buffer-pool";
+import { RenderStateShadow } from "./render-state-shadow";
+import { collectRecyclableWorkerBuffers, type WorkerRenderState } from "./worker-render-state";
 import {
   BUILD_META,
   EMPTY_WASM_FEATURES,
@@ -58,6 +61,14 @@ export interface BridgeOptions {
   maxEntities?: number;
 }
 
+export interface GpuUploadPlan {
+  readonly mode: 'full' | 'scatter' | 'none';
+  readonly dirtyCount: number;
+  readonly dirtyRatio: number;
+  readonly stagingData: Uint32Array | null;
+  readonly dirtyIndices: Uint32Array | null;
+}
+
 /** Render state transferred from the engine each frame (SoA layout). */
 export interface GPURenderState {
   entityCount: number;
@@ -76,6 +87,12 @@ export interface GPURenderState {
   dirtyRatio: number;
   stagingData: Uint32Array | null;    // 32 u32 per dirty entity
   dirtyIndices: Uint32Array | null;   // slot index per dirty entity
+  /**
+   * Optional stateful GPU upload selector provided by `RenderStateShadow` (P6a).
+   * Consumes pending full/scatter deltas once so duplicate RAF renders or static
+   * frames (`'none'`) skip redundant PCIe uploads cleanly.
+   */
+  consumeGpuUpload?: (scatterThreshold: number) => GpuUploadPlan;
   // Physics debug lines (Phase 16): 8 f32 per line [ax,ay,bx,by,r,g,b,a].
   // Non-null only on physics-debug builds while debug rendering is enabled.
   physicsDebugLines?: Float32Array | null;
@@ -262,6 +279,7 @@ export function createWorkerBridge(
   let wasmHeapBytesB = 0;
 
   const ticks = new TickSequencer();
+  const shadowB = new RenderStateShadow();
 
   function failWorker(err: Error) {
     pending.fail(err.message);
@@ -317,38 +335,13 @@ export function createWorkerBridge(
         msg.hash === null || msg.hash === undefined ? null : BigInt(msg.hash),
       );
     } else if (msg.type === "tick-done" && msg.renderState) {
-      const rs = msg.renderState;
-      latestRenderState = {
-        entityCount: rs.entityCount,
-        transforms: rs.transforms ? new Float32Array(rs.transforms) : new Float32Array(0),
-        bounds: rs.bounds ? new Float32Array(rs.bounds) : new Float32Array(0),
-        renderMeta: rs.renderMeta ? new Uint32Array(rs.renderMeta) : new Uint32Array(0),
-        texIndices: rs.texIndices ? new Uint32Array(rs.texIndices) : new Uint32Array(0),
-        primParams: rs.primParams ? new Float32Array(rs.primParams) : new Float32Array(0),
-        entityIds: rs.entityIds ? new Uint32Array(rs.entityIds) : new Uint32Array(0),
-        listenerX: rs.listenerX ?? 0,
-        listenerY: rs.listenerY ?? 0,
-        listenerZ: rs.listenerZ ?? 0,
-        ambientR: rs.ambientR ?? 0,
-        ambientG: rs.ambientG ?? 0,
-        ambientB: rs.ambientB ?? 0,
-        ambientIntensity: rs.ambientIntensity ?? 1,
-        lightingBackend: rs.lightingBackend ?? 0,
-        transparentCount: rs.transparentCount ?? NaN,
-        entityIdsGeneration: rs.entityIdsGeneration ?? NaN,
-        lightingIndexGeneration: rs.lightingIndexGeneration ?? NaN,
-        ...(rs.hasLightingIndices ? {
-          lightSlots: rs.lightSlots ? new Uint32Array(rs.lightSlots) : new Uint32Array(0),
-          occluderSlots: rs.occluderSlots ? new Uint32Array(rs.occluderSlots) : new Uint32Array(0),
-          receiverSlots: rs.receiverSlots ? new Uint32Array(rs.receiverSlots) : new Uint32Array(0),
-        } : {}),
-        tickCount: msg.tickCount ?? 0,
-        dirtyCount: rs.dirtyCount ?? 0,
-        dirtyRatio: rs.dirtyRatio ?? 0,
-        stagingData: rs.stagingData ? new Uint32Array(rs.stagingData) : null,
-        dirtyIndices: rs.dirtyIndices ? new Uint32Array(rs.dirtyIndices) : null,
-        physicsDebugLines: rs.physicsDebugLines ? new Float32Array(rs.physicsDebugLines) : null,
-      };
+      const rs = msg.renderState as WorkerRenderState;
+      shadowB.applyWorkerState(rs, msg.tickCount ?? 0);
+      latestRenderState = shadowB.toGPURenderState();
+      const recyclable = collectRecyclableWorkerBuffers(rs);
+      if (recyclable.length > 0 && !destroyed) {
+        worker.postMessage({ type: "recycle", buffers: recyclable }, recyclable);
+      }
     }
   };
 
@@ -357,6 +350,7 @@ export function createWorkerBridge(
     commandBuffer: sab,
     build,
     physicsConfig: options.physicsConfig,
+    ...(options.scatterThreshold !== undefined ? { scatterThreshold: options.scatterThreshold } : {}),
   });
 
   return {
@@ -382,6 +376,7 @@ export function createWorkerBridge(
     },
     destroy() {
       destroyed = true;
+      shadowB.reset();
       queryBatcher.clear();
       physicsFrames.length = 0;
       pending.destroy();
@@ -453,6 +448,18 @@ export function createFullIsolationBridge(
 
   // MessageChannel: ECS Worker tick-done -> Render Worker.
   const channel = new MessageChannel();
+  const shadowA = new RenderStateShadow();
+
+  channel.port1.onmessage = (event: MessageEvent) => {
+    if (destroyedA) return;
+    const data = event.data as { type?: string; buffers?: ArrayBuffer[] } | undefined;
+    if (data?.type === "recycle" && Array.isArray(data.buffers)) {
+      const recyclable = collectUniqueTransferables(data.buffers);
+      if (recyclable.length > 0) {
+        ecsWorker.postMessage({ type: "recycle", buffers: recyclable }, recyclable);
+      }
+    }
+  };
 
   let readyResolve: () => void;
   let readyReject: (err: Error) => void;
@@ -588,52 +595,14 @@ export function createFullIsolationBridge(
         msg.hash === null || msg.hash === undefined ? null : BigInt(msg.hash),
       );
     } else if (msg.type === "tick-done" && msg.renderState) {
-      const rs = msg.renderState;
+      const rs = msg.renderState as WorkerRenderState;
 
-      // Copy all SoA data for main-thread SystemViews, picking + audio
-      // before transferring the ArrayBuffers to the render worker.
-      latestRenderState = {
-        entityCount: rs.entityCount,
-        transforms: rs.transforms ? new Float32Array(new Float32Array(rs.transforms)) : new Float32Array(0),
-        bounds: rs.bounds ? new Float32Array(new Float32Array(rs.bounds)) : new Float32Array(0),
-        renderMeta: rs.renderMeta ? new Uint32Array(new Uint32Array(rs.renderMeta)) : new Uint32Array(0),
-        texIndices: rs.texIndices ? new Uint32Array(new Uint32Array(rs.texIndices)) : new Uint32Array(0),
-        primParams: rs.primParams ? new Float32Array(new Float32Array(rs.primParams)) : new Float32Array(0),
-        entityIds: rs.entityIds ? new Uint32Array(new Uint32Array(rs.entityIds)) : new Uint32Array(0),
-        listenerX: rs.listenerX ?? 0,
-        listenerY: rs.listenerY ?? 0,
-        listenerZ: rs.listenerZ ?? 0,
-        ambientR: rs.ambientR ?? 0,
-        ambientG: rs.ambientG ?? 0,
-        ambientB: rs.ambientB ?? 0,
-        ambientIntensity: rs.ambientIntensity ?? 1,
-        lightingBackend: rs.lightingBackend ?? 0,
-        transparentCount: rs.transparentCount ?? NaN,
-        entityIdsGeneration: rs.entityIdsGeneration ?? NaN,
-        lightingIndexGeneration: rs.lightingIndexGeneration ?? NaN,
-        ...(rs.hasLightingIndices ? {
-          lightSlots: rs.lightSlots ? new Uint32Array(new Uint32Array(rs.lightSlots)) : new Uint32Array(0),
-          occluderSlots: rs.occluderSlots ? new Uint32Array(new Uint32Array(rs.occluderSlots)) : new Uint32Array(0),
-          receiverSlots: rs.receiverSlots ? new Uint32Array(new Uint32Array(rs.receiverSlots)) : new Uint32Array(0),
-        } : {}),
-        tickCount: msg.tickCount ?? 0,
-        dirtyCount: rs.dirtyCount ?? 0,
-        dirtyRatio: rs.dirtyRatio ?? 0,
-        stagingData: rs.stagingData ? new Uint32Array(new Uint32Array(rs.stagingData)) : null,
-        dirtyIndices: rs.dirtyIndices ? new Uint32Array(new Uint32Array(rs.dirtyIndices)) : null,
-        physicsDebugLines: rs.physicsDebugLines ? new Float32Array(new Float32Array(rs.physicsDebugLines)) : null,
-      };
+      // Update main-thread shadow BEFORE transferring ArrayBuffers to Render Worker.
+      shadowA.applyWorkerState(rs, msg.tickCount ?? 0);
+      latestRenderState = shadowA.toGPURenderState();
 
-      // Forward full render state (empty world included) to Render Worker.
-      const transferables: Transferable[] = [];
-      for (const col of [
-        rs.transforms, rs.bounds, rs.renderMeta,
-        rs.texIndices, rs.primParams, rs.entityIds,
-        rs.lightSlots, rs.occluderSlots, rs.receiverSlots,
-        rs.physicsDebugLines,
-      ]) {
-        if (col instanceof ArrayBuffer) transferables.push(col);
-      }
+      // Forward state (full, scatter, unchanged, or empty world) to Render Worker.
+      const transferables = collectRecyclableWorkerBuffers(rs);
       channel.port1.postMessage(
         { renderState: rs },
         transferables,
@@ -671,6 +640,7 @@ export function createFullIsolationBridge(
     commandBuffer: sab,
     build,
     physicsConfig: options.physicsConfig,
+    ...(options.scatterThreshold !== undefined ? { scatterThreshold: options.scatterThreshold } : {}),
   });
 
   return {
@@ -709,6 +679,8 @@ export function createFullIsolationBridge(
     },
     destroy() {
       destroyedA = true;
+      shadowA.reset();
+      channel.port1.onmessage = null;
       queryBatcherA.clear();
       physicsFramesA.length = 0;
       pendingA.destroy();
@@ -776,6 +748,11 @@ export async function createDirectBridge(
   let latestRenderState: GPURenderState | null = null;
   const ticksC = new TickSequencer();
   const physicsFrames: PhysicsFrame[] = [];
+  const shadowC = new RenderStateShadow();
+  const scatterThresholdC = options.scatterThreshold ?? 0.3;
+  let lastCountC = 0;
+  let lastIdsGenC = NaN;
+  let lastLightingGenC = NaN;
 
   return {
     mode: ExecutionMode.SingleThread,
@@ -804,120 +781,125 @@ export async function createDirectBridge(
       // the build lacks the export (render/frame-inputs.ts).
       const transparentCount = engine.engine_gpu_transparent_count?.() ?? NaN;
       const entityIdsGeneration = engine.engine_gpu_entity_ids_generation?.() ?? NaN;
+      const lightingIndexGeneration = engine.engine_lighting_index_generation?.() ?? NaN;
+      const scalars = {
+        listenerX: engine.engine_listener_x(),
+        listenerY: engine.engine_listener_y(),
+        listenerZ: engine.engine_listener_z(),
+        ambientR: engine.engine_ambient_r?.() ?? 0,
+        ambientG: engine.engine_ambient_g?.() ?? 0,
+        ambientB: engine.engine_ambient_b?.() ?? 0,
+        ambientIntensity: engine.engine_ambient_intensity?.() ?? 1,
+        lightingBackend: engine.engine_lighting_backend?.() ?? 0,
+        transparentCount,
+        entityIdsGeneration,
+        lightingIndexGeneration,
+        tickCount,
+      };
+      const memBuf = engine.memory.buffer;
+      const hasLighting = typeof engine.engine_gpu_light_slots_len === 'function';
 
-      // Read dirty staging data from WASM
-      const dirtyCount = engine.engine_dirty_count();
-      const dirtyRatio = engine.engine_dirty_ratio();
-      let stagingData: Uint32Array | null = null;
-      let dirtyIndicesArr: Uint32Array | null = null;
-
-      if (dirtyCount > 0) {
-        const stagingPtr = engine.engine_staging_ptr() >>> 0;
-        const stagingLen = engine.engine_staging_u32_len() >>> 0;
-        const indicesPtr = engine.engine_staging_indices_ptr() >>> 0;
-        const indicesLen = engine.engine_staging_indices_len() >>> 0;
-
-        // Copy from WASM memory (same pattern as SoA data — views become stale after next engine_update)
-        const mem = engine.memory;
-        stagingData = stagingPtr
-          ? new Uint32Array(new Uint32Array(mem.buffer, stagingPtr, stagingLen))
-          : null;
-        dirtyIndicesArr = indicesPtr
-          ? new Uint32Array(new Uint32Array(mem.buffer, indicesPtr, indicesLen))
-          : null;
+      if (count === 0) {
+        shadowC.applyFullFromWasm(
+          memBuf, 0, 0, 0, 0, 0, 0, 0, false, scalars,
+          hasLighting ? {
+            hasLighting: true, updateLighting: true,
+            lightPtr: 0, lightLen: 0, occluderPtr: 0, occluderLen: 0, receiverPtr: 0, receiverLen: 0,
+          } : undefined,
+        );
+        lastCountC = 0;
+        lastIdsGenC = NaN;
+        lastLightingGenC = NaN;
+        latestRenderState = shadowC.toGPURenderState();
+        return;
       }
 
-      if (count > 0) {
-        const tPtr = engine.engine_gpu_transforms_ptr() >>> 0;
-        const tLen = engine.engine_gpu_transforms_f32_len() >>> 0;
-        const bPtr = engine.engine_gpu_bounds_ptr() >>> 0;
-        const bLen = engine.engine_gpu_bounds_f32_len() >>> 0;
-        const mPtr = engine.engine_gpu_render_meta_ptr() >>> 0;
-        const mLen = engine.engine_gpu_render_meta_len() >>> 0;
-        const texPtr = engine.engine_gpu_tex_indices_ptr() >>> 0;
-        const texLen = engine.engine_gpu_tex_indices_len() >>> 0;
-        const ppPtr = engine.engine_gpu_prim_params_ptr() >>> 0;
-        const ppLen = engine.engine_gpu_prim_params_f32_len() >>> 0;
-        const eidPtr = engine.engine_gpu_entity_ids_ptr() >>> 0;
-        const eidLen = engine.engine_gpu_entity_ids_len() >>> 0;
+      const dirtyCount = (engine.engine_dirty_count?.() ?? 0) >>> 0;
+      const dirtyRatio = engine.engine_dirty_ratio?.() ?? 0;
+      const stagingPtr = (engine.engine_staging_ptr?.() ?? 0) >>> 0;
+      const stagingLen = (engine.engine_staging_u32_len?.() ?? 0) >>> 0;
+      const indicesPtr = (engine.engine_staging_indices_ptr?.() ?? 0) >>> 0;
+      const indicesLen = (engine.engine_staging_indices_len?.() ?? 0) >>> 0;
 
-        // Copy from WASM memory — live views become stale after next engine_update().
-        const memBuf = engine.memory.buffer;
-        const hasLighting = typeof engine.engine_gpu_light_slots_len === 'function';
-        const copyU32 = (ptrFn: (() => number) | undefined, lenFn: (() => number) | undefined): Uint32Array => {
-          if (!ptrFn || !lenFn) return new Uint32Array(0);
-          const len = lenFn() >>> 0;
-          if (len === 0) return new Uint32Array(0);
-          const ptr = ptrFn() >>> 0;
-          return ptr ? new Uint32Array(new Uint32Array(memBuf, ptr, len)) : new Uint32Array(0);
-        };
-        latestRenderState = {
-          entityCount: count,
-          transforms: tPtr ? new Float32Array(new Float32Array(memBuf, tPtr, tLen)) : new Float32Array(0),
-          bounds: bPtr ? new Float32Array(new Float32Array(memBuf, bPtr, bLen)) : new Float32Array(0),
-          renderMeta: mPtr ? new Uint32Array(new Uint32Array(memBuf, mPtr, mLen)) : new Uint32Array(0),
-          texIndices: texPtr ? new Uint32Array(new Uint32Array(memBuf, texPtr, texLen)) : new Uint32Array(0),
-          primParams: ppPtr ? new Float32Array(new Float32Array(memBuf, ppPtr, ppLen)) : new Float32Array(0),
-          entityIds: eidPtr ? new Uint32Array(new Uint32Array(memBuf, eidPtr, eidLen)) : new Uint32Array(0),
-          listenerX: engine.engine_listener_x(),
-          listenerY: engine.engine_listener_y(),
-          listenerZ: engine.engine_listener_z(),
-          ambientR: engine.engine_ambient_r?.() ?? 0,
-          ambientG: engine.engine_ambient_g?.() ?? 0,
-          ambientB: engine.engine_ambient_b?.() ?? 0,
-          ambientIntensity: engine.engine_ambient_intensity?.() ?? 1,
-          lightingBackend: engine.engine_lighting_backend?.() ?? 0,
-          transparentCount,
-          entityIdsGeneration,
-          lightingIndexGeneration: engine.engine_lighting_index_generation?.() ?? NaN,
-          ...(hasLighting ? {
-            lightSlots: copyU32(engine.engine_gpu_light_slots_ptr, engine.engine_gpu_light_slots_len),
-            occluderSlots: copyU32(engine.engine_gpu_occluder_slots_ptr, engine.engine_gpu_occluder_slots_len),
-            receiverSlots: copyU32(engine.engine_gpu_receiver_slots_ptr, engine.engine_gpu_receiver_slots_len),
-          } : {}),
-          tickCount,
-          dirtyCount,
-          dirtyRatio,
-          stagingData,
-          dirtyIndices: dirtyIndicesArr,
-          physicsDebugLines: (() => {
-            const len = (engine.engine_physics_debug_f32_len?.() ?? 0) >>> 0;
-            if (len === 0) return null;
-            const ptr = engine.engine_physics_debug_ptr!() >>> 0;
-            return ptr ? new Float32Array(new Float32Array(engine.memory.buffer, ptr, len)) : null;
-          })(),
-        };
+      const canScatter =
+        shadowC.hasFullBaseline
+        && lastCountC > 0
+        && dirtyCount > 0
+        && dirtyRatio <= scatterThresholdC
+        && stagingPtr !== 0
+        && indicesPtr !== 0
+        && stagingLen >= dirtyCount * STAGING_STRIDE
+        && indicesLen >= dirtyCount;
+
+      const canUnchanged =
+        shadowC.hasFullBaseline
+        && lastCountC > 0
+        && dirtyCount === 0
+        && count <= lastCountC;
+
+      const isFull = !canScatter && !canUnchanged;
+      const updateIds =
+        isFull
+        || Number.isNaN(entityIdsGeneration)
+        || entityIdsGeneration !== lastIdsGenC
+        || count !== lastCountC;
+      const updateLighting =
+        hasLighting
+        && (
+          isFull
+          || Number.isNaN(lightingIndexGeneration)
+          || lightingIndexGeneration !== lastLightingGenC
+          || count !== lastCountC
+        );
+
+      const lightingInfo = hasLighting
+        ? {
+            hasLighting: true,
+            updateLighting,
+            lightPtr: updateLighting ? (engine.engine_gpu_light_slots_ptr?.() ?? 0) >>> 0 : 0,
+            lightLen: updateLighting ? (engine.engine_gpu_light_slots_len?.() ?? 0) >>> 0 : 0,
+            occluderPtr: updateLighting ? (engine.engine_gpu_occluder_slots_ptr?.() ?? 0) >>> 0 : 0,
+            occluderLen: updateLighting ? (engine.engine_gpu_occluder_slots_len?.() ?? 0) >>> 0 : 0,
+            receiverPtr: updateLighting ? (engine.engine_gpu_receiver_slots_ptr?.() ?? 0) >>> 0 : 0,
+            receiverLen: updateLighting ? (engine.engine_gpu_receiver_slots_len?.() ?? 0) >>> 0 : 0,
+          }
+        : undefined;
+
+      const eidPtr = updateIds ? (engine.engine_gpu_entity_ids_ptr() >>> 0) : 0;
+      const debugLen = (engine.engine_physics_debug_f32_len?.() ?? 0) >>> 0;
+      const debugPtr = debugLen > 0 ? (engine.engine_physics_debug_ptr!() >>> 0) : 0;
+
+      if (canScatter) {
+        shadowC.applyScatterFromWasm(
+          memBuf, count, dirtyCount, dirtyRatio, stagingPtr, indicesPtr,
+          eidPtr, updateIds, scalars, lightingInfo, debugPtr, debugLen,
+        );
+      } else if (canUnchanged) {
+        shadowC.applyUnchangedFromWasm(
+          memBuf, count, eidPtr, updateIds, scalars, lightingInfo, debugPtr, debugLen,
+        );
       } else {
-        latestRenderState = {
-          entityCount: 0,
-          transforms: new Float32Array(0),
-          bounds: new Float32Array(0),
-          renderMeta: new Uint32Array(0),
-          texIndices: new Uint32Array(0),
-          primParams: new Float32Array(0),
-          entityIds: new Uint32Array(0),
-          listenerX: engine.engine_listener_x(),
-          listenerY: engine.engine_listener_y(),
-          listenerZ: engine.engine_listener_z(),
-          ambientR: engine.engine_ambient_r?.() ?? 0,
-          ambientG: engine.engine_ambient_g?.() ?? 0,
-          ambientB: engine.engine_ambient_b?.() ?? 0,
-          ambientIntensity: engine.engine_ambient_intensity?.() ?? 1,
-          lightingBackend: engine.engine_lighting_backend?.() ?? 0,
-          transparentCount,
-          entityIdsGeneration,
-          tickCount,
-          dirtyCount: 0,
-          dirtyRatio: 0,
-          stagingData: null,
-          dirtyIndices: null,
-        };
+        shadowC.applyFullFromWasm(
+          memBuf, count,
+          engine.engine_gpu_transforms_ptr() >>> 0,
+          engine.engine_gpu_bounds_ptr() >>> 0,
+          engine.engine_gpu_render_meta_ptr() >>> 0,
+          engine.engine_gpu_tex_indices_ptr() >>> 0,
+          engine.engine_gpu_prim_params_ptr() >>> 0,
+          eidPtr, updateIds, scalars, lightingInfo, debugPtr, debugLen,
+        );
       }
+
+      lastCountC = count;
+      lastIdsGenC = entityIdsGeneration;
+      lastLightingGenC = lightingIndexGeneration;
+      latestRenderState = shadowC.toGPURenderState();
     },
     async ready() {
       // Already ready.
     },
     destroy() {
+      shadowC.reset();
       physicsFrames.length = 0;
     },
     takePhysicsFrames() {

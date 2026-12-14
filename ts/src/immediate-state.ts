@@ -9,6 +9,16 @@
 export class ImmediateState {
   /** z `null`: patch x and y only, keep the z the engine computed (2D entities). */
   private readonly overrides = new Map<number, [number, number, number | null]>();
+  private readonly saved: Array<{
+    idx: number;
+    tx: number;
+    ty: number;
+    tz: number;
+    bx: number;
+    by: number;
+    bz: number;
+  }> = [];
+  private savedCount = 0;
 
   /** Number of active position overrides. */
   get count(): number { return this.overrides.size; }
@@ -83,5 +93,65 @@ export class ImmediateState {
         // bounds[base + 3] = radius — intentionally NOT patched
       }
     }
+  }
+
+  /**
+   * Non-destructive immediate override for persistent `RenderStateShadow` buffers:
+   * saves original SoA values into a grow-only scratch array before patching.
+   * Returns `true` when at least one live entity was patched.
+   */
+  patchAndCapture(
+    transforms: Float32Array,
+    bounds: Float32Array,
+    entityIds: Uint32Array,
+    entityCount: number,
+  ): boolean {
+    this.savedCount = 0;
+    if (this.overrides.size === 0 || entityCount <= 0) return false;
+    for (let i = 0; i < entityCount; i++) {
+      const pos = this.overrides.get(entityIds[i]);
+      if (!pos) continue;
+      const tBase = i * 16;
+      const bBase = i * 4;
+      let rec = this.saved[this.savedCount];
+      if (!rec) {
+        rec = { idx: i, tx: 0, ty: 0, tz: 0, bx: 0, by: 0, bz: 0 };
+        this.saved.push(rec);
+      }
+      rec.idx = i;
+      rec.tx = transforms[tBase + 12];
+      rec.ty = transforms[tBase + 13];
+      rec.tz = transforms[tBase + 14];
+      rec.bx = bounds[bBase];
+      rec.by = bounds[bBase + 1];
+      rec.bz = bounds[bBase + 2];
+      this.savedCount++;
+
+      transforms[tBase + 12] = pos[0];
+      transforms[tBase + 13] = pos[1];
+      bounds[bBase] = pos[0];
+      bounds[bBase + 1] = pos[1];
+      if (pos[2] !== null) {
+        transforms[tBase + 14] = pos[2];
+        bounds[bBase + 2] = pos[2];
+      }
+    }
+    return this.savedCount > 0;
+  }
+
+  /** Restore original SoA values captured by `patchAndCapture`. */
+  restore(transforms: Float32Array, bounds: Float32Array): void {
+    for (let k = this.savedCount - 1; k >= 0; k--) {
+      const rec = this.saved[k];
+      const tBase = rec.idx * 16;
+      const bBase = rec.idx * 4;
+      transforms[tBase + 12] = rec.tx;
+      transforms[tBase + 13] = rec.ty;
+      transforms[tBase + 14] = rec.tz;
+      bounds[bBase] = rec.bx;
+      bounds[bBase + 1] = rec.by;
+      bounds[bBase + 2] = rec.bz;
+    }
+    this.savedCount = 0;
   }
 }

@@ -69,8 +69,12 @@ function makeHarness(overrides?: {
     },
   });
 
+  const postedPort: Array<{ msg: any; transfer: any }> = [];
   const ecsPort = {
     onmessage: null as ((ev: { data: { renderState?: unknown } }) => void) | null,
+    postMessage: vi.fn((msg: any, transfer?: any) => {
+      postedPort.push({ msg, transfer });
+    }),
   };
 
   const flushFrame = () => {
@@ -91,6 +95,7 @@ function makeHarness(overrides?: {
     ecsPort,
     runtime,
     flushFrame,
+    postedPort,
     triggerDeviceLost: (reason: string) => lostCb?.(reason),
   };
 }
@@ -471,5 +476,78 @@ describe('createRenderWorkerRuntime (Step 10)', () => {
     const countBefore = h.posted.length;
     h.flushFrame();
     expect(h.posted.length).toBe(countBefore);
+  });
+
+  it('maintains RenderStateShadow on scatter deltas and posts recycle buffers on ecsPort (P6a)', async () => {
+    const received: Array<{ entityCount: number; uploadMode: string; tx12: number }> = [];
+    const h = makeHarness({
+      createRenderer: async () => ({
+        render: (state: any) => {
+          const plan = state.consumeGpuUpload?.(0.3);
+          received.push({
+            entityCount: state.entityCount,
+            uploadMode: plan?.mode ?? 'legacy',
+            tx12: state.transforms[1 * 16 + 12] ?? NaN,
+          });
+        },
+        setLightingQuality: vi.fn(),
+        setPostProcessing: vi.fn(),
+        destroy: vi.fn(),
+      } as unknown as Renderer),
+    });
+    const canvas = { width: 300, height: 150 } as unknown as OffscreenCanvas;
+    await h.runtime.onMessage({ type: 'prepare' });
+    await h.runtime.onMessage({
+      type: 'attach-canvas',
+      canvas,
+      width: 800,
+      height: 600,
+      ecsPort: h.ecsPort as unknown as MessagePort,
+      scatterThreshold: 0.3,
+    });
+
+    const tBuf = new Float32Array(2 * 16).fill(1).buffer;
+    const bBuf = new Float32Array(2 * 4).buffer;
+    const mBuf = new Uint32Array(2 * 2).buffer;
+    const tiBuf = new Uint32Array(2).buffer;
+    const ppBuf = new Float32Array(2 * 8).buffer;
+    const idsBuf = new Uint32Array([10, 20]).buffer;
+
+    h.ecsPort.onmessage?.({
+      data: {
+        renderState: {
+          kind: 'full', entityCount: 2,
+          transforms: tBuf, bounds: bBuf, renderMeta: mBuf, texIndices: tiBuf, primParams: ppBuf, entityIds: idsBuf,
+          listenerX: 0, listenerY: 0, listenerZ: 0,
+          ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0,
+          transparentCount: 0, entityIdsGeneration: 1,
+        },
+      },
+    });
+    expect(h.postedPort).toHaveLength(1);
+    expect(h.postedPort[0].msg.type).toBe('recycle');
+    expect(h.postedPort[0].msg.buffers).toHaveLength(6);
+    h.flushFrame();
+    expect(received[0]).toEqual({ entityCount: 2, uploadMode: 'full', tx12: 1 });
+
+    // Scatter delta updating slot 1 translation x = 77
+    const staging = new Uint32Array(32);
+    staging[12] = new Uint32Array(new Float32Array([77]).buffer)[0];
+    const dIdx = new Uint32Array([1]);
+    h.ecsPort.onmessage?.({
+      data: {
+        renderState: {
+          kind: 'scatter', entityCount: 2, dirtyCount: 1, dirtyRatio: 0.2,
+          stagingData: staging.buffer, dirtyIndices: dIdx.buffer,
+          listenerX: 0, listenerY: 0, listenerZ: 0,
+          ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0,
+          transparentCount: 0, entityIdsGeneration: 1,
+        },
+      },
+    });
+    expect(h.postedPort).toHaveLength(2);
+    expect(h.postedPort[1].msg.buffers).toHaveLength(2);
+    h.flushFrame();
+    expect(received[1]).toEqual({ entityCount: 2, uploadMode: 'scatter', tx12: 77 });
   });
 });

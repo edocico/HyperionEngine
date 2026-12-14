@@ -2109,4 +2109,58 @@ describe('Hyperion.create Mode A onDeviceLost & P16 fallback rules (step 10)', (
     expect(engA.memoryStats.gpuBufferBytes).toBe(350_000);
     engA.destroy();
   });
+
+  it('ImmediateState patches non-destructively around renderer.render and forces full upload while active and on clear (P6a)', () => {
+    const bridge = mockBridge();
+    const transforms = new Float32Array(16);
+    transforms[12] = 10; transforms[13] = 20; transforms[14] = -3;
+    const bounds = new Float32Array([10, 20, -3, 1]);
+    const entityIds = new Uint32Array([42]);
+    let seenRenderCalls: Array<{ tx: number; forceFull: boolean | undefined }> = [];
+    const renderer = mockRenderer();
+    renderer.render = vi.fn((state, _cam, _dt, forceFull?: boolean) => {
+      seenRenderCalls.push({ tx: state.transforms[12], forceFull });
+    }) as Renderer['render'];
+
+    (bridge as { latestRenderState: typeof bridge.latestRenderState }).latestRenderState = {
+      entityCount: 1,
+      transforms,
+      bounds,
+      renderMeta: new Uint32Array(2),
+      texIndices: new Uint32Array(1),
+      primParams: new Float32Array(8),
+      entityIds,
+      listenerX: 0, listenerY: 0, listenerZ: 0,
+      ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0,
+      transparentCount: 0, entityIdsGeneration: 1,
+      tickCount: 1,
+      dirtyCount: 0,
+      dirtyRatio: 0,
+      stagingData: null,
+      dirtyIndices: null,
+    };
+
+    const eng = Hyperion.fromParts(defaultConfig(), bridge, renderer);
+    const imm = (eng as unknown as {
+      immediateState: { set(id: number, x: number, y: number, z: number | null): void; clear(id: number): void };
+      tick(dt: number): void;
+    });
+
+    // Tick 1: override active -> renderer sees patched value + forceFull=true, shadow restored after render!
+    imm.immediateState.set(42, 99, 88, null);
+    imm.tick(1 / 60);
+    expect(seenRenderCalls[0]).toEqual({ tx: 99, forceFull: true });
+    expect(transforms[12]).toBe(10);
+    expect(bounds[0]).toBe(10);
+
+    // Tick 2: override cleared -> first frame after clear still passes forceFull=true to flush GPU shadow
+    imm.immediateState.clear(42);
+    imm.tick(1 / 60);
+    expect(seenRenderCalls[1]).toEqual({ tx: 10, forceFull: true });
+
+    // Tick 3: steady -> forceFull=false
+    imm.tick(1 / 60);
+    expect(seenRenderCalls[2]).toEqual({ tx: 10, forceFull: false });
+    eng.destroy();
+  });
 });

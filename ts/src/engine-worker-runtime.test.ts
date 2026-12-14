@@ -320,4 +320,93 @@ describe('engine-worker-runtime', () => {
     expect(postedCrash[1].error).toContain('wasm unreachable');
     expect(postedCrash[2].error).toContain('hash trap');
   });
+
+  it('recycles transferred renderState buffers via recycle message and emits scatter/unchanged frames (Phase 6a)', async () => {
+    const mem = new WebAssembly.Memory({ initial: 2 });
+    const count = 4;
+    let dirtyCount = 0;
+    let dirtyRatio = 0;
+    const BASE = 4096;
+    const tPtr = BASE;
+    const bPtr = BASE + count * 64;
+    const rmPtr = bPtr + count * 16;
+    const tiPtr = rmPtr + count * 8;
+    const ppPtr = tiPtr + count * 4;
+    const idsPtr = ppPtr + count * 32;
+    const stagePtr = idsPtr + count * 4 + 256;
+    const idxPtr = stagePtr + 32 * 4;
+    new Float32Array(mem.buffer, tPtr, count * 16).fill(1);
+    new Uint32Array(mem.buffer, idsPtr, count).set([1, 2, 3, 4]);
+    new Uint32Array(mem.buffer, stagePtr, 32).fill(9);
+    new Uint32Array(mem.buffer, idxPtr, 1).set([0]);
+
+    const glue = {
+      engine_init: vi.fn(),
+      engine_push_commands: vi.fn(),
+      engine_update: vi.fn(),
+      engine_tick_count: () => 1n,
+      engine_gpu_entity_count: () => count,
+      engine_gpu_transforms_ptr: () => tPtr,
+      engine_gpu_transforms_f32_len: () => count * 16,
+      engine_gpu_bounds_ptr: () => bPtr,
+      engine_gpu_bounds_f32_len: () => count * 4,
+      engine_gpu_render_meta_ptr: () => rmPtr,
+      engine_gpu_render_meta_len: () => count * 2,
+      engine_gpu_tex_indices_ptr: () => tiPtr,
+      engine_gpu_tex_indices_len: () => count,
+      engine_gpu_prim_params_ptr: () => ppPtr,
+      engine_gpu_prim_params_f32_len: () => count * 8,
+      engine_gpu_entity_ids_ptr: () => idsPtr,
+      engine_gpu_entity_ids_len: () => count,
+      engine_gpu_entity_ids_generation: () => 1,
+      engine_gpu_lighting_generation: () => 1,
+      engine_dirty_count: () => dirtyCount,
+      engine_dirty_ratio: () => dirtyRatio,
+      engine_staging_ptr: () => (dirtyCount > 0 ? stagePtr : 0),
+      engine_staging_u32_len: () => dirtyCount * 32,
+      engine_staging_indices_ptr: () => (dirtyCount > 0 ? idxPtr : 0),
+      engine_staging_indices_len: () => dirtyCount,
+      engine_listener_x: () => 0,
+      engine_listener_y: () => 0,
+      engine_listener_z: () => 0,
+      memory: mem,
+    };
+
+    const posted: Array<{ msg: any; transfer: Transferable[] }> = [];
+    const runtime = createEngineWorkerRuntime({
+      post: (msg, transfer = []) => posted.push({ msg, transfer }),
+      loadWasm: async () => ({ glue, output: {} }),
+    });
+    const sab = new SharedArrayBuffer(HEADER_SIZE + 128);
+    await runtime.onMessage({ type: 'init', commandBuffer: sab, build: 'core', scatterThreshold: 0.4 });
+
+    // Tick 1: baseline full frame
+    await runtime.onMessage({ type: 'tick', dt: 1 / 60, seq: 1, head: 0 });
+    const f1 = posted[1];
+    expect(f1.msg.renderState.kind).toBe('full');
+    const firstTransformsBuf = f1.msg.renderState.transforms as ArrayBuffer;
+
+    // Tick 2: static -> unchanged, 0 buffers transferred
+    await runtime.onMessage({ type: 'tick', dt: 1 / 60, seq: 2, head: 0 });
+    const f2 = posted[2];
+    expect(f2.msg.renderState.kind).toBe('unchanged');
+    expect(f2.transfer).toEqual([]);
+
+    // Tick 3: 1 dirty entity (ratio 0.25 <= scatterThreshold 0.4) -> scatter!
+    dirtyCount = 1;
+    dirtyRatio = 0.25;
+    await runtime.onMessage({ type: 'tick', dt: 1 / 60, seq: 3, head: 0 });
+    const f3 = posted[3];
+    expect(f3.msg.renderState.kind).toBe('scatter');
+    expect(f3.transfer).toHaveLength(2);
+
+    // Recycle tick 1 buffers, then emit another full frame (ratio 0.5 > 0.4): must reuse firstTransformsBuf!
+    await runtime.onMessage({ type: 'recycle', buffers: [firstTransformsBuf] } as any);
+    dirtyCount = 2;
+    dirtyRatio = 0.5;
+    await runtime.onMessage({ type: 'tick', dt: 1 / 60, seq: 4, head: 0 });
+    const f4 = posted[4];
+    expect(f4.msg.renderState.kind).toBe('full');
+    expect(f4.msg.renderState.transforms).toBe(firstTransformsBuf);
+  });
 });

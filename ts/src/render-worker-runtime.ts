@@ -2,7 +2,8 @@ import { Camera } from './camera';
 import type { LightingQuality } from './lighting-api';
 import type { PostProcessingOptions } from './types';
 import type { AcquiredWebGpuDevice, Renderer } from './renderer';
-import { toGPURenderState, type WorkerRenderState } from './worker-render-state';
+import { RenderStateShadow } from './render-state-shadow';
+import { collectRecyclableWorkerBuffers, type WorkerRenderState } from './worker-render-state';
 
 export type RenderWorkerInMessage =
   | { readonly type: 'prepare' }
@@ -69,7 +70,7 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
   let preAcquired: AcquiredWebGpuDevice | undefined;
   let renderer: Renderer | null = null;
   let offscreenCanvas: OffscreenCanvas | null = null;
-  let latestRenderState: WorkerRenderState | null = null;
+  const shadow = new RenderStateShadow();
   let pendingQuality: LightingQuality | null = null;
   let pendingPostProcessing: PostProcessingOptions | null = null;
   let pendingResize: { width: number; height: number } | null = null;
@@ -89,8 +90,8 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
 
   function renderFrame(): void {
     if (deviceLost) return;
-    if (renderer && latestRenderState) {
-      renderer.render(toGPURenderState(latestRenderState), camera);
+    if (renderer && shadow.hasReceivedFrame) {
+      renderer.render(shadow.toGPURenderState(), camera);
       reportGpuBytesIfChanged();
     }
     scheduleFrame(renderFrame);
@@ -140,7 +141,12 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
 
           msg.ecsPort.onmessage = (e: MessageEvent) => {
             if (e.data && 'renderState' in e.data && e.data.renderState) {
-              latestRenderState = e.data.renderState as WorkerRenderState;
+              const rs = e.data.renderState as WorkerRenderState;
+              shadow.applyWorkerState(rs);
+              const recyclable = collectRecyclableWorkerBuffers(rs);
+              if (recyclable.length > 0 && typeof msg.ecsPort.postMessage === 'function') {
+                msg.ecsPort.postMessage({ type: 'recycle', buffers: recyclable }, recyclable);
+              }
             }
           };
 
