@@ -15,7 +15,7 @@ import {
 } from './passes/transparent-sort-constants';
 // The target and the staging sizes are the pass's (Task 15): one definition,
 // so the bytes the pass copies and the bytes take() allocates cannot drift apart.
-import { SORT_READBACK_BYTES, type SortReadbackTarget } from './passes/transparent-sort-pass';
+import { sortReadbackBytes, type SortReadbackTarget } from './passes/transparent-sort-pass';
 
 export type { SortReadbackTarget };
 
@@ -82,8 +82,13 @@ export class TransparentSortProbe {
   /** Requests whose buffers are being mapped, with those buffers. */
   private readonly mapping = new Map<Pending, GPUBuffer[]>();
   private destroyed = false;
+  private readonly cap: number;
+  private readonly readbackBytes: ReturnType<typeof sortReadbackBytes>;
 
-  constructor(private readonly device: GPUDevice) {}
+  constructor(private readonly device: GPUDevice, cap: number = CAP) {
+    this.cap = Math.max(1, Math.min(CAP, Math.floor(Number.isFinite(cap) ? cap : CAP)));
+    this.readbackBytes = sortReadbackBytes(this.cap);
+  }
 
   /** A request is waiting: the renderer then runs the frame inside GPU error scopes. */
   get hasPending(): boolean {
@@ -105,7 +110,7 @@ export class TransparentSortProbe {
     if (this.destroyed || this.taken || this.queue.length === 0) return null;
     const pending = this.queue.shift()!;
     const make = (key: StagingKey): GPUBuffer => this.device.createBuffer({
-      size: SORT_READBACK_BYTES[key],
+      size: this.readbackBytes[key],
       usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
       label: `transparent-sort-readback-${key}`,
     });
@@ -166,7 +171,7 @@ export class TransparentSortProbe {
       if (errors.length > 0) {
         throw new Error(`The frame of the transparent-sort readback failed GPU validation: ${errors.join('; ')}`);
       }
-      const readback = decode(frame, target.stamp, words);
+      const readback = decode(frame, target.stamp, this.cap, words);
       settle(() => pending.resolve(readback));
     }).catch((err: unknown) => settle(() => pending.reject(toError(err))));
   }
@@ -245,13 +250,18 @@ function snapshot(s: SortProbeSource): SortProbeSource {
 }
 
 /** Rejects (throws) instead of answering zeros: header word 11 must be this frame's stamp. */
-function decode(frame: SortProbeSource, stamp: number, [keys, vals, header, hist, order]: Uint32Array[]): TransparentSortReadback {
+function decode(
+  frame: SortProbeSource,
+  stamp: number,
+  cap: number,
+  [keys, vals, header, hist, order]: Uint32Array[],
+): TransparentSortReadback {
   const word = header[H_STAMP];
   if (word === 0) throw new Error('The transparent-sort readback copy never ran: header word 11 is 0, as in fresh staging');
   if (word === STAMP_SENTINEL) throw new Error('The transparent-sort gather never ran this frame: header word 11 is still the sentinel');
   if (word !== stamp) throw new Error(`The transparent-sort header carries stamp ${word}, not this frame's ${stamp}`);
   const n = header[H_DRAW + 1];
-  if (n > CAP) throw new Error(`The transparent-sort header says n = ${n}, past the capacity ${CAP}`);
+  if (n > cap) throw new Error(`The transparent-sort header says n = ${n}, past the capacity ${cap}`);
   return {
     frame,
     n,
@@ -259,7 +269,7 @@ function decode(frame: SortProbeSource, stamp: number, [keys, vals, header, hist
     limit: header[H_LIMIT],
     overflow: header[H_OVERFLOW] !== 0,
     diag: hist.slice(0, DIAG_WORDS),
-    gathered: { lo: keys.slice(0, n), hi: keys.slice(CAP, CAP + n), vals: vals.slice(0, n) },
+    gathered: { lo: keys.slice(0, n), hi: keys.slice(cap, cap + n), vals: vals.slice(0, n) },
     digitBase: hist.slice(DIGIT_BASE_OFFSET, DIGIT_BASE_OFFSET + PASSES * RADIX),
     order: order.slice(0, n),
   };

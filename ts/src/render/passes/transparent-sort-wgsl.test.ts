@@ -226,11 +226,10 @@ describe('the kernels declare the constants of transparent-sort-constants.ts', (
     expect(TILE).toBe(ROUNDS * WORKGROUP_SIZE);
   });
 
-  it('the gather reads the transparent buckets of types 0-5 and nothing else', () => {
+  it('the gather reads all transparent buckets of types 0-5 and nothing else', () => {
     expect(FIRST_TRANSPARENT_ARG).toBe(TRANSPARENT_BUCKET_OFFSET);
     expect(GATHER_REGIONS).toBe(6 * BUCKETS_PER_TYPE);
-    // Records 26/27 (transparent Light2Ds) are read by nothing since round step 7: lights are drawn from the CPU light list.
-    expect(FIRST_TRANSPARENT_ARG + GATHER_REGIONS).toBe(TOTAL_DRAW_BUCKETS - BUCKETS_PER_TYPE);
+    expect(FIRST_TRANSPARENT_ARG + GATHER_REGIONS).toBe(TOTAL_DRAW_BUCKETS);
   });
 
   it('the header array is HEADER_BYTES long', () => {
@@ -311,11 +310,11 @@ describe('entry points and bindings (§5.3 tables)', () => {
 // ── Struct layouts ─────────────────────────────────────────────────
 
 describe('struct layouts', () => {
-  it('GatherParams and PassParams are 4 × u32 with explicit pads (uniform-layout rules)', () => {
+  it('GatherParams and PassParams are 4 × u32 with dynamic cap (uniform-layout rules)', () => {
     expect(structMembers(gatherSource, 'GatherParams'))
-      .toEqual([['limit', 'u32'], ['stamp', 'u32'], ['_pad0', 'u32'], ['_pad1', 'u32']]);
+      .toEqual([['limit', 'u32'], ['stamp', 'u32'], ['cap', 'u32'], ['_pad1', 'u32']]);
     expect(structMembers(sortSource, 'PassParams'))
-      .toEqual([['passIndex', 'u32'], ['_pad0', 'u32'], ['_pad1', 'u32'], ['_pad2', 'u32']]);
+      .toEqual([['passIndex', 'u32'], ['cap', 'u32'], ['_pad1', 'u32'], ['_pad2', 'u32']]);
   });
 
   it('SortHist: diag, then digitBase at DIGIT_BASE_OFFSET, then the tiles at TILES_OFFSET', () => {
@@ -423,7 +422,7 @@ describe('gather_main (§5.3 gather)', () => {
     expect(b).not.toMatch(/select\([^;]*regionEnd\[k - 1u\]/);
     expect(b).toContain('let slot = visibleIndices[regionBase[k] + i - start];');
     expect(b).toContain('keysOut[i] = entityIds[slot];');
-    expect(b).toContain('keysOut[CAP + i] = sortableZBits(bounds[slot].z);');
+    expect(b).toContain('keysOut[params.cap + i] = sortableZBits(bounds[slot].z);');
     expect(b).toContain('valsOut[i] = slot;');
   });
 
@@ -467,7 +466,7 @@ describe('upsweep_main, scan_main, scatter_main (§5.3 sort)', () => {
     const b = body(sortSource, 'upsweep_main');
     expect(textBarriers(b)).toBe(2);
     expect(executedBarriers(b, defs)).toBe(2);
-    expect(b).toContain('let wordBase = select(CAP, 0u, p < LO_PASSES);');
+    expect(b).toContain('let wordBase = select(params.cap, 0u, p < LO_PASSES);');
     expect(b).toContain('atomicAdd(&wgHist[(keysIn[wordBase + i] >> shift) & DIGIT_MASK], 1u);');
     expect(b).toContain('hist.tiles[t * RADIX + lid] = atomicLoad(&wgHist[lid]);');
     // Each on its side of the barriers: zeroed before the counts, stored after the last one.
@@ -565,7 +564,7 @@ describe('upsweep_main, scan_main, scatter_main (§5.3 sort)', () => {
     }
     const guarded = b.slice(open + 1, close);
     expect(guarded).toContain('keysOut[dst] = lo[r];');
-    expect(guarded).toContain('keysOut[CAP + dst] = hi[r];');
+    expect(guarded).toContain('keysOut[params.cap + dst] = hi[r];');
     const vals = b.indexOf('valsOut[dst] = val[r];');
     expect(vals).toBeGreaterThan(-1);
     expect(vals < open || vals > close).toBe(true);

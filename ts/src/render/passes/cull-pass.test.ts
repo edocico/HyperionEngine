@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { CullPass, computeWorkgroupSize, prepareShaderSource, NUM_PRIM_TYPES, BUCKETS_PER_TYPE, BLEND_MODES, OPAQUE_DRAW_BUCKETS, TOTAL_DRAW_BUCKETS, TRANSPARENT_BUCKET_OFFSET, extractTransparentFlag, extractHiddenFlag, extractPrimType } from './cull-pass';
+import { CullPass, computeWorkgroupSize, prepareShaderSource, NUM_PRIM_TYPES, DRAWABLE_PRIM_TYPES, BUCKETS_PER_TYPE, BLEND_MODES, OPAQUE_DRAW_BUCKETS, TOTAL_DRAW_BUCKETS, TRANSPARENT_BUCKET_OFFSET, extractTransparentFlag, extractHiddenFlag, extractPrimType } from './cull-pass';
 import cullShaderSource from '../../shaders/cull.wgsl?raw';
 import { ResourcePool } from '../resource-pool';
 import type { FrameState } from '../render-pass';
@@ -38,28 +38,29 @@ describe('opaque/transparent split constants', () => {
     expect(BLEND_MODES).toBe(2);
   });
 
-  it('has 7 primitive types (Phase 17 added Light2D = 6)', () => {
+  it('has 7 primitive types total and 6 drawable types (excluding Light2D = 6)', () => {
     expect(NUM_PRIM_TYPES).toBe(7);
+    expect(DRAWABLE_PRIM_TYPES).toBe(6);
   });
 
-  it('has 14 opaque draw buckets (7 prim types x 2 buckets)', () => {
-    expect(OPAQUE_DRAW_BUCKETS).toBe(14);
+  it('has 12 opaque draw buckets (6 drawable prim types x 2 buckets)', () => {
+    expect(OPAQUE_DRAW_BUCKETS).toBe(12);
   });
 
-  it('has 28 total draw buckets (14 opaque + 14 transparent)', () => {
-    expect(TOTAL_DRAW_BUCKETS).toBe(28);
+  it('has 24 total draw buckets (12 opaque + 12 transparent)', () => {
+    expect(TOTAL_DRAW_BUCKETS).toBe(24);
   });
 
-  it('transparent bucket offset starts at 14', () => {
-    expect(TRANSPARENT_BUCKET_OFFSET).toBe(14);
+  it('transparent bucket offset starts at 12', () => {
+    expect(TRANSPARENT_BUCKET_OFFSET).toBe(12);
   });
 
-  it('produces 560-byte indirect args buffer (28 x 5 u32 x 4 bytes)', () => {
-    expect(TOTAL_DRAW_BUCKETS * 5 * 4).toBe(560);
+  it('produces 480-byte indirect args buffer (24 x 5 u32 x 4 bytes)', () => {
+    expect(TOTAL_DRAW_BUCKETS * 5 * 4).toBe(480);
   });
 });
 
-// ⚠️ `cull.wgsl` declares NUM_PRIM_TYPES independently of `cull-pass.ts`, and
+// ⚠️ `cull.wgsl` declares DRAWABLE_PRIM_TYPES independently of `cull-pass.ts`, and
 // WebGPU cannot be exercised headless — so nothing at runtime would notice the
 // two drifting apart until a draw call read past the end of the indirect
 // buffer. These assertions read the shader source as text, which is the only
@@ -71,8 +72,9 @@ describe('cull.wgsl agrees with cull-pass.ts on the bucket count', () => {
     return Number(m[1]);
   }
 
-  it('declares the same NUM_PRIM_TYPES', () => {
+  it('declares the same NUM_PRIM_TYPES and DRAWABLE_PRIM_TYPES', () => {
     expect(wgslConst('NUM_PRIM_TYPES')).toBe(NUM_PRIM_TYPES);
+    expect(wgslConst('DRAWABLE_PRIM_TYPES')).toBe(DRAWABLE_PRIM_TYPES);
   });
 
   it('declares the same BUCKETS_PER_TYPE', () => {
@@ -117,20 +119,17 @@ describe('transparent flag extraction', () => {
 
   it('transparent entities route to correct bucket offset', () => {
     // For a transparent entity with primType=2, bucket=1:
-    // argSlot = TRANSPARENT_BUCKET_OFFSET + 2 * BUCKETS_PER_TYPE + 1 = 14 + 4 + 1 = 19
+    // argSlot = TRANSPARENT_BUCKET_OFFSET + 2 * BUCKETS_PER_TYPE + 1 = 12 + 4 + 1 = 17
     const primType = 2;
     const bucket = 1;
     const argSlot = TRANSPARENT_BUCKET_OFFSET + primType * BUCKETS_PER_TYPE + bucket;
-    expect(argSlot).toBe(19);
+    expect(argSlot).toBe(17);
   });
 
-  it('Light2D (type 6) claims the last opaque bucket pair', () => {
-    // Its transparent pair exists too and stays empty — see TOTAL_DRAW_BUCKETS.
-    expect(6 * BUCKETS_PER_TYPE + 0).toBe(12);
-    expect(6 * BUCKETS_PER_TYPE + 1).toBe(13);
-    expect(TRANSPARENT_BUCKET_OFFSET + 6 * BUCKETS_PER_TYPE + 1).toBe(27);
-    // Every bucket index stays inside the buffer.
-    expect(TRANSPARENT_BUCKET_OFFSET + 6 * BUCKETS_PER_TYPE + 1).toBeLessThan(TOTAL_DRAW_BUCKETS);
+  it('cull.wgsl drops Light2D (type 6) and past before bucket assignment', () => {
+    expect(cullShaderSource).toContain('if ((metaVal & HIDDEN_BIT) != 0u || rawPrimType >= DRAWABLE_PRIM_TYPES)');
+    expect(DRAWABLE_PRIM_TYPES * BUCKETS_PER_TYPE).toBe(OPAQUE_DRAW_BUCKETS);
+    expect(TRANSPARENT_BUCKET_OFFSET + (DRAWABLE_PRIM_TYPES - 1) * BUCKETS_PER_TYPE + 1).toBe(TOTAL_DRAW_BUCKETS - 1);
   });
 
   it('opaque entities route to correct bucket offset', () => {
@@ -428,6 +427,31 @@ describe('CullPass sizes its regions with MAX_GPU_ENTITIES', () => {
     const args = writes.get(indirect) as Uint32Array;
     for (let i = 0; i < TOTAL_DRAW_BUCKETS; i++) {
       expect(args[i * 5 + 4], `bucket ${i}`).toBe(i * MAX_GPU_ENTITIES);
+    }
+  });
+
+  it('supports custom maxEntitiesPerType < MAX_GPU_ENTITIES and clamps frame.entityCount', () => {
+    const pass = new CullPass(1024);
+    const uniform = { label: 'cull-uniform' };
+    const indirect = { label: 'indirect-args' };
+    Object.assign(pass as unknown as Record<string, unknown>, { cullUniformBuffer: uniform, indirectBuffer: indirect });
+    const writes = new Map<unknown, ArrayBuffer | Uint32Array>();
+    const device = {
+      queue: {
+        writeBuffer: (target: unknown, _offset: number, data: ArrayBuffer | Uint32Array) => {
+          writes.set(target, data instanceof ArrayBuffer ? data.slice(0) : data.slice());
+        },
+      },
+    } as unknown as GPUDevice;
+    const identity = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+    pass.prepare(device, { entityCount: 1500, cameraViewProjection: identity } as unknown as FrameState);
+
+    const uints = new Uint32Array(writes.get(uniform) as ArrayBuffer, 96, 4);
+    expect(uints[0]).toBe(1024);
+    expect(uints[1]).toBe(1024);
+    const args = writes.get(indirect) as Uint32Array;
+    for (let i = 0; i < TOTAL_DRAW_BUCKETS; i++) {
+      expect(args[i * 5 + 4], `bucket ${i}`).toBe(i * 1024);
     }
   });
 });

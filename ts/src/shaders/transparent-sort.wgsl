@@ -53,7 +53,7 @@ const DIAG_SCATTER_OOB: u32 = 2u;
 
 struct PassParams {
     passIndex: u32,
-    _pad0: u32,
+    cap: u32,
     _pad1: u32,
     _pad2: u32,
 }
@@ -94,8 +94,8 @@ fn upsweep_main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_ind
     let t = wid.x;
     if (t * TILE >= n) { return; }
     let p = params.passIndex;
-    // Only the word of the digit is read: lo at [0, CAP), hi at [CAP, 2 CAP).
-    let wordBase = select(CAP, 0u, p < LO_PASSES);
+    // Only the word of the digit is read: lo at [0, cap), hi at [cap, 2 * cap).
+    let wordBase = select(params.cap, 0u, p < LO_PASSES);
     let shift = digitShift(p);
 
     atomicStore(&wgHist[lid], 0u);
@@ -172,7 +172,7 @@ fn scatter_main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_ind
         let i = t * TILE + r * WORKGROUP_SIZE + lid;
         if (i < n) {
             lo[r] = keysIn[i];
-            hi[r] = keysIn[CAP + i];
+            hi[r] = keysIn[params.cap + i];
             val[r] = valsIn[i];
         }
     }
@@ -216,7 +216,7 @@ fn scatter_main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_ind
                 valsOut[dst] = val[r];
                 if (p != LAST_PASS) {
                     keysOut[dst] = lo[r];
-                    keysOut[CAP + dst] = hi[r];
+                    keysOut[params.cap + dst] = hi[r];
                 }
             } else {
                 atomicOr(&hist.diag[0], DIAG_SCATTER_OOB);

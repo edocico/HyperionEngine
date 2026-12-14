@@ -4,6 +4,7 @@ import { extractFrustumPlanes } from '../../camera';
 import { MAX_GPU_ENTITIES } from '../../types';
 import {
   NUM_PRIM_TYPES,
+  DRAWABLE_PRIM_TYPES,
   BUCKETS_PER_TYPE,
   OPAQUE_DRAW_BUCKETS,
   TOTAL_DRAW_BUCKETS,
@@ -18,7 +19,7 @@ const MAX_SUBGROUPS_PER_WG = 8;
 /** Number of blend modes: 0 = opaque, 1 = transparent. */
 export const BLEND_MODES = 2;
 
-export { NUM_PRIM_TYPES, BUCKETS_PER_TYPE, OPAQUE_DRAW_BUCKETS, TOTAL_DRAW_BUCKETS };
+export { NUM_PRIM_TYPES, DRAWABLE_PRIM_TYPES, BUCKETS_PER_TYPE, OPAQUE_DRAW_BUCKETS, TOTAL_DRAW_BUCKETS };
 
 /** Offset (in number of draw entries) where transparent buckets begin. */
 export const TRANSPARENT_BUCKET_OFFSET = OPAQUE_DRAW_BUCKETS;
@@ -108,6 +109,25 @@ export class CullPass implements RenderPass {
   private bindGroup0: GPUBindGroup | null = null;
   private cullUniformBuffer: GPUBuffer | null = null;
   private indirectBuffer: GPUBuffer | null = null;
+  readonly maxEntitiesPerType: number;
+  private readonly cullData = new ArrayBuffer(112);
+  private readonly cullFloats = new Float32Array(this.cullData, 0, 24);
+  private readonly cullUints = new Uint32Array(this.cullData, 96, 4);
+  private readonly resetData = new Uint32Array(TOTAL_DRAW_BUCKETS * 5);
+
+  constructor(maxEntitiesPerType: number = MAX_GPU_ENTITIES) {
+    this.maxEntitiesPerType = Math.max(
+      1,
+      Math.min(MAX_GPU_ENTITIES, Math.floor(Number.isFinite(maxEntitiesPerType) ? maxEntitiesPerType : MAX_GPU_ENTITIES)),
+    );
+    for (let i = 0; i < TOTAL_DRAW_BUCKETS; i++) {
+      this.resetData[i * 5 + 0] = 6;  // indexCount (quad = 6 indices)
+      this.resetData[i * 5 + 1] = 0;  // instanceCount
+      this.resetData[i * 5 + 2] = 0;  // firstIndex
+      this.resetData[i * 5 + 3] = 0;  // baseVertex
+      this.resetData[i * 5 + 4] = i * this.maxEntitiesPerType;  // firstInstance = region offset
+    }
+  }
 
   /**
    * WGSL shader source for the SoA culling compute shader.
@@ -192,30 +212,18 @@ export class CullPass implements RenderPass {
     if (!this.cullUniformBuffer || !this.indirectBuffer) return;
 
     // Upload frustum planes (6 * vec4f = 24 floats = 96 bytes) + totalEntities + maxEntitiesPerType + padding
-    const CULL_UNIFORM_SIZE = 112;
-    const cullData = new ArrayBuffer(CULL_UNIFORM_SIZE);
-    const cullFloats = new Float32Array(cullData, 0, 24);
     const frustumPlanes = extractFrustumPlanes(frame.cameraViewProjection);
-    cullFloats.set(frustumPlanes);
-    const cullUints = new Uint32Array(cullData, 96, 4);
-    cullUints[0] = frame.entityCount;    // totalEntities
-    cullUints[1] = MAX_GPU_ENTITIES;    // maxEntitiesPerType: the region size per bucket
-    // cullUints[2..3] = 0 (padding)
-    device.queue.writeBuffer(this.cullUniformBuffer, 0, cullData);
+    this.cullFloats.set(frustumPlanes);
+    this.cullUints[0] = Math.min(frame.entityCount, this.maxEntitiesPerType);
+    this.cullUints[1] = this.maxEntitiesPerType;
+    device.queue.writeBuffer(this.cullUniformBuffer, 0, this.cullData);
 
-
-    // Reset indirect draw arguments: 28 buckets (14 opaque + 14 transparent) × 5 u32 each.
-    // firstInstance encodes the visible-indices region offset so the vertex shader
-    // can read visibleIndices[instance_index] directly (instance_index = firstInstance + slot).
-    const resetData = new Uint32Array(TOTAL_DRAW_BUCKETS * 5);
+    // Reset indirect draw arguments: 24 buckets (12 opaque + 12 transparent) × 5 u32 each.
+    // firstInstance stays pinned at i * maxEntitiesPerType; reset only instanceCount to 0.
     for (let i = 0; i < TOTAL_DRAW_BUCKETS; i++) {
-      resetData[i * 5 + 0] = 6;  // indexCount (quad = 6 indices)
-      resetData[i * 5 + 1] = 0;  // instanceCount (reset by cull shader)
-      resetData[i * 5 + 2] = 0;  // firstIndex
-      resetData[i * 5 + 3] = 0;  // baseVertex
-      resetData[i * 5 + 4] = i * MAX_GPU_ENTITIES;  // firstInstance = region offset
+      this.resetData[i * 5 + 1] = 0;
     }
-    device.queue.writeBuffer(this.indirectBuffer, 0, resetData);
+    device.queue.writeBuffer(this.indirectBuffer, 0, this.resetData);
   }
 
   execute(encoder: GPUCommandEncoder, frame: FrameState, _resources: ResourcePool): void {

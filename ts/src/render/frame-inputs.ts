@@ -96,10 +96,15 @@ export function missingSortInputs(
  * but raw spawns are not counted; past the capacity every SoA `writeBuffer`
  * fails validation, so the frame is lost anyway.
  */
-export function overCapacityWarning(entityCount: number): string | null {
-  if (entityCount <= MAX_GPU_ENTITIES) return null;
-  return `[Hyperion] ${entityCount} entities exceed MAX_GPU_ENTITIES (${MAX_GPU_ENTITIES}): `
-    + 'the GPU buffers hold that many rows, so the uploads of these frames fail validation. '
+export function overCapacityWarning(entityCount: number, maxEntities: number = MAX_GPU_ENTITIES): string | null {
+  if (entityCount <= maxEntities) return null;
+  if (maxEntities === MAX_GPU_ENTITIES) {
+    return `[Hyperion] ${entityCount} entities exceed MAX_GPU_ENTITIES (${MAX_GPU_ENTITIES}): `
+      + 'the GPU buffers hold that many rows, so the uploads of these frames fail validation. '
+      + 'Raw spawns (engine.raw) are not counted against maxEntities.';
+  }
+  return `[Hyperion] ${entityCount} entities exceed maxEntities (${maxEntities}): `
+    + 'the GPU buffers hold that many rows; clamping uploads to maxEntities. '
     + 'Raw spawns (engine.raw) are not counted against maxEntities.';
 }
 

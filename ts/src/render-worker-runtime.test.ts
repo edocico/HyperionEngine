@@ -24,6 +24,7 @@ function makeHarness(overrides?: {
     onDeviceLost?: (reason: string) => void,
     scatterThreshold?: number,
     preAcquired?: AcquiredWebGpuDevice,
+    maxEntities?: number,
   ) => Promise<Renderer>;
 }) {
   const posted: RenderWorkerOutMessage[] = [];
@@ -422,5 +423,53 @@ describe('createRenderWorkerRuntime (Step 10)', () => {
       0.75,
       h.defaultAcquired,
     );
+  });
+
+  it('forwards attach-canvas maxEntities to deps.createRenderer and emits gpu-stats on changes (P6b)', async () => {
+    let currentGpuBytes = 250_000;
+    const h = makeHarness({
+      createRenderer: async (_canvas, _onLost, _st, _pre, _max) => ({
+        render: vi.fn(),
+        setLightingQuality: vi.fn(),
+        setPostProcessing: vi.fn(),
+        destroy: vi.fn(),
+        get gpuBufferBytes() { return currentGpuBytes; },
+      } as unknown as Renderer),
+    });
+    const canvas = { width: 300, height: 150 } as unknown as OffscreenCanvas;
+    await h.runtime.onMessage({ type: 'prepare' });
+    await h.runtime.onMessage({
+      type: 'attach-canvas',
+      canvas,
+      width: 800,
+      height: 600,
+      ecsPort: h.ecsPort as unknown as MessagePort,
+      scatterThreshold: 0.3,
+      maxEntities: 1024,
+    });
+    expect(h.createRenderer).toHaveBeenCalledWith(canvas, expect.any(Function), 0.3, h.defaultAcquired, 1024);
+    expect(h.posted).toEqual([
+      { type: 'prepared' },
+      { type: 'ready', gpuBufferBytes: 250_000 },
+    ]);
+
+    h.ecsPort.onmessage?.({
+      data: {
+        renderState: {
+          entityCount: 1,
+          listenerX: 0, listenerY: 0, listenerZ: 0,
+          ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0,
+          transparentCount: 1, entityIdsGeneration: 1,
+        },
+      },
+    });
+    currentGpuBytes = 400_000;
+    h.flushFrame();
+    expect(h.posted.at(-1)).toEqual({ type: 'gpu-stats', gpuBufferBytes: 400_000 });
+
+    // Stable gpuBufferBytes emits no duplicate gpu-stats messages
+    const countBefore = h.posted.length;
+    h.flushFrame();
+    expect(h.posted.length).toBe(countBefore);
   });
 });

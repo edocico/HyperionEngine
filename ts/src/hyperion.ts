@@ -223,6 +223,7 @@ export class Hyperion implements Disposable {
       commandBufferSize: config.commandBufferSize,
       backpressure: config.backpressure,
       onOverflow: config.onOverflow,
+      maxEntities: config.maxEntities,
     };
 
     let bridge: EngineBridge | null = null;
@@ -309,7 +310,13 @@ export class Hyperion implements Disposable {
     let renderer: Renderer | null = null;
     if (rendererOnMain && caps.webgpu) {
       try {
-        renderer = await createRenderer(config.canvas, config.onDeviceLost, config.scatterThreshold);
+        renderer = await createRenderer(
+          config.canvas,
+          config.onDeviceLost,
+          config.scatterThreshold,
+          undefined,
+          config.maxEntities,
+        );
       } catch {
         renderer = null;
       }
@@ -564,8 +571,8 @@ export class Hyperion implements Disposable {
   /** Memory statistics snapshot. */
   get memoryStats(): MemoryStats {
     return {
-      wasmHeapBytes: 0,
-      gpuBufferBytes: 0,
+      wasmHeapBytes: this.bridge.wasmHeapBytes ?? 0,
+      gpuBufferBytes: this.renderer?.gpuBufferBytes ?? this.bridge.gpuBufferBytes ?? 0,
       entityMapUtilization: this.entityCount / this.config.maxEntities,
       tierUtilization: this.renderer?.textureManager?.getTierUtilization?.() ?? [],
     };

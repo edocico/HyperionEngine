@@ -43,9 +43,24 @@ export class ScatterPass implements RenderPass {
   private indicesBuffer: GPUBuffer | null = null;
   private sourceBindGroup: GPUBindGroup | null = null;
   private destBindGroup: GPUBindGroup | null = null;
+  private cachedSourceStaging: GPUBuffer | null = null;
+  private cachedSourceIndices: GPUBuffer | null = null;
+  private cachedDestTransforms: GPUBuffer | null = null;
+  private cachedDestBounds: GPUBuffer | null = null;
+  private cachedDestRenderMeta: GPUBuffer | null = null;
+  private cachedDestTexIndices: GPUBuffer | null = null;
+  private cachedDestPrimParams: GPUBuffer | null = null;
+  private readonly uniformData = new Uint32Array(1);
 
   /** Per-frame dirty count, set by prepareDirtyData(). */
   private dirtyCount = 0;
+
+  /** Total GPU buffer bytes currently owned by this pass. */
+  get gpuBufferBytes(): number {
+    return (this.uniformBuffer?.size ?? 0)
+      + (this.stagingBuffer?.size ?? 0)
+      + (this.indicesBuffer?.size ?? 0);
+  }
 
   /**
    * Compute the number of workgroups needed for n dirty entities.
@@ -124,12 +139,14 @@ export class ScatterPass implements RenderPass {
 
     // Recreate staging buffer if needed (grow-only)
     const stagingBytes = stagingData.byteLength;
+    let sourceChanged = false;
     if (!this.stagingBuffer || this.stagingBuffer.size < stagingBytes) {
       this.stagingBuffer?.destroy();
       this.stagingBuffer = device.createBuffer({
         size: stagingBytes,
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
       });
+      sourceChanged = true;
     }
     device.queue.writeBuffer(this.stagingBuffer, 0, stagingData as Uint32Array<ArrayBuffer>);
 
@@ -141,30 +158,51 @@ export class ScatterPass implements RenderPass {
         size: indicesBytes,
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
       });
+      sourceChanged = true;
     }
     device.queue.writeBuffer(this.indicesBuffer, 0, dirtyIndices as Uint32Array<ArrayBuffer>);
 
-    // Update uniform
-    device.queue.writeBuffer(this.uniformBuffer!, 0, new Uint32Array([dirtyCount]));
+    // Update uniform (zero per-frame typed-array allocation)
+    this.uniformData[0] = dirtyCount;
+    device.queue.writeBuffer(this.uniformBuffer!, 0, this.uniformData);
 
-    // Rebuild source bind group
-    this.sourceBindGroup = device.createBindGroup({
-      layout: this.sourceBindGroupLayout!,
-      entries: [
-        { binding: 0, resource: { buffer: this.uniformBuffer! } },
-        { binding: 1, resource: { buffer: this.stagingBuffer } },
-        { binding: 2, resource: { buffer: this.indicesBuffer } },
-      ],
-    });
+    // Rebuild source bind group only if staging or indices buffer grew/changed
+    if (
+      !this.sourceBindGroup
+      || sourceChanged
+      || this.cachedSourceStaging !== this.stagingBuffer
+      || this.cachedSourceIndices !== this.indicesBuffer
+    ) {
+      this.sourceBindGroup = device.createBindGroup({
+        layout: this.sourceBindGroupLayout!,
+        entries: [
+          { binding: 0, resource: { buffer: this.uniformBuffer! } },
+          { binding: 1, resource: { buffer: this.stagingBuffer } },
+          { binding: 2, resource: { buffer: this.indicesBuffer } },
+        ],
+      });
+      this.cachedSourceStaging = this.stagingBuffer;
+      this.cachedSourceIndices = this.indicesBuffer;
+    }
 
-    // Rebuild destination bind group from pool
+    // Rebuild destination bind group only when pool buffers change identity
     const transformsBuf = pool.getBuffer('entity-transforms');
     const boundsBuf = pool.getBuffer('entity-bounds');
     const renderMetaBuf = pool.getBuffer('render-meta');
     const texIndicesBuf = pool.getBuffer('tex-indices');
     const primParamsBuf = pool.getBuffer('prim-params');
 
-    if (transformsBuf && boundsBuf && renderMetaBuf && texIndicesBuf && primParamsBuf) {
+    if (
+      transformsBuf && boundsBuf && renderMetaBuf && texIndicesBuf && primParamsBuf
+      && (
+        !this.destBindGroup
+        || this.cachedDestTransforms !== transformsBuf
+        || this.cachedDestBounds !== boundsBuf
+        || this.cachedDestRenderMeta !== renderMetaBuf
+        || this.cachedDestTexIndices !== texIndicesBuf
+        || this.cachedDestPrimParams !== primParamsBuf
+      )
+    ) {
       this.destBindGroup = device.createBindGroup({
         layout: this.destBindGroupLayout!,
         entries: [
@@ -175,6 +213,11 @@ export class ScatterPass implements RenderPass {
           { binding: 4, resource: { buffer: primParamsBuf } },
         ],
       });
+      this.cachedDestTransforms = transformsBuf;
+      this.cachedDestBounds = boundsBuf;
+      this.cachedDestRenderMeta = renderMetaBuf;
+      this.cachedDestTexIndices = texIndicesBuf;
+      this.cachedDestPrimParams = primParamsBuf;
     }
   }
 
@@ -217,5 +260,12 @@ export class ScatterPass implements RenderPass {
     this.destBindGroupLayout = null;
     this.sourceBindGroup = null;
     this.destBindGroup = null;
+    this.cachedSourceStaging = null;
+    this.cachedSourceIndices = null;
+    this.cachedDestTransforms = null;
+    this.cachedDestBounds = null;
+    this.cachedDestRenderMeta = null;
+    this.cachedDestTexIndices = null;
+    this.cachedDestPrimParams = null;
   }
 }

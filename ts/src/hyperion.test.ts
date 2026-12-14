@@ -2082,4 +2082,31 @@ describe('Hyperion.create Mode A onDeviceLost & P16 fallback rules (step 10)', (
       warn.mockRestore();
     }
   });
+
+  it('memoryStats reports real wasmHeapBytes and gpuBufferBytes across main-thread and Mode A renderers (P6b)', async () => {
+    const { normalizeMaxEntities } = await import('./renderer');
+    expect(normalizeMaxEntities(undefined)).toBe(100_000);
+    expect(normalizeMaxEntities(0)).toBe(1);
+    expect(normalizeMaxEntities(250_000)).toBe(100_000);
+    expect(normalizeMaxEntities(1024)).toBe(1024);
+
+    // Main-thread renderer (Mode B / C): gpuBufferBytes comes from renderer, wasmHeapBytes from bridge
+    const bridgeB = mockBridge();
+    Object.defineProperty(bridgeB, 'wasmHeapBytes', { get: () => 2_097_152 });
+    const rendererB = mockRenderer();
+    Object.defineProperty(rendererB, 'gpuBufferBytes', { get: () => 231_652 });
+    const engB = Hyperion.fromParts(defaultConfig(), bridgeB, rendererB);
+    expect(engB.memoryStats.wasmHeapBytes).toBe(2_097_152);
+    expect(engB.memoryStats.gpuBufferBytes).toBe(231_652);
+    engB.destroy();
+
+    // Mode A (renderer === null on main thread): falls back to bridge.gpuBufferBytes
+    const bridgeA = mockBridge();
+    Object.defineProperty(bridgeA, 'wasmHeapBytes', { get: () => 3_145_728 });
+    Object.defineProperty(bridgeA, 'gpuBufferBytes', { get: () => 350_000 });
+    const engA = Hyperion.fromParts(defaultConfig(), bridgeA, null);
+    expect(engA.memoryStats.wasmHeapBytes).toBe(3_145_728);
+    expect(engA.memoryStats.gpuBufferBytes).toBe(350_000);
+    engA.destroy();
+  });
 });

@@ -72,6 +72,7 @@ export type EngineWorkerOutMessage =
       readonly dt: number;
       readonly seq?: number;
       readonly tickCount: number;
+      readonly wasmHeapBytes?: number;
       readonly renderState: WorkerRenderState;
       /**
        * Main-thread-only physics frame shipped BESIDE `renderState` (never inside
@@ -229,8 +230,8 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
 
             deps.post(
               physics
-                ? { type: 'tick-done', dt: msg.dt, seq: msg.seq, tickCount, renderState, physics }
-                : { type: 'tick-done', dt: msg.dt, seq: msg.seq, tickCount, renderState },
+                ? { type: 'tick-done', dt: msg.dt, seq: msg.seq, tickCount, wasmHeapBytes: wasm.memory.buffer.byteLength, renderState, physics }
+                : { type: 'tick-done', dt: msg.dt, seq: msg.seq, tickCount, wasmHeapBytes: wasm.memory.buffer.byteLength, renderState },
               allTransfer,
             );
           } catch (e) {

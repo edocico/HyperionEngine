@@ -237,10 +237,11 @@ export const RenderPrimitiveType = {
 export type RenderPrimitiveType = (typeof RenderPrimitiveType)[keyof typeof RenderPrimitiveType];
 
 export const NUM_PRIM_TYPES = 7;
+export const DRAWABLE_PRIM_TYPES = 6;
 export const BUCKETS_PER_TYPE = 2;
-export const OPAQUE_DRAW_BUCKETS = 14;
-export const TOTAL_DRAW_BUCKETS = 28;
-export const FIRST_TRANSPARENT_ARG = 14;
+export const OPAQUE_DRAW_BUCKETS = 12;
+export const TOTAL_DRAW_BUCKETS = 24;
+export const FIRST_TRANSPARENT_ARG = 12;
 export const GATHER_REGIONS = 12;
 export const LAST_SORTED_TYPE = 5;
 export const LIGHT2D = 6;

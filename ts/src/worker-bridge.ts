@@ -55,6 +55,7 @@ export interface BridgeOptions {
   backpressure?: BackpressureMode;
   onOverflow?: (count: number) => void;
   scatterThreshold?: number;
+  maxEntities?: number;
 }
 
 /** Render state transferred from the engine each frame (SoA layout). */
@@ -153,6 +154,10 @@ export interface EngineBridge {
   takePhysicsFrames?(): PhysicsFrame[];
   /** Execute a spatial physics query against the simulation thread. */
   physicsQuery?(query: PhysicsQueryRequest): Promise<PhysicsQueryResponse>;
+  /** Current WASM linear memory size in bytes (Modes A, B, C). */
+  readonly wasmHeapBytes?: number;
+  /** Latest GPU entity/sort/scatter buffer allocation in Mode A's render worker. */
+  readonly gpuBufferBytes?: number;
 }
 
 function createQueryBatcher(worker: Worker, pending: PendingRequests) {
@@ -254,6 +259,7 @@ export function createWorkerBridge(
 
   let wasmFeatures: WasmFeatures = EMPTY_WASM_FEATURES;
   let latestRenderState: GPURenderState | null = null;
+  let wasmHeapBytesB = 0;
 
   const ticks = new TickSequencer();
 
@@ -281,6 +287,7 @@ export function createWorkerBridge(
     const msg = event.data;
     if (msg.type === "tick-done") {
       ticks.ack(msg.seq, msg.tickCount);
+      if (typeof msg.wasmHeapBytes === "number") wasmHeapBytesB = msg.wasmHeapBytes;
       if (wasmFeatures.physics2d) {
         physicsFrames.push((msg.physics as PhysicsFrame | undefined) ?? EMPTY_PHYSICS_FRAME);
       }
@@ -387,6 +394,9 @@ export function createWorkerBridge(
     },
     get latestRenderState() {
       return latestRenderState;
+    },
+    get wasmHeapBytes() {
+      return wasmHeapBytesB;
     },
     takePhysicsFrames() {
       return physicsFrames.splice(0);
@@ -498,6 +508,7 @@ export function createFullIsolationBridge(
           height: Math.max(1, Math.floor(canvas.clientHeight * dpr)),
           ecsPort: channel.port2,
           ...(options.scatterThreshold !== undefined ? { scatterThreshold: options.scatterThreshold } : {}),
+          ...(options.maxEntities !== undefined ? { maxEntities: options.maxEntities } : {}),
         },
         [offscreen, channel.port2],
       );
@@ -510,6 +521,8 @@ export function createFullIsolationBridge(
   }
 
   let latestRenderState: GPURenderState | null = null;
+  let wasmHeapBytesA = 0;
+  let gpuBufferBytesA = 0;
   const ticksA = new TickSequencer();
 
   ecsWorker.onerror = (event) => {
@@ -538,6 +551,7 @@ export function createFullIsolationBridge(
     // and still produces collision/sensor-exit/character events.
     if (msg.type === "tick-done") {
       ticksA.ack(msg.seq, msg.tickCount);
+      if (typeof msg.wasmHeapBytes === "number") wasmHeapBytesA = msg.wasmHeapBytes;
       if (wasmFeaturesA.physics2d) {
         physicsFramesA.push((msg.physics as PhysicsFrame | undefined) ?? EMPTY_PHYSICS_FRAME);
       }
@@ -635,7 +649,10 @@ export function createFullIsolationBridge(
       tryAttachCanvas();
     } else if (msg.type === "ready") {
       renderReady = true;
+      if (typeof msg.gpuBufferBytes === "number") gpuBufferBytesA = msg.gpuBufferBytes;
       checkBothReady();
+    } else if (msg.type === "gpu-stats") {
+      if (typeof msg.gpuBufferBytes === "number") gpuBufferBytesA = msg.gpuBufferBytes;
     } else if (msg.type === "device-lost") {
       if (!destroyedA) {
         options.onDeviceLost?.(String(msg.reason ?? "unknown"));
@@ -707,6 +724,12 @@ export function createFullIsolationBridge(
     },
     get latestRenderState() {
       return latestRenderState;
+    },
+    get wasmHeapBytes() {
+      return wasmHeapBytesA;
+    },
+    get gpuBufferBytes() {
+      return gpuBufferBytesA;
     },
     resize(width: number, height: number) {
       renderWorker.postMessage({ type: "resize", width, height });
@@ -911,6 +934,9 @@ export async function createDirectBridge(
     },
     get latestRenderState() {
       return latestRenderState;
+    },
+    get wasmHeapBytes() {
+      return engine.memory.buffer.byteLength;
     },
     get nextTickSeq() {
       return ticksC.nextSeq;

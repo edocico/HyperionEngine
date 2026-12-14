@@ -257,12 +257,9 @@ describe('deriveLightGroups', () => {
     expect(renderer).not.toMatch(/ForwardPass\.SHADER_SOURCES\s*=(?!=)/);
   });
 
-  it('classifies the primitive type exactly as cull.wgsl does: anything past Light2D is a light', () => {
-    // Rust now rejects SetRenderPrimitive > 6, but a value that still arrives
-    // (an old snapshot) is drawn by LightAccumStage as a light: the grouping
-    // must count it as one, or it lights layers its group was not keyed for.
+  it('classifies the primitive type as LightAccumStage does: Light2D (6) and past are dropped from cull.wgsl and grouped as lights', () => {
     const cull = readFileSync(new URL('../shaders/cull.wgsl', import.meta.url), 'utf8');
-    expect(cull).toMatch(/primType = min\(metaVal & PRIM_TYPE_MASK, NUM_PRIM_TYPES - 1u\);/);
+    expect(cull).toMatch(/rawPrimType >= DRAWABLE_PRIM_TYPES/);
     const PAST_LAST = LIGHT2D + 1;
     const g = deriveLightGroups(scene([light(0xffff), drawable(RECV, 0b01), drawable(RECV, 0b10), drawable(PAST_LAST | CAST, 0b10)]));
     expect(g.lightMasks).toContain(0b10);

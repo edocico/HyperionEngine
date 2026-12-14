@@ -60,10 +60,20 @@ export const ARG_FIRST_INSTANCE = 4;
 
 // ── Buffers ──────────────────────────────────────────────────────────────────
 
-/** Elements the sort holds: the GPU row capacity. Keys are SoA: lo at [0, CAP), hi at [CAP, 2·CAP). */
+/** Tiles for a given capacity `cap`. */
+export function sortNumTiles(cap: number): number {
+  return Math.ceil(cap / TILE);
+}
+
+/** `sort-hist` word length for a given capacity `cap`. */
+export function sortHistWords(cap: number): number {
+  return TILES_OFFSET + sortNumTiles(cap) * RADIX;
+}
+
+/** Elements the sort holds: the max GPU row capacity. Keys are SoA: lo at [0, CAP), hi at [CAP, 2·CAP). */
 export const CAP = MAX_GPU_ENTITIES;
 /** Tiles of a full sort (98 at CAP = 100 000). */
-export const NUM_TILES = Math.ceil(CAP / TILE);
+export const NUM_TILES = sortNumTiles(CAP);
 
 /** `transparent-args`, word by word (design §5.2). */
 export const HEADER_WORDS = 16;
@@ -89,7 +99,7 @@ export const STAMP_SENTINEL = 0xFFFFFFFF;
 export const DIAG_WORDS = 16;
 export const DIGIT_BASE_OFFSET = 16;
 export const TILES_OFFSET = DIGIT_BASE_OFFSET + PASSES * RADIX;
-export const HIST_WORDS = TILES_OFFSET + NUM_TILES * RADIX;
+export const HIST_WORDS = sortHistWords(CAP);
 /** diag[0] bit 0: a scan's total differs from n. */
 export const DIAG_SCAN_MISMATCH = 1;
 /** diag[0] bit 1: a scatter destination was >= n. */

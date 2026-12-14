@@ -142,10 +142,12 @@ describe('uber module', () => {
     expect(uber.includes('fn fs_occluder')).toBe(false);
   });
 
-  it('clamps the type like cull.wgsl, and culls type 6 (Light2D) in the vertex stage', () => {
+  it('drops non-drawable primitive types >= DRAWABLE_PRIM_TYPES (including Light2D = 6) in cull.wgsl and vs_main', () => {
     const cull = readFileSync(new URL('../shaders/cull.wgsl', import.meta.url), 'utf8');
     const numPrimTypes = Number(/const NUM_PRIM_TYPES\s*:\s*u32\s*=\s*(\d+)u;/.exec(cull)?.[1]);
-    expect(cull).toMatch(/min\(metaVal & PRIM_TYPE_MASK, NUM_PRIM_TYPES - 1u\)/);
+    const drawablePrimTypes = Number(/const DRAWABLE_PRIM_TYPES\s*:\s*u32\s*=\s*(\d+)u;/.exec(cull)?.[1]);
+    expect(drawablePrimTypes).toBe(numPrimTypes - 1);
+    expect(cull).toMatch(/rawPrimType >= DRAWABLE_PRIM_TYPES/);
     const vs = functionBody(uber, 'vs_main')!;
     const clamp = /min\(renderMeta\[entityIdx \* 2u \+ 1u\] & PRIM_TYPE_MASK, (\d+)u\)/.exec(vs);
     expect(Number(clamp?.[1])).toBe(numPrimTypes - 1);

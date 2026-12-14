@@ -40,7 +40,6 @@ import {
   H_RAW,
   H_STAMP,
   HEADER_WORDS,
-  HIST_WORDS,
   LAST_PASS,
   LO_PASSES,
   MASK_WORDS,
@@ -52,6 +51,7 @@ import {
   TILE,
   TILES_OFFSET,
   WORKGROUP_SIZE,
+  sortHistWords,
   sortableZBits,
 } from './transparent-sort-constants';
 
@@ -119,16 +119,16 @@ export interface Schedule {
 /** What the model puts in a buffer before a run: the previous frame's contents, which nothing may read. */
 export const STALE_WORD = 0xDEADBEEF;
 
-/** Buffers of the GPU sizes, filled with `fill`. */
-export function createSortModelBuffers(fill: number = STALE_WORD): SortModelBuffers {
+/** Buffers of the GPU sizes for `cap` (default CAP), filled with `fill`. */
+export function createSortModelBuffers(fill: number = STALE_WORD, cap: number = CAP): SortModelBuffers {
   const make = (words: number) => new Uint32Array(words).fill(fill);
   return {
     header: make(HEADER_WORDS),
-    keysA: make(2 * CAP),
-    keysB: make(2 * CAP),
-    valsA: make(CAP),
-    valsB: make(CAP),
-    hist: make(HIST_WORDS),
+    keysA: make(2 * cap),
+    keysB: make(2 * cap),
+    valsA: make(cap),
+    valsB: make(cap),
+    hist: make(sortHistWords(cap)),
   };
 }
 
@@ -453,7 +453,8 @@ function runDispatch(
  */
 export function cpuGather(input: SortModelInput, bufs: SortModelBuffers, schedule?: Schedule): void {
   const { limit, stamp } = input; // b0: GatherParams
-  if ((limit >>> 0) !== limit || limit > CAP) throw new RangeError(`limit ${limit} outside [0, CAP]: the pass clamps B to CAP`);
+  const cap = bufs.valsA.length;
+  if ((limit >>> 0) !== limit || limit > cap) throw new RangeError(`limit ${limit} outside [0, ${cap}]: the pass clamps B to cap`);
   const g = new GlobalConflictChecker('gather');
   const indirectArgs = g.bind('indirect-args', input.indirectArgs, 'read'); // b1
   const visibleIndices = g.bind('visible-indices', input.visibleIndices, 'read'); // b2
@@ -508,7 +509,7 @@ export function cpuGather(input: SortModelInput, bufs: SortModelBuffers, schedul
       const slot = visibleIndices.read((shared.load(BASE + k) + i - start) >>> 0);
       const zKey = sortableZBits(bounds.read(slot * 4 + 2));
       keysA.write(i, entityIds.read(slot));
-      keysA.write(CAP + i, zKey);
+      keysA.write(cap + i, zKey);
       valsA.write(i, slot);
     });
   });
@@ -533,11 +534,11 @@ function sortBindings(g: GlobalConflictChecker, pass: number, bufs: SortModelBuf
   };
 }
 
-/** Only the word the digit comes from: `keysIn[i]` for passes 0-2, `keysIn[CAP + i]` for 3-6. */
-function keyDigit(keysIn: GlobalBinding, i: number, pass: number): number {
+/** Only the word the digit comes from: `keysIn[i]` for passes 0-2, `keysIn[cap + i]` for 3-6. */
+function keyDigit(keysIn: GlobalBinding, i: number, pass: number, cap: number): number {
   return pass < LO_PASSES
     ? (keysIn.read(i) >>> (8 * pass)) & 0xFF
-    : (keysIn.read(CAP + i) >>> (8 * (pass - LO_PASSES))) & 0xFF;
+    : (keysIn.read(cap + i) >>> (8 * (pass - LO_PASSES))) & 0xFF;
 }
 
 /** WGSL `countOneBits` on a u32. */
@@ -552,6 +553,7 @@ function countOneBits(x: number): number {
 /** `upsweep_main`, pass `pass`: header[5] workgroups; tile t's digit histogram into `tiles[t·256 + d]`. */
 export function cpuUpsweep(pass: number, bufs: SortModelBuffers, schedule?: Schedule): void {
   assertPass(pass);
+  const cap = bufs.valsA.length;
   const g = new GlobalConflictChecker(`upsweep:${pass}`);
   const { keysIn, header, hist } = sortBindings(g, pass, bufs);
   const shared = new SharedMemory([['wgHist', RADIX, true]]);
@@ -566,7 +568,7 @@ export function cpuUpsweep(pass: number, bufs: SortModelBuffers, schedule?: Sche
     wg.phase((lid) => {
       for (let r = 0; r < ROUNDS; r++) {
         const i = t * TILE + r * WORKGROUP_SIZE + lid;
-        if (i < n) shared.atomicAdd(HIST + keyDigit(keysIn, i, pass), 1);
+        if (i < n) shared.atomicAdd(HIST + keyDigit(keysIn, i, pass, cap), 1);
       }
     });
     wg.phase((lid) => {
@@ -633,6 +635,7 @@ export function cpuScan(pass: number, bufs: SortModelBuffers, schedule?: Schedul
  */
 export function cpuScatter(pass: number, bufs: SortModelBuffers, schedule?: Schedule): void {
   assertPass(pass);
+  const cap = bufs.valsA.length;
   const g = new GlobalConflictChecker(`scatter:${pass}`);
   const { keysIn, valsIn, keysOut, valsOut, header, hist } = sortBindings(g, pass, bufs);
   const shared = new SharedMemory([['masks', RADIX * MASK_WORDS, true], ['cursor', RADIX, false]]);
@@ -657,7 +660,7 @@ export function cpuScatter(pass: number, bufs: SortModelBuffers, schedule?: Sche
         const i = t * TILE + r * WORKGROUP_SIZE + lid;
         if (i < n) {
           lo[lid * ROUNDS + r] = keysIn.read(i);
-          hi[lid * ROUNDS + r] = keysIn.read(CAP + i);
+          hi[lid * ROUNDS + r] = keysIn.read(cap + i);
           val[lid * ROUNDS + r] = valsIn.read(i);
         }
       }
@@ -700,7 +703,7 @@ export function cpuScatter(pass: number, bufs: SortModelBuffers, schedule?: Sche
           valsOut.write(dst, val[lid * ROUNDS + r]);
           if (pass !== LAST_PASS) {
             keysOut.write(dst, lo[lid * ROUNDS + r]);
-            keysOut.write(CAP + dst, hi[lid * ROUNDS + r]);
+            keysOut.write(cap + dst, hi[lid * ROUNDS + r]);
           }
         } else {
           hist.atomicOr(0, DIAG_SCATTER_OOB);
@@ -717,8 +720,8 @@ export function cpuScatter(pass: number, bufs: SortModelBuffers, schedule?: Sche
  * and 7 × (upsweep, scan, scatter). `valsB` ends up holding the order. The
  * buffers start as STALE_WORD, like a GPU buffer holding the last frame.
  */
-export function runSortModel(input: SortModelInput, schedule?: Schedule): SortModelBuffers {
-  const bufs = createSortModelBuffers(STALE_WORD);
+export function runSortModel(input: SortModelInput, schedule?: Schedule, cap: number = CAP): SortModelBuffers {
+  const bufs = createSortModelBuffers(STALE_WORD, cap);
   cpuPrepare(bufs, input.limit);
   if (input.limit === 0) return bufs; // B = 0: the pass encodes nothing
   cpuGather(input, bufs, schedule);

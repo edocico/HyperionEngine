@@ -13,6 +13,7 @@ export type RenderWorkerInMessage =
       readonly height: number;
       readonly ecsPort: MessagePort;
       readonly scatterThreshold?: number;
+      readonly maxEntities?: number;
     }
   | {
       readonly type: 'lighting-quality';
@@ -30,7 +31,8 @@ export type RenderWorkerInMessage =
 
 export type RenderWorkerOutMessage =
   | { readonly type: 'prepared' }
-  | { readonly type: 'ready' }
+  | { readonly type: 'ready'; readonly gpuBufferBytes?: number }
+  | { readonly type: 'gpu-stats'; readonly gpuBufferBytes: number }
   | { readonly type: 'error'; readonly error: string }
   | { readonly type: 'device-lost'; readonly reason: string };
 
@@ -42,6 +44,7 @@ export interface RenderWorkerRuntimeDeps {
     onDeviceLost?: (reason: string) => void,
     scatterThreshold?: number,
     preAcquired?: AcquiredWebGpuDevice,
+    maxEntities?: number,
   ) => Promise<Renderer>;
   readonly requestFrame?: (cb: FrameRequestCallback) => number;
 }
@@ -72,12 +75,23 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
   let pendingResize: { width: number; height: number } | null = null;
   let deviceLost = false;
   let loopStarted = false;
+  let lastReportedGpuBytes = -1;
   let queue: Promise<void> = Promise.resolve();
+
+  function reportGpuBytesIfChanged(): void {
+    if (!renderer || typeof renderer.gpuBufferBytes !== 'number') return;
+    const bytes = renderer.gpuBufferBytes;
+    if (bytes !== lastReportedGpuBytes) {
+      lastReportedGpuBytes = bytes;
+      deps.post({ type: 'gpu-stats', gpuBufferBytes: bytes });
+    }
+  }
 
   function renderFrame(): void {
     if (deviceLost) return;
     if (renderer && latestRenderState) {
       renderer.render(toGPURenderState(latestRenderState), camera);
+      reportGpuBytesIfChanged();
     }
     scheduleFrame(renderFrame);
   }
@@ -105,16 +119,14 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
           offscreenCanvas.width = width;
           offscreenCanvas.height = height;
 
-          renderer = await deps.createRenderer(
-            offscreenCanvas,
-            (reason) => {
-              if (deviceLost) return;
-              deviceLost = true;
-              deps.post({ type: 'device-lost', reason });
-            },
-            msg.scatterThreshold,
-            acquired,
-          );
+          const onLost = (reason: string) => {
+            if (deviceLost) return;
+            deviceLost = true;
+            deps.post({ type: 'device-lost', reason });
+          };
+          renderer = msg.maxEntities !== undefined
+            ? await deps.createRenderer(offscreenCanvas, onLost, msg.scatterThreshold, acquired, msg.maxEntities)
+            : await deps.createRenderer(offscreenCanvas, onLost, msg.scatterThreshold, acquired);
           if (pendingQuality) {
             renderer.setLightingQuality(pendingQuality);
           }
@@ -136,7 +148,12 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
             loopStarted = true;
             scheduleFrame(renderFrame);
           }
-          deps.post({ type: 'ready' });
+          if (typeof renderer.gpuBufferBytes === 'number') {
+            lastReportedGpuBytes = renderer.gpuBufferBytes;
+            deps.post({ type: 'ready', gpuBufferBytes: renderer.gpuBufferBytes });
+          } else {
+            deps.post({ type: 'ready' });
+          }
         } catch (e) {
           try { acquired?.device.destroy(); } catch {}
           deps.post({ type: 'error', error: String(e) });
