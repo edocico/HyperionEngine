@@ -17,7 +17,6 @@ function fakeWasm(count: number, sort?: { transparent: number; generation: numbe
     default: async () => {},
     engine_init() {}, engine_push_commands() {}, engine_update() {},
     engine_tick_count: () => 1n,
-    engine_render_state_count: zero, engine_render_state_ptr: zero, engine_render_state_f32_len: zero,
     engine_gpu_entity_count: () => count,
     engine_gpu_transforms_ptr: zero, engine_gpu_transforms_f32_len: zero,
     engine_gpu_bounds_ptr: zero, engine_gpu_bounds_f32_len: zero,

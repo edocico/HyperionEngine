@@ -28,9 +28,9 @@ fn primitive(id: u32, prim: u8) -> Command {
 
 /// The GPU row of `id`: transform (16 f32) and bounds (4 f32).
 fn gpu_row(e: &Engine, id: u32) -> ([f32; 16], [f32; 4]) {
-    let slot = e.render_state.get_slot(e.entity_map.get(id).unwrap()).unwrap() as usize;
-    let t = e.render_state.gpu_transforms();
-    let b = e.render_state.gpu_bounds();
+    let slot = e.store.slot_of(id).unwrap();
+    let t = e.store.gpu_transforms();
+    let b = e.store.gpu_bounds();
     (
         t[slot * 16..slot * 16 + 16].try_into().unwrap(),
         b[slot * 4..slot * 4 + 4].try_into().unwrap(),
@@ -39,13 +39,13 @@ fn gpu_row(e: &Engine, id: u32) -> ([f32; 16], [f32; 4]) {
 
 /// The staged row of `id` this frame (32 u32), if it was staged.
 fn staged(e: &Engine, id: u32) -> Option<Vec<u32>> {
-    let slot = e.render_state.get_slot(e.entity_map.get(id).unwrap()).unwrap();
-    let n = e.render_state.staging_indices_len() as usize;
+    let slot = e.store.slot_of(id).unwrap() as u32;
+    let n = e.store.staging_indices_len() as usize;
     if n == 0 {
         return None;
     }
-    let idx = unsafe { std::slice::from_raw_parts(e.render_state.staging_indices_ptr(), n) };
-    let st = unsafe { std::slice::from_raw_parts(e.render_state.staging_ptr(), n * 32) };
+    let idx = unsafe { std::slice::from_raw_parts(e.store.staging_indices_ptr(), n) };
+    let st = unsafe { std::slice::from_raw_parts(e.store.staging_ptr(), n * 32) };
     idx.iter().position(|&s| s == slot).map(|i| st[i * 32..i * 32 + 32].to_vec())
 }
 
@@ -112,7 +112,7 @@ fn d3_a_light_on_transform2d_culls_against_its_range_in_format_0() {
     assert_eq!(bounds[3], 12.0, "a Light2D's radius is its range, on Transform2D too");
 
     let row = staged(&e, 0).expect("the light is staged in the frame that set it up");
-    assert_eq!(row[31], 0, "a 2D root travels compressed (format 0)");
+    assert_eq!(row[31], 1, "all staged records use Format 1 (precomputed mat4)");
     assert_eq!(f32::from_bits(row[19]), 12.0, "the staged radius is the range");
     assert_eq!(row[21] & 0xFF, 6, "renderMeta carries the Light2D type");
 }
@@ -144,8 +144,8 @@ fn d4_depth_is_the_z_of_a_2d_root_in_its_row_its_bounds_and_format_0() {
     assert_eq!(t[14], -3.0, "the row's z is -depth");
     assert_eq!(b[2], -3.0, "the culling sphere sits at that z too");
     let row = staged(&e, 0).expect("SetDepth re-stages the row");
-    assert_eq!(row[31], 0, "still a format-0 root");
-    assert_eq!(f32::from_bits(row[2]), -3.0, "format 0 carries the z in word 2");
+    assert_eq!(row[31], 1, "Format 1 precomputed mat4");
+    assert_eq!(f32::from_bits(row[14]), -3.0, "Format 1 carries world z in mat4[14]");
 }
 
 #[test]
@@ -174,8 +174,8 @@ fn d6_depth_on_a_3d_entity_is_ignored() {
     let (t, b) = gpu_row(&e, 0);
     assert_eq!(t[14], -0.5, "a 3D entity takes its z from its position only");
     assert_eq!(b[2], -0.5);
-    let ent = e.entity_map.get(0).unwrap();
-    assert!(e.world.get::<&hyperion_core::components::Depth>(ent).is_err(), "no Depth component on a 3D entity");
+    let slot = e.store.slot_of(0).unwrap();
+    assert!(!e.store.has_depth(slot), "no Depth flag on a 3D entity");
 }
 
 #[test]
@@ -240,11 +240,11 @@ fn d8_a_sprite_light_culls_on_its_half_diagonal_and_carries_its_cookie_in_both_a
     assert_close(&t2, &t3, "transform");
     assert_close(&b2, &b3, "bounds");
 
-    for (id, format) in [(0u32, 0u32), (1, 1)] {
-        let slot = e.render_state.get_slot(e.entity_map.get(id).unwrap()).unwrap() as usize;
-        assert_eq!(e.render_state.gpu_tex_indices()[slot], COOKIE, "id {id}: the tex-indices column");
+    for id in [0u32, 1] {
+        let slot = e.store.slot_of(id).unwrap();
+        assert_eq!(e.store.gpu_tex_indices()[slot], COOKIE, "id {id}: the tex-indices column");
         let row = staged(&e, id).expect("the light is staged in the frame that set it up");
-        assert_eq!(row[31], format, "id {id}: a 2D root travels as format 0, a 3D one as format 1");
+        assert_eq!(row[31], 1, "id {id}: both 2D and 3D use Format 1");
         assert_eq!(f32::from_bits(row[19]), want, "id {id}: the staged radius");
         assert_eq!(row[21] & 0xFF, 6, "id {id}: Light2D");
         assert_eq!((row[21] >> 11) & 0b111, 4, "id {id}: the sprite type in renderMeta");
@@ -262,7 +262,7 @@ fn d9_a_texture_set_frames_before_the_light_and_a_cookie_cleared_or_changed_alon
     e.process_commands(&[spawn(0, true), spawn(1, false)]);
     e.process_commands(&[texture(0, COOKIE), texture(1, COOKIE)]);
     e.update(1.0 / 60.0);
-    let slot = |e: &Engine, id: u32| e.render_state.get_slot(e.entity_map.get(id).unwrap()).unwrap() as usize;
+    let slot = |e: &Engine, id: u32| e.store.slot_of(id).unwrap();
     let want = 12.0f32 * std::f32::consts::SQRT_2;
 
     let mut cmds = Vec::new();
@@ -278,7 +278,7 @@ fn d9_a_texture_set_frames_before_the_light_and_a_cookie_cleared_or_changed_alon
         assert_eq!(row[22], COOKIE, "id {id}: the texture set a frame earlier");
         assert_eq!((row[21] >> 11) & 0b111, 4, "id {id}: the sprite type");
         assert_eq!(f32::from_bits(row[19]), want, "id {id}: the radius");
-        assert_eq!(e.render_state.gpu_tex_indices()[slot(&e, id)], COOKIE, "id {id}: the tex-indices column");
+        assert_eq!(e.store.gpu_tex_indices()[slot(&e, id)], COOKIE, "id {id}: the tex-indices column");
     }
 
     // Cleared alone: layer 0, the light draws nothing again.
@@ -288,7 +288,7 @@ fn d9_a_texture_set_frames_before_the_light_and_a_cookie_cleared_or_changed_alon
         let row = staged(&e, id).expect("SetTextureLayer alone stages the row");
         assert_eq!(row[22], 0, "id {id}: the cleared index");
         assert_eq!(f32::from_bits(row[19]), want, "id {id}: the radius unchanged");
-        assert_eq!(e.render_state.gpu_tex_indices()[slot(&e, id)], 0, "id {id}: the tex-indices column");
+        assert_eq!(e.store.gpu_tex_indices()[slot(&e, id)], 0, "id {id}: the tex-indices column");
     }
 
     // Changed alone.
@@ -296,6 +296,6 @@ fn d9_a_texture_set_frames_before_the_light_and_a_cookie_cleared_or_changed_alon
     e.update(1.0 / 60.0);
     for id in [0u32, 1] {
         assert_eq!(staged(&e, id).expect("staged again")[22], COOKIE2, "id {id}: the new cookie");
-        assert_eq!(e.render_state.gpu_tex_indices()[slot(&e, id)], COOKIE2, "id {id}: the tex-indices column");
+        assert_eq!(e.store.gpu_tex_indices()[slot(&e, id)], COOKIE2, "id {id}: the tex-indices column");
     }
 }

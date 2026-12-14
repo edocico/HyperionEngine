@@ -717,9 +717,6 @@ export async function createDirectBridge(
     engine_rejected_command_count?(): number;
     engine_physics_configure?(gravity_x: number, gravity_y: number, units_per_meter: number): boolean;
     engine_update(dt: number): void;
-    engine_render_state_count(): number;
-    engine_render_state_ptr(): number;
-    engine_render_state_f32_len(): number;
     engine_gpu_entity_count(): number;
     // SoA exports
     engine_gpu_transforms_ptr(): number;

@@ -22,7 +22,6 @@
 //! the property the engine actually promises.
 #![cfg(all(feature = "physics-2d", feature = "dev-tools"))]
 
-use hyperion_core::components::Transform2D;
 use hyperion_core::engine::Engine;
 use hyperion_core::physics::PhysicsConfig;
 use hyperion_core::rapier2d;
@@ -80,9 +79,9 @@ fn ccd(id: u32, on: bool) -> Command {
     cmd(CommandType::SetCCDEnabled, id, p)
 }
 fn pos_of(e: &Engine, id: u32) -> (f32, f32) {
-    let ent = e.entity_map.get(id).unwrap();
-    let t = e.world.get::<&Transform2D>(ent).unwrap();
-    (t.x, t.y)
+    let slot = e.store.slot_of(id).unwrap();
+    let p = e.store.pos(slot);
+    (p[0], p[1])
 }
 
 /// A stack of boxes resting on a fixed platform, built at an arbitrary X

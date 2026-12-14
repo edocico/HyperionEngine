@@ -1,0 +1,1162 @@
+//! Main engine coordinator tying `HyperionStore`, command dispatch,
+//! fixed-timestep physics, systems, and snapshot/hash/debug submodules together.
+
+use crate::ring_buffer::{Command, CommandType};
+use crate::store::HyperionStore;
+use crate::systems::{transform_and_propagate, update_bounding_radii, velocity_system};
+
+#[cfg(not(feature = "physics-2d"))]
+use crate::command_processor::process_commands;
+
+#[cfg(feature = "dev-tools")]
+pub mod debug;
+#[cfg(feature = "dev-tools")]
+pub mod snapshot;
+#[cfg(feature = "dev-tools")]
+pub mod state_hash;
+
+#[cfg(feature = "dev-tools")]
+pub use snapshot::SNAPSHOT_VERSION;
+
+/// Fixed timestep: 60 ticks per second.
+pub const FIXED_DT: f32 = 1.0 / 60.0;
+
+/// Core engine state.
+pub struct Engine {
+    pub store: HyperionStore,
+    #[cfg(feature = "physics-2d")]
+    pub physics: crate::physics::HyperionPhysicsWorld,
+    #[cfg(feature = "physics-2d")]
+    pub(crate) physics_base: crate::physics::PhysicsConfig,
+    #[cfg(feature = "physics-debug")]
+    pub debug_render_enabled: bool,
+    #[cfg(feature = "physics-debug")]
+    pub debug_lines: Vec<f32>,
+    pub(crate) accumulator: f32,
+    pub(crate) tick_count: u64,
+    pub(crate) dropped_command_bytes: u32,
+    pub(crate) listener_pos: [f32; 3],
+    pub(crate) listener_prev_pos: [f32; 3],
+    pub(crate) listener_vel: [f32; 3],
+    pub(crate) ambient_light: [f32; 4],
+    pub(crate) lighting_backend: u8,
+    pub(crate) ids_generation: u32,
+}
+
+impl Default for Engine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Engine {
+    pub fn new() -> Self {
+        Self {
+            store: HyperionStore::new(),
+            #[cfg(feature = "physics-2d")]
+            physics: crate::physics::HyperionPhysicsWorld::new(),
+            #[cfg(feature = "physics-2d")]
+            physics_base: crate::physics::PhysicsConfig::default(),
+            #[cfg(feature = "physics-debug")]
+            debug_render_enabled: false,
+            #[cfg(feature = "physics-debug")]
+            debug_lines: Vec::new(),
+            accumulator: 0.0,
+            tick_count: 0,
+            dropped_command_bytes: 0,
+            listener_pos: [0.0; 3],
+            listener_prev_pos: [0.0; 3],
+            listener_vel: [0.0; 3],
+            ambient_light: [0.0, 0.0, 0.0, 1.0],
+            lighting_backend: 0,
+            ids_generation: 0,
+        }
+    }
+
+    /// Apply a batch of commands before `update()`.
+    pub fn process_commands(&mut self, commands: &[Command]) {
+        for cmd in commands {
+            match cmd.cmd_type {
+                #[cfg(feature = "physics-debug")]
+                CommandType::SetPhysicsDebugRender => {
+                    self.debug_render_enabled = cmd.payload[0] != 0;
+                    if !self.debug_render_enabled {
+                        self.debug_lines.clear();
+                    }
+                }
+                CommandType::SetListenerPosition => {
+                    let x = f32::from_le_bytes(cmd.payload[0..4].try_into().unwrap());
+                    let y = f32::from_le_bytes(cmd.payload[4..8].try_into().unwrap());
+                    let z = f32::from_le_bytes(cmd.payload[8..12].try_into().unwrap());
+                    if !(x.is_finite() && y.is_finite() && z.is_finite()) {
+                        continue;
+                    }
+                    let new_pos = [x, y, z];
+                    let dt = FIXED_DT;
+                    for ((vel, &np), &prev) in self
+                        .listener_vel
+                        .iter_mut()
+                        .zip(new_pos.iter())
+                        .zip(self.listener_prev_pos.iter())
+                    {
+                        *vel = (np - prev) / dt;
+                    }
+                    self.listener_pos = new_pos;
+                    self.listener_prev_pos = new_pos;
+                }
+                CommandType::SetAmbientLight => {
+                    let mut v = [0.0f32; 4];
+                    for (i, slot) in v.iter_mut().enumerate() {
+                        *slot = f32::from_le_bytes(cmd.payload[i * 4..i * 4 + 4].try_into().unwrap());
+                    }
+                    if v.iter().all(|c| c.is_finite()) {
+                        self.ambient_light = v;
+                    }
+                }
+                CommandType::SetLightingBackend => {
+                    self.lighting_backend = if cmd.payload[0] <= 2 {
+                        cmd.payload[0]
+                    } else {
+                        0
+                    };
+                }
+                #[cfg(feature = "physics-2d")]
+                CommandType::SetGravity => {
+                    let gx = f32::from_le_bytes(cmd.payload[0..4].try_into().unwrap());
+                    let gy = f32::from_le_bytes(cmd.payload[4..8].try_into().unwrap());
+                    if !(gx.is_finite() && gy.is_finite()) {
+                        self.store.entity_map.note_rejected_id();
+                        continue;
+                    }
+                    let changed = self.physics.gravity.x.to_bits() != gx.to_bits()
+                        || self.physics.gravity.y.to_bits() != gy.to_bits();
+                    if changed {
+                        self.physics.gravity = rapier2d::math::Vector::new(gx, gy);
+                        let dynamic_handles: Vec<_> = self
+                            .physics
+                            .rigid_body_set
+                            .iter()
+                            .filter_map(|(h, b)| b.is_dynamic().then_some(h))
+                            .collect();
+                        for handle in dynamic_handles {
+                            self.physics.island_manager.wake_up(
+                                &mut self.physics.rigid_body_set,
+                                handle,
+                                true,
+                            );
+                        }
+                        let new_up = self.physics.default_character_up();
+                        for entry in self.physics.character_map.values_mut() {
+                            if !entry.up_explicit {
+                                entry.controller.up = new_up;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        #[cfg(feature = "physics-2d")]
+        {
+            crate::physics_commands::process_commands_with_physics(
+                commands,
+                &mut self.store,
+                &mut self.physics,
+            );
+        }
+        #[cfg(not(feature = "physics-2d"))]
+        {
+            process_commands(commands, &mut self.store);
+        }
+    }
+
+    /// Advance the engine by `dt` seconds.
+    pub fn update(&mut self, dt: f32) {
+        #[cfg(feature = "physics-2d")]
+        {
+            self.physics.frame_collision_events.clear();
+            self.physics.frame_contact_force_events.clear();
+        }
+
+        if dt.is_finite() && dt > 0.0 {
+            self.accumulator += dt;
+            if self.accumulator > FIXED_DT * 10.0 {
+                self.accumulator = FIXED_DT * 10.0;
+            }
+            while self.accumulator >= FIXED_DT {
+                self.fixed_tick();
+                self.accumulator -= FIXED_DT;
+                self.tick_count += 1;
+            }
+        }
+
+        // Dirty-driven world transform computation & hierarchy propagation (0 HashMaps)
+        transform_and_propagate(&mut self.store);
+
+        // Dirty-driven bounding radius derivation
+        update_bounding_radii(&mut self.store);
+
+        // Pack Format-1 dirty staging cache directly from HyperionStore columns
+        self.store.collect_and_cache_dirty();
+
+        // Generation bumps once per frame whose slot->extId mapping changed
+        if self.store.take_ids_changed() {
+            self.ids_generation = self.ids_generation.wrapping_add(1);
+        }
+
+        #[cfg(feature = "physics-2d")]
+        {
+            self.physics.refill_character_states();
+        }
+
+        #[cfg(feature = "physics-debug")]
+        if self.debug_render_enabled {
+            let mut lines = std::mem::take(&mut self.debug_lines);
+            self.physics.debug_render(&mut lines);
+            self.debug_lines = lines;
+        }
+    }
+
+    fn fixed_tick(&mut self) {
+        #[cfg(feature = "physics-2d")]
+        {
+            crate::physics::physics_sync_pre(&mut self.store, &mut self.physics, FIXED_DT);
+            self.physics.step();
+            crate::physics::physics_sync_post(&mut self.store, &self.physics);
+        }
+
+        velocity_system(&mut self.store, FIXED_DT);
+
+        for (pos, &vel) in self.listener_pos.iter_mut().zip(self.listener_vel.iter()) {
+            *pos += vel * FIXED_DT;
+        }
+    }
+
+    pub fn note_dropped_command_bytes(&mut self, bytes: usize) {
+        self.dropped_command_bytes = self
+            .dropped_command_bytes
+            .saturating_add(bytes.min(u32::MAX as usize) as u32);
+    }
+
+    pub fn dropped_command_bytes(&self) -> u32 {
+        self.dropped_command_bytes
+    }
+
+    pub fn rejected_command_count(&self) -> u32 {
+        self.store.entity_map.rejected_ids()
+    }
+
+    pub fn tick_count(&self) -> u64 {
+        self.tick_count
+    }
+
+    pub fn interpolation_alpha(&self) -> f32 {
+        self.accumulator / FIXED_DT
+    }
+
+    pub fn listener_x(&self) -> f32 {
+        self.listener_pos[0]
+    }
+
+    pub fn listener_y(&self) -> f32 {
+        self.listener_pos[1]
+    }
+
+    pub fn listener_z(&self) -> f32 {
+        self.listener_pos[2]
+    }
+
+    pub fn ambient_light(&self) -> [f32; 4] {
+        self.ambient_light
+    }
+
+    pub fn lighting_backend(&self) -> u8 {
+        self.lighting_backend
+    }
+
+    pub fn ids_generation(&self) -> u32 {
+        self.ids_generation
+    }
+}
+
+#[cfg(feature = "physics-2d")]
+impl Engine {
+    pub fn configure_physics(&mut self, config: crate::physics::PhysicsConfig) -> bool {
+        if !config.is_valid() {
+            return false;
+        }
+        self.physics_base = config;
+        self.physics.gravity = config.gravity;
+        self.physics.integration_parameters.length_unit = config.units_per_meter;
+        true
+    }
+
+    pub fn physics_base(&self) -> crate::physics::PhysicsConfig {
+        self.physics_base
+    }
+
+    fn resolve_query_filter(
+        &self,
+        flags: u32,
+        groups: u32,
+        exclude: u32,
+    ) -> rapier2d::prelude::QueryFilter<'static> {
+        let exclude_body = if flags & crate::physics::QUERY_USE_EXCLUDE != 0 {
+            self.physics.body_handles.get(&exclude).copied()
+        } else {
+            None
+        };
+        crate::physics::build_query_filter(flags, groups, exclude_body)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn physics_raycast(
+        &mut self,
+        ox: f32,
+        oy: f32,
+        dx: f32,
+        dy: f32,
+        max_toi: f32,
+        flags: u32,
+        groups: u32,
+        exclude: u32,
+    ) -> i32 {
+        let filter = self.resolve_query_filter(flags, groups, exclude);
+        self.physics.raycast_filtered(ox, oy, dx, dy, max_toi, filter)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn physics_overlap_aabb(
+        &mut self,
+        min_x: f32,
+        min_y: f32,
+        max_x: f32,
+        max_y: f32,
+        flags: u32,
+        groups: u32,
+        exclude: u32,
+    ) -> u32 {
+        let filter = self.resolve_query_filter(flags, groups, exclude);
+        self.physics
+            .overlap_aabb_filtered(min_x, min_y, max_x, max_y, filter)
+    }
+
+    pub fn physics_overlap_circle(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        radius: f32,
+        flags: u32,
+        groups: u32,
+        exclude: u32,
+    ) -> u32 {
+        let filter = self.resolve_query_filter(flags, groups, exclude);
+        self.physics.overlap_circle_filtered(cx, cy, radius, filter)
+    }
+
+    pub fn physics_overlap_results(&self) -> Vec<u32> {
+        self.physics.overlap_results.clone()
+    }
+
+    pub fn character_states(&self) -> &[u32] {
+        &self.physics.frame_character_states
+    }
+}
+
+#[cfg(feature = "dev-tools")]
+impl Engine {
+    pub fn reset(&mut self) {
+        self.store = HyperionStore::new();
+        #[cfg(feature = "physics-2d")]
+        {
+            self.physics = crate::physics::HyperionPhysicsWorld::with_config(self.physics_base);
+        }
+        #[cfg(feature = "physics-debug")]
+        {
+            self.debug_render_enabled = false;
+            self.debug_lines.clear();
+        }
+        self.accumulator = 0.0;
+        self.tick_count = 0;
+        self.dropped_command_bytes = 0;
+        self.listener_pos = [0.0; 3];
+        self.listener_prev_pos = [0.0; 3];
+        self.listener_vel = [0.0; 3];
+        self.ambient_light = [0.0, 0.0, 0.0, 1.0];
+        self.lighting_backend = 0;
+        self.ids_generation = self.ids_generation.wrapping_add(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::components::{LightType, PRIM_TYPE_LIGHT2D};
+    use crate::systems::count_active;
+
+    fn cmd(cmd_type: CommandType, entity_id: u32, payload: [u8; 16]) -> Command {
+        Command {
+            cmd_type,
+            entity_id,
+            payload,
+        }
+    }
+
+    fn spawn_cmd(id: u32) -> Command {
+        cmd(CommandType::SpawnEntity, id, [0u8; 16])
+    }
+
+    fn spawn_2d_cmd(id: u32) -> Command {
+        let mut p = [0u8; 16];
+        p[0] = 1;
+        cmd(CommandType::SpawnEntity, id, p)
+    }
+
+    fn make_pos(id: u32, x: f32, y: f32, z: f32) -> Command {
+        let mut p = [0u8; 16];
+        p[0..4].copy_from_slice(&x.to_le_bytes());
+        p[4..8].copy_from_slice(&y.to_le_bytes());
+        p[8..12].copy_from_slice(&z.to_le_bytes());
+        cmd(CommandType::SetPosition, id, p)
+    }
+
+    fn vel_cmd(id: u32, vx: f32, vy: f32, vz: f32) -> Command {
+        let mut p = [0u8; 16];
+        p[0..4].copy_from_slice(&vx.to_le_bytes());
+        p[4..8].copy_from_slice(&vy.to_le_bytes());
+        p[8..12].copy_from_slice(&vz.to_le_bytes());
+        cmd(CommandType::SetVelocity, id, p)
+    }
+
+    #[test]
+    fn engine_processes_commands_and_ticks() {
+        let mut engine = Engine::new();
+        engine.process_commands(&[spawn_cmd(0), vel_cmd(0, 60.0, 0.0, 0.0)]);
+        engine.update(FIXED_DT);
+        assert_eq!(engine.tick_count(), 1);
+        let s = engine.store.slot_of(0).unwrap();
+        assert!((engine.store.pos[s][0] - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn spiral_of_death_capped() {
+        let mut engine = Engine::new();
+        engine.update(5.0);
+        assert_eq!(engine.tick_count(), 10);
+    }
+
+    #[test]
+    fn engine_propagates_parent_transforms() {
+        let mut engine = Engine::new();
+        let mut pp = [0u8; 16];
+        pp[0..4].copy_from_slice(&0u32.to_le_bytes());
+        engine.process_commands(&[
+            spawn_cmd(0),
+            make_pos(0, 100.0, 50.0, 0.0),
+            spawn_cmd(1),
+            make_pos(1, 10.0, 0.0, 0.0),
+            cmd(CommandType::SetParent, 1, pp),
+        ]);
+        engine.update(FIXED_DT);
+        let cs = engine.store.slot_of(1).unwrap();
+        assert!((engine.store.model_matrix(cs)[12] - 110.0).abs() < 1e-4);
+        assert!((engine.store.model_matrix(cs)[13] - 50.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn light_radius_switches_propagate_to_gpu_bounds() {
+        let mut engine = Engine::new();
+        let mut rp = [0u8; 16];
+        rp[0] = PRIM_TYPE_LIGHT2D;
+        let mut lf = [0u8; 16];
+        lf[0] = LightType::Global as u8;
+        lf[2..4].copy_from_slice(&1u16.to_le_bytes());
+        engine.process_commands(&[
+            spawn_2d_cmd(0),
+            cmd(CommandType::SetRenderPrimitive, 0, rp),
+            cmd(CommandType::SetLightFlags, 0, lf),
+        ]);
+        engine.update(FIXED_DT);
+        let s = engine.store.slot_of(0).unwrap();
+        assert_eq!(engine.store.bounding_radius(s), f32::MAX);
+
+        let mut pp = [0u8; 16];
+        pp[12..16].copy_from_slice(&5.0f32.to_le_bytes());
+        lf[0] = LightType::Sprite as u8;
+        engine.process_commands(&[
+            cmd(CommandType::SetLightFlags, 0, lf),
+            cmd(CommandType::SetPrimParams0, 0, pp),
+        ]);
+        engine.update(FIXED_DT);
+        assert!((engine.store.bounding_radius(s) - 5.0 * std::f32::consts::SQRT_2).abs() < 1e-4);
+    }
+
+    #[test]
+    fn listener_and_ambient_and_gravity_updates() {
+        let mut engine = Engine::new();
+        assert_eq!(engine.ambient_light(), [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(engine.lighting_backend(), 0);
+        let mut amb = [0u8; 16];
+        amb[0..4].copy_from_slice(&0.5f32.to_le_bytes());
+        amb[12..16].copy_from_slice(&0.8f32.to_le_bytes());
+        let mut bk = [0u8; 16];
+        bk[0] = 1;
+        engine.process_commands(&[
+            cmd(CommandType::SetAmbientLight, 0, amb),
+            cmd(CommandType::SetLightingBackend, 0, bk),
+        ]);
+        assert_eq!(engine.ambient_light(), [0.5, 0.0, 0.0, 0.8]);
+        assert_eq!(engine.lighting_backend(), 1);
+        assert_eq!(count_active(&engine.store), 0);
+    }
+
+    #[test]
+    fn transparent_count_and_ids_generation_stay_exact_under_churn() {
+        let mut e = Engine::new();
+        let mut seed = 0x1234_5678u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            seed
+        };
+        let mut prev_gen = e.ids_generation();
+        for _ in 0..80 {
+            let mut cmds = Vec::new();
+            for _ in 0..8 {
+                let id = next() % 32;
+                match next() % 3 {
+                    0 => cmds.push(spawn_2d_cmd(id)),
+                    1 => cmds.push(cmd(CommandType::DespawnEntity, id, [0; 16])),
+                    _ => {
+                        let mut tp = [0u8; 16];
+                        tp[0] = (next() & 1) as u8;
+                        cmds.push(cmd(CommandType::SetTransparent, id, tp));
+                    }
+                }
+            }
+            e.process_commands(&cmds);
+            e.update(FIXED_DT);
+            e.store.assert_invariants();
+            let g = e.ids_generation();
+            assert!(g == prev_gen || g == prev_gen.wrapping_add(1));
+            prev_gen = g;
+        }
+    }
+
+    #[test]
+    fn update_ignores_non_finite_and_negative_dt() {
+        let mut engine = Engine::new();
+        engine.process_commands(&[spawn_2d_cmd(0), vel_cmd(0, 60.0, 0.0, 0.0)]);
+
+        engine.update(f32::NAN);
+        engine.update(-1.0);
+        engine.update(f32::INFINITY);
+        assert!(engine.interpolation_alpha().is_finite(), "accumulator must not latch NaN/Inf");
+        assert_eq!(engine.tick_count(), 0);
+
+        engine.update(FIXED_DT);
+        assert_eq!(engine.tick_count(), 1, "valid dt after NaN/negative dt must step");
+        let s = engine.store.slot_of(0).unwrap();
+        assert!((engine.store.pos[s][0] - 1.0).abs() < 1e-5);
+    }
+
+    fn ambient_cmd(r: f32, g: f32, b: f32, i: f32) -> Command {
+        let mut payload = [0u8; 16];
+        for (n, v) in [r, g, b, i].iter().enumerate() {
+            payload[n * 4..n * 4 + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        cmd(CommandType::SetAmbientLight, 0, payload)
+    }
+
+    fn backend_cmd(id: u8) -> Command {
+        let mut payload = [0u8; 16];
+        payload[0] = id;
+        cmd(CommandType::SetLightingBackend, 0, payload)
+    }
+
+    #[test]
+    fn ambient_light_defaults_to_black_at_full_intensity() {
+        let engine = Engine::new();
+        assert_eq!(engine.ambient_light(), [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(engine.lighting_backend(), 0, "lighting starts off");
+    }
+
+    #[test]
+    fn set_ambient_light_stores_all_four_channels() {
+        let mut engine = Engine::new();
+        engine.process_commands(&[ambient_cmd(0.1, 0.2, 0.3, 2.5)]);
+        assert_eq!(engine.ambient_light(), [0.1, 0.2, 0.3, 2.5]);
+    }
+
+    #[test]
+    fn non_finite_ambient_is_rejected_wholesale() {
+        let mut engine = Engine::new();
+        engine.process_commands(&[ambient_cmd(0.4, 0.5, 0.6, 1.0)]);
+        engine.process_commands(&[ambient_cmd(0.9, f32::NAN, 0.9, 1.0)]);
+        assert_eq!(engine.ambient_light(), [0.4, 0.5, 0.6, 1.0]);
+        engine.process_commands(&[ambient_cmd(0.9, 0.9, f32::INFINITY, 1.0)]);
+        assert_eq!(engine.ambient_light(), [0.4, 0.5, 0.6, 1.0]);
+    }
+
+    #[test]
+    fn lighting_backend_accepts_known_values_and_falls_back_to_off() {
+        let mut engine = Engine::new();
+        for id in 0..=2u8 {
+            engine.process_commands(&[backend_cmd(id)]);
+            assert_eq!(engine.lighting_backend(), id);
+        }
+        engine.process_commands(&[backend_cmd(1)]);
+        engine.process_commands(&[backend_cmd(7)]);
+        assert_eq!(engine.lighting_backend(), 0);
+    }
+
+    #[test]
+    fn engine_level_lighting_does_not_spawn_or_touch_entity_zero() {
+        let mut engine = Engine::new();
+        engine.process_commands(&[spawn_cmd(0)]);
+        engine.process_commands(&[ambient_cmd(1.0, 1.0, 1.0, 1.0), backend_cmd(1)]);
+        assert_eq!(engine.store.len(), 1);
+        let s = engine.store.slot_of(0).unwrap();
+        assert!(!engine.store.has_light_flags(s));
+        assert_eq!(engine.ambient_light(), [1.0, 1.0, 1.0, 1.0]);
+    }
+
+    #[cfg(feature = "dev-tools")]
+    #[test]
+    fn reset_restores_engine_level_lighting() {
+        let mut engine = Engine::new();
+        engine.process_commands(&[ambient_cmd(0.2, 0.3, 0.4, 0.5), backend_cmd(1)]);
+        assert_eq!(engine.lighting_backend(), 1);
+        engine.reset();
+        assert_eq!(engine.ambient_light(), [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(engine.lighting_backend(), 0);
+    }
+
+    #[test]
+    fn switching_a_light_to_global_reaches_the_gpu_bounds() {
+        let mut engine = Engine::new();
+        let mut prim = [0u8; 16];
+        prim[0] = PRIM_TYPE_LIGHT2D;
+        let mut range = [0u8; 16];
+        range[12..16].copy_from_slice(&80.0f32.to_le_bytes());
+        engine.process_commands(&[
+            spawn_cmd(0),
+            cmd(CommandType::SetRenderPrimitive, 0, prim),
+            cmd(CommandType::SetPrimParams0, 0, range),
+        ]);
+        engine.update(FIXED_DT);
+        let slot = engine.store.slot_of(0).unwrap();
+        assert_eq!(engine.store.gpu_bounds()[slot * 4 + 3], 80.0);
+
+        let set_type = |t: u8| {
+            let mut p = [0u8; 16];
+            p[0] = t;
+            p[2..4].copy_from_slice(&1u16.to_le_bytes());
+            cmd(CommandType::SetLightFlags, 0, p)
+        };
+        engine.process_commands(&[set_type(LightType::Global as u8)]);
+        engine.update(FIXED_DT);
+        assert_eq!(engine.store.gpu_bounds()[slot * 4 + 3], f32::MAX);
+
+        engine.process_commands(&[set_type(LightType::Point as u8)]);
+        engine.update(FIXED_DT);
+        assert_eq!(engine.store.gpu_bounds()[slot * 4 + 3], 80.0);
+    }
+
+    #[test]
+    fn switching_a_light_to_sprite_reaches_the_gpu_bounds() {
+        let mut engine = Engine::new();
+        let mut prim = [0u8; 16];
+        prim[0] = PRIM_TYPE_LIGHT2D;
+        let range = |r: f32| {
+            let mut p = [0u8; 16];
+            p[12..16].copy_from_slice(&r.to_le_bytes());
+            cmd(CommandType::SetPrimParams0, 0, p)
+        };
+        let set_type = |t: u8| {
+            let mut p = [0u8; 16];
+            p[0] = t;
+            p[2..4].copy_from_slice(&1u16.to_le_bytes());
+            cmd(CommandType::SetLightFlags, 0, p)
+        };
+        engine.process_commands(&[
+            spawn_cmd(0),
+            cmd(CommandType::SetRenderPrimitive, 0, prim),
+            range(80.0),
+        ]);
+        engine.update(FIXED_DT);
+        let slot = engine.store.slot_of(0).unwrap();
+        assert_eq!(engine.store.gpu_bounds()[slot * 4 + 3], 80.0);
+
+        engine.process_commands(&[set_type(LightType::Sprite as u8)]);
+        engine.update(FIXED_DT);
+        assert_eq!(
+            engine.store.gpu_bounds()[slot * 4 + 3],
+            80.0 * std::f32::consts::SQRT_2
+        );
+
+        engine.process_commands(&[range(20.0)]);
+        engine.update(FIXED_DT);
+        assert_eq!(
+            engine.store.gpu_bounds()[slot * 4 + 3],
+            20.0 * std::f32::consts::SQRT_2
+        );
+
+        engine.process_commands(&[set_type(LightType::Point as u8)]);
+        engine.update(FIXED_DT);
+        assert_eq!(engine.store.gpu_bounds()[slot * 4 + 3], 20.0);
+    }
+
+    #[test]
+    fn set_gravity_before_spawn_keeps_the_batch_intact_in_every_build() {
+        let mut bytes = Vec::new();
+        bytes.push(CommandType::SetGravity as u8);
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&0.0f32.to_le_bytes());
+        bytes.extend_from_slice(&(-20.0f32).to_le_bytes());
+        bytes.push(CommandType::SpawnEntity as u8);
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.push(1);
+
+        let parsed = crate::ring_buffer::parse_commands_checked(&bytes);
+        assert_eq!(parsed.dropped_bytes, 0);
+        assert_eq!(parsed.commands.len(), 2);
+
+        let mut engine = Engine::new();
+        engine.process_commands(&parsed.commands);
+        assert!(engine.store.slot_of(1).is_some());
+        assert!(engine.store.slot_of(0).is_none());
+    }
+
+    mod ids_and_transparency {
+        use super::*;
+        use crate::components::{RENDER_META_HIDDEN_BIT, RENDER_META_TRANSPARENT_BIT};
+
+        fn despawn(id: u32) -> Command {
+            cmd(CommandType::DespawnEntity, id, [0; 16])
+        }
+
+        fn set_transparent(id: u32, on: bool) -> Command {
+            let mut payload = [0u8; 16];
+            payload[0] = u8::from(on);
+            cmd(CommandType::SetTransparent, id, payload)
+        }
+
+        fn rows_transparent(e: &Engine) -> u32 {
+            let n = e.store.gpu_entity_count() as usize;
+            e.store.gpu_render_meta()[..n * 2]
+                .chunks_exact(2)
+                .filter(|row| {
+                    (row[1] & RENDER_META_TRANSPARENT_BIT != 0)
+                        && (row[1] & RENDER_META_HIDDEN_BIT == 0)
+                })
+                .count() as u32
+        }
+
+        fn id_column(e: &Engine) -> Vec<u32> {
+            let n = e.store.gpu_entity_count() as usize;
+            e.store.gpu_entity_ids()[..n].to_vec()
+        }
+
+        struct XorShift(u32);
+        impl XorShift {
+            fn next(&mut self) -> u32 {
+                let mut x = self.0;
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                self.0 = x;
+                x
+            }
+        }
+
+        #[test]
+        fn generation_bumps_once_per_frame_that_changes_the_mapping() {
+            let mut e = Engine::new();
+            assert_eq!(e.ids_generation(), 0);
+
+            e.process_commands(&[spawn_cmd(0), spawn_cmd(1), spawn_cmd(2)]);
+            e.update(FIXED_DT);
+            assert_eq!(e.ids_generation(), 1);
+
+            e.update(FIXED_DT);
+            assert_eq!(e.ids_generation(), 1);
+
+            e.process_commands(&[make_pos(1, 3.0, 4.0, 0.0), set_transparent(2, true)]);
+            e.update(FIXED_DT);
+            assert_eq!(e.ids_generation(), 1);
+
+            e.process_commands(&[despawn(1)]);
+            e.update(FIXED_DT);
+            assert_eq!(e.ids_generation(), 2);
+
+            e.process_commands(&[spawn_cmd(3), despawn(0)]);
+            e.update(FIXED_DT);
+            assert_eq!(e.ids_generation(), 3);
+            let mut ids = id_column(&e);
+            ids.sort_unstable();
+            assert_eq!(ids, vec![2, 3]);
+        }
+
+        #[test]
+        fn generation_ignores_shrink_to_fit() {
+            let mut e = Engine::new();
+            e.process_commands(&[spawn_cmd(0), spawn_cmd(1)]);
+            e.update(FIXED_DT);
+            e.process_commands(&[despawn(1)]);
+            e.update(FIXED_DT);
+            let g = e.ids_generation();
+            e.store.shrink_to_fit();
+            e.update(FIXED_DT);
+            assert_eq!(e.ids_generation(), g);
+        }
+
+        #[test]
+        fn spawn_on_a_live_id_gives_a_new_generation_and_the_right_ids() {
+            let mut e = Engine::new();
+            e.process_commands(&[spawn_cmd(0), spawn_cmd(1)]);
+            e.update(FIXED_DT);
+            let g = e.ids_generation();
+
+            e.process_commands(&[spawn_2d_cmd(0)]);
+            e.update(FIXED_DT);
+            let slot = e.store.slot_of(0).unwrap();
+            assert!(e.store.is_2d(slot));
+            assert_ne!(e.ids_generation(), g);
+            let mut ids = id_column(&e);
+            ids.sort_unstable();
+            assert_eq!(ids, vec![0, 1]);
+            assert_eq!(e.store.gpu_entity_ids()[slot], 0);
+        }
+
+        #[test]
+        fn transparent_count_follows_set_transparent_and_a_despawn_in_the_same_frame() {
+            let mut e = Engine::new();
+            e.process_commands(&[spawn_cmd(0), spawn_cmd(1), spawn_2d_cmd(2)]);
+            e.update(FIXED_DT);
+            assert_eq!(e.store.transparent_count(), 0);
+
+            e.process_commands(&[
+                set_transparent(0, true),
+                set_transparent(1, true),
+                despawn(0),
+            ]);
+            e.update(FIXED_DT);
+            assert_eq!(e.store.transparent_count(), 1);
+            assert_eq!(rows_transparent(&e), 1);
+
+            e.process_commands(&[set_transparent(2, true), set_transparent(1, false)]);
+            e.update(FIXED_DT);
+            assert_eq!(e.store.transparent_count(), 1);
+            assert_eq!(rows_transparent(&e), 1);
+        }
+
+        #[test]
+        fn recount_and_generation_hold_over_seeded_random_churn() {
+            for seed in [0x9E37_79B9u32, 0x0BAD_F00D, 12_345, 0xDEAD_BEEF] {
+                let mut rng = XorShift(seed);
+                let mut e = Engine::new();
+                let mut prev_ids = id_column(&e);
+                let mut prev_gen = e.ids_generation();
+                for frame in 0..300 {
+                    let ops = 1 + rng.next() % 8;
+                    let mut cmds = Vec::new();
+                    for _ in 0..ops {
+                        let id = rng.next() % 48;
+                        cmds.push(match rng.next() % 5 {
+                            0 => spawn_cmd(id),
+                            1 => spawn_2d_cmd(id),
+                            2 => despawn(id),
+                            _ => set_transparent(id, rng.next().is_multiple_of(2)),
+                        });
+                    }
+                    e.process_commands(&cmds);
+                    e.update(FIXED_DT);
+                    e.store.assert_invariants();
+
+                    let ctx = format!("seed {seed:#x}, frame {frame}");
+                    let count = e.store.transparent_count();
+                    assert_eq!(count, rows_transparent(&e), "{ctx}: count vs live rows");
+
+                    let ids = id_column(&e);
+                    let generation = e.ids_generation();
+                    assert!(generation.wrapping_sub(prev_gen) <= 1, "{ctx}");
+                    if ids != prev_ids {
+                        assert_ne!(generation, prev_gen, "{ctx}: ids changed without bump");
+                    }
+                    prev_ids = ids;
+                    prev_gen = generation;
+                }
+            }
+        }
+
+        #[cfg(feature = "dev-tools")]
+        #[test]
+        fn reset_bumps_the_generation_and_zeroes_the_count() {
+            let mut e = Engine::new();
+            e.process_commands(&[spawn_cmd(0), set_transparent(0, true)]);
+            e.update(FIXED_DT);
+            assert_eq!(e.store.transparent_count(), 1);
+            let g = e.ids_generation();
+
+            e.reset();
+            assert_eq!(e.ids_generation(), g.wrapping_add(1));
+            assert_eq!(e.store.transparent_count(), 0);
+            e.update(FIXED_DT);
+            assert_eq!(e.ids_generation(), g.wrapping_add(1));
+        }
+
+        #[cfg(feature = "dev-tools")]
+        #[test]
+        fn snapshot_restore_bumps_the_generation_once_and_recounts() {
+            let mut e = Engine::new();
+            e.process_commands(&[spawn_cmd(0), spawn_cmd(1), set_transparent(0, true)]);
+            e.update(FIXED_DT);
+            let snapshot = e.snapshot_create();
+
+            e.process_commands(&[set_transparent(1, true)]);
+            e.update(FIXED_DT);
+            assert_eq!(e.store.transparent_count(), 2);
+            let g = e.ids_generation();
+
+            assert!(e.snapshot_restore(&snapshot));
+            assert_eq!(e.store.transparent_count(), 1);
+            assert_eq!(e.ids_generation(), g.wrapping_add(1));
+            e.update(FIXED_DT);
+            assert_eq!(e.ids_generation(), g.wrapping_add(1));
+        }
+    }
+
+    #[cfg(feature = "physics-2d")]
+    mod physics_tests {
+        use super::*;
+
+        fn create_rigid_body_cmd(id: u32, body_type: u8) -> Command {
+            let mut payload = [0u8; 16];
+            payload[0] = body_type;
+            cmd(CommandType::CreateRigidBody, id, payload)
+        }
+
+        fn create_circle_collider_cmd(id: u32, radius: f32) -> Command {
+            let mut payload = [0u8; 16];
+            payload[0] = 0;
+            payload[1..5].copy_from_slice(&radius.to_le_bytes());
+            cmd(CommandType::CreateCollider, id, payload)
+        }
+
+        fn pixel_world() -> Engine {
+            let mut engine = Engine::new();
+            assert!(engine.configure_physics(crate::physics::PhysicsConfig {
+                units_per_meter: 100.0,
+                gravity: rapier2d::math::Vector::new(0.0, 980.0),
+            }));
+            engine
+        }
+
+        #[test]
+        fn ball_falls_under_gravity() {
+            let mut engine = Engine::new();
+            engine.process_commands(&[
+                spawn_2d_cmd(0),
+                create_rigid_body_cmd(0, 0),
+                create_circle_collider_cmd(0, 10.0),
+            ]);
+            for _ in 0..10 {
+                engine.update(FIXED_DT);
+            }
+            let s = engine.store.slot_of(0).unwrap();
+            let y = engine.store.pos[s][1];
+            assert!((-0.2..-0.1).contains(&y), "y={y}");
+        }
+
+        #[test]
+        fn despawn_removes_rapier_body() {
+            let mut engine = Engine::new();
+            engine.process_commands(&[
+                spawn_2d_cmd(0),
+                create_rigid_body_cmd(0, 0),
+                create_circle_collider_cmd(0, 5.0),
+            ]);
+            engine.update(FIXED_DT);
+            assert_eq!(engine.physics.body_count(), 1);
+            engine.process_commands(&[cmd(CommandType::DespawnEntity, 0, [0; 16])]);
+            engine.update(FIXED_DT);
+            assert_eq!(engine.physics.body_count(), 0);
+        }
+
+        #[test]
+        fn destroy_rigid_body_removes_from_rapier() {
+            let mut engine = Engine::new();
+            engine.process_commands(&[
+                spawn_2d_cmd(0),
+                create_rigid_body_cmd(0, 0),
+                create_circle_collider_cmd(0, 5.0),
+            ]);
+            engine.update(FIXED_DT);
+            assert_eq!(engine.physics.body_count(), 1);
+            engine.process_commands(&[cmd(CommandType::DestroyRigidBody, 0, [0; 16])]);
+            assert_eq!(engine.physics.body_count(), 0);
+            assert!(engine.store.slot_of(0).is_some());
+        }
+
+        #[test]
+        fn physics_does_not_move_non_physics_entity() {
+            let mut engine = Engine::new();
+            engine.process_commands(&[spawn_2d_cmd(0)]);
+            for _ in 0..10 {
+                engine.update(FIXED_DT);
+            }
+            let s = engine.store.slot_of(0).unwrap();
+            assert!((engine.store.pos[s][1] - 0.0).abs() < 0.01);
+        }
+
+        #[test]
+        fn velocity_on_non_physics_entity_still_works() {
+            let mut engine = Engine::new();
+            engine.process_commands(&[spawn_2d_cmd(0), vel_cmd(0, 60.0, 0.0, 0.0)]);
+            engine.update(FIXED_DT);
+            let s = engine.store.slot_of(0).unwrap();
+            assert!(engine.store.pos[s][0] > 0.5);
+        }
+
+        #[cfg(feature = "dev-tools")]
+        #[test]
+        fn physics_reset_clears_rapier_state() {
+            let mut engine = Engine::new();
+            engine.process_commands(&[
+                spawn_2d_cmd(0),
+                create_rigid_body_cmd(0, 0),
+                create_circle_collider_cmd(0, 5.0),
+            ]);
+            engine.update(FIXED_DT);
+            assert_eq!(engine.physics.body_count(), 1);
+            engine.reset();
+            assert_eq!(engine.physics.body_count(), 0);
+        }
+
+        #[test]
+        fn character_controller_grounded_on_floor() {
+            let mut engine = pixel_world();
+            let mut floor_col = [0u8; 16];
+            floor_col[0] = 1;
+            floor_col[1..5].copy_from_slice(&1000.0f32.to_le_bytes());
+            floor_col[5..9].copy_from_slice(&20.0f32.to_le_bytes());
+            engine.process_commands(&[
+                spawn_2d_cmd(100),
+                make_pos(100, 0.0, 50.0, 0.0),
+                create_rigid_body_cmd(100, 1),
+                cmd(CommandType::CreateCollider, 100, floor_col),
+                spawn_2d_cmd(0),
+                create_rigid_body_cmd(0, 2),
+                create_circle_collider_cmd(0, 10.0),
+                cmd(CommandType::CreateCharacterController, 0, [0; 16]),
+            ]);
+            engine.update(FIXED_DT);
+
+            let mut move_payload = [0u8; 16];
+            move_payload[4..8].copy_from_slice(&200.0f32.to_le_bytes());
+            engine.process_commands(&[cmd(CommandType::MoveCharacter, 0, move_payload)]);
+            engine.update(FIXED_DT);
+
+            assert!(engine.physics.character_map.get(&0).unwrap().state.grounded);
+        }
+
+        #[test]
+        fn character_controller_move_without_floor() {
+            let mut engine = Engine::new();
+            engine.physics.gravity = rapier2d::math::Vector::new(0.0, 0.0);
+            engine.physics.integration_parameters.length_unit = 100.0;
+            engine.process_commands(&[
+                spawn_2d_cmd(0),
+                create_rigid_body_cmd(0, 2),
+                create_circle_collider_cmd(0, 10.0),
+                cmd(CommandType::CreateCharacterController, 0, [0; 16]),
+            ]);
+            engine.update(FIXED_DT);
+
+            let mut move_payload = [0u8; 16];
+            move_payload[0..4].copy_from_slice(&50.0f32.to_le_bytes());
+            engine.process_commands(&[cmd(CommandType::MoveCharacter, 0, move_payload)]);
+            engine.update(FIXED_DT);
+
+            assert!(!engine.physics.character_map.get(&0).unwrap().state.grounded);
+        }
+
+        #[test]
+        fn character_controller_despawn_cleanup() {
+            let mut engine = Engine::new();
+            engine.physics.gravity = rapier2d::math::Vector::new(0.0, -980.0);
+            engine.physics.integration_parameters.length_unit = 100.0;
+            engine.process_commands(&[
+                spawn_2d_cmd(0),
+                create_rigid_body_cmd(0, 2),
+                create_circle_collider_cmd(0, 10.0),
+                cmd(CommandType::CreateCharacterController, 0, [0; 16]),
+            ]);
+            engine.update(FIXED_DT);
+            assert!(engine.physics.character_map.contains_key(&0));
+
+            engine.process_commands(&[cmd(CommandType::DespawnEntity, 0, [0; 16])]);
+            engine.update(FIXED_DT);
+            assert!(!engine.physics.character_map.contains_key(&0));
+        }
+
+        #[cfg(feature = "physics-debug")]
+        fn set_debug_render_cmd(enabled: bool) -> Command {
+            let mut payload = [0u8; 16];
+            payload[0] = u8::from(enabled);
+            cmd(CommandType::SetPhysicsDebugRender, 0, payload)
+        }
+
+        #[cfg(feature = "physics-debug")]
+        #[test]
+        fn physics_debug_lines_and_lifecycle() {
+            use crate::physics::types::{PendingJoint, PendingJointType};
+            let mut engine = Engine::new();
+            engine.process_commands(&[
+                spawn_2d_cmd(0),
+                create_rigid_body_cmd(0, 0),
+                create_circle_collider_cmd(0, 10.0),
+                set_debug_render_cmd(true),
+            ]);
+            engine.update(FIXED_DT);
+            assert!(!engine.debug_lines.is_empty());
+            assert_eq!(engine.debug_lines.len() % 8, 0);
+            for record in engine.debug_lines.chunks_exact(8) {
+                for &c in &record[4..8] {
+                    assert!((0.0..=1.0).contains(&c));
+                }
+            }
+            let baseline = engine.debug_lines.len();
+
+            engine.process_commands(&[
+                spawn_2d_cmd(1),
+                create_rigid_body_cmd(1, 0),
+                create_circle_collider_cmd(1, 10.0),
+            ]);
+            engine.physics.pending_joints.push(PendingJoint {
+                joint_id: 1,
+                entity_a_ext: 0,
+                entity_b_ext: 1,
+                joint_type: PendingJointType::Fixed,
+            });
+            engine.update(FIXED_DT);
+            assert!(engine.debug_lines.len() > baseline);
+
+            engine.process_commands(&[set_debug_render_cmd(false)]);
+            engine.update(FIXED_DT);
+            assert!(engine.debug_lines.is_empty());
+            assert!(!engine.debug_render_enabled);
+
+            #[cfg(feature = "dev-tools")]
+            {
+                engine.process_commands(&[set_debug_render_cmd(true)]);
+                engine.update(FIXED_DT);
+                assert!(!engine.debug_lines.is_empty());
+                engine.reset();
+                assert!(engine.debug_lines.is_empty());
+                assert!(!engine.debug_render_enabled);
+            }
+        }
+    }
+}

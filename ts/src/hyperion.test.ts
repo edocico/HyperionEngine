@@ -332,7 +332,7 @@ describe('Hyperion', () => {
 
   it('MAX_EXTERNAL_ID matches the Rust EntityMap cap', () => {
     const rust = readFileSync(
-      new URL('../../crates/hyperion-core/src/command_processor.rs', import.meta.url), 'utf8');
+      new URL('../../crates/hyperion-core/src/entity_map.rs', import.meta.url), 'utf8');
     const m = /pub const MAX_EXTERNAL_ID: u32 = ([0-9_]+);/.exec(rust);
     expect(m).not.toBeNull();
     expect(Number(m![1].replaceAll('_', ''))).toBe(MAX_EXTERNAL_ID);

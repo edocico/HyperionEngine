@@ -1,0 +1,1073 @@
+//! Unified GPU-native Structure-of-Arrays (SoA) entity store (`HyperionStore`).
+//!
+//! Replaces both `hecs::World` and the intermediate `RenderState` shadow copy.
+//! Every live entity occupies a dense slot `0..count`, relocated in `O(1)` via
+//! swap-remove on despawn while preserving external IDs through `EntityMap`.
+
+use crate::components::{
+    PRIM_TYPE_LIGHT2D, RENDER_META_HIDDEN_BIT, RENDER_META_LIGHT_MASK_MASK,
+    RENDER_META_LIGHT_MASK_SHIFT, RENDER_META_PRIM_TYPE_MASK, RENDER_META_TRANSPARENT_BIT,
+};
+use crate::dirty_tracker::DirtyTracker;
+use crate::entity_map::{EntityMap, MAX_EXTERNAL_ID};
+
+pub const STAGING_STRIDE: usize = 32;
+pub const MAX_HIERARCHY_DEPTH: usize = 64;
+pub const NO_LINK: u32 = u32::MAX;
+
+pub const FLAG_ACTIVE: u32 = 1 << 0;
+pub const FLAG_IS_2D: u32 = 1 << 1;
+pub const FLAG_HAS_DEPTH: u32 = 1 << 2;
+pub const FLAG_BOUNDS_OVERRIDE: u32 = 1 << 3;
+pub const FLAG_PHYSICS_CONTROLLED: u32 = 1 << 4;
+pub const FLAG_HAS_LIGHT_FLAGS: u32 = 1 << 5;
+pub const FLAG_HAS_VELOCITY: u32 = 1 << 6;
+
+const IDENTITY_MAT4: [f32; 16] = [
+    1.0, 0.0, 0.0, 0.0, // col 0
+    0.0, 1.0, 0.0, 0.0, // col 1
+    0.0, 0.0, 1.0, 0.0, // col 2
+    0.0, 0.0, 0.0, 1.0, // col 3
+];
+
+/// Dense SoA entity storage owning both simulation columns and the 6 GPU SoA
+/// buffers read directly by TypeScript / WebGPU.
+pub struct HyperionStore {
+    // ── 6 GPU SoA columns (dense 0..count) ───────────────────────
+    gpu_transforms: Vec<f32>,  // 16 f32 / slot (mat4x4 col-major)
+    gpu_bounds: Vec<f32>,      //  4 f32 / slot (world xyz + bounding radius)
+    gpu_render_meta: Vec<u32>, //  2 u32 / slot (mesh_handle, prim|hidden|transp|light)
+    gpu_tex_indices: Vec<u32>, //  1 u32 / slot (packed texture layer index)
+    gpu_prim_params: Vec<f32>, //  8 f32 / slot (primitive parameters)
+    gpu_entity_ids: Vec<u32>,  //  1 u32 / slot (external entity ID)
+
+    // ── Simulation columns (dense 0..count) ──────────────────────
+    pub(crate) flags: Vec<u32>,
+    /// 3D: world-or-local `Position` `[x, y, z]`.
+    /// 2D: `Transform2D.{x, y}` in `[0..2]` and `Depth` in `[2]` (`0.0` if `!FLAG_HAS_DEPTH`).
+    pub(crate) pos: Vec<[f32; 3]>,
+    /// 3D: `Quat [x, y, z, w]`. 2D: `[angle_rad, 0.0, 0.0, 1.0]`.
+    pub(crate) rot: Vec<[f32; 4]>,
+    /// 3D: `Scale [sx, sy, sz]`. 2D: `[sx, sy, 1.0]`.
+    pub(crate) scale: Vec<[f32; 3]>,
+    pub(crate) velocity: Vec<[f32; 3]>,
+
+    // ── Intrusive O(1) hierarchy using external IDs (swap-remove safe) ──
+    pub(crate) parent_ext: Vec<u32>,
+    pub(crate) first_child_ext: Vec<u32>,
+    pub(crate) next_sibling_ext: Vec<u32>,
+    pub(crate) prev_sibling_ext: Vec<u32>,
+
+    // ── Compact Light2D index & O(1) counters ────────────────────
+    slot_to_light_idx: Vec<u32>,
+    gpu_light_slots: Vec<u32>,
+    count: u32,
+    parented_count: u32,
+    nonzero_velocity_count: u32,
+    transparent_count: u32,
+
+    // ── Lookup, dirty tracking & reusable per-frame scratch ──────
+    pub entity_map: EntityMap,
+    pub dirty_tracker: DirtyTracker,
+    ids_changed: bool,
+    staging_cache: Vec<u32>,
+    staging_indices_cache: Vec<u32>,
+    staging_dirty_count: u32,
+    staging_dirty_ratio: f32,
+
+    // Reusable scratch buffers for `systems::transform_and_propagate` (zero per-frame alloc)
+    pub(crate) hier_roots: Vec<(u32, u8)>,
+    pub(crate) hier_children: Vec<u32>,
+    pub(crate) hier_stack: Vec<(u32, u8)>,
+}
+
+impl HyperionStore {
+    pub fn new() -> Self {
+        Self {
+            gpu_transforms: Vec::new(),
+            gpu_bounds: Vec::new(),
+            gpu_render_meta: Vec::new(),
+            gpu_tex_indices: Vec::new(),
+            gpu_prim_params: Vec::new(),
+            gpu_entity_ids: Vec::new(),
+            flags: Vec::new(),
+            pos: Vec::new(),
+            rot: Vec::new(),
+            scale: Vec::new(),
+            velocity: Vec::new(),
+            parent_ext: Vec::new(),
+            first_child_ext: Vec::new(),
+            next_sibling_ext: Vec::new(),
+            prev_sibling_ext: Vec::new(),
+            slot_to_light_idx: Vec::new(),
+            gpu_light_slots: Vec::new(),
+            count: 0,
+            parented_count: 0,
+            nonzero_velocity_count: 0,
+            transparent_count: 0,
+            entity_map: EntityMap::new(),
+            dirty_tracker: DirtyTracker::new(),
+            ids_changed: false,
+            staging_cache: Vec::new(),
+            staging_indices_cache: Vec::new(),
+            staging_dirty_count: 0,
+            staging_dirty_ratio: 0.0,
+            hier_roots: Vec::new(),
+            hier_children: Vec::new(),
+            hier_stack: Vec::new(),
+        }
+    }
+
+    pub fn reserve_additional(&mut self, additional: usize) {
+        self.gpu_transforms.reserve(additional * 16);
+        self.gpu_bounds.reserve(additional * 4);
+        self.gpu_render_meta.reserve(additional * 2);
+        self.gpu_tex_indices.reserve(additional);
+        self.gpu_prim_params.reserve(additional * 8);
+        self.gpu_entity_ids.reserve(additional);
+        self.flags.reserve(additional);
+        self.pos.reserve(additional);
+        self.rot.reserve(additional);
+        self.scale.reserve(additional);
+        self.velocity.reserve(additional);
+        self.parent_ext.reserve(additional);
+        self.first_child_ext.reserve(additional);
+        self.next_sibling_ext.reserve(additional);
+        self.prev_sibling_ext.reserve(additional);
+        self.slot_to_light_idx.reserve(additional);
+        self.dirty_tracker
+            .ensure_capacity(self.count as usize + additional);
+    }
+
+    /// Number of live entities in the store.
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.count as usize
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    #[inline]
+    pub fn parented_count(&self) -> u32 {
+        self.parented_count
+    }
+
+    #[inline]
+    pub fn nonzero_velocity_count(&self) -> u32 {
+        self.nonzero_velocity_count
+    }
+
+    #[inline]
+    pub fn transparent_count(&self) -> u32 {
+        self.transparent_count
+    }
+
+    #[inline]
+    pub fn slot_of(&self, ext_id: u32) -> Option<usize> {
+        self.entity_map.get(ext_id).map(|s| s as usize)
+    }
+
+    #[inline]
+    pub fn ext_id_of(&self, slot: usize) -> u32 {
+        self.gpu_entity_ids[slot]
+    }
+
+    #[inline]
+    pub fn is_active(&self, slot: usize) -> bool {
+        self.flags[slot] & FLAG_ACTIVE != 0
+    }
+
+    #[inline]
+    pub fn is_2d(&self, slot: usize) -> bool {
+        self.flags[slot] & FLAG_IS_2D != 0
+    }
+
+    #[inline]
+    pub fn has_depth(&self, slot: usize) -> bool {
+        self.flags[slot] & FLAG_HAS_DEPTH != 0
+    }
+
+    #[inline]
+    pub fn is_bounds_override(&self, slot: usize) -> bool {
+        self.flags[slot] & FLAG_BOUNDS_OVERRIDE != 0
+    }
+
+    #[inline]
+    pub fn is_physics_controlled(&self, slot: usize) -> bool {
+        self.flags[slot] & FLAG_PHYSICS_CONTROLLED != 0
+    }
+
+    #[inline]
+    pub fn has_light_flags(&self, slot: usize) -> bool {
+        self.flags[slot] & FLAG_HAS_LIGHT_FLAGS != 0
+    }
+    #[inline]
+    pub fn pos(&self, slot: usize) -> [f32; 3] {
+        self.pos[slot]
+    }
+    #[inline]
+    pub fn rot(&self, slot: usize) -> [f32; 4] {
+        self.rot[slot]
+    }
+    #[inline]
+    pub fn parent_ext(&self, slot: usize) -> u32 {
+        self.parent_ext[slot]
+    }
+
+    #[inline]
+    pub fn has_velocity(&self, slot: usize) -> bool {
+        self.flags[slot] & FLAG_HAS_VELOCITY != 0
+    }
+
+    #[inline]
+    pub fn render_primitive(&self, slot: usize) -> u8 {
+        (self.gpu_render_meta[slot * 2 + 1] & RENDER_META_PRIM_TYPE_MASK) as u8
+    }
+
+    #[inline]
+    pub fn is_transparent(&self, slot: usize) -> bool {
+        self.gpu_render_meta[slot * 2 + 1] & RENDER_META_TRANSPARENT_BIT != 0
+    }
+
+    #[inline]
+    pub fn is_hidden(&self, slot: usize) -> bool {
+        self.gpu_render_meta[slot * 2 + 1] & RENDER_META_HIDDEN_BIT != 0
+    }
+
+    #[inline]
+    pub fn mesh_handle(&self, slot: usize) -> u32 {
+        self.gpu_render_meta[slot * 2]
+    }
+
+    #[inline]
+    pub fn tex_index(&self, slot: usize) -> u32 {
+        self.gpu_tex_indices[slot]
+    }
+
+    #[inline]
+    pub fn prim_params(&self, slot: usize) -> &[f32; 8] {
+        self.gpu_prim_params[slot * 8..slot * 8 + 8]
+            .try_into()
+            .unwrap()
+    }
+
+    #[inline]
+    pub fn gpu_prim_params_mut_slice(&mut self, slot: usize) -> &mut [f32] {
+        &mut self.gpu_prim_params[slot * 8..slot * 8 + 8]
+    }
+
+    #[inline]
+    pub fn bounding_radius(&self, slot: usize) -> f32 {
+        self.gpu_bounds[slot * 4 + 3]
+    }
+
+    #[inline]
+    pub fn model_matrix(&self, slot: usize) -> &[f32; 16] {
+        self.gpu_transforms[slot * 16..slot * 16 + 16]
+            .try_into()
+            .unwrap()
+    }
+
+    #[inline]
+    pub fn set_model_matrix(&mut self, slot: usize, matrix: &[f32; 16]) {
+        let dst = slot * 16;
+        self.gpu_transforms[dst..dst + 16].copy_from_slice(matrix);
+        let b = slot * 4;
+        self.gpu_bounds[b] = matrix[12];
+        self.gpu_bounds[b + 1] = matrix[13];
+        self.gpu_bounds[b + 2] = matrix[14];
+    }
+
+    #[inline]
+    pub fn set_bounding_radius_raw(&mut self, slot: usize, radius: f32) {
+        self.gpu_bounds[slot * 4 + 3] = radius;
+    }
+
+    /// Light mask bits (0..65535) if Light2D / light-flags present.
+    #[inline]
+    pub fn light_flags_raw(&self, slot: usize) -> u32 {
+        self.gpu_render_meta[slot * 2 + 1] & crate::components::LIGHT_FLAGS_MASK
+    }
+
+    #[inline]
+    pub fn light_mask(&self, slot: usize) -> u16 {
+        ((self.gpu_render_meta[slot * 2 + 1] >> RENDER_META_LIGHT_MASK_SHIFT)
+            & RENDER_META_LIGHT_MASK_MASK) as u16
+    }
+
+    #[inline]
+    pub fn gpu_light_slots(&self) -> &[u32] {
+        &self.gpu_light_slots
+    }
+
+    /// Spawn a new entity with external ID `ext_id`. Returns its dense `slot`,
+    /// or `None` if `ext_id > MAX_EXTERNAL_ID`.
+    /// If `ext_id` was already bound, the previous entity is despawned first.
+    pub fn spawn(&mut self, ext_id: u32, is_2d: bool) -> Option<usize> {
+        if ext_id > MAX_EXTERNAL_ID {
+            self.entity_map.note_rejected_id();
+            return None;
+        }
+        if self.entity_map.contains(ext_id) {
+            self.despawn(ext_id);
+        }
+
+        let slot = self.count as usize;
+        self.entity_map.insert(ext_id, slot as u32);
+        self.count += 1;
+        self.ids_changed = true;
+
+        self.gpu_transforms.extend_from_slice(&IDENTITY_MAT4);
+        self.gpu_bounds.extend_from_slice(&[0.0, 0.0, 0.0, 0.5]);
+        self.gpu_render_meta.extend_from_slice(&[0, 0]);
+        self.gpu_tex_indices.push(0);
+        self.gpu_prim_params.extend_from_slice(&[0.0; 8]);
+        self.gpu_entity_ids.push(ext_id);
+
+        let f = FLAG_ACTIVE | if is_2d { FLAG_IS_2D } else { 0 };
+        self.flags.push(f);
+        self.pos.push([0.0; 3]);
+        self.rot.push([0.0, 0.0, 0.0, 1.0]);
+        self.scale.push([1.0; 3]);
+        self.velocity.push([0.0; 3]);
+
+        self.parent_ext.push(NO_LINK);
+        self.first_child_ext.push(NO_LINK);
+        self.next_sibling_ext.push(NO_LINK);
+        self.prev_sibling_ext.push(NO_LINK);
+        self.slot_to_light_idx.push(NO_LINK);
+
+        self.dirty_tracker.mark_all_dirty(slot);
+        Some(slot)
+    }
+
+    /// Despawn `ext_id` in `O(1)` via swap-remove, detaching parent/children cleanly.
+    pub fn despawn(&mut self, ext_id: u32) -> bool {
+        let Some(slot_u32) = self.entity_map.get(ext_id) else {
+            return false;
+        };
+        let slot = slot_u32 as usize;
+
+        // 1. Detach from parent
+        self.unlink_from_parent(slot);
+
+        // 2. Orphan all direct children (O(deg), each becomes a root)
+        let mut child_ext = self.first_child_ext[slot];
+        self.first_child_ext[slot] = NO_LINK;
+        while child_ext != NO_LINK {
+            if let Some(child_slot_u32) = self.entity_map.get(child_ext) {
+                let cs = child_slot_u32 as usize;
+                let next = self.next_sibling_ext[cs];
+                self.parent_ext[cs] = NO_LINK;
+                self.prev_sibling_ext[cs] = NO_LINK;
+                self.next_sibling_ext[cs] = NO_LINK;
+                self.parented_count -= 1;
+                self.dirty_tracker.mark_transform_dirty(cs);
+                child_ext = next;
+            } else {
+                break;
+            }
+        }
+
+        // 3. Decrement counters & compact Light2D index for removed slot
+        let word1 = self.gpu_render_meta[slot * 2 + 1];
+        if (word1 & RENDER_META_TRANSPARENT_BIT != 0) && (word1 & RENDER_META_HIDDEN_BIT == 0) {
+            self.transparent_count -= 1;
+        }
+        if self.flags[slot] & FLAG_HAS_VELOCITY != 0 {
+            self.nonzero_velocity_count -= 1;
+        }
+        self.remove_light_slot(slot_u32);
+
+        // 4. Swap-remove `last` into `slot`
+        let last = self.count as usize - 1;
+        if slot != last {
+            self.copy_slot(last, slot);
+            let moved_ext = self.gpu_entity_ids[slot];
+            self.entity_map.remap(moved_ext, slot as u32);
+            let moved_light_idx = self.slot_to_light_idx[slot];
+            if moved_light_idx != NO_LINK {
+                self.gpu_light_slots[moved_light_idx as usize] = slot as u32;
+            }
+            self.dirty_tracker.mark_all_dirty(slot);
+        }
+
+        // 5. Remove ext_id, clear tail dirty bit, truncate dense vecs (preserving capacity)
+        self.entity_map.remove(ext_id);
+        self.dirty_tracker.clear_slot(last);
+        self.truncate_slots(last);
+        self.count = last as u32;
+        self.ids_changed = true;
+        true
+    }
+
+    fn copy_slot(&mut self, src: usize, dst: usize) {
+        self.gpu_transforms
+            .copy_within(src * 16..src * 16 + 16, dst * 16);
+        self.gpu_bounds.copy_within(src * 4..src * 4 + 4, dst * 4);
+        self.gpu_render_meta
+            .copy_within(src * 2..src * 2 + 2, dst * 2);
+        self.gpu_tex_indices[dst] = self.gpu_tex_indices[src];
+        self.gpu_prim_params
+            .copy_within(src * 8..src * 8 + 8, dst * 8);
+        self.gpu_entity_ids[dst] = self.gpu_entity_ids[src];
+
+        self.flags[dst] = self.flags[src];
+        self.pos[dst] = self.pos[src];
+        self.rot[dst] = self.rot[src];
+        self.scale[dst] = self.scale[src];
+        self.velocity[dst] = self.velocity[src];
+
+        self.parent_ext[dst] = self.parent_ext[src];
+        self.first_child_ext[dst] = self.first_child_ext[src];
+        self.next_sibling_ext[dst] = self.next_sibling_ext[src];
+        self.prev_sibling_ext[dst] = self.prev_sibling_ext[src];
+        self.slot_to_light_idx[dst] = self.slot_to_light_idx[src];
+    }
+
+    fn truncate_slots(&mut self, new_count: usize) {
+        self.gpu_transforms.truncate(new_count * 16);
+        self.gpu_bounds.truncate(new_count * 4);
+        self.gpu_render_meta.truncate(new_count * 2);
+        self.gpu_tex_indices.truncate(new_count);
+        self.gpu_prim_params.truncate(new_count * 8);
+        self.gpu_entity_ids.truncate(new_count);
+        self.flags.truncate(new_count);
+        self.pos.truncate(new_count);
+        self.rot.truncate(new_count);
+        self.scale.truncate(new_count);
+        self.velocity.truncate(new_count);
+        self.parent_ext.truncate(new_count);
+        self.first_child_ext.truncate(new_count);
+        self.next_sibling_ext.truncate(new_count);
+        self.prev_sibling_ext.truncate(new_count);
+        self.slot_to_light_idx.truncate(new_count);
+    }
+
+    fn add_light_slot(&mut self, slot: u32) {
+        if self.slot_to_light_idx[slot as usize] != NO_LINK {
+            return;
+        }
+        let idx = self.gpu_light_slots.len() as u32;
+        self.gpu_light_slots.push(slot);
+        self.slot_to_light_idx[slot as usize] = idx;
+    }
+
+    fn remove_light_slot(&mut self, slot: u32) {
+        let idx = self.slot_to_light_idx[slot as usize];
+        if idx == NO_LINK {
+            return;
+        }
+        self.slot_to_light_idx[slot as usize] = NO_LINK;
+        let idx_usize = idx as usize;
+        let last_idx = self.gpu_light_slots.len() - 1;
+        if idx_usize != last_idx {
+            let moved_slot = self.gpu_light_slots[last_idx];
+            self.gpu_light_slots[idx_usize] = moved_slot;
+            self.slot_to_light_idx[moved_slot as usize] = idx;
+        }
+        self.gpu_light_slots.pop();
+    }
+
+    /// Update `gpu_render_meta[slot * 2 + 1]` while keeping `transparent_count`,
+    /// `gpu_light_slots`, and `meta_dirty` exact in `O(1)`.
+    pub fn set_render_meta_word1(&mut self, slot: usize, new_word1: u32) {
+        let old = self.gpu_render_meta[slot * 2 + 1];
+        if old == new_word1 {
+            return;
+        }
+        let was_vis_transp =
+            (old & RENDER_META_TRANSPARENT_BIT != 0) && (old & RENDER_META_HIDDEN_BIT == 0);
+        let now_vis_transp =
+            (new_word1 & RENDER_META_TRANSPARENT_BIT != 0) && (new_word1 & RENDER_META_HIDDEN_BIT == 0);
+        if was_vis_transp && !now_vis_transp {
+            self.transparent_count -= 1;
+        } else if !was_vis_transp && now_vis_transp {
+            self.transparent_count += 1;
+        }
+
+        let was_light = (old & RENDER_META_PRIM_TYPE_MASK) == u32::from(PRIM_TYPE_LIGHT2D);
+        let now_light = (new_word1 & RENDER_META_PRIM_TYPE_MASK) == u32::from(PRIM_TYPE_LIGHT2D);
+        if was_light != now_light {
+            if now_light {
+                self.add_light_slot(slot as u32);
+            } else {
+                self.remove_light_slot(slot as u32);
+            }
+        }
+
+        self.gpu_render_meta[slot * 2 + 1] = new_word1;
+        self.dirty_tracker.mark_meta_dirty(slot);
+    }
+
+    pub fn set_mesh_handle(&mut self, slot: usize, handle: u32) {
+        if self.gpu_render_meta[slot * 2] != handle {
+            self.gpu_render_meta[slot * 2] = handle;
+            self.dirty_tracker.mark_meta_dirty(slot);
+        }
+    }
+
+    pub fn set_tex_index(&mut self, slot: usize, packed: u32) {
+        self.gpu_tex_indices[slot] = packed;
+        self.dirty_tracker.mark_meta_dirty(slot);
+    }
+
+    pub fn set_velocity(&mut self, slot: usize, vel: [f32; 3]) {
+        self.velocity[slot] = vel;
+        let nonzero = vel[0] != 0.0 || vel[1] != 0.0 || vel[2] != 0.0;
+        let had = self.flags[slot] & FLAG_HAS_VELOCITY != 0;
+        if nonzero && !had {
+            self.flags[slot] |= FLAG_HAS_VELOCITY;
+            self.nonzero_velocity_count += 1;
+        } else if !nonzero && had {
+            self.flags[slot] &= !FLAG_HAS_VELOCITY;
+            self.nonzero_velocity_count -= 1;
+        }
+    }
+
+    pub fn set_physics_controlled(&mut self, slot: usize, on: bool) {
+        if on {
+            self.flags[slot] |= FLAG_PHYSICS_CONTROLLED;
+        } else {
+            self.flags[slot] &= !FLAG_PHYSICS_CONTROLLED;
+        }
+    }
+
+    pub fn set_bounds_override(&mut self, slot: usize, radius: Option<f32>) {
+        match radius {
+            Some(r) => {
+                self.flags[slot] |= FLAG_BOUNDS_OVERRIDE;
+                self.gpu_bounds[slot * 4 + 3] = r;
+            }
+            None => {
+                self.flags[slot] &= !FLAG_BOUNDS_OVERRIDE;
+            }
+        }
+        self.dirty_tracker.mark_bounds_dirty(slot);
+    }
+
+    fn unlink_from_parent(&mut self, slot: usize) {
+        let ext_id = self.gpu_entity_ids[slot];
+        let p_ext = self.parent_ext[slot];
+        if p_ext == NO_LINK {
+            return;
+        }
+        let prev_ext = self.prev_sibling_ext[slot];
+        let next_ext = self.next_sibling_ext[slot];
+        if prev_ext != NO_LINK {
+            if let Some(prev_slot) = self.entity_map.get(prev_ext) {
+                self.next_sibling_ext[prev_slot as usize] = next_ext;
+            }
+        } else if let Some(p_slot) = self.entity_map.get(p_ext)
+            && self.first_child_ext[p_slot as usize] == ext_id
+        {
+            self.first_child_ext[p_slot as usize] = next_ext;
+        }
+        if next_ext != NO_LINK
+            && let Some(next_slot) = self.entity_map.get(next_ext)
+        {
+            self.prev_sibling_ext[next_slot as usize] = prev_ext;
+        }
+        self.parent_ext[slot] = NO_LINK;
+        self.prev_sibling_ext[slot] = NO_LINK;
+        self.next_sibling_ext[slot] = NO_LINK;
+        self.parented_count -= 1;
+    }
+
+    /// Check if parenting `child_ext` under `new_parent_ext` creates a cycle
+    /// or exceeds `MAX_HIERARCHY_DEPTH`.
+    fn would_create_cycle(&self, child_ext: u32, new_parent_ext: u32) -> bool {
+        if new_parent_ext == child_ext {
+            return true;
+        }
+        let mut cursor = new_parent_ext;
+        for _ in 0..MAX_HIERARCHY_DEPTH {
+            if cursor == NO_LINK {
+                return false;
+            }
+            let Some(slot) = self.entity_map.get(cursor) else {
+                return false;
+            };
+            let next = self.parent_ext[slot as usize];
+            if next == child_ext {
+                return true;
+            }
+            cursor = next;
+        }
+        true
+    }
+
+    /// Set parent of `child_ext` to `parent_ext` (`NO_LINK` / `u32::MAX` unparents).
+    /// Returns `true` if applied, `false` if rejected (missing entity or cycle).
+    pub fn set_parent(&mut self, child_ext: u32, parent_ext: u32) -> bool {
+        let Some(child_slot_u32) = self.entity_map.get(child_ext) else {
+            return false;
+        };
+        let child_slot = child_slot_u32 as usize;
+
+        if parent_ext == NO_LINK {
+            self.unlink_from_parent(child_slot);
+            self.dirty_tracker.mark_transform_dirty(child_slot);
+            return true;
+        }
+
+        let Some(parent_slot_u32) = self.entity_map.get(parent_ext) else {
+            return false;
+        };
+        let parent_slot = parent_slot_u32 as usize;
+
+        if self.parent_ext[child_slot] == parent_ext {
+            return true;
+        }
+        if self.would_create_cycle(child_ext, parent_ext) {
+            return false;
+        }
+
+        self.unlink_from_parent(child_slot);
+
+        let old_first = self.first_child_ext[parent_slot];
+        self.parent_ext[child_slot] = parent_ext;
+        self.prev_sibling_ext[child_slot] = NO_LINK;
+        self.next_sibling_ext[child_slot] = old_first;
+        self.first_child_ext[parent_slot] = child_ext;
+        if old_first != NO_LINK
+            && let Some(old_first_slot) = self.entity_map.get(old_first)
+        {
+            self.prev_sibling_ext[old_first_slot as usize] = child_ext;
+        }
+        self.parented_count += 1;
+        self.dirty_tracker.mark_transform_dirty(child_slot);
+        true
+    }
+
+    /// Collect all direct child external IDs of `slot` into `out`.
+    pub fn collect_children_ext(&self, slot: usize, out: &mut Vec<u32>) {
+        let mut cur = self.first_child_ext[slot];
+        while cur != NO_LINK {
+            out.push(cur);
+            cur = self
+                .entity_map
+                .get(cur)
+                .map_or(NO_LINK, |s| self.next_sibling_ext[s as usize]);
+        }
+    }
+
+    /// Reset all entities while keeping allocated backing buffers reusable.
+    pub fn clear(&mut self) {
+        self.truncate_slots(0);
+        self.gpu_light_slots.clear();
+        self.count = 0;
+        self.parented_count = 0;
+        self.nonzero_velocity_count = 0;
+        self.transparent_count = 0;
+        self.entity_map.clear();
+        self.dirty_tracker.clear();
+        self.ids_changed = true;
+        self.staging_cache.clear();
+        self.staging_indices_cache.clear();
+        self.staging_dirty_count = 0;
+        self.staging_dirty_ratio = 0.0;
+    }
+
+    pub fn shrink_to_fit(&mut self) {
+        self.gpu_transforms.shrink_to_fit();
+        self.gpu_bounds.shrink_to_fit();
+        self.gpu_render_meta.shrink_to_fit();
+        self.gpu_tex_indices.shrink_to_fit();
+        self.gpu_prim_params.shrink_to_fit();
+        self.gpu_entity_ids.shrink_to_fit();
+        self.flags.shrink_to_fit();
+        self.pos.shrink_to_fit();
+        self.rot.shrink_to_fit();
+        self.scale.shrink_to_fit();
+        self.velocity.shrink_to_fit();
+        self.parent_ext.shrink_to_fit();
+        self.first_child_ext.shrink_to_fit();
+        self.next_sibling_ext.shrink_to_fit();
+        self.prev_sibling_ext.shrink_to_fit();
+        self.slot_to_light_idx.shrink_to_fit();
+        self.gpu_light_slots.shrink_to_fit();
+        self.entity_map.shrink_to_fit();
+        self.dirty_tracker.shrink_to_fit(self.count as usize);
+        self.staging_cache.shrink_to_fit();
+        self.staging_indices_cache.shrink_to_fit();
+    }
+
+    #[inline]
+    pub fn take_ids_changed(&mut self) -> bool {
+        let changed = self.ids_changed;
+        self.ids_changed = false;
+        changed
+    }
+
+    /// Pack all dirty slots (`transform | bounds | meta`) into reusable
+    /// `staging_cache` and `staging_indices_cache` using Format 1 (pre-computed
+    /// mat4x4 world transform). Clears `dirty_tracker`.
+    pub fn collect_and_cache_dirty(&mut self) {
+        let total = self.count as usize;
+        if total == 0 {
+            self.dirty_tracker.clear();
+            self.staging_dirty_count = 0;
+            self.staging_dirty_ratio = 0.0;
+            self.staging_cache.clear();
+            self.staging_indices_cache.clear();
+            return;
+        }
+
+        if !self.dirty_tracker.any_dirty() {
+            self.staging_dirty_count = 0;
+            self.staging_dirty_ratio = 0.0;
+            self.staging_cache.clear();
+            self.staging_indices_cache.clear();
+            return;
+        }
+
+        self.staging_indices_cache.clear();
+        self.staging_cache.clear();
+
+        let estimated = self
+            .dirty_tracker
+            .transform_dirty_count()
+            .max(self.dirty_tracker.bounds_dirty_count())
+            .max(self.dirty_tracker.meta_dirty_count());
+        self.staging_indices_cache.reserve(estimated);
+        self.staging_cache.reserve(estimated * STAGING_STRIDE);
+
+        for slot in self.dirty_tracker.iter_any_dirty(total) {
+            self.staging_indices_cache.push(slot as u32);
+
+            // [0..16] world mat4x4 (f32 bits)
+            let t_base = slot * 16;
+            for j in 0..16 {
+                self.staging_cache
+                    .push(self.gpu_transforms[t_base + j].to_bits());
+            }
+            // [16..20] world bounds + radius (f32 bits)
+            let b_base = slot * 4;
+            for j in 0..4 {
+                self.staging_cache
+                    .push(self.gpu_bounds[b_base + j].to_bits());
+            }
+            // [20..22] renderMeta (u32)
+            let m_base = slot * 2;
+            self.staging_cache.push(self.gpu_render_meta[m_base]);
+            self.staging_cache.push(self.gpu_render_meta[m_base + 1]);
+            // [22] texIndex (u32)
+            self.staging_cache.push(self.gpu_tex_indices[slot]);
+            // [23..31] primParams (8 f32 bits)
+            let p_base = slot * 8;
+            for j in 0..8 {
+                self.staging_cache
+                    .push(self.gpu_prim_params[p_base + j].to_bits());
+            }
+            // [31] format flag = 1 (direct mat4x4 copy)
+            self.staging_cache.push(1);
+        }
+
+        self.staging_dirty_count = self.staging_indices_cache.len() as u32;
+        self.staging_dirty_ratio = self.staging_dirty_count as f32 / total as f32;
+        self.dirty_tracker.clear();
+    }
+
+    // ── Direct GPU SoA / staging accessors for lib.rs & tests ────
+    #[inline]
+    pub fn gpu_entity_count(&self) -> u32 {
+        self.count
+    }
+
+    #[inline]
+    pub fn gpu_transforms(&self) -> &[f32] {
+        &self.gpu_transforms[..self.count as usize * 16]
+    }
+    #[inline]
+    pub fn gpu_transforms_ptr(&self) -> *const f32 {
+        self.gpu_transforms.as_ptr()
+    }
+    #[inline]
+    pub fn gpu_transforms_f32_len(&self) -> u32 {
+        self.count * 16
+    }
+
+    #[inline]
+    pub fn gpu_bounds(&self) -> &[f32] {
+        &self.gpu_bounds[..self.count as usize * 4]
+    }
+    #[inline]
+    pub fn gpu_bounds_ptr(&self) -> *const f32 {
+        self.gpu_bounds.as_ptr()
+    }
+    #[inline]
+    pub fn gpu_bounds_f32_len(&self) -> u32 {
+        self.count * 4
+    }
+
+    #[inline]
+    pub fn gpu_render_meta(&self) -> &[u32] {
+        &self.gpu_render_meta[..self.count as usize * 2]
+    }
+    #[inline]
+    pub fn gpu_render_meta_ptr(&self) -> *const u32 {
+        self.gpu_render_meta.as_ptr()
+    }
+    #[inline]
+    pub fn gpu_render_meta_len(&self) -> u32 {
+        self.count * 2
+    }
+
+    #[inline]
+    pub fn gpu_tex_indices(&self) -> &[u32] {
+        &self.gpu_tex_indices[..self.count as usize]
+    }
+    #[inline]
+    pub fn gpu_tex_indices_ptr(&self) -> *const u32 {
+        self.gpu_tex_indices.as_ptr()
+    }
+    #[inline]
+    pub fn gpu_tex_indices_len(&self) -> u32 {
+        self.count
+    }
+
+    #[inline]
+    pub fn gpu_prim_params(&self) -> &[f32] {
+        &self.gpu_prim_params[..self.count as usize * 8]
+    }
+    #[inline]
+    pub fn gpu_prim_params_ptr(&self) -> *const f32 {
+        self.gpu_prim_params.as_ptr()
+    }
+    #[inline]
+    pub fn gpu_prim_params_f32_len(&self) -> u32 {
+        self.count * 8
+    }
+
+    #[inline]
+    pub fn gpu_entity_ids(&self) -> &[u32] {
+        &self.gpu_entity_ids[..self.count as usize]
+    }
+    #[inline]
+    pub fn gpu_entity_ids_ptr(&self) -> *const u32 {
+        self.gpu_entity_ids.as_ptr()
+    }
+    #[inline]
+    pub fn gpu_entity_ids_len(&self) -> u32 {
+        self.count
+    }
+
+    #[inline]
+    pub fn dirty_count(&self) -> u32 {
+        self.staging_dirty_count
+    }
+    #[inline]
+    pub fn dirty_ratio(&self) -> f32 {
+        self.staging_dirty_ratio
+    }
+    #[inline]
+    pub fn staging_ptr(&self) -> *const u32 {
+        if self.staging_cache.is_empty() {
+            std::ptr::null()
+        } else {
+            self.staging_cache.as_ptr()
+        }
+    }
+    #[inline]
+    pub fn staging_u32_len(&self) -> u32 {
+        self.staging_cache.len() as u32
+    }
+    #[inline]
+    pub fn staging_indices_ptr(&self) -> *const u32 {
+        if self.staging_indices_cache.is_empty() {
+            std::ptr::null()
+        } else {
+            self.staging_indices_cache.as_ptr()
+        }
+    }
+    #[inline]
+    pub fn staging_indices_len(&self) -> u32 {
+        self.staging_indices_cache.len() as u32
+    }
+
+    /// Structural invariant checker for tests.
+    pub fn assert_invariants(&self) {
+        let n = self.count as usize;
+        assert_eq!(self.gpu_transforms.len(), n * 16);
+        assert_eq!(self.gpu_bounds.len(), n * 4);
+        assert_eq!(self.gpu_render_meta.len(), n * 2);
+        assert_eq!(self.gpu_tex_indices.len(), n);
+        assert_eq!(self.gpu_prim_params.len(), n * 8);
+        assert_eq!(self.gpu_entity_ids.len(), n);
+        assert_eq!(self.flags.len(), n);
+        assert_eq!(self.pos.len(), n);
+        assert_eq!(self.rot.len(), n);
+        assert_eq!(self.scale.len(), n);
+        assert_eq!(self.velocity.len(), n);
+        assert_eq!(self.parent_ext.len(), n);
+        assert_eq!(self.first_child_ext.len(), n);
+        assert_eq!(self.next_sibling_ext.len(), n);
+        assert_eq!(self.prev_sibling_ext.len(), n);
+        assert_eq!(self.slot_to_light_idx.len(), n);
+
+        let mut actual_parented = 0u32;
+        let mut actual_nonzero_vel = 0u32;
+        let mut actual_transp = 0u32;
+        let mut actual_lights = 0usize;
+        let mut mapped = 0usize;
+
+        for (ext, slot) in self.entity_map.iter_mapped() {
+            assert!((slot as usize) < n);
+            assert_eq!(self.gpu_entity_ids[slot as usize], ext);
+            mapped += 1;
+        }
+        assert_eq!(mapped, n);
+
+        for s in 0..n {
+            let ext = self.gpu_entity_ids[s];
+            assert_eq!(self.entity_map.get(ext), Some(s as u32));
+
+            let p = self.parent_ext[s];
+            if p != NO_LINK {
+                actual_parented += 1;
+                let ps = self.entity_map.get(p).expect("parent must exist") as usize;
+                let prev = self.prev_sibling_ext[s];
+                if prev == NO_LINK {
+                    assert_eq!(self.first_child_ext[ps], ext);
+                } else {
+                    let prev_s = self.entity_map.get(prev).unwrap() as usize;
+                    assert_eq!(self.next_sibling_ext[prev_s], ext);
+                }
+                let next = self.next_sibling_ext[s];
+                if next != NO_LINK {
+                    let next_s = self.entity_map.get(next).unwrap() as usize;
+                    assert_eq!(self.prev_sibling_ext[next_s], ext);
+                }
+            } else {
+                assert_eq!(self.prev_sibling_ext[s], NO_LINK);
+                assert_eq!(self.next_sibling_ext[s], NO_LINK);
+            }
+
+            let v = self.velocity[s];
+            let has_v = v[0] != 0.0 || v[1] != 0.0 || v[2] != 0.0;
+            assert_eq!(has_v, self.has_velocity(s));
+            if has_v {
+                actual_nonzero_vel += 1;
+            }
+
+            let w1 = self.gpu_render_meta[s * 2 + 1];
+            if (w1 & RENDER_META_TRANSPARENT_BIT != 0) && (w1 & RENDER_META_HIDDEN_BIT == 0) {
+                actual_transp += 1;
+            }
+            if (w1 & RENDER_META_PRIM_TYPE_MASK) == u32::from(PRIM_TYPE_LIGHT2D) {
+                let li = self.slot_to_light_idx[s];
+                assert_ne!(li, NO_LINK);
+                assert_eq!(self.gpu_light_slots[li as usize], s as u32);
+                actual_lights += 1;
+            } else {
+                assert_eq!(self.slot_to_light_idx[s], NO_LINK);
+            }
+        }
+
+        assert_eq!(actual_parented, self.parented_count);
+        assert_eq!(actual_nonzero_vel, self.nonzero_velocity_count);
+        assert_eq!(actual_transp, self.transparent_count);
+        assert_eq!(actual_lights, self.gpu_light_slots.len());
+    }
+}
+
+impl Default for HyperionStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spawn_despawn_swap_remove_and_counters() {
+        let mut s = HyperionStore::new();
+        let s0 = s.spawn(10, true).unwrap();
+        let s1 = s.spawn(20, false).unwrap();
+        let s2 = s.spawn(30, true).unwrap();
+        assert_eq!((s0, s1, s2), (0, 1, 2));
+
+        // Mark s2 as transparent Light2D with velocity
+        s.set_render_meta_word1(
+            s2,
+            u32::from(PRIM_TYPE_LIGHT2D) | RENDER_META_TRANSPARENT_BIT,
+        );
+        s.set_velocity(s2, [1.0, 2.0, 0.0]);
+        assert_eq!(s.transparent_count(), 1);
+        assert_eq!(s.nonzero_velocity_count(), 1);
+        assert_eq!(s.gpu_light_slots(), &[2]);
+        s.assert_invariants();
+
+        // Despawn middle (ext 20 at slot 1) -> ext 30 swaps into slot 1!
+        assert!(s.despawn(20));
+        assert_eq!(s.len(), 2);
+        assert_eq!(s.slot_of(30), Some(1));
+        assert_eq!(s.gpu_light_slots(), &[1]);
+        assert_eq!(s.transparent_count(), 1);
+        assert_eq!(s.nonzero_velocity_count(), 1);
+        s.assert_invariants();
+
+        // Respawn existing id (ext 30) retires old binding cleanly
+        let s_new = s.spawn(30, true).unwrap();
+        assert_eq!(s_new, 1);
+        assert_eq!(s.transparent_count(), 0);
+        assert_eq!(s.nonzero_velocity_count(), 0);
+        assert!(s.gpu_light_slots().is_empty());
+        s.assert_invariants();
+    }
+
+    #[test]
+    fn intrusive_hierarchy_and_overflow_beyond_32_children() {
+        let mut s = HyperionStore::new();
+        s.spawn(0, true);
+        for id in 1..=50u32 {
+            s.spawn(id, true);
+            assert!(s.set_parent(id, 0));
+        }
+        assert_eq!(s.parented_count(), 50);
+        s.assert_invariants();
+
+        let mut kids = Vec::new();
+        s.collect_children_ext(s.slot_of(0).unwrap(), &mut kids);
+        assert_eq!(kids.len(), 50);
+
+        // Despawn parent orphans all 50 children in O(50)
+        assert!(s.despawn(0));
+        assert_eq!(s.parented_count(), 0);
+        s.assert_invariants();
+
+        // Cycle prevention
+        assert!(s.set_parent(2, 1));
+        assert!(s.set_parent(3, 2));
+        assert!(!s.set_parent(1, 3), "cycle must be rejected");
+        assert!(!s.set_parent(1, 1), "self-parent must be rejected");
+        s.assert_invariants();
+    }
+
+    #[test]
+    fn collect_and_cache_dirty_reuses_staging_buffers_and_packs_format1() {
+        let mut s = HyperionStore::new();
+        s.spawn(5, true);
+        s.collect_and_cache_dirty();
+        let p1 = s.staging_ptr();
+        assert_eq!(s.dirty_count(), 1);
+
+        // Clean frame -> count 0
+        s.collect_and_cache_dirty();
+        assert_eq!(s.dirty_count(), 0);
+
+        // Dirty again -> reuses staging_cache capacity!
+        s.dirty_tracker.mark_transform_dirty(0);
+        s.collect_and_cache_dirty();
+        let p2 = s.staging_ptr();
+        assert_eq!(s.dirty_count(), 1);
+        assert_eq!(p1, p2, "staging buffer should reuse allocation");
+        assert_eq!(s.staging_u32_len(), 32);
+    }
+}

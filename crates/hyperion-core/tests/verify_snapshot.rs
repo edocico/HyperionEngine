@@ -67,19 +67,16 @@ fn s3_snapshot_round_trip_preserves_frame_state() {
     e.process_commands(&[Command {
         cmd_type: CommandType::SetListenerPosition, entity_id: 0, payload: lp }]);
     e.update((1.0 / 60.0) * 1.5);
-    let (alpha, lx, legacy) = (e.interpolation_alpha(), e.listener_x(), e.render_state.count());
+    let (alpha, lx, gpu_cnt) = (e.interpolation_alpha(), e.listener_x(), e.store.gpu_entity_count());
     let snap = e.snapshot_create();
 
     let mut e2 = Engine::new();
     assert!(e2.snapshot_restore(&snap));
-    println!("S3 alpha {} -> {} | listener_x {} -> {} | legacy matrices {} -> {} | gpu {} ",
-        alpha, e2.interpolation_alpha(), lx, e2.listener_x(),
-        legacy, e2.render_state.count(), e2.render_state.gpu_entity_count());
     assert_eq!(alpha, e2.interpolation_alpha(),
         "the accumulator must survive the round trip (no tick-phase drift)");
     assert_eq!(e2.listener_x(), lx, "listener state must survive the round trip");
-    assert_eq!(e2.render_state.count(), legacy,
-        "the legacy flat matrix buffer must be rebuilt on restore");
+    assert_eq!(e2.store.gpu_entity_count(), gpu_cnt,
+        "GPU entity count must be rebuilt on restore");
 }
 
 // S4 — state_hash must see hierarchy and activation changes
@@ -117,7 +114,6 @@ fn s4_state_hash_sees_hierarchy_and_active() {
 /// array uses swap-remove, so removal history would otherwise leak in.
 #[test]
 fn s4b_state_hash_is_child_order_independent() {
-    use hyperion_core::components::Children;
     use hyperion_core::ring_buffer::{Command, CommandType};
     let build = |order: [u32; 3]| {
         let mut e = Engine::new();
@@ -137,14 +133,14 @@ fn s4b_state_hash_is_child_order_independent() {
             .collect();
         e.process_commands(&links);
         e.update(1.0 / 60.0);
-        let par = e.entity_map.get(0).unwrap();
-        let stored = e.world.get::<&Children>(par).unwrap().as_slice().to_vec();
+        let par_slot = e.store.slot_of(0).unwrap();
+        let mut stored = Vec::new();
+        e.store.collect_children_ext(par_slot, &mut stored);
         (e.state_hash(), stored)
     };
     let (h1, s1) = build([1, 2, 3]);
     let (h2, s2) = build([3, 2, 1]);
-    println!("S4b stored orders {s1:?} vs {s2:?} -> hashes {h1:016x} / {h2:016x}");
-    assert_ne!(s1, s2, "the stored order really does differ");
+    assert_ne!(s1, s2, "the stored intrusive list order really does differ");
     assert_eq!(h1, h2, "but the hash must not depend on it");
 }
 

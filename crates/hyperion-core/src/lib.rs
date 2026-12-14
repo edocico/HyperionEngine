@@ -4,7 +4,9 @@ use wasm_bindgen::prelude::*;
 
 pub mod command_processor;
 pub mod components;
+pub mod dirty_tracker;
 pub mod engine;
+pub mod entity_map;
 #[cfg(feature = "physics-2d")]
 pub mod physics;
 /// Re-export of the Rapier2D types the physics API exposes, so integration
@@ -14,8 +16,8 @@ pub mod physics;
 pub use rapier2d;
 #[cfg(feature = "physics-2d")]
 pub mod physics_commands;
-pub mod render_state;
 pub mod ring_buffer;
+pub mod store;
 pub mod systems;
 
 use engine::Engine;
@@ -100,43 +102,6 @@ pub fn engine_tick_count() -> u64 {
     unsafe { (*addr_of_mut!(ENGINE)).as_ref().map_or(0, |e| e.tick_count()) }
 }
 
-/// Returns the number of active entities with render data.
-#[wasm_bindgen]
-pub fn engine_render_state_count() -> u32 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(0, |e| e.render_state.count())
-    }
-}
-
-/// Returns a pointer to the model matrix buffer in WASM linear memory.
-/// The buffer contains `engine_render_state_count() * 16` f32 values
-/// (each matrix is 16 floats, column-major).
-///
-/// The pointer is valid until the next call to `engine_update()`.
-#[wasm_bindgen]
-pub fn engine_render_state_ptr() -> *const f32 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(std::ptr::null(), |e| e.render_state.as_ptr())
-    }
-}
-
-/// Returns total f32 count in render state (count * 16).
-#[wasm_bindgen]
-pub fn engine_render_state_f32_len() -> u32 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(0, |e| e.render_state.f32_len())
-    }
-}
-
 /// Pointer to the transforms buffer (16 f32 per entity, mat4x4).
 #[wasm_bindgen]
 pub fn engine_gpu_transforms_ptr() -> *const f32 {
@@ -144,7 +109,7 @@ pub fn engine_gpu_transforms_ptr() -> *const f32 {
     unsafe {
         (*addr_of_mut!(ENGINE))
             .as_ref()
-            .map_or(std::ptr::null(), |e| e.render_state.gpu_transforms_ptr())
+            .map_or(std::ptr::null(), |e| e.store.gpu_transforms_ptr())
     }
 }
 
@@ -155,7 +120,7 @@ pub fn engine_gpu_transforms_f32_len() -> u32 {
     unsafe {
         (*addr_of_mut!(ENGINE))
             .as_ref()
-            .map_or(0, |e| e.render_state.gpu_transforms_f32_len())
+            .map_or(0, |e| e.store.gpu_transforms_f32_len())
     }
 }
 
@@ -166,7 +131,7 @@ pub fn engine_gpu_bounds_ptr() -> *const f32 {
     unsafe {
         (*addr_of_mut!(ENGINE))
             .as_ref()
-            .map_or(std::ptr::null(), |e| e.render_state.gpu_bounds_ptr())
+            .map_or(std::ptr::null(), |e| e.store.gpu_bounds_ptr())
     }
 }
 
@@ -177,7 +142,7 @@ pub fn engine_gpu_bounds_f32_len() -> u32 {
     unsafe {
         (*addr_of_mut!(ENGINE))
             .as_ref()
-            .map_or(0, |e| e.render_state.gpu_bounds_f32_len())
+            .map_or(0, |e| e.store.gpu_bounds_f32_len())
     }
 }
 
@@ -188,7 +153,7 @@ pub fn engine_gpu_render_meta_ptr() -> *const u32 {
     unsafe {
         (*addr_of_mut!(ENGINE))
             .as_ref()
-            .map_or(std::ptr::null(), |e| e.render_state.gpu_render_meta_ptr())
+            .map_or(std::ptr::null(), |e| e.store.gpu_render_meta_ptr())
     }
 }
 
@@ -199,7 +164,7 @@ pub fn engine_gpu_render_meta_len() -> u32 {
     unsafe {
         (*addr_of_mut!(ENGINE))
             .as_ref()
-            .map_or(0, |e| e.render_state.gpu_render_meta_len())
+            .map_or(0, |e| e.store.gpu_render_meta_len())
     }
 }
 
@@ -210,7 +175,7 @@ pub fn engine_gpu_entity_count() -> u32 {
     unsafe {
         (*addr_of_mut!(ENGINE))
             .as_ref()
-            .map_or(0, |e| e.render_state.gpu_entity_count())
+            .map_or(0, |e| e.store.gpu_entity_count())
     }
 }
 
@@ -223,7 +188,7 @@ pub fn engine_gpu_tex_indices_ptr() -> *const u32 {
     unsafe {
         (*addr_of_mut!(ENGINE))
             .as_ref()
-            .map_or(std::ptr::null(), |e| e.render_state.gpu_tex_indices_ptr())
+            .map_or(std::ptr::null(), |e| e.store.gpu_tex_indices_ptr())
     }
 }
 
@@ -234,7 +199,7 @@ pub fn engine_gpu_tex_indices_len() -> u32 {
     unsafe {
         (*addr_of_mut!(ENGINE))
             .as_ref()
-            .map_or(0, |e| e.render_state.gpu_tex_indices_len())
+            .map_or(0, |e| e.store.gpu_tex_indices_len())
     }
 }
 
@@ -245,7 +210,7 @@ pub fn engine_gpu_prim_params_ptr() -> *const f32 {
     unsafe {
         (*addr_of_mut!(ENGINE))
             .as_ref()
-            .map_or(std::ptr::null(), |e| e.render_state.gpu_prim_params_ptr())
+            .map_or(std::ptr::null(), |e| e.store.gpu_prim_params_ptr())
     }
 }
 
@@ -256,7 +221,7 @@ pub fn engine_gpu_prim_params_f32_len() -> u32 {
     unsafe {
         (*addr_of_mut!(ENGINE))
             .as_ref()
-            .map_or(0, |e| e.render_state.gpu_prim_params_f32_len())
+            .map_or(0, |e| e.store.gpu_prim_params_f32_len())
     }
 }
 
@@ -269,7 +234,7 @@ pub fn engine_gpu_entity_ids_ptr() -> *const u32 {
     unsafe {
         (*addr_of_mut!(ENGINE))
             .as_ref()
-            .map_or(std::ptr::null(), |e| e.render_state.gpu_entity_ids_ptr())
+            .map_or(std::ptr::null(), |e| e.store.gpu_entity_ids_ptr())
     }
 }
 
@@ -280,20 +245,18 @@ pub fn engine_gpu_entity_ids_len() -> u32 {
     unsafe {
         (*addr_of_mut!(ENGINE))
             .as_ref()
-            .map_or(0, |e| e.render_state.gpu_entity_ids_len())
+            .map_or(0, |e| e.store.gpu_entity_ids_len())
     }
 }
 
-/// Live rows whose render meta carries the Transparent bit (bit 8),
-/// recounted every frame (phase 5b). It sizes the transparent sort's gather:
-/// an upper bound, since transparent Light2D rows count too.
+/// Live rows whose render meta carries the Transparent bit (bit 8).
 #[wasm_bindgen]
 pub fn engine_gpu_transparent_count() -> u32 {
     // SAFETY: wasm32 is single-threaded; nothing else holds a reference to ENGINE.
     unsafe {
         (*addr_of_mut!(ENGINE))
             .as_ref()
-            .map_or(0, |e| e.render_state.transparent_count())
+            .map_or(0, |e| e.store.transparent_count())
     }
 }
 
@@ -310,29 +273,6 @@ pub fn engine_gpu_entity_ids_generation() -> u32 {
     }
 }
 
-/// Pointer to the depth buffer (1 f32 per entity: `Depth`, else `Position.z`).
-/// No TS consumer: the transparent sort keys on the world z in `entity-bounds`.
-#[wasm_bindgen]
-pub fn engine_gpu_depths_ptr() -> *const f32 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(std::ptr::null(), |e| e.render_state.gpu_depths_ptr())
-    }
-}
-
-/// Number of f32 values in the depths buffer.
-#[wasm_bindgen]
-pub fn engine_gpu_depths_f32_len() -> usize {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(0, |e| e.render_state.gpu_depths_f32_len())
-    }
-}
-
 // ── Dirty staging WASM exports ──────────────────────────────────
 
 /// Returns the number of dirty entities from the last staging collection.
@@ -342,7 +282,7 @@ pub fn engine_dirty_count() -> u32 {
     unsafe {
         (*addr_of_mut!(ENGINE))
             .as_ref()
-            .map_or(0, |e| e.render_state.dirty_count())
+            .map_or(0, |e| e.store.dirty_count())
     }
 }
 
@@ -353,7 +293,7 @@ pub fn engine_dirty_ratio() -> f32 {
     unsafe {
         (*addr_of_mut!(ENGINE))
             .as_ref()
-            .map_or(0.0, |e| e.render_state.dirty_ratio())
+            .map_or(0.0, |e| e.store.dirty_ratio())
     }
 }
 
@@ -364,7 +304,7 @@ pub fn engine_staging_ptr() -> *const u32 {
     unsafe {
         (*addr_of_mut!(ENGINE))
             .as_ref()
-            .map_or(std::ptr::null(), |e| e.render_state.staging_ptr())
+            .map_or(std::ptr::null(), |e| e.store.staging_ptr())
     }
 }
 
@@ -375,7 +315,7 @@ pub fn engine_staging_u32_len() -> u32 {
     unsafe {
         (*addr_of_mut!(ENGINE))
             .as_ref()
-            .map_or(0, |e| e.render_state.staging_u32_len())
+            .map_or(0, |e| e.store.staging_u32_len())
     }
 }
 
@@ -386,7 +326,7 @@ pub fn engine_staging_indices_ptr() -> *const u32 {
     unsafe {
         (*addr_of_mut!(ENGINE))
             .as_ref()
-            .map_or(std::ptr::null(), |e| e.render_state.staging_indices_ptr())
+            .map_or(std::ptr::null(), |e| e.store.staging_indices_ptr())
     }
 }
 
@@ -397,7 +337,7 @@ pub fn engine_staging_indices_len() -> u32 {
     unsafe {
         (*addr_of_mut!(ENGINE))
             .as_ref()
-            .map_or(0, |e| e.render_state.staging_indices_len())
+            .map_or(0, |e| e.store.staging_indices_len())
     }
 }
 
@@ -407,18 +347,18 @@ pub fn engine_compact_entity_map() {
     // SAFETY: wasm32 is single-threaded; no concurrent access.
     unsafe {
         if let Some(ref mut e) = *addr_of_mut!(ENGINE) {
-            e.entity_map.shrink_to_fit();
+            e.store.entity_map.shrink_to_fit();
         }
     }
 }
 
-/// Compact the render state by releasing excess buffer memory.
+/// Compact the render state / store by releasing excess buffer memory.
 #[wasm_bindgen]
 pub fn engine_compact_render_state() {
     // SAFETY: wasm32 is single-threaded; no concurrent access.
     unsafe {
         if let Some(ref mut e) = *addr_of_mut!(ENGINE) {
-            e.render_state.shrink_to_fit();
+            e.store.shrink_to_fit();
         }
     }
 }
@@ -430,7 +370,7 @@ pub fn engine_entity_map_capacity() -> u32 {
     unsafe {
         (*addr_of_mut!(ENGINE))
             .as_ref()
-            .map_or(0, |e| e.entity_map.capacity() as u32)
+            .map_or(0, |e| e.store.entity_map.capacity() as u32)
     }
 }
 
