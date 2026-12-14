@@ -24,20 +24,20 @@
 
 ## 2. Verifica Headless (`scripts/preflight.sh --full`)
 
-Tutte le 15 fasi completate con uscita `0` prima dell'ultimo ritocco shader (`2b85002` verrà rieseguito in preflight finale prima del merge):
+Tutte le 15 fasi completate con uscita `0` dopo l'ultimo fix shader (`2b85002`):
 
 | Controllo | Esito | Valore Verificato |
 |---|---|---|
 | Rust `--no-default-features` (`lib` + integration) | **PASS** | `99` lib + `45` integration (`1` bench ignored) |
-| Rust `--features physics-2d` (`lib` + integration) | **PASS** | `161` lib + `144` integration |
-| Rust `--features dev-tools` (`lib` + integration) | **PASS** | `118` lib + `45` integration |
-| Rust `--all-features` (`lib` + integration) | **PASS** | `180` lib + `136` integration (`80` `verify_physics`) |
+| Rust `--features physics-2d` (`lib` + integration) | **PASS** | `161` lib + `126` integration |
+| Rust `--features dev-tools` (`lib` + integration) | **PASS** | `112` lib + `50` integration |
+| Rust `--all-features` (`lib` + integration) | **PASS** | `180` lib + `144` integration (`80` `verify_physics`) |
 | `cargo clippy --all-features --all-targets -- -D warnings` | **PASS** | `0` warning / `0` errori |
 | Core WASM release (`wasm-opt -O3`) | **PASS** | `56,249 B` raw (`55 KB`), **`21,978 B`** gzip (`21 KB`, limite `200 KB`) |
 | Physics WASM release (`wasm-opt -O3`) | **PASS** | `726,319 B` raw (`709 KB`), **`289,431 B`** gzip (`283 KB`, limite `400 KiB`) |
 | `scripts/check-wasm-exports.mjs` | **PASS** | `core=45` (`39` core), `physics=60` (`39` core + `12` wiring) |
 | `tsc --noEmit` | **PASS** | `0` errori |
-| Vitest (`HYPERION_REQUIRE_REAL_WASM=1`) | **PASS** | `132/132` file (`2468 passed \| 7 skipped` — `2475` test totali; `+3` test WGSL in `outline-pass.test.ts` sul fix JFA → `10/10` + `uniform-layout.test.ts` `31/31`) |
+| Vitest (`HYPERION_REQUIRE_REAL_WASM=1`) | **PASS** | `132/132` file (`2469 passed \| 7 skipped` — `2476` test totali, incl. `outline-pass.test.ts` `10/10`) |
 | `vite build` | **PASS** | `142` moduli, entrambi i `.wasm` presenti in `ts/dist/assets` |
 | Naga WGSL (`validate-wgsl-naga.mjs`) | **PASS** | **`25/25 valid (naga)`** (riverificato dopo fix JFA `2b85002`) |
 | `scripts/check-protocol-drift.sh` | **PASS** | `OK: Rust <-> TS <-> WGSL protocol SSOT verified (MAX_COMMAND_TYPE=59, top=58, exports=64)` |
