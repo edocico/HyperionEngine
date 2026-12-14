@@ -26,6 +26,13 @@ export interface FlushStats {
   coalescedCount: number;
   /** Pending overwrites purged because the entity was despawned. */
   purgedByDespawn: number;
+  /** Overwrite commands dropped in 'drop' backpressure mode when the ring buffer was full. */
+  droppedCount: number;
+}
+
+export interface BackpressuredProducerOptions {
+  mode?: BackpressureMode;
+  onOverflow?: (count: number) => void;
 }
 
 function isNonCoalescable(cmd: CommandType): boolean {
@@ -264,16 +271,18 @@ export class PrioritizedCommandQueue {
     rb: RingBufferProducer,
     tap?: ((type: number, entityId: number, payload: Uint8Array) => void) | null,
     onDespawnWritten?: ((entityId: number) => void) | null,
+    mode: BackpressureMode = 'retry-queue',
   ): FlushStats {
     const stats: FlushStats = {
       writtenCount: 0,
       coalescedCount: this._coalescedCount,
       purgedByDespawn: this._purgedByDespawn,
+      droppedCount: 0,
     };
     this._coalescedCount = 0;
     this._purgedByDespawn = 0;
 
-    // Critical first
+    // Critical first (never dropped even under 'drop' backpressure).
     let i = 0;
     for (; i < this.critical.length; i++) {
       const c = this.critical[i];
@@ -290,12 +299,23 @@ export class PrioritizedCommandQueue {
     this.critical.splice(0, i);
 
     // Do not attempt overwrites if any criticals remain unwritten.
-    if (this.critical.length > 0) return stats;
+    if (this.critical.length > 0) {
+      if (mode === 'drop' && this.overwrites.size > 0) {
+        stats.droppedCount = this.overwrites.size;
+        this.overwrites.clear();
+        this.childrenOf.clear();
+      }
+      return stats;
+    }
 
     // Overwrites
     const toDelete: number[] = [];
+    let overflowed = false;
     for (const [key, c] of this.overwrites) {
-      if (!rb.tryWriteCommand(c.cmd, c.entityId, c.payload)) break;
+      if (!rb.tryWriteCommand(c.cmd, c.entityId, c.payload)) {
+        overflowed = true;
+        break;
+      }
       stats.writtenCount++;
       toDelete.push(key);
       // The entry is in hand: unindex here rather than look it up again below
@@ -308,8 +328,14 @@ export class PrioritizedCommandQueue {
         tap(c.cmd, c.entityId, bytes);
       }
     }
-    for (const key of toDelete) {
-      this.overwrites.delete(key);
+    if (overflowed && mode === 'drop') {
+      stats.droppedCount = this.overwrites.size - toDelete.length;
+      this.overwrites.clear();
+      this.childrenOf.clear();
+    } else {
+      for (const key of toDelete) {
+        this.overwrites.delete(key);
+      }
     }
 
     return stats;
@@ -336,6 +362,9 @@ export class PrioritizedCommandQueue {
 export class BackpressuredProducer {
   private readonly inner: RingBufferProducer;
   private readonly queue = new PrioritizedCommandQueue();
+  private readonly mode: BackpressureMode;
+  private readonly onOverflow?: (count: number) => void;
+  private _totalDroppedCount = 0;
   private recordingTap: ((type: number, entityId: number, payload: Uint8Array) => void) | null = null;
   private despawnWritten: ((entityId: number) => void) | null = null;
   private referenceGuard: ((entityId: number) => boolean) | null = null;
@@ -343,8 +372,10 @@ export class BackpressuredProducer {
   /** True from a flush that left commands queued until one drains the queue (noteDeferral). */
   private deferring = false;
 
-  constructor(inner: RingBufferProducer) {
+  constructor(inner: RingBufferProducer, options: BackpressuredProducerOptions = {}) {
     this.inner = inner;
+    this.mode = options.mode ?? 'retry-queue';
+    this.onOverflow = options.onOverflow;
   }
 
   setRecordingTap(tap: ((type: number, entityId: number, payload: Uint8Array) => void) | null): void {
@@ -382,12 +413,39 @@ export class BackpressuredProducer {
     return this.queue.criticalCount + this.queue.overwriteCount;
   }
 
+  get totalDroppedCount(): number {
+    return this._totalDroppedCount;
+  }
+
+  get overflowCount(): number {
+    return this.pendingCount + this._totalDroppedCount;
+  }
+
+  get ringBufferCapacity(): number {
+    return this.inner.capacityBytes;
+  }
+
+  get backpressureMode(): BackpressureMode {
+    return this.mode;
+  }
+
   get freeSpace(): number {
     return this.inner.freeSpace;
   }
 
   flush(): FlushStats {
-    const stats = this.queue.drainTo(this.inner, this.recordingTap, this.despawnWritten);
+    const stats = this.queue.drainTo(this.inner, this.recordingTap, this.despawnWritten, this.mode);
+    if (stats.droppedCount > 0) {
+      this._totalDroppedCount += stats.droppedCount;
+      this.inner.recordOverflow(stats.droppedCount);
+    }
+    const overflowed = stats.droppedCount + this.pendingCount;
+    if (overflowed > 0) {
+      if (stats.droppedCount === 0 && !this.deferring) {
+        this.inner.recordOverflow(this.pendingCount);
+      }
+      this.onOverflow?.(overflowed);
+    }
     this.noteDeferral();
     return stats;
   }

@@ -86,11 +86,8 @@ function defaultConfig(): ResolvedConfig {
     maxEntities: 100_000,
     commandBufferSize: 64 * 1024,
     backpressure: 'retry-queue',
-    fixedTimestep: 1 / 60,
     preferredMode: 'auto',
     scatterThreshold: 0.3,
-    textureStreaming: false,
-    streamingBudgetBytesPerFrame: 256 * 1024,
     physicsConfig: { unitsPerMeter: 1, gravity: { x: 0, y: -9.81 } },
     physics: false,
   };

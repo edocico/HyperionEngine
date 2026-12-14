@@ -1,7 +1,7 @@
 import { ExecutionMode } from "./capabilities";
 import type { LightingQuality } from "./lighting-api";
 import type { ResolvedPhysicsConfig } from "./types";
-import type { DirectWasmEngine } from "./protocol.generated";
+import { RING_DEFAULT_CAPACITY, type DirectWasmEngine } from "./protocol.generated";
 import {
   BUILD_META,
   EMPTY_WASM_FEATURES,
@@ -31,7 +31,7 @@ import {
   RingBufferProducer,
   extractUnread,
 } from "./ring-buffer";
-import { BackpressuredProducer } from "./backpressure";
+import { BackpressuredProducer, type BackpressureMode } from "./backpressure";
 import { WorkerSupervisor } from "./supervisor";
 import { TickSequencer } from "./tick-sequencer";
 import {
@@ -51,9 +51,11 @@ export interface BridgeOptions {
   build?: WasmBuild;
   physicsConfig?: ResolvedPhysicsConfig;
   onDeviceLost?: (reason: string) => void;
+  commandBufferSize?: number;
+  backpressure?: BackpressureMode;
+  onOverflow?: (count: number) => void;
+  scatterThreshold?: number;
 }
-
-const RING_BUFFER_CAPACITY = 64 * 1024; // 64KB command buffer
 
 /** Render state transferred from the engine each frame (SoA layout). */
 export interface GPURenderState {
@@ -211,9 +213,12 @@ export function createWorkerBridge(
   options: BridgeOptions = {},
 ): EngineBridge {
   const build: WasmBuild = options.build ?? "core";
-  const sab = createRingBuffer(RING_BUFFER_CAPACITY) as SharedArrayBuffer;
+  const sab = createRingBuffer(options.commandBufferSize ?? RING_DEFAULT_CAPACITY) as SharedArrayBuffer;
   const producer = new RingBufferProducer(sab);
-  const commandBuffer = new BackpressuredProducer(producer);
+  const commandBuffer = new BackpressuredProducer(producer, {
+    mode: options.backpressure,
+    onOverflow: options.onOverflow,
+  });
 
   const supervisor = new WorkerSupervisor(sab, {
     // TODO(Phase 5): escalate to worker restart or user-visible error state
@@ -397,9 +402,12 @@ export function createFullIsolationBridge(
   options: BridgeOptions = {},
 ): EngineBridge {
   const build: WasmBuild = options.build ?? "core";
-  const sab = createRingBuffer(RING_BUFFER_CAPACITY) as SharedArrayBuffer;
+  const sab = createRingBuffer(options.commandBufferSize ?? RING_DEFAULT_CAPACITY) as SharedArrayBuffer;
   const producer = new RingBufferProducer(sab);
-  const commandBuffer = new BackpressuredProducer(producer);
+  const commandBuffer = new BackpressuredProducer(producer, {
+    mode: options.backpressure,
+    onOverflow: options.onOverflow,
+  });
 
   const supervisor = new WorkerSupervisor(sab, {
     // TODO(Phase 5): escalate to worker restart or user-visible error state
@@ -478,6 +486,7 @@ export function createFullIsolationBridge(
           width: Math.max(1, Math.floor(canvas.clientWidth * dpr)),
           height: Math.max(1, Math.floor(canvas.clientHeight * dpr)),
           ecsPort: channel.port2,
+          ...(options.scatterThreshold !== undefined ? { scatterThreshold: options.scatterThreshold } : {}),
         },
         [offscreen, channel.port2],
       );
@@ -702,9 +711,12 @@ export async function createDirectBridge(
   options: BridgeOptions = {},
 ): Promise<EngineBridge> {
   const build: WasmBuild = options.build ?? "core";
-  const buffer = createRingBuffer(RING_BUFFER_CAPACITY);
+  const buffer = createRingBuffer(options.commandBufferSize ?? RING_DEFAULT_CAPACITY);
   const producer = new RingBufferProducer(buffer as SharedArrayBuffer);
-  const commandBuffer = new BackpressuredProducer(producer);
+  const commandBuffer = new BackpressuredProducer(producer, {
+    mode: options.backpressure,
+    onOverflow: options.onOverflow,
+  });
 
   const { glue } = await loadWasm(build);
   const wasmFeatures = featuresOf(glue);

@@ -8,6 +8,7 @@ import {
   MAX_EXTERNAL_ID,
   MAX_GPU_ENTITIES,
   RING_DEFAULT_CAPACITY,
+  RING_MIN_CAPACITY,
 } from './protocol.generated';
 
 export { MAX_EXTERNAL_ID, MAX_GPU_ENTITIES, FIXED_TIMESTEP };
@@ -111,17 +112,13 @@ export interface HyperionConfig {
   maxEntities?: number;
   commandBufferSize?: number;
   backpressure?: BackpressureMode;
-  fixedTimestep?: number;
   preferredMode?: 'auto' | 'A' | 'B' | 'C';
   onModeChange?: (from: string, to: string, reason: string) => void;
-  onOverflow?: (dropped: number) => void;
+  /** Called on any flush that overflows the ring buffer, with `droppedCount + pendingCount`. */
+  onOverflow?: (count: number) => void;
   onDeviceLost?: (reason: string) => void;
   /** Dirty ratio threshold for scatter upload vs full upload. Default 0.3 */
   scatterThreshold?: number;
-  /** Enable progressive texture streaming via HTTP Range requests. Default: false. */
-  textureStreaming?: boolean;
-  /** Max bytes fetched per frame for texture streaming. Default: 256KB. */
-  streamingBudgetBytesPerFrame?: number;
   /**
    * The physics world's scale and gravity. Default: y-up at one world unit
    * per meter, gravity (0, -9.81). `validateConfig` fills the defaults and
@@ -160,14 +157,11 @@ export interface ResolvedConfig {
   maxEntities: number;
   commandBufferSize: number;
   backpressure: BackpressureMode;
-  fixedTimestep: number;
   preferredMode: 'auto' | 'A' | 'B' | 'C';
   onModeChange?: (from: string, to: string, reason: string) => void;
-  onOverflow?: (dropped: number) => void;
+  onOverflow?: (count: number) => void;
   onDeviceLost?: (reason: string) => void;
   scatterThreshold: number;
-  textureStreaming: boolean;
-  streamingBudgetBytesPerFrame: number;
   physicsConfig: ResolvedPhysicsConfig;
   physics: false | '2d';
 }
@@ -233,11 +227,29 @@ export function validateConfig(config: HyperionConfig): ResolvedConfig {
     throw new Error('canvas is required');
   }
   const maxEntities = config.maxEntities ?? MAX_GPU_ENTITIES;
-  if (maxEntities <= 0) {
-    throw new Error('maxEntities must be > 0');
+  if (!Number.isInteger(maxEntities) || maxEntities <= 0) {
+    throw new Error('maxEntities must be a positive integer');
   }
   if (maxEntities > MAX_GPU_ENTITIES) {
     throw new Error(`maxEntities (${maxEntities}) exceeds MAX_GPU_ENTITIES (${MAX_GPU_ENTITIES}): the GPU buffers hold that many rows`);
+  }
+  const commandBufferSize = config.commandBufferSize ?? RING_DEFAULT_CAPACITY;
+  if (!Number.isInteger(commandBufferSize) || commandBufferSize < RING_MIN_CAPACITY || commandBufferSize % 4 !== 0) {
+    throw new Error(
+      `commandBufferSize must be an integer >= ${RING_MIN_CAPACITY} and a multiple of 4, got ${String(commandBufferSize)}`,
+    );
+  }
+  const backpressure = config.backpressure ?? 'retry-queue';
+  if (backpressure !== 'retry-queue' && backpressure !== 'drop') {
+    throw new Error(`Invalid backpressure mode '${String(backpressure)}': expected 'retry-queue' or 'drop'`);
+  }
+  const preferredMode = config.preferredMode ?? 'auto';
+  if (preferredMode !== 'auto' && preferredMode !== 'A' && preferredMode !== 'B' && preferredMode !== 'C') {
+    throw new Error(`Invalid preferredMode '${String(preferredMode)}': expected 'auto', 'A', 'B', or 'C'`);
+  }
+  const scatterThreshold = config.scatterThreshold ?? 0.3;
+  if (!Number.isFinite(scatterThreshold) || scatterThreshold < 0 || scatterThreshold > 1) {
+    throw new Error(`scatterThreshold must be a finite number in [0, 1], got ${String(scatterThreshold)}`);
   }
   const physics = config.physics === undefined ? false : config.physics;
   if (physics !== false && physics !== '2d') {
@@ -246,16 +258,13 @@ export function validateConfig(config: HyperionConfig): ResolvedConfig {
   return {
     canvas: config.canvas,
     maxEntities,
-    commandBufferSize: config.commandBufferSize ?? RING_DEFAULT_CAPACITY,
-    backpressure: config.backpressure ?? 'retry-queue',
-    fixedTimestep: config.fixedTimestep ?? FIXED_TIMESTEP,
-    preferredMode: config.preferredMode ?? 'auto',
+    commandBufferSize,
+    backpressure,
+    preferredMode,
     onModeChange: config.onModeChange,
     onOverflow: config.onOverflow,
     onDeviceLost: config.onDeviceLost,
-    scatterThreshold: config.scatterThreshold ?? 0.3,
-    textureStreaming: config.textureStreaming ?? false,
-    streamingBudgetBytesPerFrame: config.streamingBudgetBytesPerFrame ?? 256 * 1024,
+    scatterThreshold,
     physicsConfig: resolvePhysicsConfig(config.physicsConfig),
     physics,
   };

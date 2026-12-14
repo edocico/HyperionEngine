@@ -3,7 +3,7 @@ import {
   selectExecutionMode,
   ExecutionMode,
 } from './capabilities';
-import type { EngineBridge } from './worker-bridge';
+import type { EngineBridge, BridgeOptions } from './worker-bridge';
 import {
   createWorkerBridge,
   createDirectBridge,
@@ -29,7 +29,7 @@ import type {
   CompactOptions, SpawnOptions, LoadTextureOptions, TextureInfo,
   TiledTexture, StandaloneTexture, KTX2Variants, PostProcessingOptions,
 } from './types';
-import { validateConfig, spawnIs2D } from './types';
+import { validateConfig, spawnIs2D, FIXED_TIMESTEP } from './types';
 import { EntityIdAllocator, type IdOwner } from './entity-id-allocator';
 import { EntityHandle } from './entity-handle';
 import { GameLoop } from './game-loop';
@@ -217,15 +217,23 @@ export class Hyperion implements Disposable {
     }
 
     const build: WasmBuild = config.physics === '2d' ? 'physics' : 'core';
-    const bridgeOptions = { build, physicsConfig: config.physicsConfig };
+    const bridgeOptions: BridgeOptions = {
+      build,
+      physicsConfig: config.physicsConfig,
+      commandBufferSize: config.commandBufferSize,
+      backpressure: config.backpressure,
+      onOverflow: config.onOverflow,
+    };
 
     let bridge: EngineBridge | null = null;
     let rendererOnMain = true;
+    const degradeReasons: string[] = [];
 
     for (const mode of fallbackChain) {
       try {
         if (mode === ExecutionMode.FullIsolation) {
           if (!caps.sharedArrayBuffer || !caps.offscreenCanvas) {
+            degradeReasons.push('SharedArrayBuffer or OffscreenCanvas unavailable');
             console.warn('[Hyperion] SharedArrayBuffer or OffscreenCanvas unavailable, skipping Mode A');
             continue;
           }
@@ -233,12 +241,22 @@ export class Hyperion implements Disposable {
           // so verify WebGPU works before committing the canvas to a worker.
           const adapter = await navigator.gpu?.requestAdapter();
           if (!adapter) {
+            degradeReasons.push('No WebGPU adapter on main thread');
             console.warn('[Hyperion] No WebGPU adapter on main thread, skipping Mode A');
             continue;
           }
-          bridge = createFullIsolationBridge(config.canvas, { ...bridgeOptions, onDeviceLost: config.onDeviceLost });
+          bridge = createFullIsolationBridge(config.canvas, {
+            ...bridgeOptions,
+            onDeviceLost: config.onDeviceLost,
+            scatterThreshold: config.scatterThreshold,
+          });
           rendererOnMain = false;
-        } else if (mode === ExecutionMode.PartialIsolation && caps.sharedArrayBuffer) {
+        } else if (mode === ExecutionMode.PartialIsolation) {
+          if (!caps.sharedArrayBuffer) {
+            degradeReasons.push('SharedArrayBuffer unavailable for Mode B');
+            console.warn('[Hyperion] SharedArrayBuffer unavailable, skipping Mode B');
+            continue;
+          }
           bridge = createWorkerBridge(bridgeOptions);
           rendererOnMain = true;
         } else {
@@ -254,6 +272,7 @@ export class Hyperion implements Disposable {
         if (err instanceof WasmBuildError || (err instanceof WorkerStartError && err.canvasTransferred)) {
           throw err;
         }
+        degradeReasons.push(err instanceof Error ? err.message : String(err));
         console.warn(`[Hyperion] Mode ${mode} failed, trying next fallback:`, err);
       }
     }
@@ -278,6 +297,13 @@ export class Hyperion implements Disposable {
     }
     if (config.physics === false && features.physics2d) {
       console.warn("[Hyperion] Loaded WASM build includes physics-2d even though config.physics is false");
+    }
+    if (bridge.mode !== preferredMode) {
+      config.onModeChange?.(
+        preferredMode,
+        bridge.mode,
+        degradeReasons.join('; ') || 'Fallback to lower execution mode',
+      );
     }
 
     let renderer: Renderer | null = null;
@@ -368,7 +394,7 @@ export class Hyperion implements Disposable {
         const features = self.wasmFeatures;
         self.recorder = new CommandTapeRecorder({
           ...config,
-          tickRate: self.config.fixedTimestep,
+          tickRate: FIXED_TIMESTEP,
           wasmFeatures: features,
           ...(features.physics2d ? { physicsConfig: self.config.physicsConfig } : {}),
         });
@@ -528,7 +554,7 @@ export class Hyperion implements Disposable {
       entityCount: this.entityCount,
       mode: this.mode,
       tickCount: this.bridge.latestRenderState?.tickCount ?? 0,
-      overflowCount: this.bridge.commandBuffer.pendingCount,
+      overflowCount: this.bridge.commandBuffer.overflowCount ?? this.bridge.commandBuffer.pendingCount,
       frameDt: this.loop.frameDt,
       frameTimeAvg: this.loop.frameTimeAvg,
       frameTimeMax: this.loop.frameTimeMax,

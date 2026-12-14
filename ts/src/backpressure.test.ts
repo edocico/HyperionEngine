@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { PrioritizedCommandQueue, BackpressuredProducer, PHYSICS_ONLY_COMMANDS } from './backpressure';
 import { PHYSICS_ONLY_COMMANDS as PROTO_PHYSICS_ONLY } from './protocol.generated';
-import { RingBufferProducer, CommandType, extractUnread, PAYLOAD_SIZES } from './ring-buffer';
+import { RingBufferProducer, CommandType, extractUnread, PAYLOAD_SIZES, OVERFLOW_COUNTER_OFFSET } from './ring-buffer';
 
 describe('PrioritizedCommandQueue', () => {
   it('should enqueue critical commands and never drop them', () => {
@@ -1537,5 +1537,96 @@ describe('PHYSICS_ONLY_COMMANDS and setAbsentPhysicsHook (P14)', () => {
     const { bytes: afterDespawn } = extractUnread(sab);
     expect(afterDespawn[0]).toBe(CommandType.DespawnEntity);
     expect(afterDespawn.length).toBe(5);
+  });
+
+  it('drop mode drops unwritten overwrites, clears childrenOf, and preserves criticals (P5)', () => {
+    // Capacity = 64 bytes -> max usable = 63 bytes.
+    const sab = new SharedArrayBuffer(32 + 64);
+    const header = new Int32Array(sab, 0, 8);
+    const rb = new RingBufferProducer(sab);
+    const q = new PrioritizedCommandQueue();
+
+    // Entity 1 SetParent (9 bytes) + 4x SetPosition (17 bytes each) -> only some fit in 63 bytes.
+    q.enqueue(CommandType.SetParent, 2, new Uint8Array(new Uint32Array([1]).buffer));
+    for (let id = 10; id < 15; id++) {
+      q.enqueue(CommandType.SetPosition, id, new Float32Array([id, 0, 0]));
+    }
+
+    const stats = q.drainTo(rb, null, null, 'drop');
+    expect(stats.writtenCount).toBeGreaterThan(0);
+    expect(stats.droppedCount).toBeGreaterThan(0);
+    expect(stats.writtenCount + stats.droppedCount).toBe(6);
+    expect(q.overwriteCount).toBe(0);
+    expect((q as unknown as { childrenOf: Map<number, Set<number>> }).childrenOf.size).toBe(0);
+
+    // Criticals are NEVER dropped, even in 'drop' mode:
+    const qCrit = new PrioritizedCommandQueue();
+    extractUnread(sab); // reset space
+    // 14 SpawnEntity (6 bytes each = 84 bytes > 63 bytes usable) + 2 SetPosition overwrites
+    for (let id = 1; id <= 14; id++) {
+      qCrit.enqueue(CommandType.SpawnEntity, id, new Uint8Array([1]));
+    }
+    qCrit.enqueue(CommandType.SetPosition, 1, new Float32Array([1, 2, 3]));
+    qCrit.enqueue(CommandType.SetPosition, 2, new Float32Array([4, 5, 6]));
+
+    const critStats = qCrit.drainTo(rb, null, null, 'drop');
+    expect(critStats.writtenCount).toBe(10); // 10 * 6 = 60 bytes <= 63 bytes
+    expect(critStats.droppedCount).toBe(2); // overwrites dropped while criticals wait
+    expect(qCrit.criticalCount).toBe(4);
+    expect(qCrit.overwriteCount).toBe(0);
+
+    extractUnread(sab);
+    const nextCritStats = qCrit.drainTo(rb, null, null, 'drop');
+    expect(nextCritStats.writtenCount).toBe(4);
+    expect(qCrit.criticalCount).toBe(0);
+    expect(Atomics.load(header, OVERFLOW_COUNTER_OFFSET)).toBe(0);
+  });
+
+  it('BackpressuredProducer wires mode=drop, onOverflow, OVERFLOW_COUNTER_OFFSET, and retry-queue overflow counting (P5)', () => {
+    const sabDrop = new SharedArrayBuffer(32 + 64);
+    const rbDrop = new RingBufferProducer(sabDrop);
+    const onOverflowDrop = vi.fn();
+    const bpDrop = new BackpressuredProducer(rbDrop, { mode: 'drop', onOverflow: onOverflowDrop });
+
+    expect(bpDrop.ringBufferCapacity).toBe(64);
+    expect(bpDrop.backpressureMode).toBe('drop');
+    for (let id = 1; id <= 6; id++) {
+      bpDrop.setPosition(id, id, 0, 0); // 17 bytes each -> max 3 fit in 63 bytes, 3 dropped
+    }
+    const dropStats = bpDrop.flush();
+    expect(dropStats.writtenCount).toBe(3);
+    expect(dropStats.droppedCount).toBe(3);
+    expect(bpDrop.totalDroppedCount).toBe(3);
+    expect(bpDrop.overflowCount).toBe(3);
+    expect(rbDrop.overflowCounter).toBe(3);
+    expect(onOverflowDrop).toHaveBeenCalledTimes(1);
+    expect(onOverflowDrop).toHaveBeenCalledWith(3);
+
+    // Retry-queue mode keeps pending commands, records SAB counter once per episode, and fires onOverflow
+    const sabRetry = new SharedArrayBuffer(32 + 64);
+    const rbRetry = new RingBufferProducer(sabRetry);
+    const onOverflowRetry = vi.fn();
+    const bpRetry = new BackpressuredProducer(rbRetry, { mode: 'retry-queue', onOverflow: onOverflowRetry });
+
+    for (let id = 1; id <= 5; id++) {
+      bpRetry.setPosition(id, id, 0, 0);
+    }
+    const r1 = bpRetry.flush();
+    expect(r1.droppedCount).toBe(0);
+    expect(bpRetry.pendingCount).toBe(2);
+    expect(bpRetry.totalDroppedCount).toBe(0);
+    expect(bpRetry.overflowCount).toBe(2);
+    expect(rbRetry.overflowCounter).toBe(2);
+    expect(onOverflowRetry).toHaveBeenCalledWith(2);
+
+    // Next flush while still full (no space drained) should NOT re-add to SAB overflowCounter
+    bpRetry.flush();
+    expect(rbRetry.overflowCounter).toBe(2);
+    expect(bpRetry.pendingCount).toBe(2);
+
+    extractUnread(sabRetry);
+    bpRetry.flush();
+    expect(bpRetry.pendingCount).toBe(0);
+    expect(bpRetry.overflowCount).toBe(0);
   });
 });

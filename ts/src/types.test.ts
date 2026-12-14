@@ -1,11 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { validateConfig, MAX_GPU_ENTITIES, type HyperionConfig } from './types';
+import { validateConfig, MAX_GPU_ENTITIES, FIXED_TIMESTEP, type HyperionConfig } from './types';
 import {
   DEFAULT_PHYSICS_GRAVITY_X,
   DEFAULT_PHYSICS_GRAVITY_Y,
   DEFAULT_PHYSICS_UNITS_PER_METER,
+  FIXED_TIMESTEP as PROTO_FIXED_TIMESTEP,
   MAX_GPU_ENTITIES as PROTO_MAX_GPU_ENTITIES,
+  RING_MIN_CAPACITY,
 } from './protocol.generated';
 
 describe('validateConfig', () => {
@@ -16,8 +18,12 @@ describe('validateConfig', () => {
     expect(cfg.maxEntities).toBe(100_000);
     expect(cfg.commandBufferSize).toBe(64 * 1024);
     expect(cfg.backpressure).toBe('retry-queue');
-    expect(cfg.fixedTimestep).toBeCloseTo(1 / 60);
     expect(cfg.preferredMode).toBe('auto');
+    expect(cfg.scatterThreshold).toBe(0.3);
+    expect('fixedTimestep' in cfg).toBe(false);
+    expect('textureStreaming' in cfg).toBe(false);
+    expect('streamingBudgetBytesPerFrame' in cfg).toBe(false);
+    expect(FIXED_TIMESTEP).toBe(PROTO_FIXED_TIMESTEP);
   });
 
   it('preserves user overrides', () => {
@@ -41,6 +47,24 @@ describe('validateConfig', () => {
     const canvas = {} as HTMLCanvasElement;
     expect(() => validateConfig({ canvas, maxEntities: -1 })).toThrow('maxEntities');
     expect(() => validateConfig({ canvas, maxEntities: 0 })).toThrow('maxEntities');
+    expect(() => validateConfig({ canvas, maxEntities: 10.5 })).toThrow('maxEntities');
+    expect(() => validateConfig({ canvas, maxEntities: Number.NaN })).toThrow('maxEntities');
+  });
+
+  it('validates commandBufferSize, backpressure, preferredMode, and scatterThreshold bounds (P5)', () => {
+    const canvas = {} as HTMLCanvasElement;
+    expect(validateConfig({ canvas, commandBufferSize: RING_MIN_CAPACITY }).commandBufferSize).toBe(RING_MIN_CAPACITY);
+    expect(validateConfig({ canvas, scatterThreshold: 0 }).scatterThreshold).toBe(0);
+    expect(validateConfig({ canvas, scatterThreshold: 1 }).scatterThreshold).toBe(1);
+
+    for (const badSize of [32, 102, 128.5, Number.NaN, Infinity]) {
+      expect(() => validateConfig({ canvas, commandBufferSize: badSize }), String(badSize)).toThrow(/commandBufferSize/);
+    }
+    expect(() => validateConfig({ canvas, backpressure: 'invalid' as never })).toThrow(/backpressure/);
+    expect(() => validateConfig({ canvas, preferredMode: 'D' as never })).toThrow(/preferredMode/);
+    for (const badScatter of [-0.1, 1.1, Number.NaN, Infinity, -Infinity]) {
+      expect(() => validateConfig({ canvas, scatterThreshold: badScatter }), String(badScatter)).toThrow(/scatterThreshold/);
+    }
   });
 
   it('defaults maxEntities to MAX_GPU_ENTITIES and accepts exactly that many', () => {

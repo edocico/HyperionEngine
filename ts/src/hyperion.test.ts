@@ -23,7 +23,7 @@ import { ExecutionMode } from './capabilities';
 import { SelectionManager } from './selection';
 import { AudioManager } from './audio-manager';
 import { LeakDetector } from './leak-detector';
-import { MAX_EXTERNAL_ID } from './types';
+import { MAX_EXTERNAL_ID, FIXED_TIMESTEP } from './types';
 import { MAX_EXTERNAL_ID as PROTOCOL_MAX_EXTERNAL_ID } from './protocol.generated';
 import { EntityIdAllocator } from './entity-id-allocator';
 import { BackpressuredProducer } from './backpressure';
@@ -58,6 +58,7 @@ function mockBridge(): EngineBridge {
       setDespawnWrittenListener: vi.fn(),
       setReferenceGuard: vi.fn(),
       pendingCount: 0,
+      overflowCount: 0,
       freeSpace: 1000,
     } as any,
     tick: vi.fn(),
@@ -116,11 +117,8 @@ function defaultConfig(): ResolvedConfig {
     maxEntities: 100_000,
     commandBufferSize: 64 * 1024,
     backpressure: 'retry-queue',
-    fixedTimestep: 1 / 60,
     preferredMode: 'auto',
     scatterThreshold: 0.3,
-    textureStreaming: false,
-    streamingBudgetBytesPerFrame: 256 * 1024,
     physicsConfig: { unitsPerMeter: 1, gravity: { x: 0, y: -9.81 } },
     physics: false,
   };
@@ -1114,15 +1112,15 @@ describe('debug API', () => {
     engine.destroy();
   });
 
-  it('startRecording stamps fixedTimestep, wasmFeatures, and physicsConfig only when physics2d is enabled (U4)', () => {
+  it('startRecording stamps FIXED_TIMESTEP, wasmFeatures, and physicsConfig only when physics2d is enabled (U4)', () => {
     const coreBridge = {
       ...mockBridge(),
       wasmFeatures: { physics2d: false, devTools: true, physicsDebug: false },
     };
-    const coreEngine = Hyperion.fromParts({ ...defaultConfig(), fixedTimestep: 1 / 120 }, coreBridge, null);
+    const coreEngine = Hyperion.fromParts(defaultConfig(), coreBridge, null);
     coreEngine.debug!.startRecording();
     const coreTape = coreEngine.debug!.stopRecording()!;
-    expect(coreTape.tickRate).toBeCloseTo(1 / 120);
+    expect(coreTape.tickRate).toBe(FIXED_TIMESTEP);
     expect(coreTape.wasmFeatures).toEqual({ physics2d: false, devTools: true, physicsDebug: false });
     expect('physicsConfig' in coreTape).toBe(false);
     coreEngine.destroy();
@@ -1132,7 +1130,7 @@ describe('debug API', () => {
       wasmFeatures: { physics2d: true, devTools: true, physicsDebug: true },
     };
     const physEngine = Hyperion.fromParts(
-      { ...defaultConfig(), fixedTimestep: 1 / 60, physics: '2d', physicsConfig: { unitsPerMeter: 10, gravity: { x: 1, y: -20 } } },
+      { ...defaultConfig(), physics: '2d', physicsConfig: { unitsPerMeter: 10, gravity: { x: 1, y: -20 } } },
       physBridge,
       null,
     );
@@ -1394,8 +1392,8 @@ describe('Hyperion.create build selection, fallback chain, and wasmFeatures (ste
     });
     try {
       expect(bFail.destroy).toHaveBeenCalledTimes(1);
-      expect(createWorkerBridge).toHaveBeenCalledWith({ build: 'physics', physicsConfig });
-      expect(createDirectBridge).toHaveBeenCalledWith(undefined, { build: 'physics', physicsConfig });
+      expect(createWorkerBridge).toHaveBeenCalledWith(expect.objectContaining({ build: 'physics', physicsConfig }));
+      expect(createDirectBridge).toHaveBeenCalledWith(undefined, expect.objectContaining({ build: 'physics', physicsConfig }));
       expect(engine.wasmFeatures).toEqual({ physics2d: true, devTools: false, physicsDebug: false });
     } finally {
       engine.destroy();
@@ -1439,7 +1437,7 @@ describe('Hyperion.create build selection, fallback chain, and wasmFeatures (ste
       physicsConfig,
     });
     try {
-      expect(createDirectBridge).toHaveBeenNthCalledWith(2, undefined, { build: 'physics', physicsConfig });
+      expect(createDirectBridge).toHaveBeenNthCalledWith(2, undefined, expect.objectContaining({ build: 'physics', physicsConfig }));
     } finally {
       engine.destroy();
     }
@@ -1949,6 +1947,139 @@ describe('Hyperion.create Mode A onDeviceLost & P16 fallback rules (step 10)', (
       expect(engine.lighting.groups?.occluderMasks).toEqual([]);
     } finally {
       engine.destroy();
+    }
+  });
+
+  it('forwards commandBufferSize, backpressure, onOverflow, and scatterThreshold from HyperionConfig to bridges and stats (P5)', async () => {
+    stubModeAEnv();
+    const onOverflow = vi.fn();
+    const aBridge = makeBridge(ExecutionMode.FullIsolation);
+    Object.defineProperty(aBridge.commandBuffer, 'overflowCount', { value: 7 });
+    vi.mocked(createFullIsolationBridge).mockReturnValueOnce(aBridge);
+    const canvas = { addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as HTMLCanvasElement;
+
+    const eA = await Hyperion.create({
+      canvas,
+      preferredMode: 'A',
+      commandBufferSize: 128 * 1024,
+      backpressure: 'drop',
+      onOverflow,
+      scatterThreshold: 0.6,
+    });
+    expect(createFullIsolationBridge).toHaveBeenCalledWith(
+      canvas,
+      expect.objectContaining({
+        commandBufferSize: 128 * 1024,
+        backpressure: 'drop',
+        onOverflow,
+        scatterThreshold: 0.6,
+      }),
+    );
+    expect(eA.stats.overflowCount).toBe(7);
+    eA.destroy();
+
+    const bBridge = makeBridge(ExecutionMode.PartialIsolation);
+    vi.mocked(createWorkerBridge).mockReturnValueOnce(bBridge);
+    const eB = await Hyperion.create({
+      canvas,
+      preferredMode: 'B',
+      commandBufferSize: 32 * 1024,
+      backpressure: 'drop',
+      onOverflow,
+    });
+    expect(createWorkerBridge).toHaveBeenCalledWith(
+      expect.objectContaining({
+        commandBufferSize: 32 * 1024,
+        backpressure: 'drop',
+        onOverflow,
+      }),
+    );
+    eB.destroy();
+
+    const cBridge = makeBridge(ExecutionMode.SingleThread);
+    vi.mocked(createDirectBridge).mockResolvedValueOnce(cBridge);
+    const eC = await Hyperion.create({
+      canvas,
+      preferredMode: 'C',
+      commandBufferSize: 16 * 1024,
+      backpressure: 'drop',
+      onOverflow,
+    });
+    expect(createDirectBridge).toHaveBeenCalledWith(
+      undefined,
+      expect.objectContaining({
+        commandBufferSize: 16 * 1024,
+        backpressure: 'drop',
+        onOverflow,
+      }),
+    );
+    eC.destroy();
+  });
+
+  it('invokes onModeChange(from, to, reason) only on actual fallback, never on direct success or thrown create() (P5)', async () => {
+    const canvas = { addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as HTMLCanvasElement;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      // 1. Direct success -> NOT called
+      stubModeAEnv();
+      const onModeChangeDirect = vi.fn();
+      vi.mocked(createFullIsolationBridge).mockReturnValueOnce(makeBridge(ExecutionMode.FullIsolation));
+      const directEngine = await Hyperion.create({ canvas, preferredMode: 'A', onModeChange: onModeChangeDirect });
+      expect(onModeChangeDirect).not.toHaveBeenCalled();
+      directEngine.destroy();
+
+      // 2. Mode A pre-transfer failure -> Mode B fallback
+      const onModeChangeAB = vi.fn();
+      const aFail = makeBridge(ExecutionMode.FullIsolation);
+      aFail.ready = vi.fn(async () => {
+        throw new WorkerStartError('adapter lost', { canvasTransferred: false });
+      });
+      vi.mocked(createFullIsolationBridge).mockReturnValueOnce(aFail);
+      vi.mocked(createWorkerBridge).mockReturnValueOnce(makeBridge(ExecutionMode.PartialIsolation));
+      const engAB = await Hyperion.create({ canvas, preferredMode: 'A', onModeChange: onModeChangeAB });
+      expect(onModeChangeAB).toHaveBeenCalledTimes(1);
+      expect(onModeChangeAB).toHaveBeenCalledWith('A', 'B', expect.stringContaining('adapter lost'));
+      engAB.destroy();
+
+      // 3. Mode A without WebGPU adapter -> Mode B fallback
+      vi.stubGlobal('navigator', { gpu: { requestAdapter: vi.fn(async () => null) } });
+      const onModeChangeNoGpu = vi.fn();
+      vi.mocked(createWorkerBridge).mockReturnValueOnce(makeBridge(ExecutionMode.PartialIsolation));
+      const engNoGpu = await Hyperion.create({ canvas, preferredMode: 'A', onModeChange: onModeChangeNoGpu });
+      expect(onModeChangeNoGpu).toHaveBeenCalledTimes(1);
+      expect(onModeChangeNoGpu).toHaveBeenCalledWith('A', 'B', expect.stringContaining('WebGPU'));
+      engNoGpu.destroy();
+
+      // 4. Mode A without SAB/OffscreenCanvas -> Mode C fallback
+      vi.stubGlobal('crossOriginIsolated', false);
+      vi.stubGlobal('OffscreenCanvas', undefined);
+      vi.stubGlobal('navigator', {});
+      const onModeChangeAC = vi.fn();
+      vi.mocked(createDirectBridge).mockResolvedValueOnce(makeBridge(ExecutionMode.SingleThread));
+      const engAC = await Hyperion.create({ canvas, preferredMode: 'A', onModeChange: onModeChangeAC });
+      expect(onModeChangeAC).toHaveBeenCalledTimes(1);
+      expect(onModeChangeAC).toHaveBeenCalledWith('A', 'C', expect.stringContaining('SharedArrayBuffer'));
+      engAC.destroy();
+
+      // 5. Mode B without SAB -> Mode C fallback
+      const onModeChangeBC = vi.fn();
+      vi.mocked(createDirectBridge).mockResolvedValueOnce(makeBridge(ExecutionMode.SingleThread));
+      const engBC = await Hyperion.create({ canvas, preferredMode: 'B', onModeChange: onModeChangeBC });
+      expect(onModeChangeBC).toHaveBeenCalledTimes(1);
+      expect(onModeChangeBC).toHaveBeenCalledWith('B', 'C', expect.stringContaining('SharedArrayBuffer'));
+      engBC.destroy();
+
+      // 6. Post-transfer failure throws -> onModeChange NEVER called
+      stubModeAEnv();
+      const onModeChangeThrow = vi.fn();
+      const postFail = makeBridge(ExecutionMode.FullIsolation);
+      const err = new WorkerStartError('boom', { canvasTransferred: true });
+      postFail.ready = vi.fn(async () => { throw err; });
+      vi.mocked(createFullIsolationBridge).mockReturnValueOnce(postFail);
+      await expect(Hyperion.create({ canvas, preferredMode: 'A', onModeChange: onModeChangeThrow })).rejects.toBe(err);
+      expect(onModeChangeThrow).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
     }
   });
 });

@@ -53,6 +53,23 @@ export class RingBufferProducer {
     return Atomics.load(this.header, WRITE_HEAD_OFFSET);
   }
 
+  /** Ring buffer data capacity in bytes (excluding the 32-byte header). */
+  get capacityBytes(): number {
+    return this.capacity;
+  }
+
+  /** Cumulative overflow count recorded in the shared ring buffer header. */
+  get overflowCounter(): number {
+    return Atomics.load(this.header, OVERFLOW_COUNTER_OFFSET);
+  }
+
+  /** Atomically add `count` to the shared ring buffer overflow counter slot. */
+  recordOverflow(count: number): void {
+    if (count > 0) {
+      Atomics.add(this.header, OVERFLOW_COUNTER_OFFSET, count);
+    }
+  }
+
   private setWriteHead(val: number): void {
     Atomics.store(this.header, WRITE_HEAD_OFFSET, val);
   }

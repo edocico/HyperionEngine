@@ -1127,4 +1127,61 @@ describe('Mode A Step 10: empty world, device-lost forwarding, and P16 two-phase
     bB.destroy();
     await expect(pB).rejects.toThrow();
   });
+
+  it('wires commandBufferSize, backpressure, onOverflow across A/B/C and scatterThreshold in Mode A attach-canvas (P5)', async () => {
+    vi.stubGlobal('crossOriginIsolated', true);
+    const onOverflowC = vi.fn();
+    const bC = await createDirectBridge(async () => fakeInitWasm(0), {
+      commandBufferSize: 128,
+      backpressure: 'drop',
+      onOverflow: onOverflowC,
+    });
+    expect(bC.commandBuffer.ringBufferCapacity).toBe(128);
+    expect(bC.commandBuffer.backpressureMode).toBe('drop');
+    for (let id = 1; id <= 10; id++) {
+      bC.commandBuffer.setPosition(id, id, 0, 0); // 170B into 127B usable
+    }
+    bC.tick(1 / 60);
+    expect(onOverflowC).toHaveBeenCalled();
+    expect(bC.commandBuffer.overflowCount).toBeGreaterThan(0);
+    bC.destroy();
+
+    vi.stubGlobal('Worker', FakeWorker);
+    vi.stubGlobal('MessageChannel', FakeChannel);
+    vi.stubGlobal('window', { devicePixelRatio: 1 });
+    FakeWorker.all = [];
+    const onOverflowB = vi.fn();
+    const bB = createWorkerBridge({
+      commandBufferSize: 256,
+      backpressure: 'drop',
+      onOverflow: onOverflowB,
+    });
+    expect(bB.commandBuffer.ringBufferCapacity).toBe(256);
+    expect(bB.commandBuffer.backpressureMode).toBe('drop');
+    bB.destroy();
+
+    FakeWorker.all = [];
+    const { canvas } = createMockCanvas();
+    const onOverflowA = vi.fn();
+    const bA = createFullIsolationBridge(canvas, {
+      commandBufferSize: 512,
+      backpressure: 'drop',
+      onOverflow: onOverflowA,
+      scatterThreshold: 0.72,
+    });
+    expect(bA.commandBuffer.ringBufferCapacity).toBe(512);
+    expect(bA.commandBuffer.backpressureMode).toBe('drop');
+    const ecsA = FakeWorker.all.find((w) => w.url.href.includes('engine-worker'))!;
+    const rndA = FakeWorker.all.find((w) => w.url.href.includes('render-worker'))!;
+    ecsA.deliver({ type: 'ready', features: { physics2d: false, devTools: false, physicsDebug: false } });
+    rndA.deliver({ type: 'prepared' });
+    const attachCall = rndA.postMessage.mock.calls.find(
+      (c) => (c[0] as { type: string }).type === 'attach-canvas',
+    );
+    expect(attachCall?.[0]).toMatchObject({
+      type: 'attach-canvas',
+      scatterThreshold: 0.72,
+    });
+    bA.destroy();
+  });
 });
