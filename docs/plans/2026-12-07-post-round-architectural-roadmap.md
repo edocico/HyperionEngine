@@ -48,8 +48,8 @@ I punti della roadmap in cui una soluzione progettata da zero massimizza il cont
 | **4°–5°** | **P3** | `HyperionStore` (sostituzione `hecs`), ottimizzazione CPU/RAM, modularizzazione & HSNP v4 | Rust Store SoA GPU-native, `RenderState`, Snapshots | **completato** (`master` @ `2cd8ab1`, 2026-12-14) | `P2` (consigliato prima di `P6`) |
 | **5°** | **P5** | Single Source of Truth protocollo/layout & pulizia `HyperionConfig` | Cross-layer Rust/TS/WGSL, API pubblica | **completato** (`master` @ `842cf25`, 2026-12-14) | `P2` / `P3` (prima di `P6` bucket cull e `P9`) |
 | **5°–6°** | **P5b** | ABI WASM `extern "C"` pura + loader ESM custom (rimozione `wasm-bindgen` / `wasm-pack`) | `lib.rs` FFI, `wasm-loader.ts`, Scratch Buffer, Build | **completato** (`master` @ `2327f73`, 2026-12-14) | `P5` (prepara `P6` comandi zero-malloc e `P9` packaging) |
-| **6°** | **P6** | Trasporto pooled/SAB zero-churn, `ScatterPass` in A/B, VRAM dinamica & `gpu_light_slots` | Bridge, Worker, GPU Memory, Lighting CPU | **da fare** | `P3` + `P5` (`P5b` consigliato) |
-| **7°** | **P9** | Governance documentale & packaging npm / `.d.ts` (Core + Game Kit) | Packaging, Docs, API pubblica stabile | **da fare** | `P5` + `P5b` + `P7` |
+| **6°** | **P6** | Trasporto pooled zero-churn, `ScatterPass` in A/B/C, VRAM dinamica & `gpu_light_slots` | Bridge, Worker, GPU Memory, Lighting CPU | **completato** (`master` @ `677fd06`, 2026-12-14) | `P3` + `P5` (`P5b` consigliato) |
+| **7°** | **P9** | Governance documentale & packaging npm / `.d.ts` (Core + Game Kit) | Packaging, Docs, API pubblica stabile | **da fare** *(prossimo passo)* | `P5` + `P5b` + `P7` |
 | **8°** | **P8b** | RenderWorker Command Channel & parità completa Mode A (Mode A completa) | Mode A Full Isolation | **da fare** *(opzionale / target desktop)* | `P6` + `P7` |
 
 Sequenza consigliata (Milestone):
@@ -216,7 +216,7 @@ Sequenza consigliata (Milestone):
 
 ### P6 — Ripensamento del Trasporto Dati (Pooled/SAB Zero-Churn + Scatter Universale + VRAM Dinamica)
 
-- [ ] **Stato:** **da fare** *(Prerequisito: `P3` + `P5`)*
+- [x] **Stato:** **completato** (`master` @ `677fd06`, 2026-12-14; piano [`docs/plans/2026-12-14-p6-transport-vram-lighting-plan.md`](2026-12-14-p6-transport-vram-lighting-plan.md), evidenze in [`docs/plans/assets/2026-12-14-p6/README.md`](assets/2026-12-14-p6/README.md); nessun nuovo scostamento dal masterplan; prossimo passo: `P9` — *`deriveLightGroups` 100k `27.8×` (`0.3840 -> 0.0138 ms`), Mode B transfer `2,097,152 -> 0 B/frame` static / `16,896 B/frame` 1% dirty (`99.2%` pool hit), `maxEntities=1024 -> 231,748 B`, AMD Phoenix1 `72/79` B / `73/79` C / `17/79` A / `81/89` Physics*) *(Prerequisito: `P3` + `P5` + `P5b`)*
 - **Problema risolto:** elimina il principale collo di bottiglia di scalabilità dell'engine a regime e a 100k entità: **12,8 MB/frame di allocazioni GC** in Mode B/C, **25,6 MB/frame di doppia copia** in Mode A, assenza di `ScatterPass` nei worker (Mode A/B), **5 copie/comando** e **25,7 MiB di VRAM statica** allocati anche per scene minuscole.
 - **Azioni e moduli coinvolti (`ts/src/engine-worker-runtime.ts`, `ts/src/worker-bridge.ts`, `ts/src/render/*`, `crates/hyperion-core`, `cull.wgsl`):**
   - *Fase 6a — Buffer pool riciclabili / SAB & `ScatterPass` in Mode A/B:*

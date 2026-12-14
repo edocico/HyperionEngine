@@ -1,6 +1,7 @@
 # Piano Esecutivo Milestone 9 (`P6`): Ripensamento del Trasporto Dati — Pooled Zero-Churn, Scatter Universale, VRAM Dinamica e Lighting `O(L+O+R)`
 
-**Stato:** In corso (branch `feat/p6-transport-vram-lighting`, base `master` `8460f11`)  
+**Stato:** **COMPLETATO** (`master` @ `677fd06`, branch `feat/p6-transport-vram-lighting` mergiato `--no-ff` da base `8460f11`; commit: `0e306d6` piano, `ba34f46` 6c, `140599e` 6b, `eb8d0e1` 6a, `dadc204`/`07c2096` evidenze & docs).  
+**Evidenze e benchmark:** [`docs/plans/assets/2026-12-14-p6/README.md`](file:///home/edoardo/Code/HyperionEngine/docs/plans/assets/2026-12-14-p6/README.md)  
 **Riferimento roadmap:** [`2026-12-07-post-round-architectural-roadmap.md` §P6](file:///home/edoardo/Code/HyperionEngine/docs/plans/2026-12-07-post-round-architectural-roadmap.md#L217-L235)  
 **Autorità:** `hyperion-masterplan.md` (nessuna nuova deviazione introdotta da P6; resta invariato il default Mode B di `P8a` fino a `P8b`).
 
@@ -26,9 +27,9 @@ Eliminare i tre principali colli di bottiglia di scalabilità residui (trasporto
 
 ## Ordine di Esecuzione e Verifica
 
-1. **Step 0:** Pulizia branch mergiato `feat/p5b-pure-c-abi-wasm`, creazione branch `feat/p6-transport-vram-lighting` e commit piano.
-2. **Step 1 (Fase 6c):** Test TDD RED → GREEN su `HyperionStore`, export C-ABI + `protocol.json`, `deriveLightGroups` `O(L+O+R)` con test di parità bit-esatta + argomento di mutazione.
-3. **Step 2 (Fase 6b):** Streamlining bucket `28 → 24`, WGSL dynamic `cap` + Naga validation, lazy `selection-mask` e `TransparentSortPass`, `maxEntities` dinamico su A/B/C, zero-alloc in `CullPass`/`ScatterPass`/`ForwardPass`, `memoryStats` reale + argomento di mutazione.
-4. **Step 3 (Fase 6a):** `ArrayBufferPool`, `RenderStateShadow`, delta protocol in `engine-worker-runtime.ts` / `worker-render-state.ts` / `worker-bridge.ts` / `render-worker-runtime.ts`, skip upload in `renderer.ts`, patch/restore `ImmediateState`, aggiornamento `twin-2d.ts` per verificare scatter anche in Mode B + test TDD/race/stress + argomento di mutazione.
-5. **Step 4:** `scripts/preflight.sh --full` (15/15), benchmark comparativi (VRAM 1k vs 100k, churn/transfer, `deriveLightGroups` 100k), verifica live GPU AMD Phoenix1 su `?mode=auto&bench`, `?mode=C&bench`, `?mode=A&bench`, `?physics&mode=B` + test live `maxEntities: 1024`, e report in `docs/plans/assets/2026-12-14-p6/README.md`.
-6. **Step 5:** Aggiornamento `CLAUDE.md` e `.claude/agents/protocol-sync-checker.md`, preflight finale, merge `--no-ff` su `master`, closeout roadmap/`MEMORY.md`, e push bounded.
+1. **Step 0:** Pulizia branch mergiato `feat/p5b-pure-c-abi-wasm`, creazione branch `feat/p6-transport-vram-lighting` e commit piano (`0e306d6`).
+2. **Step 1 (Fase 6c):** Test TDD RED → GREEN su `HyperionStore`, export C-ABI + `protocol.json`, `deriveLightGroups` `O(L+O+R)` con test di parità bit-esatta + argomento di mutazione (`ba34f46`).
+3. **Step 2 (Fase 6b):** Streamlining bucket `28 → 24`, WGSL dynamic `cap` + Naga validation, lazy `selection-mask` e `TransparentSortPass`, `maxEntities` dinamico su A/B/C, zero-alloc in `CullPass`/`ScatterPass`/`ForwardPass`, `memoryStats` reale + argomento di mutazione (`140599e`).
+4. **Step 3 (Fase 6a):** `ArrayBufferPool`, `RenderStateShadow`, delta protocol in `engine-worker-runtime.ts` / `worker-render-state.ts` / `worker-bridge.ts` / `render-worker-runtime.ts`, skip upload in `renderer.ts`, patch/restore `ImmediateState`, aggiornamento `twin-2d.ts` per verificare scatter anche in Mode B + test TDD/race/stress + argomento di mutazione (`eb8d0e1`).
+5. **Step 4:** `scripts/preflight.sh --full` (15/15), benchmark comparativi (VRAM 1k vs 100k, churn/transfer, `deriveLightGroups` 100k), verifica live GPU AMD Phoenix1 su `?mode=B&bench`, `?mode=C&bench`, `?mode=A&bench`, `?physics&mode=B` + test live `maxEntities: 1024` (`231.748 B`), e report in `docs/plans/assets/2026-12-14-p6/README.md` (`dadc204`, `07c2096`).
+6. **Step 5:** Aggiornamento `CLAUDE.md` e `.claude/agents/protocol-sync-checker.md`, preflight finale (`15/15` verdi), merge `--no-ff` su `master` (`677fd06`), closeout roadmap/`MEMORY.md`, e push bounded.
