@@ -4,6 +4,16 @@ import { LightAccumStage, LIGHT_BLEND, MIN_LIGHT_ORDER_CAPACITY, SLICE } from '.
 import { ResourcePool } from '../resource-pool';
 import { SCENE_HDR_FORMAT } from '../formats';
 import { BLEND_MIX } from '../light-groups';
+import {
+  BLEND_SUB,
+  LIGHT_TYPE_DIRECTIONAL,
+  LIGHT_TYPE_GLOBAL,
+  LIGHT_TYPE_POINT,
+  LIGHT_TYPE_SPOT,
+  LIGHT_TYPE_SPRITE,
+  RENDER_META_LIGHT_BLEND_MASK,
+  RENDER_META_LIGHT_BLEND_SHIFT,
+} from '../../protocol.generated';
 import { textureTierLayoutEntries } from '../primitive-bindings';
 import { loadPrimitivePieces } from '../primitive-pieces.fixture';
 import type { FrameState } from '../render-pass';
@@ -458,7 +468,7 @@ describe('light-accum.wgsl: the group filter', () => {
 
   it('a light whose mask misses the group emits a degenerate triangle', () => {
     const vs = lightShaderSource.slice(lightShaderSource.indexOf('fn vs_main'), lightShaderSource.indexOf('fn sdfDistance'));
-    expect(vs).toMatch(/if \(\(\(renderMeta\[e \* 2u \+ 1u\] >> 16u\) & u\.groupLayers\) == 0u\)/);
+    expect(vs).toMatch(/if \(\(\(renderMeta\[e \* 2u \+ 1u\] >> LIGHT_MASK_SHIFT\) & u\.groupLayers\) == 0u\)/);
     expect(vs.indexOf('u.groupLayers')).toBeLessThan(vs.indexOf('lightType(e)'));
   });
 });
@@ -661,20 +671,15 @@ describe('light-accum.wgsl: the light list and the blend modes (round step 7)', 
     expect(fs.indexOf('if (blend == BLEND_MIX)')).toBeGreaterThan(fs.lastIndexOf('intensity *='));
   });
 
-  it('the blend field is read once, in fs_main, with the wire values of Rust and of the light list: a 3 blends like add', () => {
-    const rust = readFileSync(new URL('../../../../crates/hyperion-core/src/components.rs', import.meta.url), 'utf8');
-    const shift = Number(/pub const RENDER_META_LIGHT_BLEND_SHIFT: u32 = (\d+);/.exec(rust)?.[1]);
-    const modes = new Map([.../pub enum LightBlendMode \{([^}]*)\}/.exec(rust)![1].matchAll(/(\w+)\s*=\s*(\d+)/g)].map((m) => [m[1], Number(m[2])]));
+  it('the blend field is read once, in fs_main, with the wire values of the protocol SSOT and of the light list: a 3 blends like add', () => {
     const code = stripComments(lightShaderSource);
     const ids = new Map([...code.matchAll(/const\s+([A-Z_]+)\s*:\s*u32\s*=\s*(\d+)u\s*;/g)].map((m) => [m[1], Number(m[2])]));
-    expect(shift).toBe(14);
-    expect(ids.get('LIGHT_BLEND_SHIFT')).toBe(shift);
-    expect(ids.get('BLEND_SUB')).toBe(modes.get('Sub'));
-    expect(ids.get('BLEND_MIX')).toBe(modes.get('Mix'));
-    // The CPU list draws exactly what the shader mixes after everything else.
+    expect(ids.get('LIGHT_BLEND_SHIFT')).toBe(RENDER_META_LIGHT_BLEND_SHIFT);
+    expect(ids.get('LIGHT_BLEND_MASK')).toBe(RENDER_META_LIGHT_BLEND_MASK);
+    expect(ids.get('BLEND_SUB')).toBe(BLEND_SUB);
     expect(ids.get('BLEND_MIX')).toBe(BLEND_MIX);
     expect(code.match(/>>\s*LIGHT_BLEND_SHIFT/g)).toHaveLength(1);
-    expect(body('fs_main')).toMatch(/let\s+blend\s*=\s*\(\s*renderMeta\[e \* 2u \+ 1u\]\s*>>\s*LIGHT_BLEND_SHIFT\s*\)\s*&\s*3u\s*;/);
+    expect(body('fs_main')).toMatch(/let\s+blend\s*=\s*\(\s*renderMeta\[e \* 2u \+ 1u\]\s*>>\s*LIGHT_BLEND_SHIFT\s*\)\s*&\s*LIGHT_BLEND_MASK\s*;/);
     // Equality only: `>= BLEND_MIX` would mix a 3 that the list sorts with add.
     expect(code).not.toMatch(/[<>]=?\s*BLEND_(?:MIX|SUB)\b/);
   });
@@ -758,7 +763,12 @@ describe('light-accum.wgsl: the sprite light (round step 8)', () => {
     const finish = functionBody(PRELUDE, 'finishVertex');
     expect(finish).not.toBeNull();
     const vs = body('vs_main');
-    for (const line of [/let isOverflow = \(packed >> 31u\) & 1u;/, /let isNearest = \(packed >> 30u\) & 1u;/, /let tier = \(packed >> 16u\) & 0x7u;/, /let layer = packed & 0xFFFFu;/]) {
+    for (const line of [
+      /let isOverflow = \(packed >> TEX_OVERFLOW_SHIFT\) & 1u;/,
+      /let isNearest = \(packed >> TEX_NEAREST_SHIFT\) & 1u;/,
+      /let tier = \(packed >> TEX_TIER_SHIFT\) & TEX_TIER_MASK;/,
+      /let layer = packed & TEX_LAYER_MASK;/,
+    ]) {
       expect(finish).toMatch(line);
       expect(vs).toMatch(line);
     }
@@ -908,10 +918,14 @@ describe('light-accum.wgsl: the sprite light (round step 8)', () => {
     expect(functionParams(lightShaderSource, 'exitDistance')).toEqual(['origin', 'dir', 'size']);
   });
 
-  it("the light type ids are Rust's LightType (components.rs), SPRITE 4 among them", () => {
-    const rust = readFileSync(new URL('../../../../crates/hyperion-core/src/components.rs', import.meta.url), 'utf8');
-    const types = new Map([.../pub enum LightType \{([^}]*)\}/.exec(rust)![1].matchAll(/(\w+)\s*=\s*(\d+)/g)].map((m) => [m[1].toUpperCase(), Number(m[2])]));
-    expect(types).toEqual(new Map([['POINT', 0], ['SPOT', 1], ['DIRECTIONAL', 2], ['GLOBAL', 3], ['SPRITE', 4]]));
+  it('the light type ids match protocol SSOT (LightType), SPRITE 4 among them', () => {
+    const types = new Map<string, number>([
+      ['POINT', LIGHT_TYPE_POINT],
+      ['SPOT', LIGHT_TYPE_SPOT],
+      ['DIRECTIONAL', LIGHT_TYPE_DIRECTIONAL],
+      ['GLOBAL', LIGHT_TYPE_GLOBAL],
+      ['SPRITE', LIGHT_TYPE_SPRITE],
+    ]);
     const ids = new Map([...stripComments(lightShaderSource).matchAll(/const\s+([A-Z_]+)\s*:\s*u32\s*=\s*(\d+)u\s*;/g)].map((m) => [m[1], Number(m[2])]));
     for (const [name, id] of types) expect(ids.get(name), name).toBe(id);
   });

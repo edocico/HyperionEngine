@@ -8,6 +8,7 @@ import { persistentWarning, untexturedSpriteKeys, untexturedSpriteMessage, UNNAM
 import { PRIMITIVE_LIBRARIES, composeTypeModules, composeUberModule } from './primitive-shaders';
 import { RenderPrimitiveType } from '../entity-handle';
 import { RenderPrimitiveType as SchemaPrimitiveType } from '../prim-params-schema';
+import { LIGHT_BLEND_IDS, RENDER_META_LIGHT_BLEND_SHIFT, NUM_PRIM_TYPES } from '../protocol.generated';
 import { loadPrimitivePieces } from './primitive-pieces.fixture';
 import { bindingDecls, callGraph, functionBody, reachableFrom, stripComments } from '../shaders/wgsl-analysis';
 import { extractFrustumPlanes, isSphereInFrustum, orthographic } from '../camera';
@@ -261,7 +262,7 @@ describe('deriveLightGroups', () => {
     // (an old snapshot) is drawn by LightAccumStage as a light: the grouping
     // must count it as one, or it lights layers its group was not keyed for.
     const cull = readFileSync(new URL('../shaders/cull.wgsl', import.meta.url), 'utf8');
-    expect(cull).toMatch(/primType = min\(metaVal & 0x7Fu, NUM_PRIM_TYPES - 1u\);/);
+    expect(cull).toMatch(/primType = min\(metaVal & PRIM_TYPE_MASK, NUM_PRIM_TYPES - 1u\);/);
     const PAST_LAST = LIGHT2D + 1;
     const g = deriveLightGroups(scene([light(0xffff), drawable(RECV, 0b01), drawable(RECV, 0b10), drawable(PAST_LAST | CAST, 0b10)]));
     expect(g.lightMasks).toContain(0b10);
@@ -424,7 +425,7 @@ describe('deriveLightGroups', () => {
   it("TEXTURE_LAYER_MASK is the layer field light-accum.wgsl decodes and drops at 0: bits 0-15, whatever the tier and the overflow bit", () => {
     expect(TEXTURE_LAYER_MASK).toBe(packTextureIndex(0, 0xffff) >>> 0);
     const vs = functionBody(stripComments(readFileSync(new URL('../shaders/light-accum.wgsl', import.meta.url), 'utf8')), 'vs_main');
-    expect(vs).toMatch(/let layer = packed & 0xFFFFu;/);
+    expect(vs).toMatch(/let layer = packed & TEX_LAYER_MASK;/);
     expect(vs).toMatch(/if \(layer == 0u \|\|/);
     for (const tier of [0, 1, 7]) {
       for (const layer of [0, 1, 0xffff]) {
@@ -824,23 +825,14 @@ describe('deriveLightGroups: the light list (round step 7)', () => {
     }
   });
 
-  it("BLEND_MIX and the blend field's shift are Rust's (LightBlendMode, RENDER_META_LIGHT_BLEND_SHIFT)", () => {
-    const rust = readFileSync(new URL('../../../crates/hyperion-core/src/components.rs', import.meta.url), 'utf8');
-    expect(Number(/pub const RENDER_META_LIGHT_BLEND_SHIFT: u32 = (\d+);/.exec(rust)?.[1])).toBe(14);
-    const modes = new Map([.../pub enum LightBlendMode \{([^}]*)\}/.exec(rust)![1].matchAll(/(\w+)\s*=\s*(\d+)/g)].map((m) => [m[1], Number(m[2])]));
-    expect(modes).toEqual(new Map([['Add', ADD], ['Sub', SUB], ['Mix', MIX]]));
-    expect(BLEND_MIX).toBe(modes.get('Mix'));
+  it("BLEND_MIX and the blend field's shift match protocol SSOT", () => {
+    expect(RENDER_META_LIGHT_BLEND_SHIFT).toBe(14);
+    expect(LIGHT_BLEND_IDS).toEqual({ add: ADD, sub: SUB, mix: MIX });
+    expect(BLEND_MIX).toBe(LIGHT_BLEND_IDS.mix);
   });
 
-  it("LIGHT2D, the list's type gate, is Light2D everywhere: cull.wgsl's last type, Rust's PRIM_TYPE_LIGHT2D, both RenderPrimitiveType enums", () => {
-    // light-accum.wgsl tests no primitive type, only the mask: since round step
-    // 7 this constant alone decides what LightAccumStage draws as a light. A
-    // new drawable type moves Light2D (/new-primitive step 4); left behind,
-    // LIGHT2D would list the new type's rows, and draw them, as lights.
-    const cull = readFileSync(new URL('../shaders/cull.wgsl', import.meta.url), 'utf8');
-    const rust = readFileSync(new URL('../../../crates/hyperion-core/src/components.rs', import.meta.url), 'utf8');
-    expect(LIGHT2D, "cull.wgsl's NUM_PRIM_TYPES - 1").toBe(Number(/const NUM_PRIM_TYPES: u32 = (\d+)u;/.exec(cull)?.[1]) - 1);
-    expect(LIGHT2D, "Rust's PRIM_TYPE_LIGHT2D").toBe(Number(/pub const PRIM_TYPE_LIGHT2D: u8 = (\d+);/.exec(rust)?.[1]));
+  it("LIGHT2D, the list's type gate, is Light2D everywhere: protocol SSOT and both RenderPrimitiveType enums", () => {
+    expect(LIGHT2D, 'NUM_PRIM_TYPES - 1').toBe(NUM_PRIM_TYPES - 1);
     expect(LIGHT2D, 'RenderPrimitiveType.Light2D (entity-handle.ts)').toBe(RenderPrimitiveType.Light2D);
     expect(LIGHT2D, 'RenderPrimitiveType.Light2D (prim-params-schema.ts)').toBe(SchemaPrimitiveType.Light2D);
     // And it is the gate the scan applies: a row of that type is listed; a

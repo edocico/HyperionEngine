@@ -237,73 +237,15 @@ pub struct Hidden(pub u8);
 // is a single OR at each of the three renderMeta write sites rather than five
 // component reads.
 
-/// Bits 0-6 of `renderMeta[slot*2+1]`: the `RenderPrimitive` discriminant.
-pub const RENDER_META_PRIM_TYPE_MASK: u32 = 0x0000_007F;
-/// Bit 7: the `Hidden` marker.
-pub const RENDER_META_HIDDEN_BIT: u32 = 1 << 7;
-/// Bit 8: the `Transparent` marker.
-pub const RENDER_META_TRANSPARENT_BIT: u32 = 1 << 8;
-/// Bit 9: the entity is rasterised into the occluder seed texture.
-pub const RENDER_META_CASTS_SHADOW_BIT: u32 = 1 << 9;
-/// Bit 10: the entity samples the light buffer instead of rendering unlit.
-pub const RENDER_META_RECEIVES_LIGHT_BIT: u32 = 1 << 10;
-/// Bits 11-13: `LightType`.
-pub const RENDER_META_LIGHT_TYPE_SHIFT: u32 = 11;
-/// Mask of bits 11-13, unshifted.
-pub const RENDER_META_LIGHT_TYPE_MASK: u32 = 0b111;
-/// Bits 14-15: light blend mode.
-pub const RENDER_META_LIGHT_BLEND_SHIFT: u32 = 14;
-/// Mask of bits 14-15, unshifted.
-pub const RENDER_META_LIGHT_BLEND_MASK: u32 = 0b11;
-/// Bits 16-31: the 16-bit light layer mask.
-pub const RENDER_META_LIGHT_MASK_SHIFT: u32 = 16;
-/// Mask of bits 16-31, unshifted.
-pub const RENDER_META_LIGHT_MASK_MASK: u32 = 0xFFFF;
-
-/// Every bit `LightFlags` owns — 9 through 31.
-///
-/// `LightFlags` is applied to `renderMeta` through this mask, so a caller that
-/// constructs one by hand can never corrupt `primType` or the transparent bit.
-pub const LIGHT_FLAGS_MASK: u32 = 0xFFFF_FE00;
-
-/// `RenderPrimitive` value of a line: `primParams` = [x0, y0, x1, y1, width,
-/// dashLen, gapLen, widthUnit (0 local/world units, 1 screen pixels)]. Its
-/// culling radius comes from the endpoints (`systems::update_bounding_radii`).
-pub const PRIM_TYPE_LINE: u8 = 1;
-
-/// `RenderPrimitive` discriminant for a 2D light. Lights are ECS entities like
-/// any other drawable, but no shader is registered for this type in the
-/// ForwardPass — `LightAccumStage` (inside `LightGroupsPass`) draws them from
-/// the CPU light list (round step 7).
-pub const PRIM_TYPE_LIGHT2D: u8 = 6;
-
-/// Light shape, stored in `renderMeta` bits 11-13.
-///
-/// Values 5-7 are reserved and deliberately unused: a 3D extension needs
-/// somewhere to put `Point3D`, `Spot3D` and `Area` without renumbering the
-/// protocol, and reserving them costs nothing today.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum LightType {
-    Point = 0,
-    Spot = 1,
-    Directional = 2,
-    Global = 3,
-    /// A cookie light (round step 8): a square of half-side `range`, turned
-    /// with the light, in the shape and colours of its texture
-    /// (`TextureLayerIndex`); without one it lights nothing.
-    Sprite = 4,
-    // 5 = Point3D, 6 = Spot3D, 7 = Area — reserved, see above.
-}
-
-/// How a light's contribution combines in the accumulation buffer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum LightBlendMode {
-    Add = 0,
-    Sub = 1,
-    Mix = 2,
-}
+pub use crate::protocol_gen::{
+    LIGHT_FLAGS_MASK, LightBlendMode, LightType, PRIM_TYPE_LIGHT2D, PRIM_TYPE_LINE,
+    RENDER_META_CASTS_SHADOW_BIT, RENDER_META_HIDDEN_BIT, RENDER_META_LIGHT_BLEND_MASK,
+    RENDER_META_LIGHT_BLEND_SHIFT, RENDER_META_LIGHT_MASK_MASK, RENDER_META_LIGHT_MASK_SHIFT,
+    RENDER_META_LIGHT_TYPE_MASK, RENDER_META_LIGHT_TYPE_SHIFT, RENDER_META_PRIM_TYPE_MASK,
+    RENDER_META_RECEIVES_LIGHT_BIT, RENDER_META_TRANSPARENT_BIT, TEX_HANDLE_GENERATION_MASK,
+    TEX_HANDLE_GENERATION_SHIFT, TEX_HANDLE_LAYER_MASK, TEX_HANDLE_NEAREST_BIT,
+    TEX_HANDLE_OVERFLOW_BIT, TEX_HANDLE_TIER_MASK, TEX_HANDLE_TIER_SHIFT,
+};
 
 /// Lighting bits 9-31 of `renderMeta`, stored **pre-shifted**.
 ///

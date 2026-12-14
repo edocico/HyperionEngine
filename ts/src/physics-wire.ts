@@ -112,45 +112,9 @@ export function isPhysicsFrameEmpty(frame: PhysicsFrame): boolean {
   );
 }
 
-/** Minimal WASM export surface used to capture physics frames and serve queries. */
-export interface PhysicsWireWasm {
-  engine_memory(): WebAssembly.Memory;
-  engine_collision_events_count(): number;
-  engine_collision_events_ptr(): number;
-  engine_contact_force_events_count(): number;
-  engine_contact_force_events_ptr(): number;
-  engine_character_states_count(): number;
-  engine_character_states_ptr(): number;
-  engine_physics_raycast(
-    ox: number,
-    oy: number,
-    dx: number,
-    dy: number,
-    maxToi: number,
-    flags: number,
-    groups: number,
-    exclude: number,
-  ): number;
-  engine_physics_raycast_result_ptr(): number;
-  engine_physics_overlap_aabb(
-    minX: number,
-    minY: number,
-    maxX: number,
-    maxY: number,
-    flags: number,
-    groups: number,
-    exclude: number,
-  ): number;
-  engine_physics_overlap_circle(
-    cx: number,
-    cy: number,
-    radius: number,
-    flags: number,
-    groups: number,
-    exclude: number,
-  ): number;
-  engine_physics_overlap_results_ptr(): number;
-}
+import type { PhysicsWireWasm } from './protocol.generated';
+
+export type { PhysicsWireWasm };
 
 /**
  * Capture collision events, contact force events, and sorted character controller

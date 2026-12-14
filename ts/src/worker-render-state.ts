@@ -9,55 +9,9 @@
  * (phase 5b §4.2: `transparentCount` and `entityIdsGeneration`).
  */
 import type { GPURenderState } from './worker-bridge';
+import type { WasmEngine } from './protocol.generated';
 
-/** The WASM exports the engine worker calls. */
-export interface WasmEngine {
-  default(): Promise<void>;
-  engine_init(): void;
-  engine_push_commands(data: Uint8Array): void;
-  /** Command bytes discarded because of an unknown opcode (protocol skew). */
-  engine_dropped_command_bytes?(): number;
-  /** Commands rejected for an out-of-range external entity id. */
-  engine_rejected_command_count?(): number;
-  engine_update(dt: number): void;
-  engine_tick_count(): bigint;
-  engine_gpu_entity_count(): number;
-  // SoA exports
-  engine_gpu_transforms_ptr(): number;
-  engine_gpu_transforms_f32_len(): number;
-  engine_gpu_bounds_ptr(): number;
-  engine_gpu_bounds_f32_len(): number;
-  engine_gpu_render_meta_ptr(): number;
-  engine_gpu_render_meta_len(): number;
-  engine_gpu_tex_indices_ptr(): number;
-  engine_gpu_tex_indices_len(): number;
-  engine_gpu_prim_params_ptr(): number;
-  engine_gpu_prim_params_f32_len(): number;
-  engine_gpu_entity_ids_ptr(): number;
-  engine_gpu_entity_ids_len(): number;
-  // Listener position exports
-  engine_listener_x(): number;
-  engine_listener_y(): number;
-  engine_listener_z(): number;
-  // Lighting engine-level exports (Phase 17). Optional: a WASM build predating
-  // them still satisfies this interface.
-  engine_ambient_r?(): number;
-  engine_ambient_g?(): number;
-  engine_ambient_b?(): number;
-  engine_ambient_intensity?(): number;
-  engine_lighting_backend?(): number;
-  // Transparent sort inputs (phase 5b). Optional for the same reason: without
-  // them the renderer sizes the sort from entityCount and uploads the entity
-  // ids every frame (render/frame-inputs.ts).
-  engine_gpu_transparent_count?(): number;
-  engine_gpu_entity_ids_generation?(): number;
-  // Physics debug exports (physics-debug builds only)
-  engine_physics_debug_ptr?(): number;
-  engine_physics_debug_f32_len?(): number;
-  // Determinism harness export (dev-tools builds only)
-  engine_state_hash?(): bigint;
-  engine_memory(): WebAssembly.Memory;
-}
+export type { WasmEngine };
 
 /** `renderState` of a `tick-done` message. */
 export interface WorkerRenderState {

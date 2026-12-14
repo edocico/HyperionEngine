@@ -11,7 +11,7 @@ use crate::components::{
 use crate::dirty_tracker::DirtyTracker;
 use crate::entity_map::{EntityMap, MAX_EXTERNAL_ID};
 
-pub const STAGING_STRIDE: usize = 32;
+pub use crate::protocol_gen::STAGING_STRIDE;
 pub const MAX_HIERARCHY_DEPTH: usize = 64;
 pub const NO_LINK: u32 = u32::MAX;
 

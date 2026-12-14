@@ -19,7 +19,7 @@ pub mod state_hash;
 pub use snapshot::SNAPSHOT_VERSION;
 
 /// Fixed timestep: 60 ticks per second.
-pub const FIXED_DT: f32 = 1.0 / 60.0;
+pub use crate::protocol_gen::FIXED_DT;
 
 /// Core engine state.
 pub struct Engine {

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { readFileSync } from 'node:fs';
 import { PrioritizedCommandQueue, BackpressuredProducer, PHYSICS_ONLY_COMMANDS } from './backpressure';
+import { PHYSICS_ONLY_COMMANDS as PROTO_PHYSICS_ONLY } from './protocol.generated';
 import { RingBufferProducer, CommandType, extractUnread, PAYLOAD_SIZES } from './ring-buffer';
 
 describe('PrioritizedCommandQueue', () => {
@@ -1473,34 +1473,9 @@ describe('entity id reuse support (step 1b)', () => {
 });
 
 describe('PHYSICS_ONLY_COMMANDS and setAbsentPhysicsHook (P14)', () => {
-  it('matches the core physics no-op arm in command_processor.rs (incl. 57, excl. 47 and 50)', () => {
-    const rust = readFileSync(
-      new URL('../../crates/hyperion-core/src/command_processor.rs', import.meta.url),
-      'utf8',
-    );
-    const tsRing = readFileSync(
-      new URL('./ring-buffer.ts', import.meta.url),
-      'utf8',
-    );
-    const enumBody = /export const enum CommandType \{([\s\S]*?)\n\}/.exec(tsRing);
-    expect(enumBody).not.toBeNull();
-    const tsByName = new Map<string, number>();
-    for (const m of enumBody![1].matchAll(/\b([A-Za-z0-9_]+)\s*=\s*(\d+)/g)) {
-      tsByName.set(m[1], Number(m[2]));
-    }
-
-    const arm = /\/\/ Without physics, they are no-ops\.\r?\n([\s\S]*?)=> \{\}/.exec(rust);
-    expect(arm).not.toBeNull();
-    const names = [...arm![1].matchAll(/CommandType::(\w+)/g)].map((m) => m[1]);
-    const expected = new Set<number>(
-      names.map((name) => {
-        const val = tsByName.get(name);
-        expect(typeof val, `CommandType.${name}`).toBe('number');
-        return val as number;
-      }),
-    );
-
-    expect(PHYSICS_ONLY_COMMANDS).toEqual(expected);
+  it('matches generated protocol physics-only set (incl. 57, excl. 47 and 50)', () => {
+    expect(PHYSICS_ONLY_COMMANDS).toEqual(PROTO_PHYSICS_ONLY);
+    expect(PHYSICS_ONLY_COMMANDS.size).toBe(35);
     expect(PHYSICS_ONLY_COMMANDS.has(CommandType.SetGravity)).toBe(true); // 57
     expect(PHYSICS_ONLY_COMMANDS.has(CommandType.SetPhysicsDebugRender)).toBe(false); // 47
     expect(PHYSICS_ONLY_COMMANDS.has(CommandType.SetBoundingRadius)).toBe(false); // 50

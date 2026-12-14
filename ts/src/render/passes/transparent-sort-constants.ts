@@ -6,6 +6,7 @@
  * of `transparent-gather.wgsl` / `transparent-sort.wgsl` against them.
  */
 import { MAX_GPU_ENTITIES } from '../../types';
+import { FIRST_TRANSPARENT_ARG, GATHER_REGIONS } from '../../protocol.generated';
 
 // ── Kernel shape ─────────────────────────────────────────────────────────────
 
@@ -49,14 +50,7 @@ export function sortableZBits(bits: number): number {
 
 // ── What the gather reads from the cull ──────────────────────────────────────
 
-/** First transparent record of `indirect-args`: cull.wgsl puts the 14 opaque buckets first. */
-export const FIRST_TRANSPARENT_ARG = 14;
-/**
- * Transparent regions the gather reads: types 0-5 × 2 texture buckets, records
- * 14-25. Records 26/27 (a `.transparent()` Light2D) are drawn by nothing since
- * round step 7 (LightAccumStage draws the CPU light list).
- */
-export const GATHER_REGIONS = 12;
+export { FIRST_TRANSPARENT_ARG, GATHER_REGIONS };
 /** Words of one DrawIndexedIndirect record of `indirect-args`. */
 export const ARG_WORDS = 5;
 /** The record word holding the region's element count (instanceCount). */

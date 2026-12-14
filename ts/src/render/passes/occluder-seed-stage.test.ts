@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { RENDER_META_CASTS_SHADOW_BIT } from '../../protocol.generated';
 import { OccluderSeedStage, halfResolution } from './occluder-seed-stage';
 import { computeSdfRect } from '../sdf-geometry';
 import { ResourcePool } from '../resource-pool';
@@ -212,12 +212,10 @@ describe('the prelude: the occluder switch, the castsShadow bit, the occluder la
     expect(prelude).toMatch(/override OCCLUDER_PASS\s*:\s*bool\s*=\s*false;/);
   });
 
-  it('agrees with Rust on the castsShadow bit of renderMeta', () => {
-    const rust = readFileSync(new URL('../../../../crates/hyperion-core/src/components.rs', import.meta.url), 'utf8');
-    const rustBit = Number(/RENDER_META_CASTS_SHADOW_BIT: u32 = 1 << (\d+);/.exec(rust)?.[1]);
+  it('agrees with protocol on the castsShadow bit of renderMeta', () => {
     const wgslBit = Number(/const CASTS_SHADOW_BIT\s*:\s*u32\s*=\s*1u << (\d+)u;/.exec(prelude)?.[1]);
-    expect(rustBit).toBe(9);
-    expect(wgslBit).toBe(rustBit);
+    expect(1 << wgslBit).toBe(RENDER_META_CASTS_SHADOW_BIT);
+    expect(wgslBit).toBe(9);
   });
 
   // Light layers (design 2026-09-26): an occluder shadows only the layers in
@@ -227,7 +225,7 @@ describe('the prelude: the occluder switch, the castsShadow bit, the occluder la
     expect(prelude).toMatch(/struct CameraUniform\s*\{\s*viewProjection: mat4x4f,[^}]*occluderLayers: u32,/);
     expect(prelude).toMatch(/fn castsInto\(meta1: u32, layers: u32\) -> bool/);
     const casts = body(prelude, 'castsInto');
-    expect(casts).toMatch(/select\(meta1 >> 16u, 0xFFFFu, \(meta1 >> 16u\) == 0u\)/);
+    expect(casts).toMatch(/select\(\(meta1 >> LIGHT_MASK_SHIFT\) & LIGHT_MASK_MASK, LIGHT_MASK_MASK, \(\(meta1 >> LIGHT_MASK_SHIFT\) & LIGHT_MASK_MASK\) == 0u\)/);
     expect(casts).toContain('CASTS_SHADOW_BIT');
   });
 });

@@ -10,16 +10,17 @@ import { extractFrustumPlanes, isSphereInFrustum } from '../camera';
 import { CAP, GATHER_REGIONS, PASSES, RADIX } from '../render/passes/transparent-sort-constants';
 import { sortableZBits, digitOf, oracleOrder } from '../render/passes/transparent-sort-reference';
 import type { TransparentSortReadback } from '../render/transparent-sort-probe';
+import {
+  LAST_SORTED_TYPE,
+  LIGHT2D,
+  RENDER_META_PRIM_TYPE_MASK,
+  RENDER_META_TRANSPARENT_BIT as TRANSPARENT_BIT,
+  TEX_HANDLE_OVERFLOW_SHIFT,
+  TEX_HANDLE_TIER_MASK,
+  TEX_HANDLE_TIER_SHIFT,
+} from '../protocol.generated';
 
-const TRANSPARENT_BIT = 0x100;
-/**
- * Box shadow, the last type the gather takes. 6 (Light2D), and every type the
- * cull clamps to it, stays with LightAccumStage. Both are pinned by
- * transparent-sort-checks.test.ts (Light2D to cull.wgsl, Rust and both
- * RenderPrimitiveType enums; this one to the type before it).
- */
-export const LAST_SORTED_TYPE = 5;
-export const LIGHT2D = 6;
+export { LAST_SORTED_TYPE, LIGHT2D };
 /**
  * The (type, textured) classes check (i) requires: one per gather region, so
  * GATHER_REGIONS itself, which a Light2D move updates. Pinned by
@@ -35,9 +36,9 @@ const LISTED = 3;
 
 /** The gather region of a row, 0-11 for types 0-5: type × 2 + (tier > 0 or overflow), as cull.wgsl files it. */
 export function regionClass(meta1: number, texIndex: number): number {
-  const type = Math.min(meta1 & 0xff, LIGHT2D);
-  const tier = (texIndex >>> 16) & 7;
-  const overflow = texIndex >>> 31;
+  const type = Math.min(meta1 & RENDER_META_PRIM_TYPE_MASK, LIGHT2D);
+  const tier = (texIndex >>> TEX_HANDLE_TIER_SHIFT) & TEX_HANDLE_TIER_MASK;
+  const overflow = texIndex >>> TEX_HANDLE_OVERFLOW_SHIFT;
   return type * 2 + (tier > 0 || overflow !== 0 ? 1 : 0);
 }
 
@@ -65,7 +66,7 @@ export function verifySortReadback(
     failures.push(`${label}: ${offenders.slice(0, LISTED).join('; ')}${more}`);
   };
   const meta1 = (s: number): number => frame.renderMeta[s * 2 + 1];
-  const sorted = (s: number): boolean => (meta1(s) & TRANSPARENT_BIT) !== 0 && (meta1(s) & 0xff) <= LAST_SORTED_TYPE;
+  const sorted = (s: number): boolean => (meta1(s) & TRANSPARENT_BIT) !== 0 && (meta1(s) & RENDER_META_PRIM_TYPE_MASK) <= LAST_SORTED_TYPE;
   const planes = extractFrustumPlanes(frame.viewProjection);
   const b = frame.bounds;
   const inView = (s: number, margin: { scale: number; add: number }): boolean =>

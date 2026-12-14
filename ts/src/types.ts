@@ -1,5 +1,16 @@
 import type { BackpressureMode } from './backpressure';
 import type { UvRect } from './sprite-atlas';
+import {
+  DEFAULT_PHYSICS_GRAVITY_X,
+  DEFAULT_PHYSICS_GRAVITY_Y,
+  DEFAULT_PHYSICS_UNITS_PER_METER,
+  FIXED_TIMESTEP,
+  MAX_EXTERNAL_ID,
+  MAX_GPU_ENTITIES,
+  RING_DEFAULT_CAPACITY,
+} from './protocol.generated';
+
+export { MAX_EXTERNAL_ID, MAX_GPU_ENTITIES, FIXED_TIMESTEP };
 
 declare const TEXTURE_HANDLE_BRAND: unique symbol;
 
@@ -182,23 +193,9 @@ export interface MemoryStats {
 }
 
 /**
- * The largest external entity id the engine accepts: the WASM `EntityMap`
- * (`MAX_EXTERNAL_ID` in command_processor.rs, 2^20 - 1) rejects a spawn past
- * it without any error on the TS side. Freed ids are reused under quarantine
- * (EntityIdAllocator), so this bounds the entities that are live or whose
- * despawn is not yet processed, not the spawns of a session.
+ * Largest external entity id and GPU row capacity are defined in `protocol/protocol.json`
+ * and re-exported above from `protocol.generated.ts`.
  */
-export const MAX_EXTERNAL_ID = 1_048_575;
-
-/**
- * Rows the GPU buffers hold: every SoA column, the cull's per-bucket regions
- * of `visible-indices`, `entity-ids` and the transparent sort are sized by it
- * (phase 5b §6.4). The one copy of the number — `renderer.ts`, `cull-pass.ts`
- * and the `maxEntities` default read it from here — and `validateConfig`
- * refuses a `maxEntities` above it. `cull.wgsl` takes it from the cull
- * uniform, not from a literal.
- */
-export const MAX_GPU_ENTITIES = 100_000;
 
 /** Options of `engine.spawn()`, `engine.raw.spawn()` and a prefab template. */
 export interface SpawnOptions {
@@ -249,9 +246,9 @@ export function validateConfig(config: HyperionConfig): ResolvedConfig {
   return {
     canvas: config.canvas,
     maxEntities,
-    commandBufferSize: config.commandBufferSize ?? 64 * 1024,
+    commandBufferSize: config.commandBufferSize ?? RING_DEFAULT_CAPACITY,
     backpressure: config.backpressure ?? 'retry-queue',
-    fixedTimestep: config.fixedTimestep ?? 1 / 60,
+    fixedTimestep: config.fixedTimestep ?? FIXED_TIMESTEP,
     preferredMode: config.preferredMode ?? 'auto',
     onModeChange: config.onModeChange,
     onOverflow: config.onOverflow,
@@ -272,11 +269,13 @@ export function validateConfig(config: HyperionConfig): ResolvedConfig {
  * of `PhysicsConfig::is_valid`. The gravity is copied.
  */
 function resolvePhysicsConfig(options: PhysicsConfigOptions = {}): ResolvedPhysicsConfig {
-  const unitsPerMeter = options.unitsPerMeter ?? 1;
+  const unitsPerMeter = options.unitsPerMeter ?? DEFAULT_PHYSICS_UNITS_PER_METER;
   if (!Number.isFinite(unitsPerMeter) || unitsPerMeter <= 0) {
     throw new Error(`physicsConfig.unitsPerMeter must be a finite number above 0, got ${String(unitsPerMeter)}`);
   }
-  const gravity = options.gravity ?? { x: 0, y: -9.81 * unitsPerMeter };
+  const baseGx = DEFAULT_PHYSICS_GRAVITY_X / DEFAULT_PHYSICS_UNITS_PER_METER;
+  const baseGy = DEFAULT_PHYSICS_GRAVITY_Y / DEFAULT_PHYSICS_UNITS_PER_METER;
+  const gravity = options.gravity ?? { x: baseGx * unitsPerMeter, y: baseGy * unitsPerMeter };
   if (!Number.isFinite(gravity.x) || !Number.isFinite(gravity.y)) {
     throw new Error(`physicsConfig.gravity must have a finite x and y, got (${String(gravity.x)}, ${String(gravity.y)})`);
   }

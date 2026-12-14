@@ -5,6 +5,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import {
+  CORE_WASM_EXPORTS,
   PHYSICS_EXPORTS,
   DEV_TOOLS_EXPORT,
   PHYSICS_DEBUG_EXPORT,
@@ -67,13 +68,24 @@ export function runCli(repoRoot = REPO_ROOT) {
   const coreExports = readExportNames(corePath);
   const physicsExports = readExportNames(physicsPath);
   const res = validateWasmExports({ coreExports, physicsExports });
+  const coreSet = new Set(coreExports);
+  const physicsSet = new Set(physicsExports);
+  for (const { name } of CORE_WASM_EXPORTS) {
+    if (!coreSet.has(name)) {
+      res.errors.push(`ts/wasm (core) missing required core export '${name}'`);
+    }
+    if (!physicsSet.has(name)) {
+      res.errors.push(`ts/wasm-physics missing required core export '${name}'`);
+    }
+  }
+  res.ok = res.errors.length === 0;
   if (!res.ok) {
     for (const err of res.errors) console.error(`ERROR: ${err}`);
     process.exitCode = 1;
     return res;
   }
   console.log(
-    `PASS: core=${coreExports.length} exports (0 physics wiring), physics=${physicsExports.length} exports (all ${PHYSICS_EXPORTS.length} wiring, release-only)`,
+    `PASS: core=${coreExports.length} exports (${CORE_WASM_EXPORTS.length} core, 0 physics wiring), physics=${physicsExports.length} exports (${CORE_WASM_EXPORTS.length} core + all ${PHYSICS_EXPORTS.length} wiring, release-only)`,
   );
   return res;
 }

@@ -16,6 +16,7 @@ pub mod physics;
 pub use rapier2d;
 #[cfg(feature = "physics-2d")]
 pub mod physics_commands;
+pub mod protocol_gen;
 pub mod ring_buffer;
 pub mod store;
 pub mod systems;

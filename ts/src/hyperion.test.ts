@@ -24,7 +24,7 @@ import { SelectionManager } from './selection';
 import { AudioManager } from './audio-manager';
 import { LeakDetector } from './leak-detector';
 import { MAX_EXTERNAL_ID } from './types';
-import { readFileSync } from 'node:fs';
+import { MAX_EXTERNAL_ID as PROTOCOL_MAX_EXTERNAL_ID } from './protocol.generated';
 import { EntityIdAllocator } from './entity-id-allocator';
 import { BackpressuredProducer } from './backpressure';
 import { RingBufferProducer, CommandType, extractUnread } from './ring-buffer';
@@ -330,12 +330,8 @@ describe('Hyperion', () => {
     expect(() => engine.raw.spawn()).toThrow(/id space exhausted/);
   });
 
-  it('MAX_EXTERNAL_ID matches the Rust EntityMap cap', () => {
-    const rust = readFileSync(
-      new URL('../../crates/hyperion-core/src/entity_map.rs', import.meta.url), 'utf8');
-    const m = /pub const MAX_EXTERNAL_ID: u32 = ([0-9_]+);/.exec(rust);
-    expect(m).not.toBeNull();
-    expect(Number(m![1].replaceAll('_', ''))).toBe(MAX_EXTERNAL_ID);
+  it('MAX_EXTERNAL_ID matches the protocol SSOT cap', () => {
+    expect(MAX_EXTERNAL_ID).toBe(PROTOCOL_MAX_EXTERNAL_ID);
   });
 
   it('a destroyed handle is never handed out again (no aliasing)', () => {

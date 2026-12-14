@@ -27,9 +27,7 @@ import {
   type PhysicsWireWasm,
 } from './physics-wire';
 
-export type PhysicsWasmEngine = WasmEngine & {
-  engine_physics_configure?: (gravity_x: number, gravity_y: number, units_per_meter: number) => boolean;
-};
+export type PhysicsWasmEngine = WasmEngine;
 
 /** Canonical inbound messages accepted by the Engine Worker runtime (P12). */
 export type EngineWorkerInMessage =

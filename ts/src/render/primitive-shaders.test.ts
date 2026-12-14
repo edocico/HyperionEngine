@@ -145,9 +145,9 @@ describe('uber module', () => {
   it('clamps the type like cull.wgsl, and culls type 6 (Light2D) in the vertex stage', () => {
     const cull = readFileSync(new URL('../shaders/cull.wgsl', import.meta.url), 'utf8');
     const numPrimTypes = Number(/const NUM_PRIM_TYPES\s*:\s*u32\s*=\s*(\d+)u;/.exec(cull)?.[1]);
-    expect(cull).toMatch(/min\(metaVal & 0x7Fu, NUM_PRIM_TYPES - 1u\)/);
+    expect(cull).toMatch(/min\(metaVal & PRIM_TYPE_MASK, NUM_PRIM_TYPES - 1u\)/);
     const vs = functionBody(uber, 'vs_main')!;
-    const clamp = /min\(renderMeta\[entityIdx \* 2u \+ 1u\] & 0x7Fu, (\d+)u\)/.exec(vs);
+    const clamp = /min\(renderMeta\[entityIdx \* 2u \+ 1u\] & PRIM_TYPE_MASK, (\d+)u\)/.exec(vs);
     expect(Number(clamp?.[1])).toBe(numPrimTypes - 1);
     expect(Number(clamp?.[1])).toBe(RenderPrimitiveType.Light2D);
     for (const l of PRIMITIVE_LIBRARIES) {
@@ -363,7 +363,7 @@ describe('behaviour kept from the six shaders', () => {
 
   it('line_vs computes transparent from renderMeta bit 8 and keeps edgeScale perspective-interpolated', () => {
     const vs = functionBody(typeModules[RenderPrimitiveType.Line], 'line_vs')!;
-    expect(vs).toContain('out.transparent = select(0u, 1u, (renderMeta[entityIdx * 2u + 1u] & 0x100u) != 0u);');
+    expect(vs).toContain('out.transparent = select(0u, 1u, (renderMeta[entityIdx * 2u + 1u] & TRANSPARENT_BIT) != 0u);');
     expect(vs).toMatch(/OCCLUDER_PASS/);
     const output = /struct VertexOutput \{([\s\S]*?)\}/.exec(stripComments(pieces.prelude))![1];
     expect(output).toMatch(/@location\(6\) edgeScale: f32,/);

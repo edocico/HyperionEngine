@@ -2,6 +2,27 @@ import { extractFrustumPlanes, isSphereInFrustum } from '../camera';
 import { computeSdfRect, widenViewProjection } from './sdf-geometry';
 import { PRIMITIVE_LIBRARIES } from './primitive-shaders';
 import { sortableZBits } from './passes/transparent-sort-constants';
+import {
+  LIGHT2D,
+  BLEND_MIX,
+  SHADOWED_LIGHT_TYPES,
+  RENDER_META_CASTS_SHADOW_BIT as CASTS_SHADOW,
+  RENDER_META_RECEIVES_LIGHT_BIT as RECEIVES_LIGHT,
+  RENDER_META_HIDDEN_BIT as HIDDEN_BIT,
+  RENDER_META_PRIM_TYPE_MASK as PRIM_TYPE_MASK,
+  RENDER_META_LIGHT_TYPE_SHIFT as LIGHT_TYPE_SHIFT,
+  RENDER_META_LIGHT_TYPE_MASK as LIGHT_TYPE_MASK,
+  RENDER_META_LIGHT_BLEND_SHIFT as LIGHT_BLEND_SHIFT,
+  RENDER_META_LIGHT_BLEND_MASK as LIGHT_BLEND_MASK,
+  RENDER_META_LIGHT_MASK_SHIFT as LIGHT_MASK_SHIFT,
+  RENDER_META_LIGHT_MASK_MASK as LIGHT_MASK_MASK,
+  LIGHT_TYPE_GLOBAL as GLOBAL,
+  LIGHT_TYPE_SPRITE as SPRITE,
+  TEX_HANDLE_LAYER_MASK as TEXTURE_LAYER_MASK,
+  TEX_HANDLE_TIER_SHIFT,
+  TEX_HANDLE_TIER_MASK,
+  TEX_HANDLE_OVERFLOW_SHIFT,
+} from '../protocol.generated';
 
 /**
  * Light layers (Phase 17, design 2026-09-26): which receiver layers share a
@@ -153,31 +174,7 @@ export interface LightGroupsInput {
  * const enum imported from another module is not inlined by vitest's per-file
  * transform.
  */
-export const LIGHT2D = 6;
-const CASTS_SHADOW = 1 << 9;
-const RECEIVES_LIGHT = 1 << 10;
-const LIGHT_TYPE_SHIFT = 11;
-/** renderMeta word 1, bits 14-15: the light's blend mode (RENDER_META_LIGHT_BLEND_SHIFT in components.rs). */
-const LIGHT_BLEND_SHIFT = 14;
-/**
- * The wire value of the `mix` blend mode (LightBlendMode::Mix, LIGHT_BLEND_IDS,
- * BLEND_MIX in light-accum.wgsl): the one class drawn after the others. Add
- * (0), sub (1) and the unclaimed 3, which light-accum.wgsl draws like add,
- * come first.
- */
-export const BLEND_MIX = 2;
-const POINT = 0;
-const SPOT = 1;
-const DIRECTIONAL = 2;
-const GLOBAL = 3;
-const SPRITE = 4;
-/**
- * The light types whose shadowIntensity makes light-accum.wgsl march the SDF:
- * its `shadowedLightType`, which light-groups.test.ts compares with this list.
- * Never GLOBAL: a global light has no position and no direction to cast from.
- * A sprite light casts from its centre, like a point light (round step 8).
- */
-export const SHADOWED_LIGHT_TYPES: readonly number[] = [POINT, SPOT, DIRECTIONAL, SPRITE];
+export { LIGHT2D, BLEND_MIX, SHADOWED_LIGHT_TYPES, TEXTURE_LAYER_MASK };
 const SHADOWED = new Uint8Array(8);
 for (const type of SHADOWED_LIGHT_TYPES) SHADOWED[type] = 1;
 /**
@@ -192,30 +189,7 @@ const MARGIN_SCALE = 1.01;
 const MARGIN_ADD = 1e-3;
 
 /**
- * The layer field of a packed texture index (bits 0-15), as the prelude's
- * finishVertex and light-accum.wgsl's vs_main decode it. Layer 0 is reserved
- * in every tier array, primary or overflow, and never holds a texture; the
- * untextured index 0 (tier 0, layer 0, not overflow) is one such index. A
- * sprite light at layer 0 draws nothing (round step 8): vs_main tests
- * `layer == 0u`, whatever the tier and the overflow bit.
- */
-export const TEXTURE_LAYER_MASK = 0xffff;
-
-/**
- * The one rule for a sprite light without a texture this renderer loaded
- * (round step 8): the SDF gate, `untexturedSpriteLight` and
- * `untexturedSpriteIds` all ask it. Untextured: the layer of the slot's
- * packed index is 0 (TEXTURE_LAYER_MASK), which light-accum.wgsl's vs_main
- * draws nothing for; or, when `textureLayersUsed` is given, a layer at or
- * past the layers its array has in use (a handle from another session, a
- * tape, a snapshot or Mode A: fs_main discards a layer past the array, and a
- * layer the array allocated but never loaded holds zeroes). Every handle this
- * renderer's TextureManager gave names a layer below its array's count, so the
- * rule never flags a loaded cookie. The tier maps as sampleTier's arms do: a
- * tier past 3 takes the default arm, tier 0 (never "a tier past 3 is
- * untextured"). All or nothing, like the ids: without a usable `texIndices`
- * column (shorter than `entityCount`, or none) no slot is untextured, since a
- * flood too many costs time where one too few would cost shadows.
+ * The layer field of a packed texture index (bits 0-15): `TEX_HANDLE_LAYER_MASK`.
  */
 export function untexturedPredicate(input: Pick<LightGroupsInput, 'entityCount' | 'texIndices' | 'textureLayersUsed'>): (slot: number) => boolean {
   const tex = input.texIndices !== undefined && input.texIndices.length >= input.entityCount ? input.texIndices : null;
@@ -226,8 +200,8 @@ export function untexturedPredicate(input: Pick<LightGroupsInput, 'entityCount' 
     const layer = packed & TEXTURE_LAYER_MASK;
     if (layer === 0) return true;
     if (used === null) return false;
-    const tier = (packed >>> 16) & 7;
-    return layer >= used[(packed >>> 31) * 4 + (tier < 4 ? tier : 0)];
+    const tier = (packed >>> TEX_HANDLE_TIER_SHIFT) & TEX_HANDLE_TIER_MASK;
+    return layer >= used[(packed >>> TEX_HANDLE_OVERFLOW_SHIFT) * 4 + (tier < 4 ? tier : 0)];
   };
 }
 
@@ -270,7 +244,7 @@ function orderLights(
   const id = new Uint32Array(k);
   for (let j = 0; j < k; j++) {
     const s = slots[j];
-    cls[j] = ((renderMeta[s * 2 + 1] >>> LIGHT_BLEND_SHIFT) & 3) === BLEND_MIX ? 1 : 0;
+    cls[j] = ((renderMeta[s * 2 + 1] >>> LIGHT_BLEND_SHIFT) & LIGHT_BLEND_MASK) === BLEND_MIX ? 1 : 0;
     zKey[j] = sortableZBits(zBits[s * 4 + 2]);
     id[j] = ids === null ? s : ids[s];
   }
@@ -325,12 +299,12 @@ export function deriveLightGroups(input: LightGroupsInput): LightGroups {
 
   for (let i = 0; i < entityCount; i++) {
     const word = renderMeta[i * 2 + 1];
-    if ((word & 0x80) !== 0) continue;
-    const mask = word >>> 16;
+    if ((word & HIDDEN_BIT) !== 0) continue;
+    const mask = (word >>> LIGHT_MASK_SHIFT) & LIGHT_MASK_MASK;
     // cull.wgsl's own clamp: a type past the last one is drawn as the last,
     // Light2D. Rust rejects such a type, but the grouping must agree with the
     // GPU on whatever reaches it.
-    const primType = Math.min(word & 0x7f, LIGHT2D);
+    const primType = Math.min(word & PRIM_TYPE_MASK, LIGHT2D);
     if (primType === LIGHT2D) {
       // The cull's own test, radius as is: the light list decides what is drawn.
       const drawn = isSphereInFrustum(planes, bounds[i * 4], bounds[i * 4 + 1], bounds[i * 4 + 2], bounds[i * 4 + 3]);
@@ -341,7 +315,7 @@ export function deriveLightGroups(input: LightGroupsInput): LightGroups {
       // The shader's gate (shadowedLightType in light-accum.wgsl): point,
       // spot, directional or sprite, with a shadow strength above 0. A global
       // light's strength is ignored there: flag it for the renderer's warning.
-      const type = (word >>> LIGHT_TYPE_SHIFT) & 7;
+      const type = (word >>> LIGHT_TYPE_SHIFT) & LIGHT_TYPE_MASK;
       // Listed only, as LightAccumStage gets the lights: the renderer's warning.
       if (drawn && type === SPRITE && untextured(i)) untexturedSpriteLight = true;
       const strength = Math.min(Math.max(primParams[i * 8 + 7], 0), 1);
@@ -365,7 +339,7 @@ export function deriveLightGroups(input: LightGroupsInput): LightGroups {
     // Shadow casters use the widened SDF frustum (`inSdfView`) so off-screen
     // occluders inside the oversize margin still split groups and enter `occluderOrder`.
     if ((word & CASTS_SHADOW) !== 0 && inSdfView(i)) {
-      occluderMasks.add(mask === 0 ? 0xffff : mask);
+      occluderMasks.add(mask === 0 ? LIGHT_MASK_MASK : mask);
       occludersByType[primType].push(i);
     }
     if ((word & RECEIVES_LIGHT) !== 0 && LIT[primType] === 1) {
@@ -462,7 +436,7 @@ export function untexturedSpriteIds(groups: Pick<LightGroups, 'lightOrder' | 'li
   const ids: number[] = [];
   for (let j = 0; j < groups.lightOrder.length; j++) {
     const slot = groups.lightOrder[j];
-    if (((input.renderMeta[slot * 2 + 1] >>> LIGHT_TYPE_SHIFT) & 7) === SPRITE && untextured(slot)) ids.push(groups.lightIds[j]);
+    if (((input.renderMeta[slot * 2 + 1] >>> LIGHT_TYPE_SHIFT) & LIGHT_TYPE_MASK) === SPRITE && untextured(slot)) ids.push(groups.lightIds[j]);
   }
   return ids;
 }

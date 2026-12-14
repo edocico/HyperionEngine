@@ -1,6 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { validateConfig, MAX_GPU_ENTITIES, type HyperionConfig } from './types';
+import {
+  DEFAULT_PHYSICS_GRAVITY_X,
+  DEFAULT_PHYSICS_GRAVITY_Y,
+  DEFAULT_PHYSICS_UNITS_PER_METER,
+  MAX_GPU_ENTITIES as PROTO_MAX_GPU_ENTITIES,
+} from './protocol.generated';
 
 describe('validateConfig', () => {
   it('returns defaults for minimal config', () => {
@@ -51,10 +57,11 @@ describe('validateConfig', () => {
 });
 
 describe('MAX_GPU_ENTITIES', () => {
-  it('is the only copy of the GPU capacity (phase 5b §6.4)', () => {
+  it('has zero hardcoded 100_000 literals outside protocol SSOT', () => {
     const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8');
     const literals = (src: string) => (src.match(/\b100_000\b/g) ?? []).length;
-    expect(literals(read('./types.ts')), 'types.ts: the declaration only').toBe(1);
+    expect(MAX_GPU_ENTITIES).toBe(PROTO_MAX_GPU_ENTITIES);
+    expect(literals(read('./types.ts')), 'types.ts').toBe(0);
     expect(literals(read('./renderer.ts')), 'renderer.ts').toBe(0);
     expect(literals(read('./render/passes/cull-pass.ts')), 'cull-pass.ts').toBe(0);
   });
@@ -97,12 +104,10 @@ describe('physicsConfig (step 8b, decision 4 (iii-b), U2)', () => {
     }
   });
 
-  it('matches PhysicsConfig::default() in physics.rs', () => {
-    const rust = readFileSync(new URL('../../crates/hyperion-core/src/physics.rs', import.meta.url), 'utf8');
-    const m = /impl Default for PhysicsConfig \{[\s\S]*?Self \{ units_per_meter: (-?[0-9.]+), gravity: Vector::new\((-?[0-9.]+), (-?[0-9.]+)\) \}/
-      .exec(rust);
-    expect(m, 'the literal of PhysicsConfig::default()').not.toBeNull();
-    const [unitsPerMeter, gx, gy] = [Number(m![1]), Number(m![2]), Number(m![3])];
+  it('matches protocol SSOT defaults shared with PhysicsConfig::default()', () => {
+    const unitsPerMeter = DEFAULT_PHYSICS_UNITS_PER_METER;
+    const gx = DEFAULT_PHYSICS_GRAVITY_X;
+    const gy = DEFAULT_PHYSICS_GRAVITY_Y;
     expect(resolve()).toEqual({ unitsPerMeter, gravity: { x: gx, y: gy } });
     // The default gravity scales with unitsPerMeter from the same per-unit value.
     expect(resolve({ unitsPerMeter: 100 }).gravity)

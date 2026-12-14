@@ -19,6 +19,8 @@
  * imports them) are held by renderer.ts.
  */
 
+import { RenderPrimitiveType } from '../protocol.generated';
+
 export type PrimitiveLibraryName = 'quad' | 'line' | 'msdf-text' | 'bezier' | 'gradient' | 'box-shadow';
 
 export interface PrimitiveLibrary {
@@ -60,12 +62,7 @@ export interface PrimitivePieces {
  */
 export const UBER_DIRECTIVE = 'diagnostic(off, derivative_uniformity);';
 
-/**
- * RenderPrimitiveType.Light2D, the first type without a library. The uber
- * vs_main clamps the type to it, as cull.wgsl clamps to NUM_PRIM_TYPES - 1,
- * and draws nothing for it.
- */
-const LIGHT2D_TYPE = 6;
+const LIGHT2D_TYPE = RenderPrimitiveType.Light2D;
 
 /** The line put before each piece of a composed module, so a compiler error's line can be traced to its piece. */
 export function pieceMarker(name: string): string {
@@ -109,7 +106,7 @@ function uberEntryPoints(): string {
   return `@vertex
 fn vs_main(@location(0) position: vec3f, @builtin(instance_index) instanceIdx: u32) -> VertexOutput {
     let entityIdx = visibleIndices[instanceIdx];
-    let primType = min(renderMeta[entityIdx * 2u + 1u] & 0x7Fu, ${LIGHT2D_TYPE}u);
+    let primType = min(renderMeta[entityIdx * 2u + 1u] & PRIM_TYPE_MASK, ${LIGHT2D_TYPE}u);
     var out: VertexOutput;
     switch primType {
 ${vsCases}
