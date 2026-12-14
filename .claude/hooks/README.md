@@ -11,10 +11,10 @@ resolves the repo root from `$CLAUDE_PROJECT_DIR`, falling back to `.cwd` from t
 
 | Script | Event | Fires on | Behaviour |
 |---|---|---|---|
-| `guard-generated.sh` | PreToolUse | `Edit`/`Write` | **Blocks** edits under `ts/wasm/`, `ts/wasm-physics/`, `ts/loro-spike-wasm/`, `ts/rapier-spike-wasm/` — wasm-pack overwrites these. |
+| `guard-generated.sh` | PreToolUse | `Edit`/`Write` | **Blocks** edits under `ts/wasm/`, `ts/wasm-physics/`, `ts/loro-spike-wasm/`, `ts/rapier-spike-wasm/` — WASM build scripts overwrite these. |
 | `guard-protocol-drift.sh` | PreToolUse | `Bash` containing `git commit` | **Blocks** the commit when the Rust and TypeScript command tables disagree. |
 | `post-edit-rust.sh` | PostToolUse | `*.rs` | Runs `cargo clippy -p hyperion-core`; warns when `cfg(feature = ...)` code was touched. |
-| `guard-stale-wasm.sh` | PreToolUse | chrome-devtools `navigate_page` | **Advisory.** Adds context when `ts/wasm/hyperion_core_bg.wasm` is older than `crates/hyperion-core/src` (by mtime, as cargo decides — a checkout also trips it). |
+| `guard-stale-wasm.sh` | PreToolUse | chrome-devtools `navigate_page` | **Advisory.** Adds context when `ts/wasm/hyperion_core.wasm` is older than `crates/hyperion-core/src` (by mtime, as cargo decides — a checkout also trips it). |
 | `guard-stale-devserver.sh` | PreToolUse | chrome-devtools `navigate_page`/`evaluate_script` | **Advisory.** Adds context when this checkout's Vite dev server started before a `*.ts`/`*.wgsl` under `ts/src` changed: a page script's `import('/src/…')` may get a second module instance, and `?raw` imports may be stale. `navigate_page` warns every time; `evaluate_script` once per batch of edits. |
 | `keep-awake.sh` | PreToolUse | `Workflow` | **Side effect, macOS only.** Starts a detached `caffeinate -dimsu -w <Claude Code pid>`, once per Claude Code process (concurrent calls included), so a Mac on battery (`pmset sleep 1`) does not sleep through a long workflow. One line of context when it starts one. |
 | `post-edit-ts.sh` | PostToolUse | `ts/src/**/*.ts` | Runs the colocated `*.test.ts` via vitest. A failure after editing the test file itself is returned as context (exit 0, the expected TDD RED); after a source edit it is an error (exit 2). |

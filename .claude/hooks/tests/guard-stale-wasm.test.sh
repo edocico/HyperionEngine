@@ -68,32 +68,32 @@ t_new=202501010002.00
 for s in $shells; do
   # Reset sources old
   TZ=UTC0 touch -t "$t_old" "$repo/crates/hyperion-core/Cargo.toml" "$repo/crates/hyperion-core/src/lib.rs"
-  rm -f "$repo/ts/wasm/hyperion_core_bg.wasm" "$repo/ts/wasm-physics/hyperion_core_bg.wasm"
+  rm -f "$repo/ts/wasm/hyperion_core.wasm" "$repo/ts/wasm-physics/hyperion_core.wasm"
 
   # 1. Missing core on default URL -> warns about ts/wasm
-  assert_case "$s" "missing-core-default" "http://localhost:5173/?mode=B" "ts/wasm/hyperion_core_bg.wasm does not exist"
+  assert_case "$s" "missing-core-default" "http://localhost:5173/?mode=B" "ts/wasm/hyperion_core.wasm does not exist"
 
   # 2. Fresh core + missing physics on default URL -> silent
-  : > "$repo/ts/wasm/hyperion_core_bg.wasm"
-  TZ=UTC0 touch -t "$t_mid" "$repo/ts/wasm/hyperion_core_bg.wasm"
+  : > "$repo/ts/wasm/hyperion_core.wasm"
+  TZ=UTC0 touch -t "$t_mid" "$repo/ts/wasm/hyperion_core.wasm"
   assert_case "$s" "fresh-core-no-physics-default" "http://localhost:5173/?mode=B" "EMPTY"
 
   # 3. Fresh core + missing physics on ?physics URL -> warns about ts/wasm-physics
-  assert_case "$s" "fresh-core-missing-physics-url" "http://localhost:5173/?physics&mode=B" "ts/wasm-physics/hyperion_core_bg.wasm does not exist"
+  assert_case "$s" "fresh-core-missing-physics-url" "http://localhost:5173/?physics&mode=B" "ts/wasm-physics/hyperion_core.wasm does not exist"
 
   # 4. Both fresh on ?physics URL -> silent
-  : > "$repo/ts/wasm-physics/hyperion_core_bg.wasm"
-  TZ=UTC0 touch -t "$t_mid" "$repo/ts/wasm-physics/hyperion_core_bg.wasm"
+  : > "$repo/ts/wasm-physics/hyperion_core.wasm"
+  TZ=UTC0 touch -t "$t_mid" "$repo/ts/wasm-physics/hyperion_core.wasm"
   assert_case "$s" "both-fresh-physics-url" "http://localhost:5173/?physics&mode=B" "EMPTY"
 
   # 5. Physics stale (only physics older than rust source) -> warns about ts/wasm-physics
   TZ=UTC0 touch -t "$t_new" "$repo/crates/hyperion-core/src/lib.rs"
-  TZ=UTC0 touch -t "$t_new" "$repo/ts/wasm/hyperion_core_bg.wasm"
+  TZ=UTC0 touch -t "$t_new" "$repo/ts/wasm/hyperion_core.wasm"
   assert_case "$s" "stale-physics" "http://localhost:5173/?mode=B" "The physics harness WASM (ts/wasm-physics) is older than the Rust source"
 
   # 6. Core stale -> warns about ts/wasm (and never claims physics is only verified by Rust tests)
-  TZ=UTC0 touch -t "$t_mid" "$repo/ts/wasm/hyperion_core_bg.wasm"
-  TZ=UTC0 touch -t "$t_new" "$repo/ts/wasm-physics/hyperion_core_bg.wasm"
+  TZ=UTC0 touch -t "$t_mid" "$repo/ts/wasm/hyperion_core.wasm"
+  TZ=UTC0 touch -t "$t_new" "$repo/ts/wasm-physics/hyperion_core.wasm"
   assert_case "$s" "stale-core" "http://localhost:5173/?mode=B" "The harness WASM (ts/wasm) is older than the Rust source"
   raw=$(printf '{"cwd":"%s","tool_input":{"url":"http://localhost:5173/?mode=B"}}' "$repo" | CLAUDE_PROJECT_DIR="$repo" "$s" "$hook")
   case "$raw" in

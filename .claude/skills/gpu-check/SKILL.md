@@ -12,13 +12,13 @@ what it returns. A committed bench, or any GPU leg whose scripts import app modu
 
 ## 1. The WASM must be the current engine
 
-The default harness imports `ts/wasm/hyperion_core.js` (`build:wasm`: default features, no `physics-2d`). A `?physics` page (`?physics` or `?physics=2d`, plus `?physics&bench`) loads `ts/wasm-physics/hyperion_core.js` (`build:wasm:physics` or `build:wasm:physics:release`, and `build:wasm:physics:dev` for 'Physics debug lines').
+The default harness loads `ts/wasm/hyperion_core.wasm` (`build:wasm`: default features, no `physics-2d`). A `?physics` page (`?physics` or `?physics=2d`, plus `?physics&bench`) loads `ts/wasm-physics/hyperion_core.wasm` (`build:wasm:physics` or `build:wasm:physics:release`, and `build:wasm:physics:dev` for 'Physics debug lines').
 
 ```bash
-[ -f ts/wasm/hyperion_core_bg.wasm ] || echo MISSING_CORE
-[ -f ts/wasm-physics/hyperion_core_bg.wasm ] || echo MISSING_PHYSICS
-find crates/hyperion-core/src crates/hyperion-core/Cargo.toml -newer ts/wasm/hyperion_core_bg.wasm \( -name '*.rs' -o -name Cargo.toml \) | head -3
-find crates/hyperion-core/src crates/hyperion-core/Cargo.toml -newer ts/wasm-physics/hyperion_core_bg.wasm \( -name '*.rs' -o -name Cargo.toml \) | head -3
+[ -f ts/wasm/hyperion_core.wasm ] || echo MISSING_CORE
+[ -f ts/wasm-physics/hyperion_core.wasm ] || echo MISSING_PHYSICS
+find crates/hyperion-core/src crates/hyperion-core/Cargo.toml -newer ts/wasm/hyperion_core.wasm \( -name '*.rs' -o -name Cargo.toml \) | head -3
+find crates/hyperion-core/src crates/hyperion-core/Cargo.toml -newer ts/wasm-physics/hyperion_core.wasm \( -name '*.rs' -o -name Cargo.toml \) | head -3
 ```
 
 `MISSING_CORE` or any listed file for `ts/wasm` → `npm --prefix ts run build:wasm` first; `MISSING_PHYSICS` or any file for `ts/wasm-physics` (before running `?physics` or `?physics&bench`) → `npm --prefix ts run build:wasm:physics` (or `:release`). The existence checks are not decoration: `ts/wasm` and `ts/wasm-physics` are generated and gitignored, so a fresh clone or worktree has none, and `find -newer` against a file that does not exist prints nothing on stdout (its error goes to stderr), which reads exactly like "fresh".

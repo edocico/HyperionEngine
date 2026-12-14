@@ -221,7 +221,7 @@ root_notes() {  # what to know about the code under test, one line each
   if [ -n "$SELF_ROOT" ] && [ "$ROOT" != "$SELF_ROOT" ]; then
     say "the page runs the code of $ROOT (from $ROOT_FROM), not of $SELF_ROOT, the checkout of this script"
   fi
-  _no_w=$ROOT/ts/wasm/hyperion_core_bg.wasm
+  _no_w=$ROOT/ts/wasm/hyperion_core.wasm
   if [ ! -f "$_no_w" ]; then
     say "$_no_w is missing, so the harness cannot load the engine: npm --prefix $ROOT/ts run build:wasm, then up again (SKILL.md section 1)"
   else
@@ -230,7 +230,7 @@ root_notes() {  # what to know about the code under test, one line each
       say "$ROOT/ts/wasm is older than $_no_new: npm --prefix $ROOT/ts run build:wasm, then up again, unless only mtimes changed (SKILL.md section 1)"
     fi
   fi
-  _no_pw=$ROOT/ts/wasm-physics/hyperion_core_bg.wasm
+  _no_pw=$ROOT/ts/wasm-physics/hyperion_core.wasm
   if [ ! -f "$_no_pw" ]; then
     say "$_no_pw is missing (required for ?physics pages): npm --prefix $ROOT/ts run build:wasm:physics, then up again (SKILL.md section 1)"
   else

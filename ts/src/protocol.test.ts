@@ -48,7 +48,7 @@ describe('protocol SSOT generator & schema contracts (P5)', () => {
     expect(content).not.toMatch(/\bconst\s+enum\b|\benum\s+/);
   });
 
-  it('parses every #[wasm_bindgen] export and parameter arity from crates/hyperion-core/src/lib.rs', () => {
+  it('parses every #[unsafe(no_mangle)] pub extern "C" fn export and parameter arity from crates/hyperion-core/src/lib.rs', () => {
     const libRs = readFileSync(join(REPO_ROOT, 'crates/hyperion-core/src/lib.rs'), 'utf8');
     const parsed = parseRustWasmExports(libRs);
     const schema = loadSchema(REPO_ROOT);
@@ -98,8 +98,8 @@ describe('protocol SSOT generator & schema contracts (P5)', () => {
     const mutatedLib: Record<string, string> = {
       ...files,
       'crates/hyperion-core/src/lib.rs': files['crates/hyperion-core/src/lib.rs'].replace(
-        'pub fn engine_tick_count() -> u64',
-        'pub fn engine_tick_count(extra: u32) -> u64',
+        'pub extern "C" fn engine_tick_count() -> u64',
+        'pub extern "C" fn engine_tick_count(extra: u32) -> u64',
       ),
     };
     const r3 = verifyProtocol(REPO_ROOT, { schema, readFile: (rel: string) => mutatedLib[rel] });

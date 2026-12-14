@@ -28,7 +28,10 @@ export const PHYSICS_EXPORTS: readonly PhysicsExportSpec[] = [
 
 export const CORE_WASM_EXPORTS: readonly PhysicsExportSpec[] = [
   { name: 'engine_init', arity: 0 },
-  { name: 'engine_push_commands', arity: 1 },
+  { name: 'engine_cmd_scratch_ptr', arity: 0 },
+  { name: 'engine_cmd_scratch_cap', arity: 0 },
+  { name: 'engine_cmd_scratch_reserve', arity: 1 },
+  { name: 'engine_process_cmd_scratch', arity: 1 },
   { name: 'engine_dropped_command_bytes', arity: 0 },
   { name: 'engine_rejected_command_count', arity: 0 },
   { name: 'engine_update', arity: 1 },
@@ -65,7 +68,6 @@ export const CORE_WASM_EXPORTS: readonly PhysicsExportSpec[] = [
   { name: 'engine_ambient_b', arity: 0 },
   { name: 'engine_ambient_intensity', arity: 0 },
   { name: 'engine_lighting_backend', arity: 0 },
-  { name: 'engine_memory', arity: 0 },
 ];
 
 export const DEV_TOOLS_EXPORT = 'engine_state_hash';

@@ -14,10 +14,8 @@
 // ----------------------------------------------------------------
 //   SB=$(mktemp -d); mkdir -p $SB/old
 //   git archive <ref-vecchia> | tar -x -C $SB/old
-//   (cd $SB/old/crates/hyperion-core && wasm-pack build --target web \
-//        --out-dir $SB/out-old -- --features "physics-2d dev-tools")
-//   (cd crates/hyperion-core && wasm-pack build --target web \
-//        --out-dir $SB/out-new -- --features "physics-2d dev-tools")
+//   (cd $SB/old && cargo build -p hyperion-core --target wasm32-unknown-unknown --release --features "physics-2d dev-tools" && ...)
+//   node scripts/build-wasm.mjs --out-dir $SB/out-new --profile release --features physics-2d,dev-tools
 //   for s in freefall stack ccd ccd-off epa-near epa-far raycast-zero; do
 //     node scripts/determinism-cross-version.mjs $SB/out-old $s
 //     node scripts/determinism-cross-version.mjs $SB/out-new $s
@@ -54,13 +52,45 @@ if (!wasmDir || !scenario) {
   process.exit(2);
 }
 
-const mod = await import(pathToFileURL(path.join(wasmDir, 'hyperion_core.js')).href);
-const bytes = fs.readFileSync(path.join(wasmDir, 'hyperion_core_bg.wasm'));
-// wasm-bindgen <= 0.2.108 accetta i byte grezzi; >= 0.2.126 vuole { module_or_path }.
-try {
-  await mod.default({ module_or_path: bytes });
-} catch {
-  await mod.default(bytes);
+const rawWasmPath = path.join(wasmDir, 'hyperion_core.wasm');
+const bgWasmPath = path.join(wasmDir, 'hyperion_core_bg.wasm');
+const glueJsPath = path.join(wasmDir, 'hyperion_core.js');
+
+let mod;
+if (fs.existsSync(rawWasmPath)) {
+  const bytes = fs.readFileSync(rawWasmPath);
+  const { instance } = await WebAssembly.instantiate(bytes, {});
+  const ex = instance.exports;
+  const mem = ex.memory;
+  mod = {
+    ...ex,
+    engine_memory: () => mem,
+    engine_push_commands: (data) => {
+      if (!data.byteLength) return;
+      const cap = ex.engine_cmd_scratch_cap() >>> 0;
+      const ptr = (data.byteLength > cap
+        ? ex.engine_cmd_scratch_reserve(data.byteLength)
+        : ex.engine_cmd_scratch_ptr()) >>> 0;
+      new Uint8Array(mem.buffer, ptr, data.byteLength).set(data);
+      ex.engine_process_cmd_scratch(data.byteLength);
+    },
+    engine_snapshot_create: () => {
+      const len = ex.engine_snapshot_create() >>> 0;
+      if (len === 0) return new Uint8Array(0);
+      const ptr = ex.engine_snapshot_ptr() >>> 0;
+      return new Uint8Array(mem.buffer, ptr, len).slice();
+    },
+  };
+} else {
+  const jsGlue = await import(pathToFileURL(glueJsPath).href);
+  const bytes = fs.readFileSync(bgWasmPath);
+  // wasm-bindgen <= 0.2.108 accetta i byte grezzi; >= 0.2.126 vuole { module_or_path }.
+  try {
+    await jsGlue.default({ module_or_path: bytes });
+  } catch {
+    await jsGlue.default(bytes);
+  }
+  mod = jsGlue;
 }
 
 // Protocollo ring buffer: [type:u8][entityId:u32 LE][payload]

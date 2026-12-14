@@ -22,7 +22,7 @@ Audit WASM binary sizes for both standard and physics builds. Execute sequential
 
 4. Measure physics build gzipped size:
    ```bash
-   node -e "const fs=require('fs');const z=require('zlib').gzipSync(fs.readFileSync('wasm-physics/hyperion_core_bg.wasm')).length;console.log('Physics gzipped:',z,'bytes','('+Math.round(z/1024)+'KB)')"
+   cd ts && npm run check:wasm-size:physics
    ```
 
 5. Report both sizes and the delta from adding physics. Reference baselines:
