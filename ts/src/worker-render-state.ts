@@ -73,45 +73,45 @@ export function captureRenderState(wasm: WasmEngine): {
     return { renderState: { entityCount: 0, ...scalars }, transfer: [] };
   }
 
-  const tPtr = wasm.engine_gpu_transforms_ptr();
-  const tLen = wasm.engine_gpu_transforms_f32_len();
-  const bPtr = wasm.engine_gpu_bounds_ptr();
-  const bLen = wasm.engine_gpu_bounds_f32_len();
-  const mPtr = wasm.engine_gpu_render_meta_ptr();
-  const mLen = wasm.engine_gpu_render_meta_len();
-  const texPtr = wasm.engine_gpu_tex_indices_ptr();
-  const texLen = wasm.engine_gpu_tex_indices_len();
+  const tPtr = wasm.engine_gpu_transforms_ptr() >>> 0;
+  const tLen = wasm.engine_gpu_transforms_f32_len() >>> 0;
+  const bPtr = wasm.engine_gpu_bounds_ptr() >>> 0;
+  const bLen = wasm.engine_gpu_bounds_f32_len() >>> 0;
+  const mPtr = wasm.engine_gpu_render_meta_ptr() >>> 0;
+  const mLen = wasm.engine_gpu_render_meta_len() >>> 0;
+  const texPtr = wasm.engine_gpu_tex_indices_ptr() >>> 0;
+  const texLen = wasm.engine_gpu_tex_indices_len() >>> 0;
 
   // Copy from WASM memory into transferable buffers
   const transforms = new Float32Array(tLen);
-  if (tPtr) transforms.set(new Float32Array(wasm.engine_memory().buffer, tPtr, tLen));
+  if (tPtr) transforms.set(new Float32Array(wasm.memory.buffer, tPtr, tLen));
 
   const bounds = new Float32Array(bLen);
-  if (bPtr) bounds.set(new Float32Array(wasm.engine_memory().buffer, bPtr, bLen));
+  if (bPtr) bounds.set(new Float32Array(wasm.memory.buffer, bPtr, bLen));
 
   const renderMeta = new Uint32Array(mLen);
-  if (mPtr) renderMeta.set(new Uint32Array(wasm.engine_memory().buffer, mPtr, mLen));
+  if (mPtr) renderMeta.set(new Uint32Array(wasm.memory.buffer, mPtr, mLen));
 
   const texIndices = new Uint32Array(texLen);
-  if (texPtr) texIndices.set(new Uint32Array(wasm.engine_memory().buffer, texPtr, texLen));
+  if (texPtr) texIndices.set(new Uint32Array(wasm.memory.buffer, texPtr, texLen));
 
-  const ppPtr = wasm.engine_gpu_prim_params_ptr();
-  const ppLen = wasm.engine_gpu_prim_params_f32_len();
+  const ppPtr = wasm.engine_gpu_prim_params_ptr() >>> 0;
+  const ppLen = wasm.engine_gpu_prim_params_f32_len() >>> 0;
   const primParams = new Float32Array(ppLen);
-  if (ppPtr) primParams.set(new Float32Array(wasm.engine_memory().buffer, ppPtr, ppLen));
+  if (ppPtr) primParams.set(new Float32Array(wasm.memory.buffer, ppPtr, ppLen));
 
-  const eidPtr = wasm.engine_gpu_entity_ids_ptr();
-  const eidLen = wasm.engine_gpu_entity_ids_len();
+  const eidPtr = wasm.engine_gpu_entity_ids_ptr() >>> 0;
+  const eidLen = wasm.engine_gpu_entity_ids_len() >>> 0;
   const entityIds = new Uint32Array(eidLen);
-  if (eidPtr) entityIds.set(new Uint32Array(wasm.engine_memory().buffer, eidPtr, eidLen));
+  if (eidPtr) entityIds.set(new Uint32Array(wasm.memory.buffer, eidPtr, eidLen));
 
   // Physics debug lines (physics-debug builds only, empty when disabled)
   let physicsDebugLines: Float32Array | null = null;
-  const dbgLen = wasm.engine_physics_debug_f32_len?.() ?? 0;
+  const dbgLen = (wasm.engine_physics_debug_f32_len?.() ?? 0) >>> 0;
   if (dbgLen > 0) {
-    const dbgPtr = wasm.engine_physics_debug_ptr!();
+    const dbgPtr = wasm.engine_physics_debug_ptr!() >>> 0;
     physicsDebugLines = new Float32Array(dbgLen);
-    if (dbgPtr) physicsDebugLines.set(new Float32Array(wasm.engine_memory().buffer, dbgPtr, dbgLen));
+    if (dbgPtr) physicsDebugLines.set(new Float32Array(wasm.memory.buffer, dbgPtr, dbgLen));
   }
 
   const renderState: WorkerRenderState = {

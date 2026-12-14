@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # PreToolUse(Edit|Write) — refuse edits to build artifacts.
 #
-# wasm-pack rewrites these directories wholesale on every build, so an edit here
+# scripts/build-wasm.mjs rewrites these directories wholesale on every build, so an edit here
 # is silently discarded the next time anyone runs `npm run build:wasm`.
 #
 # Contract: hook input arrives as JSON on stdin. Exit 2 blocks the tool call and
@@ -17,7 +17,7 @@ case "$file" in
     cat >&2 <<EOF
 BLOCKED: $file is generated output, not source.
 
-wasm-pack overwrites this directory on every build, so this edit would be lost.
+The WASM build script overwrites this directory on every build, so this edit would be lost.
 Edit the Rust source under crates/hyperion-core/src/ instead, then rebuild:
 
   cd ts && npm run build:wasm             # standard  -> ts/wasm/

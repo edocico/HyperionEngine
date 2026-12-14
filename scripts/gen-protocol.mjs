@@ -7,7 +7,7 @@
  *   - `ts/src/protocol.generated.ts`
  *   - `ts/src/physics-exports.ts` (strictly import-free erasable TS for Node 24)
  *   - WGSL fenced constant blocks (`// @protocol-begin(<section>)` .. `// @protocol-end`)
- *   - Rust `#[wasm_bindgen] pub fn` export names & arities in `crates/hyperion-core/src/lib.rs`
+ *   - Rust `#[unsafe(no_mangle)] pub extern "C" fn` export names & arities in `crates/hyperion-core/src/lib.rs`
  *
  * Usage:
  *   node scripts/gen-protocol.mjs           # generate / update files in place
@@ -448,12 +448,17 @@ export function renderTsProtocol(schema) {
     `export const TEX_HANDLE_OVERFLOW_BIT = ${hex32(overflowBit)};`,
     '',
     'export interface CoreWasmExports {',
-    '  default(): Promise<void>;',
+    '  readonly memory: WebAssembly.Memory;',
+    '  engine_push_commands(data: Uint8Array): void;',
     ...byGroup('core').map((ex) => formatTsMethod(ex, false)),
     '}',
     '',
     'export interface OptionalCoreWasmExports {',
     ...byGroup('coreOptional').map((ex) => formatTsMethod(ex, true)),
+    '}',
+    '',
+    'export interface CmdScratchWasmExports {',
+    ...byGroup('cmdScratch').map((ex) => formatTsMethod(ex, false)),
     '}',
     '',
     'export interface StagingWasmExports {',
@@ -465,7 +470,7 @@ export function renderTsProtocol(schema) {
     '}',
     '',
     'export interface PhysicsWireWasm {',
-    ...byGroup('core').filter((ex) => ex.name === 'engine_memory').map((ex) => formatTsMethod(ex, false)),
+    '  readonly memory: WebAssembly.Memory;',
     ...byGroup('physicsWiring').filter((ex) => ex.name !== 'engine_physics_configure').map((ex) => formatTsMethod(ex, false)),
     '}',
     '',
@@ -476,6 +481,8 @@ export function renderTsProtocol(schema) {
     '',
     'export interface DevToolsWasmExports {',
     ...byGroup('devTools').map((ex) => formatTsMethod(ex, true)),
+    '  snapshotCreate?(): Uint8Array;',
+    '  snapshotRestore?(data: Uint8Array): boolean;',
     '}',
     '',
     'export interface PhysicsDebugWasmExports {',
@@ -485,6 +492,7 @@ export function renderTsProtocol(schema) {
     'export interface WasmEngine',
     '  extends CoreWasmExports,',
     '    OptionalCoreWasmExports,',
+    '    Partial<CmdScratchWasmExports>,',
     '    Partial<StagingWasmExports>,',
     '    CompactionWasmExports,',
     '    PhysicsOptionalWasmExports,',
@@ -492,8 +500,9 @@ export function renderTsProtocol(schema) {
     '    PhysicsDebugWasmExports {}',
     '',
     'export interface DirectWasmEngine',
-    '  extends Omit<CoreWasmExports, \'default\'>,',
+    '  extends CoreWasmExports,',
     '    OptionalCoreWasmExports,',
+    '    Partial<CmdScratchWasmExports>,',
     '    StagingWasmExports,',
     '    CompactionWasmExports,',
     '    PhysicsOptionalWasmExports,',
@@ -509,7 +518,7 @@ export function renderPhysicsExportsTs(schema) {
   const { wasmExports } = schema;
   const physicsWiring = wasmExports.filter((e) => e.group === 'physicsWiring');
   const coreRequired = wasmExports.filter((e) =>
-    e.group === 'core' || e.group === 'coreOptional' || e.group === 'staging' || e.group === 'compaction');
+    e.group === 'core' || e.group === 'coreOptional' || e.group === 'cmdScratch' || e.group === 'staging' || e.group === 'compaction');
   const devTools = wasmExports.find((e) => e.name === 'engine_state_hash');
   const physicsDebug = wasmExports.find((e) => e.name === 'engine_physics_debug_ptr');
   if (!devTools || !physicsDebug) {
@@ -665,13 +674,13 @@ function stripRustComments(src) {
 export function parseRustWasmExports(rustLibSource) {
   const clean = stripRustComments(rustLibSource);
   const exports = [];
-  const markerRe = /#\[wasm_bindgen\]/g;
+  const markerRe = /#\[unsafe\(no_mangle\)\]/g;
   let match;
   while ((match = markerRe.exec(clean)) !== null) {
     let cursor = match.index + match[0].length;
     const rest = clean.slice(cursor);
-    // Allow intervening attributes like #[allow(...)] before `pub fn name(...)`.
-    const fnMatch = /^(?:\s*#\[[^\]]*\])*\s*pub\s+fn\s+([A-Za-z0-9_]+)\s*\(/.exec(rest);
+    // Allow intervening attributes like #[allow(...)] before `pub extern "C" fn name(...)`.
+    const fnMatch = /^(?:\s*#\[[^\]]*\])*\s*pub\s+extern\s+"C"\s+fn\s+([A-Za-z0-9_]+)\s*\(/.exec(rest);
     if (!fnMatch) continue;
     const name = fnMatch[1];
     const parenOpen = cursor + fnMatch[0].length - 1;
@@ -748,14 +757,14 @@ export function verifyProtocol(repoRoot = DEFAULT_REPO_ROOT, hooks = {}) {
 
     for (const [name, arity] of expectedMap) {
       if (!actualMap.has(name)) {
-        errors.push(`lib.rs missing declared #[wasm_bindgen] export '${name}'`);
+        errors.push(`lib.rs missing declared #[unsafe(no_mangle)] pub extern "C" fn export '${name}'`);
       } else if (actualMap.get(name) !== arity) {
         errors.push(`lib.rs export '${name}' has arity ${actualMap.get(name)}, expected ${arity} in protocol.json`);
       }
     }
     for (const [name, arity] of actualMap) {
       if (!expectedMap.has(name)) {
-        errors.push(`lib.rs declares undeclared #[wasm_bindgen] export '${name}' (arity ${arity}) missing from protocol.json`);
+        errors.push(`lib.rs declares undeclared #[unsafe(no_mangle)] pub extern "C" fn export '${name}' (arity ${arity}) missing from protocol.json`);
       }
     }
   } catch (err) {

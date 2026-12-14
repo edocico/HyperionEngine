@@ -87,13 +87,12 @@ function fakeWasmModule(count: number, sort?: { transparent: number; generation:
   const memory = new WebAssembly.Memory({ initial: 1 });
   const zero = () => 0;
   const m: Record<string, unknown> = {
-    default: vi.fn(async () => ({ memory })),
     engine_init: () => {},
     engine_push_commands: () => {},
     engine_update: () => {},
     engine_tick_count: () => 1n,
     engine_gpu_entity_count: () => count,
-    engine_memory: () => memory,
+    memory,
     engine_listener_x: zero, engine_listener_y: zero, engine_listener_z: zero,
     engine_dirty_count: zero, engine_dirty_ratio: zero,
     engine_staging_ptr: zero, engine_staging_u32_len: zero,
@@ -226,7 +225,7 @@ describe('Task 7 build options, ready features, error classes, and physicsConfig
     const b2 = createWorkerBridge({ build: 'physics', physicsConfig });
     FakeWorker.all[1].deliver({
       type: 'error', stage: 'wasm-load', build: 'physics',
-      specifier: '../wasm-physics/hyperion_core.js', npmScript: 'build:wasm:physics',
+      specifier: '../wasm-physics/hyperion_core.wasm', npmScript: 'build:wasm:physics',
       error: 'missing',
     });
     await expect(b2.ready()).rejects.toBeInstanceOf(WasmBuildError);
@@ -276,7 +275,7 @@ describe('Task 7 build options, ready features, error classes, and physicsConfig
     a3.destroy();
   });
 
-  it('Mode C never re-calls default() and applies physicsConfig after engine_init before ready', async () => {
+  it('Mode C initializes once via loadWasm and applies physicsConfig after engine_init before ready', async () => {
     vi.stubGlobal('crossOriginIsolated', true);
     const order: string[] = [];
     const glue = fakeWasmModule(0);
@@ -299,15 +298,14 @@ describe('Task 7 build options, ready features, error classes, and physicsConfig
 
     const loadWasm = vi.fn(async () => ({ glue, output: {} }));
     const bridge = await createDirectBridge(loadWasm, { build: 'physics', physicsConfig });
-    expect(loadWasm).toHaveBeenCalledWith('physics');
-    expect(glue.default).not.toHaveBeenCalled();
+    expect(loadWasm).toHaveBeenCalledExactlyOnceWith('physics');
     expect(order).toEqual(['init', 'configure']);
     expect(glue.engine_physics_configure).toHaveBeenCalledExactlyOnceWith(1, -981, 100);
     expect(bridge.wasmFeatures?.physics2d).toBe(true);
     bridge.destroy();
   });
 
-  it('Mode C captures physics frames via engine_memory() (no .memory property) in both empty and non-empty count branches, and answers physicsQuery', async () => {
+  it('Mode C captures physics frames via direct .memory export in both empty and non-empty count branches, and answers physicsQuery', async () => {
     const mem = new WebAssembly.Memory({ initial: 1 });
     const dv = new DataView(mem.buffer);
     let entityCount = 0;
@@ -327,7 +325,6 @@ describe('Task 7 build options, ready features, error classes, and physicsConfig
     dv.setFloat32(776, -1, true);
 
     const glue: Record<string, unknown> = {
-      default: vi.fn(),
       engine_init: () => {},
       engine_push_commands: () => {},
       engine_update: () => {},
@@ -348,7 +345,7 @@ describe('Task 7 build options, ready features, error classes, and physicsConfig
       engine_listener_y: () => 0,
       engine_listener_z: () => 0,
       engine_tick_count: () => 1n,
-      engine_memory: () => mem, // NOTE: deliberately NO `.memory` property on glue!
+      memory: mem,
       engine_dirty_count: () => 0,
       engine_dirty_ratio: () => 0,
       engine_staging_ptr: () => 0,
@@ -724,7 +721,6 @@ describe('Task 10 Mode B & A worker protocol', () => {
       const mem = new WebAssembly.Memory({ initial: 1 });
       return {
         glue: {
-          default: vi.fn(),
           engine_init: () => {},
           engine_push_commands: () => {},
           engine_update: () => {},
@@ -745,7 +741,7 @@ describe('Task 10 Mode B & A worker protocol', () => {
           engine_listener_y: () => 0,
           engine_listener_z: () => 0,
           engine_tick_count: () => 0n,
-          engine_memory: () => mem,
+          memory: mem,
           engine_dirty_count: () => 0,
           engine_dirty_ratio: () => 0,
           engine_staging_ptr: () => 0,

@@ -1,7 +1,7 @@
 // Node real-WASM fixture for L2 integration tests across Modes C, B and A.
 // Owns the direct Node `.wasm` + JS glue loading path so engine-worker-runtime
 // and createDirectBridge run unmodified against compiled `ts/wasm` and `ts/wasm-physics`.
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { vi } from 'vitest';
@@ -33,7 +33,6 @@ export interface FreshnessResult {
   readonly reason: string;
   readonly build: WasmBuild;
   readonly wasmPath: string;
-  readonly gluePath: string;
 }
 
 export interface GateStatus {
@@ -41,25 +40,16 @@ export interface GateStatus {
   readonly reason: string;
 }
 
-function buildPaths(build: WasmBuild, repoRoot = DEFAULT_REPO_ROOT): { wasmPath: string; gluePath: string } {
+function buildWasmPath(build: WasmBuild, repoRoot = DEFAULT_REPO_ROOT): string {
   if (repoRoot === DEFAULT_REPO_ROOT) {
     // Canonical URL references tracked by wasm-loader.test.ts P9 allowlist.
-    const glueUrl = build === 'physics'
-      ? new URL('../wasm-physics/hyperion_core.js', import.meta.url)
-      : new URL('../wasm/hyperion_core.js', import.meta.url);
     const wasmUrl = build === 'physics'
-      ? new URL('../wasm-physics/hyperion_core_bg.wasm', import.meta.url)
-      : new URL('../wasm/hyperion_core_bg.wasm', import.meta.url);
-    return {
-      wasmPath: fileURLToPath(wasmUrl),
-      gluePath: fileURLToPath(glueUrl),
-    };
+      ? new URL('../wasm-physics/hyperion_core.wasm', import.meta.url)
+      : new URL('../wasm/hyperion_core.wasm', import.meta.url);
+    return fileURLToPath(wasmUrl);
   }
   const dir = build === 'physics' ? 'wasm-physics' : 'wasm';
-  return {
-    wasmPath: join(repoRoot, 'ts', dir, 'hyperion_core_bg.wasm'),
-    gluePath: join(repoRoot, 'ts', dir, 'hyperion_core.js'),
-  };
+  return join(repoRoot, 'ts', dir, 'hyperion_core.wasm');
 }
 
 function newestRustSourceMtimeMs(repoRoot: string): { mtimeMs: number; newestFile: string } | null {
@@ -89,15 +79,14 @@ function newestRustSourceMtimeMs(repoRoot: string): { mtimeMs: number; newestFil
 }
 
 export function checkRealWasmFreshness(build: WasmBuild, repoRoot = DEFAULT_REPO_ROOT): FreshnessResult {
-  const { wasmPath, gluePath } = buildPaths(build, repoRoot);
+  const wasmPath = buildWasmPath(build, repoRoot);
   const npmScript = build === 'physics' ? 'build:wasm:physics' : 'build:wasm';
-  if (!existsSync(wasmPath) || !existsSync(gluePath)) {
+  if (!existsSync(wasmPath)) {
     return {
       ok: false,
-      reason: `ts/${build === 'physics' ? 'wasm-physics' : 'wasm'} binary or glue is missing; run \`npm --prefix ts run ${npmScript}\``,
+      reason: `ts/${build === 'physics' ? 'wasm-physics' : 'wasm'} binary is missing; run \`npm --prefix ts run ${npmScript}\``,
       build,
       wasmPath,
-      gluePath,
     };
   }
   const newest = newestRustSourceMtimeMs(repoRoot);
@@ -109,11 +98,10 @@ export function checkRealWasmFreshness(build: WasmBuild, repoRoot = DEFAULT_REPO
         reason: `ts/${build === 'physics' ? 'wasm-physics' : 'wasm'} is older/stale compared to ${newest.newestFile}; run \`npm --prefix ts run ${npmScript}\``,
         build,
         wasmPath,
-        gluePath,
       };
     }
   }
-  return { ok: true, reason: 'fresh', build, wasmPath, gluePath };
+  return { ok: true, reason: 'fresh', build, wasmPath };
 }
 
 export function evaluateRealWasmGate(
@@ -143,36 +131,18 @@ export function realWasmBuildsAvailable(repoRoot = DEFAULT_REPO_ROOT): boolean {
 }
 
 /**
- * Node loader matching the P9 `loadEngineGlue` contract: imports the JS glue,
- * reads the `.wasm` bytes once, initializes via `default({ module_or_path })`,
- * and returns `{ glue, output }`.
+ * Node loader matching the P9 `loadEngineGlue` contract: reads `.wasm` directly
+ * from `file:` URL, instantiates with zero imports, and returns `{ glue, output }`.
  */
 export async function loadNodeRealWasm(
   build: WasmBuild,
   repoRoot = DEFAULT_REPO_ROOT,
 ): Promise<InitializedWasm> {
-  const { wasmPath, gluePath } = buildPaths(build, repoRoot);
-  const spec = pathToFileURL(gluePath).href;
-  const bytes = readFileSync(wasmPath);
+  const wasmPath = buildWasmPath(build, repoRoot);
+  const wasmUrl = pathToFileURL(wasmPath);
   return loadEngineGlue(build, {
-    core: async () => {
-      const ns = (await import(/* @vite-ignore */ spec)) as Record<string, unknown> & {
-        default: (arg?: unknown) => Promise<Record<string, unknown>>;
-      };
-      return {
-        ...ns,
-        default: () => ns.default({ module_or_path: bytes }),
-      };
-    },
-    physics: async () => {
-      const ns = (await import(/* @vite-ignore */ spec)) as Record<string, unknown> & {
-        default: (arg?: unknown) => Promise<Record<string, unknown>>;
-      };
-      return {
-        ...ns,
-        default: () => ns.default({ module_or_path: bytes }),
-      };
-    },
+    core: async () => ({ wasmUrl }),
+    physics: async () => ({ wasmUrl }),
   });
 }
 

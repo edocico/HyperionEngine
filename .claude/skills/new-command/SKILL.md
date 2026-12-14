@@ -73,7 +73,7 @@ If it needs `&mut PhysicsWorld` on a live body/collider/joint, add it to `proces
 3. **Live-body match** — for rigid-body params, with `stage_pending_body_param` as the pending fallback.
 
 ### 8. (Conditional) synchronous read-back
-If the command needs a result read back synchronously (the "hybrid result pattern"), add a `#[wasm_bindgen]` export in `crates/hyperion-core/src/lib.rs` **and** the matching accessor on `EngineBridge` in `ts/src/worker-bridge.ts`. Model: `CreateCharacterController` → `engine_character_grounded` / `engine_character_sliding`.
+If the command needs a result read back synchronously (the "hybrid result pattern"), add a `#[unsafe(no_mangle)] pub extern "C" fn` export in `crates/hyperion-core/src/lib.rs`, register it in `protocol/protocol.json` + regenerate via `node scripts/gen-protocol.mjs`, **and** add the matching accessor on `EngineBridge` in `ts/src/worker-bridge.ts`. Model: `CreateCharacterController` → `engine_character_grounded` / `engine_character_sliding`.
 
 ### 9. Rust tests
 In `ring_buffer.rs` `mod tests`:

@@ -130,7 +130,7 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
             if (detected.physics2d && msg.physicsConfig) {
               const { gravity, unitsPerMeter } = msg.physicsConfig;
               const ok = instance.engine_physics_configure?.(gravity.x, gravity.y, unitsPerMeter);
-              if (ok === false) {
+              if (ok === false || (ok as unknown) === 0) {
                 throw new Error('Invalid physicsConfig: engine_physics_configure rejected configuration');
               }
             }

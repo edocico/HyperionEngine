@@ -52,7 +52,7 @@ function makePhysicsWorkerGlue(opts: {
       engine_listener_x: () => 0,
       engine_listener_y: () => 0,
       engine_listener_z: () => 0,
-      engine_memory: () => mem,
+      memory: mem,
       engine_state_hash: opts.stateHash,
       engine_physics_configure: (gx: number, gy: number, upm: number) => {
         opts.onConfigure?.(gx, gy, upm);
@@ -111,7 +111,7 @@ describe('engine-worker-runtime', () => {
       throw new WasmBuildError({
         build: 'physics',
         reason: 'load',
-        specifier: '../wasm-physics/hyperion_core.js',
+        specifier: '../wasm-physics/hyperion_core.wasm',
         npmScript: 'build:wasm:physics',
       });
     };

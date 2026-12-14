@@ -29,9 +29,9 @@ append_note() {
   fi
 }
 
-core_wasm="$root/ts/wasm/hyperion_core_bg.wasm"
+core_wasm="$root/ts/wasm/hyperion_core.wasm"
 if [ ! -f "$core_wasm" ]; then
-  append_note "ts/wasm/hyperion_core_bg.wasm does not exist: run \`npm --prefix ts run build:wasm\` before loading the harness."
+  append_note "ts/wasm/hyperion_core.wasm does not exist: run \`npm --prefix ts run build:wasm\` before loading the harness."
 else
   core_newer=$(find "$root/crates/hyperion-core/src" "$root/crates/hyperion-core/Cargo.toml" \
     -newer "$core_wasm" \( -name '*.rs' -o -name 'Cargo.toml' \) 2>/dev/null | head -3 | sed "s|$root/||" | tr '\n' ' ')
@@ -40,10 +40,10 @@ else
   fi
 fi
 
-physics_wasm="$root/ts/wasm-physics/hyperion_core_bg.wasm"
+physics_wasm="$root/ts/wasm-physics/hyperion_core.wasm"
 if [ ! -f "$physics_wasm" ]; then
   if [ "$url_has_physics" = "1" ]; then
-    append_note "ts/wasm-physics/hyperion_core_bg.wasm does not exist for URL '$url': run \`npm --prefix ts run build:wasm:physics\` before loading a physics harness page."
+    append_note "ts/wasm-physics/hyperion_core.wasm does not exist for URL '$url': run \`npm --prefix ts run build:wasm:physics\` before loading a physics harness page."
   fi
 else
   phys_newer=$(find "$root/crates/hyperion-core/src" "$root/crates/hyperion-core/Cargo.toml" \

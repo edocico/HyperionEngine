@@ -298,9 +298,9 @@ export const TEX_HANDLE_OVERFLOW_SHIFT = 31;
 export const TEX_HANDLE_OVERFLOW_BIT = 0x80000000;
 
 export interface CoreWasmExports {
-  default(): Promise<void>;
-  engine_init(): void;
+  readonly memory: WebAssembly.Memory;
   engine_push_commands(data: Uint8Array): void;
+  engine_init(): void;
   engine_update(dt: number): void;
   engine_tick_count(): bigint;
   engine_gpu_transforms_ptr(): number;
@@ -319,7 +319,6 @@ export interface CoreWasmExports {
   engine_listener_x(): number;
   engine_listener_y(): number;
   engine_listener_z(): number;
-  engine_memory(): WebAssembly.Memory;
 }
 
 export interface OptionalCoreWasmExports {
@@ -332,6 +331,13 @@ export interface OptionalCoreWasmExports {
   engine_ambient_b?(): number;
   engine_ambient_intensity?(): number;
   engine_lighting_backend?(): number;
+}
+
+export interface CmdScratchWasmExports {
+  engine_cmd_scratch_ptr(): number;
+  engine_cmd_scratch_cap(): number;
+  engine_cmd_scratch_reserve(minBytes: number): number;
+  engine_process_cmd_scratch(byteLen: number): void;
 }
 
 export interface StagingWasmExports {
@@ -350,7 +356,7 @@ export interface CompactionWasmExports {
 }
 
 export interface PhysicsWireWasm {
-  engine_memory(): WebAssembly.Memory;
+  readonly memory: WebAssembly.Memory;
   engine_collision_events_ptr(): number;
   engine_collision_events_count(): number;
   engine_contact_force_events_ptr(): number;
@@ -377,9 +383,14 @@ export interface DevToolsWasmExports {
   engine_debug_get_components?(entityId: number, outPtr: number, outLen: number): number;
   engine_debug_generate_lines?(vertPtr: number, colorPtr: number, maxVerts: number): number;
   engine_reset?(): void;
-  engine_snapshot_create?(): Uint8Array;
-  engine_snapshot_restore?(data: Uint8Array): boolean;
+  engine_snapshot_create?(): number;
+  engine_snapshot_ptr?(): number;
+  engine_snapshot_len?(): number;
+  engine_snapshot_alloc?(byteLen: number): number;
+  engine_snapshot_restore?(byteLen: number): number;
   engine_state_hash?(): bigint;
+  snapshotCreate?(): Uint8Array;
+  snapshotRestore?(data: Uint8Array): boolean;
 }
 
 export interface PhysicsDebugWasmExports {
@@ -390,6 +401,7 @@ export interface PhysicsDebugWasmExports {
 export interface WasmEngine
   extends CoreWasmExports,
     OptionalCoreWasmExports,
+    Partial<CmdScratchWasmExports>,
     Partial<StagingWasmExports>,
     CompactionWasmExports,
     PhysicsOptionalWasmExports,
@@ -397,8 +409,9 @@ export interface WasmEngine
     PhysicsDebugWasmExports {}
 
 export interface DirectWasmEngine
-  extends Omit<CoreWasmExports, 'default'>,
+  extends CoreWasmExports,
     OptionalCoreWasmExports,
+    Partial<CmdScratchWasmExports>,
     StagingWasmExports,
     CompactionWasmExports,
     PhysicsOptionalWasmExports,

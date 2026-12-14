@@ -75,8 +75,8 @@ fi
 run "TypeScript — type check"       "cd ts && npx tsc --noEmit"
 if [ "$FULL" = 1 ]; then
   run "TypeScript — vitest (L2 obbligatorio)" "cd ts && HYPERION_REQUIRE_REAL_WASM=1 npm test"
-  run "TypeScript — bundle vite build + due .wasm in dist" \
-      "cd ts && npm run build && node -e \"const fs=require('fs');const w=fs.readdirSync('dist/assets').filter(f=>f.endsWith('.wasm'));const coreSz=fs.statSync('wasm/hyperion_core_bg.wasm').size;const physSz=fs.statSync('wasm-physics/hyperion_core_bg.wasm').size;const sizes=new Set(w.map(f=>fs.statSync('dist/assets/'+f).size));console.log('dist .wasm:',w);if(!sizes.has(coreSz)||!sizes.has(physSz)){console.error('Expected both core ('+coreSz+') and physics ('+physSz+') wasm assets in ts/dist/assets');process.exit(1)}\""
+  run "TypeScript — bundle vite build + due .wasm in dist (zero bindgen glue)" \
+      "cd ts && npm run build && node -e \"const fs=require('fs');const files=fs.readdirSync('dist/assets');const w=files.filter(f=>f.endsWith('.wasm'));const glue=files.filter(f=>f.startsWith('wasm-glue-')&&f.endsWith('.js'));const coreSz=fs.statSync('wasm/hyperion_core.wasm').size;const physSz=fs.statSync('wasm-physics/hyperion_core.wasm').size;const sizes=new Set(w.map(f=>fs.statSync('dist/assets/'+f).size));console.log('dist .wasm:',w);if(glue.length>0){console.error('Unexpected wasm-bindgen glue chunks:',glue);process.exit(1)}if(!sizes.has(coreSz)||!sizes.has(physSz)){console.error('Expected both core ('+coreSz+') and physics ('+physSz+') wasm assets in ts/dist/assets');process.exit(1)}\""
 else
   run "TypeScript — vitest"         "cd ts && npm test"
   run "TypeScript — vite build"     "cd ts && npm run build"

@@ -20,7 +20,7 @@ describe('formatOverlayError', () => {
     const err = new WasmBuildError({
       build: 'physics',
       reason: 'load',
-      specifier: '../wasm-physics/hyperion_core.js',
+      specifier: '../wasm-physics/hyperion_core.wasm',
       npmScript: 'build:wasm:physics',
     });
     const text = formatOverlayError(err);
@@ -111,7 +111,7 @@ describe('main.ts harness page wiring (P6, P7, U5)', () => {
       new WasmBuildError({
         build: 'physics',
         reason: 'load',
-        specifier: '../wasm-physics/hyperion_core.js',
+        specifier: '../wasm-physics/hyperion_core.wasm',
         npmScript: 'build:wasm:physics',
       }),
     );

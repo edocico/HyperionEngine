@@ -727,7 +727,7 @@ export async function createDirectBridge(
   if (wasmFeatures.physics2d && options.physicsConfig) {
     const { gravity, unitsPerMeter } = options.physicsConfig;
     const ok = engine.engine_physics_configure?.(gravity.x, gravity.y, unitsPerMeter);
-    if (ok === false) {
+    if (ok === false || (ok as unknown) === 0) {
       throw new Error('Invalid physicsConfig: engine_physics_configure rejected configuration');
     }
   }
@@ -771,13 +771,13 @@ export async function createDirectBridge(
       let dirtyIndicesArr: Uint32Array | null = null;
 
       if (dirtyCount > 0) {
-        const stagingPtr = engine.engine_staging_ptr();
-        const stagingLen = engine.engine_staging_u32_len();
-        const indicesPtr = engine.engine_staging_indices_ptr();
-        const indicesLen = engine.engine_staging_indices_len();
+        const stagingPtr = engine.engine_staging_ptr() >>> 0;
+        const stagingLen = engine.engine_staging_u32_len() >>> 0;
+        const indicesPtr = engine.engine_staging_indices_ptr() >>> 0;
+        const indicesLen = engine.engine_staging_indices_len() >>> 0;
 
         // Copy from WASM memory (same pattern as SoA data — views become stale after next engine_update)
-        const mem = engine.engine_memory();
+        const mem = engine.memory;
         stagingData = stagingPtr
           ? new Uint32Array(new Uint32Array(mem.buffer, stagingPtr, stagingLen))
           : null;
@@ -787,28 +787,29 @@ export async function createDirectBridge(
       }
 
       if (count > 0) {
-        const tPtr = engine.engine_gpu_transforms_ptr();
-        const tLen = engine.engine_gpu_transforms_f32_len();
-        const bPtr = engine.engine_gpu_bounds_ptr();
-        const bLen = engine.engine_gpu_bounds_f32_len();
-        const mPtr = engine.engine_gpu_render_meta_ptr();
-        const mLen = engine.engine_gpu_render_meta_len();
-        const texPtr = engine.engine_gpu_tex_indices_ptr();
-        const texLen = engine.engine_gpu_tex_indices_len();
-        const ppPtr = engine.engine_gpu_prim_params_ptr();
-        const ppLen = engine.engine_gpu_prim_params_f32_len();
-        const eidPtr = engine.engine_gpu_entity_ids_ptr();
-        const eidLen = engine.engine_gpu_entity_ids_len();
+        const tPtr = engine.engine_gpu_transforms_ptr() >>> 0;
+        const tLen = engine.engine_gpu_transforms_f32_len() >>> 0;
+        const bPtr = engine.engine_gpu_bounds_ptr() >>> 0;
+        const bLen = engine.engine_gpu_bounds_f32_len() >>> 0;
+        const mPtr = engine.engine_gpu_render_meta_ptr() >>> 0;
+        const mLen = engine.engine_gpu_render_meta_len() >>> 0;
+        const texPtr = engine.engine_gpu_tex_indices_ptr() >>> 0;
+        const texLen = engine.engine_gpu_tex_indices_len() >>> 0;
+        const ppPtr = engine.engine_gpu_prim_params_ptr() >>> 0;
+        const ppLen = engine.engine_gpu_prim_params_f32_len() >>> 0;
+        const eidPtr = engine.engine_gpu_entity_ids_ptr() >>> 0;
+        const eidLen = engine.engine_gpu_entity_ids_len() >>> 0;
 
         // Copy from WASM memory — live views become stale after next engine_update().
+        const memBuf = engine.memory.buffer;
         latestRenderState = {
           entityCount: count,
-          transforms: tPtr ? new Float32Array(new Float32Array(engine.engine_memory().buffer, tPtr, tLen)) : new Float32Array(0),
-          bounds: bPtr ? new Float32Array(new Float32Array(engine.engine_memory().buffer, bPtr, bLen)) : new Float32Array(0),
-          renderMeta: mPtr ? new Uint32Array(new Uint32Array(engine.engine_memory().buffer, mPtr, mLen)) : new Uint32Array(0),
-          texIndices: texPtr ? new Uint32Array(new Uint32Array(engine.engine_memory().buffer, texPtr, texLen)) : new Uint32Array(0),
-          primParams: ppPtr ? new Float32Array(new Float32Array(engine.engine_memory().buffer, ppPtr, ppLen)) : new Float32Array(0),
-          entityIds: eidPtr ? new Uint32Array(new Uint32Array(engine.engine_memory().buffer, eidPtr, eidLen)) : new Uint32Array(0),
+          transforms: tPtr ? new Float32Array(new Float32Array(memBuf, tPtr, tLen)) : new Float32Array(0),
+          bounds: bPtr ? new Float32Array(new Float32Array(memBuf, bPtr, bLen)) : new Float32Array(0),
+          renderMeta: mPtr ? new Uint32Array(new Uint32Array(memBuf, mPtr, mLen)) : new Uint32Array(0),
+          texIndices: texPtr ? new Uint32Array(new Uint32Array(memBuf, texPtr, texLen)) : new Uint32Array(0),
+          primParams: ppPtr ? new Float32Array(new Float32Array(memBuf, ppPtr, ppLen)) : new Float32Array(0),
+          entityIds: eidPtr ? new Uint32Array(new Uint32Array(memBuf, eidPtr, eidLen)) : new Uint32Array(0),
           listenerX: engine.engine_listener_x(),
           listenerY: engine.engine_listener_y(),
           listenerZ: engine.engine_listener_z(),
@@ -825,10 +826,10 @@ export async function createDirectBridge(
           stagingData,
           dirtyIndices: dirtyIndicesArr,
           physicsDebugLines: (() => {
-            const len = engine.engine_physics_debug_f32_len?.() ?? 0;
+            const len = (engine.engine_physics_debug_f32_len?.() ?? 0) >>> 0;
             if (len === 0) return null;
-            const ptr = engine.engine_physics_debug_ptr!();
-            return ptr ? new Float32Array(new Float32Array(engine.engine_memory().buffer, ptr, len)) : null;
+            const ptr = engine.engine_physics_debug_ptr!() >>> 0;
+            return ptr ? new Float32Array(new Float32Array(engine.memory.buffer, ptr, len)) : null;
           })(),
         };
       } else {
