@@ -1,6 +1,6 @@
 # Piano Esecutivo — Milestone 8 (`P5b`): Pure `extern "C"` WASM ABI & Custom ESM Loader
 
-**Stato:** In corso su branch `feat/p5b-pure-c-abi-wasm` (da `master` @ `7a1ffbb`)  
+**Stato:** **Completata** (`master` @ `2327f73`, 2026-12-14; evidenze in [`docs/plans/assets/2026-12-14-p5b/README.md`](assets/2026-12-14-p5b/README.md))  
 **Roadmap:** `docs/plans/2026-12-07-post-round-architectural-roadmap.md` — Milestone 8 (`P5b`)  
 **Deviazioni da `hyperion-masterplan.md`:** Nessuna nuova deviazione introdotta da `P5b` (resta attiva la deviazione temporanea di `P8a` per il default `'auto'` su Mode B fino a `P8b`).
 

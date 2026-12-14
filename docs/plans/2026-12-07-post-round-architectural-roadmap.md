@@ -47,7 +47,7 @@ I punti della roadmap in cui una soluzione progettata da zero massimizza il cont
 | **4°** | **P4** | Pipeline di Post-Processing componibile & fix definitivo Outline/JFA | `RenderGraph`, Shader Post-FX | **completato** (`master` @ `3405832`, 2026-12-14) | `P2` (indipendente da `P3`; verificato su GPU) |
 | **4°–5°** | **P3** | `HyperionStore` (sostituzione `hecs`), ottimizzazione CPU/RAM, modularizzazione & HSNP v4 | Rust Store SoA GPU-native, `RenderState`, Snapshots | **completato** (`master` @ `2cd8ab1`, 2026-12-14) | `P2` (consigliato prima di `P6`) |
 | **5°** | **P5** | Single Source of Truth protocollo/layout & pulizia `HyperionConfig` | Cross-layer Rust/TS/WGSL, API pubblica | **completato** (`master` @ `842cf25`, 2026-12-14) | `P2` / `P3` (prima di `P6` bucket cull e `P9`) |
-| **5°–6°** | **P5b** | ABI WASM `extern "C"` pura + loader ESM custom (rimozione `wasm-bindgen` / `wasm-pack`) | `lib.rs` FFI, `wasm-loader.ts`, Scratch Buffer, Build | **da fare** | `P5` (prepara `P6` comandi zero-malloc e `P9` packaging) |
+| **5°–6°** | **P5b** | ABI WASM `extern "C"` pura + loader ESM custom (rimozione `wasm-bindgen` / `wasm-pack`) | `lib.rs` FFI, `wasm-loader.ts`, Scratch Buffer, Build | **completato** (`master` @ `2327f73`, 2026-12-14) | `P5` (prepara `P6` comandi zero-malloc e `P9` packaging) |
 | **6°** | **P6** | Trasporto pooled/SAB zero-churn, `ScatterPass` in A/B, VRAM dinamica & `gpu_light_slots` | Bridge, Worker, GPU Memory, Lighting CPU | **da fare** | `P3` + `P5` (`P5b` consigliato) |
 | **7°** | **P9** | Governance documentale & packaging npm / `.d.ts` (Core + Game Kit) | Packaging, Docs, API pubblica stabile | **da fare** | `P5` + `P5b` + `P7` |
 | **8°** | **P8b** | RenderWorker Command Channel & parità completa Mode A (Mode A completa) | Mode A Full Isolation | **da fare** *(opzionale / target desktop)* | `P6` + `P7` |
@@ -181,7 +181,7 @@ Sequenza consigliata (Milestone):
 
 ### P5 — Single Source of Truth per Protocollo Binario, Layout GPU e Superficie `HyperionConfig`
 
-- [x] **Stato:** **completato** (`master` @ `842cf25`, 2026-12-14; evidenze in [`docs/plans/assets/2026-12-14-p5/README.md`](assets/2026-12-14-p5/README.md); nessun nuovo scostamento dal masterplan; prossimo passo: `P5b`) *(Prerequisito: `P2`/`P3`, prima di `P6` bucket cull e `P9` packaging)*
+- [x] **Stato:** **completato** (`master` @ `842cf25`, 2026-12-14; evidenze in [`docs/plans/assets/2026-12-14-p5/README.md`](assets/2026-12-14-p5/README.md); nessun nuovo scostamento dal masterplan) *(Prerequisito: `P2`/`P3`, prima di `P6` bucket cull e `P9` packaging)*
 - **Problema risolto:** elimina la duplicazione manuale ad alto rischio di desincronizzazione silenziosa (9 copie di `RenderPrimitiveType`, 8 di `renderMeta`, 3 di `CommandType`, 2 di `WasmEngine`, test fragili basati su regex del codice sorgente) e bonifica i 7 campi inattivi di `HyperionConfig` prima di congelare qualsiasi API pubblica.
 - **Azioni e moduli coinvolti (`protocol/`, generatore custom, Rust/TS/WGSL, `ts/src/types.ts`, `ts/src/hyperion.ts`):**
   - *Schema + Generatore zero-dep (progettato da zero):* definire un manifesto unico (es. `protocol/protocol.json`) e uno script generatore deterministico Node/Rust (`< 100 ms`, verificato in `preflight.sh` con controllo di mancato drift / `git diff --exit-code`) che emette:
@@ -198,7 +198,7 @@ Sequenza consigliata (Milestone):
 
 ### P5b — ABI WASM `extern "C"` Pura & Loader ESM Custom *(Sostituzione `wasm-bindgen` / `wasm-pack`)*
 
-- [ ] **Stato:** **da fare** *(Prerequisito: `P5`; abilita `P6` scratch comandi zero-malloc e `P9` packaging indipendente)*
+- [x] **Stato:** **completato** (`master` @ `2327f73`, 2026-12-14; piano [`docs/plans/2026-12-14-p5b-pure-c-abi-wasm-plan.md`](2026-12-14-p5b-pure-c-abi-wasm-plan.md), evidenze in [`docs/plans/assets/2026-12-14-p5b/README.md`](assets/2026-12-14-p5b/README.md); nessun nuovo scostamento dal masterplan; prossimo passo: `P6` — *`Cargo.lock` `90 -> 56` crate, `0` WASM host imports su entrambe le build, Core `55,361 B`/`21,368 B` gzip, Physics `726,463 B`/`291,118 B` gzip, chunk Vite `wasm-asset-*.js` `93 B` vs `wasm-glue-*` `5,280 B`/`6,759 B`*) *(Prerequisito: `P5`; abilita `P6` scratch comandi zero-malloc e `P9` packaging indipendente)*
 - **Problema risolto:** oggi `crates/hyperion-core/src/lib.rs` usa `wasm-bindgen` (6 crate nel grafo tra macro, `once_cell`, `cfg-if`, `rustversion`) e `wasm-pack` solo per emettere `16–20 KB` di wrapper JS (`ts/wasm/hyperion_core.js`), nonostante quasi tutti gli export siano già scalari C-ABI (`u32`, `i32`, `u64`, `f32`, `*const T`, `*mut T`); `engine_push_commands(data: &[u8])` paga persino `malloc` + copia JS→WASM + `free` a ogni tick, e il target `--target web` di `wasm-pack` complica la fixture Node (`real-wasm.fixture.ts`).
 - **Azioni e moduli coinvolti (`crates/hyperion-core/{Cargo.toml,src/lib.rs}`, `ts/src/wasm-loader.ts`, `ts/src/wasm-glue-*.ts`, `ts/package.json`):**
   - sostituire gli export `#[wasm_bindgen]` con `#[unsafe(no_mangle)] pub extern "C" fn ...`:
