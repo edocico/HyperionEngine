@@ -7,6 +7,7 @@ import type { GpuValidation, RequestResult } from './graph-host';
 const BASE: GraphMode = { outlines: false, bloom: false, lighting: false };
 const BLOOM: GraphMode = { outlines: false, bloom: true, lighting: false };
 const OUTLINES: GraphMode = { outlines: true, bloom: false, lighting: false };
+const BOTH: GraphMode = { outlines: true, bloom: true, lighting: false };
 const LIT: GraphMode = { ...BASE, lighting: true };
 
 /** A host whose requests the test settles by hand; a swap updates its live mode. */
@@ -264,13 +265,13 @@ describe('GraphRequests — modes', () => {
     const { graph, requests } = setup();
     graph.enableOutlines('red');
     requests[0].settle('rejected', ['out of memory']);
-    graph.enableBloom('soft'); // runs before the rejection is booked
+    graph.enableBloom('soft'); // runs before the rejection is booked; outlines is still in wanted until rejection bookkeeping
     await tick();
 
-    expect(graph.requested.mode).toEqual(BLOOM);
+    expect(graph.requested.mode).toEqual(BOTH);
     requests[1].settle('swapped');
     await tick();
-    expect(graph.requested.mode).toEqual(BLOOM);
+    expect(graph.requested.mode).toEqual(BOTH);
   });
 
   it('a build that throws reverts requested and rethrows', () => {
@@ -305,31 +306,32 @@ describe('GraphRequests — modes', () => {
     requests[0].settle('swapped'); // bloom is live
     await tick();
 
-    graph.enableOutlines('red'); // pending: would replace bloom
-    graph.disableBloom(); // no-op on `requested`, but the user wants bloom off
-    requests[1].settle('rejected', ['broken outline shader']);
+    graph.disableBloom(); // pending BASE, offIntent 'bloom'
+    graph.enableOutlines('red'); // pending OUTLINES (supersedes BASE, still bloom: false)
+    requests[2].settle('rejected', ['broken outline shader']);
     await tick();
 
     expect(host.request).toHaveBeenLastCalledWith(BASE);
     expect(graph.requested.mode).toEqual(BASE);
   });
 
-  it('the mutual-exclusion warning appears only once the switch has happened', async () => {
-    const { graph, requests, log } = setup();
-    graph.enableBloom();
+  it('Bloom and Outlines are composable without mutual-exclusion warning, preserving independent options', async () => {
+    const { graph, host, requests, log } = setup();
+    graph.enableBloom('soft');
     requests[0].settle('swapped');
     await tick();
 
     graph.enableOutlines('red');
-    requests[1].settle('rejected', ['nope']);
+    expect(host.request).toHaveBeenLastCalledWith(BOTH);
+    requests[1].settle('swapped');
     await tick();
-    expect(log.warn).not.toHaveBeenCalled();
 
-    graph.enableOutlines('red');
-    requests[2].settle('swapped');
-    await tick();
-    expect(log.warn).toHaveBeenCalledWith(expect.stringMatching(/Disabled bloom/));
-    expect(graph.requested.mode).toEqual(OUTLINES);
+    expect(log.warn).not.toHaveBeenCalled();
+    expect(graph.requested).toEqual({ mode: BOTH, bloomConfig: 'soft', outlineOptions: 'red' });
+
+    graph.disableBloom();
+    expect(host.request).toHaveBeenLastCalledWith(OUTLINES);
+    expect(graph.requested).toEqual({ mode: OUTLINES, outlineOptions: 'red' });
   });
 });
 
@@ -367,10 +369,14 @@ describe('GraphRequests — lighting', () => {
     requests[1].settle('swapped');
     await tick();
     graph.enableOutlines('red');
-    expect(host.request).toHaveBeenLastCalledWith({ ...OUTLINES, lighting: true });
+    expect(host.request).toHaveBeenLastCalledWith({ ...BOTH, lighting: true });
     requests[2].settle('swapped');
     await tick();
     graph.disableOutlines();
+    expect(host.request).toHaveBeenLastCalledWith({ ...BLOOM, lighting: true });
+    requests[3].settle('swapped');
+    await tick();
+    graph.disableBloom();
     expect(host.request).toHaveBeenLastCalledWith(LIT);
   });
 

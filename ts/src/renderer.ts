@@ -27,9 +27,7 @@ import { ForwardPass } from './render/passes/forward-pass';
 import { PRIMITIVE_LIBRARIES, composeTypeModules, composeUberModule, type PrimitivePieces } from './render/primitive-shaders';
 import { PieceReloadCollector, assertPiecesNotEmpty } from './render/piece-reload-collector';
 import { FXAATonemapPass } from './render/passes/fxaa-tonemap-pass';
-import { SelectionSeedPass } from './render/passes/selection-seed-pass';
-import { JFAPass } from './render/passes/jfa-pass';
-import { OutlineCompositePass } from './render/passes/outline-composite-pass';
+import { OutlinePass } from './render/passes/outline-pass';
 import { LineBatchPass } from './render/passes/debug-line-pass';
 import { BloomPass } from './render/passes/bloom-pass';
 import type { BloomConfig } from './render/passes/bloom-pass';
@@ -54,7 +52,7 @@ import type { GraphMode, GraphPassFactories } from './render/graph-assembly';
 import { RenderGraphHost, createGpuValidation } from './render/graph-host';
 import { GraphRequests, type ShaderSlot } from './render/graph-requests';
 import type { GPURenderState } from './worker-bridge';
-import { SCENE_HDR_FORMAT, JFA_FORMAT } from './render/formats';
+import { SCENE_HDR_FORMAT } from './render/formats';
 import { GpuProfiler, type GpuFrameTiming, type PassTiming } from './render/gpu-profiler';
 import { DebugProbe } from './render/debug-probe';
 import { TransparentSortProbe } from './render/transparent-sort-probe';
@@ -446,9 +444,9 @@ export async function createRenderer(
   // RenderGraphHost builds the first graph: ForwardPass.setup needs both.
   publishPrimitiveShaders();
   FXAATonemapPass.SHADER_SOURCE = fxaaShaderCode;
-  SelectionSeedPass.SHADER_SOURCE = selectionSeedShaderCode;
-  JFAPass.SHADER_SOURCE = jfaShaderCode;
-  OutlineCompositePass.SHADER_SOURCE = outlineCompositeShaderCode;
+  OutlinePass.SEED_SHADER_SOURCE = selectionSeedShaderCode;
+  OutlinePass.JFA_SHADER_SOURCE = jfaShaderCode;
+  OutlinePass.COMPOSITE_SHADER_SOURCE = outlineCompositeShaderCode;
   LineBatchPass.SHADER_SOURCE = debugLineShaderCode;
   SdfChainStage.SHADER_SOURCE = sdfJfaShaderCode;
   LightAccumStage.SHADER_SOURCE = lightAccumShaderCode;
@@ -485,105 +483,10 @@ export async function createRenderer(
   const particleSystem = new ParticleSystem(device);
   particleSystem.setupPipelines(currentParticleSimSrc, currentParticleRenderSrc, format);
 
-  // --- 8a. Bloom state ---
-  let bloomHalfTexture: GPUTexture | null = null;
-  let bloomQuarterTexture: GPUTexture | null = null;
-  let bloomEighthTexture: GPUTexture | null = null;
-  let bloomTexWidth = 0;
-  let bloomTexHeight = 0;
-
+  // --- 8a. Bloom & Outline shader sources ---
+  // BloomPass and OutlinePass manage their own intermediate textures per-pass.
   BloomPass.SHADER_SOURCE = bloomShaderCode;
-
-  /**
-   * Create or recreate bloom intermediate textures to match canvas size.
-   */
-  function ensureBloomTextures(width: number, height: number): void {
-    if (bloomHalfTexture && bloomTexWidth === width && bloomTexHeight === height) return;
-    bloomHalfTexture?.destroy();
-    bloomQuarterTexture?.destroy();
-    bloomEighthTexture?.destroy();
-
-    const halfW = Math.max(1, Math.floor(width / 2));
-    const halfH = Math.max(1, Math.floor(height / 2));
-    const quarterW = Math.max(1, Math.floor(width / 4));
-    const quarterH = Math.max(1, Math.floor(height / 4));
-    const eighthW = Math.max(1, Math.floor(width / 8));
-    const eighthH = Math.max(1, Math.floor(height / 8));
-
-    // Must stay SCENE_HDR_FORMAT: BloomPass builds its extract/downsample/
-    // upsample pipelines against that constant and renders into these.
-    bloomHalfTexture = device.createTexture({
-      size: { width: halfW, height: halfH },
-      format: SCENE_HDR_FORMAT,
-      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
-    });
-    bloomQuarterTexture = device.createTexture({
-      size: { width: quarterW, height: quarterH },
-      format: SCENE_HDR_FORMAT,
-      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
-    });
-    bloomEighthTexture = device.createTexture({
-      size: { width: eighthW, height: eighthH },
-      format: SCENE_HDR_FORMAT,
-      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
-    });
-
-    resources.setTextureView('bloom-half', bloomHalfTexture.createView());
-    resources.setTextureView('bloom-quarter', bloomQuarterTexture.createView());
-    resources.setTextureView('bloom-eighth', bloomEighthTexture.createView());
-
-    bloomTexWidth = width;
-    bloomTexHeight = height;
-  }
-
-  // --- 8b. JFA outline state ---
-  let outlineCompositePass: OutlineCompositePass | null = null;
-  let jfaPasses: JFAPass[] = [];
-  let jfaTextureA: GPUTexture | null = null;
-  let jfaTextureB: GPUTexture | null = null;
-  let jfaTexWidth = 0;
-  let jfaTexHeight = 0;
-
-  /**
-   * Create or recreate the JFA ping-pong textures to match the canvas size.
-   */
-  function ensureJFATextures(requestedWidth: number, requestedHeight: number): void {
-    // A 0x0 canvas (hidden, not laid out yet) must not fail createTexture:
-    // inside a graph build that error would be blamed on the outline shaders.
-    const width = Math.max(1, requestedWidth);
-    const height = Math.max(1, requestedHeight);
-    if (jfaTextureA && jfaTexWidth === width && jfaTexHeight === height) return;
-    jfaTextureA?.destroy();
-    jfaTextureB?.destroy();
-
-    jfaTextureA = device.createTexture({
-      size: { width, height },
-      format: JFA_FORMAT,
-      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
-    });
-    jfaTextureB = device.createTexture({
-      size: { width, height },
-      format: JFA_FORMAT,
-      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
-    });
-
-    jfaTexWidth = width;
-    jfaTexHeight = height;
-  }
-
-  /**
-   * Map JFA iteration resource names to the physical ping-pong texture views.
-   * Each jfa-iter-N maps to texture A or B depending on N % 2.
-   */
-  function updateJFATextureViews(numIterations: number): void {
-    if (!jfaTextureA || !jfaTextureB) return;
-    const viewA = jfaTextureA.createView();
-    const viewB = jfaTextureB.createView();
-    for (let i = 0; i < numIterations; i++) {
-      // Even iterations write to A, odd to B
-      resources.setTextureView(`jfa-iter-${i}`, i % 2 === 0 ? viewA : viewB);
-    }
-  }
+  let outlinePass: OutlinePass | null = null;
 
   // --- 8b'. Lighting state ---
   // LightGroupsPass owns its textures (seed, SDF ping-pong, the light-buffer
@@ -638,19 +541,13 @@ export async function createRenderer(
     // (which reads its order, and so keeps it alive).
     scene: (mode) => [new ScatterPass(), new CullPass(), new TransparentSortPass(sortProbe), new ForwardPass({ lit: mode.lighting })],
     outline() {
-      const maxDim = Math.max(canvas.width, canvas.height);
-      const n = JFAPass.iterationsForDimension(maxDim);
-      const composite = new OutlineCompositePass(JFAPass.finalOutputResource(n));
+      const pass = new OutlinePass();
       const options = graphRequests?.requested.outlineOptions;
       if (options) {
-        composite.outlineColor = options.color;
-        composite.outlineWidth = options.width;
+        pass.outlineColor = options.color;
+        pass.outlineWidth = options.width;
       }
-      return [
-        new SelectionSeedPass(),
-        ...Array.from({ length: n }, (_, i) => new JFAPass(i, n, maxDim)),
-        composite,
-      ];
+      return [pass];
     },
     bloom: () => new BloomPass(graphRequests?.requested.bloomConfig),
     fxaaTonemap: () => {
@@ -663,41 +560,24 @@ export async function createRenderer(
     lighting: () => [new LightGroupsPass(ForwardPass.SHADER_SOURCES)],
   };
 
-  /** GPU textures a mode's passes read by name, sized to the canvas. */
-  function prepareMode(mode: GraphMode, jfaIterations?: number): void {
-    if (mode.outlines) {
-      ensureJFATextures(canvas.width, canvas.height);
-      updateJFATextureViews(
-        jfaIterations ?? JFAPass.iterationsForDimension(Math.max(canvas.width, canvas.height)),
-      );
-    } else if (mode.bloom) {
-      ensureBloomTextures(canvas.width, canvas.height);
-    }
-  }
-
   const host = new RenderGraphHost({
     factories: graphFactories,
     setup: (pass) => pass.setup(device, resources),
-    prepare: (mode) => prepareMode(mode),
+    prepare: () => {},
     validation: gpuValidation,
-    onSwap(graph, owned, mode) {
+    onSwap(graph, owned) {
       scatterPass = owned.find((p): p is ScatterPass => p instanceof ScatterPass) ?? null;
-      jfaPasses = owned.filter((p): p is JFAPass => p instanceof JFAPass);
-      outlineCompositePass =
-        owned.find((p): p is OutlineCompositePass => p instanceof OutlineCompositePass) ?? null;
+      outlinePass = owned.find((p): p is OutlinePass => p instanceof OutlinePass) ?? null;
       bloomPass = owned.find((p): p is BloomPass => p instanceof BloomPass) ?? null;
       finalCompositePass = owned.find((p): p is FXAATonemapPass => p instanceof FXAATonemapPass) ?? null;
       if (finalCompositePass) finalCompositePass.configure(postProcessingConfig);
       // Options set while this graph was pending went to the old live pass.
       const wanted = graphRequests?.requested;
-      if (wanted?.outlineOptions && outlineCompositePass) {
-        outlineCompositePass.outlineColor = wanted.outlineOptions.color;
-        outlineCompositePass.outlineWidth = wanted.outlineOptions.width;
+      if (wanted?.outlineOptions && outlinePass) {
+        outlinePass.outlineColor = wanted.outlineOptions.color;
+        outlinePass.outlineWidth = wanted.outlineOptions.width;
       }
       if (wanted && bloomPass) bloomPass.configure(wanted.bloomConfig);
-      // The canvas may have been resized while this graph was pending, and
-      // the resize branch in render() only handles the live graph's mode.
-      prepareMode(mode, jfaPasses.length);
       // The graph object is new; re-attach the profiler and drop the history,
       // which measured a different set of passes.
       if (gpuProfilingEnabled && gpuProfiler) {
@@ -718,10 +598,10 @@ export async function createRenderer(
     }
   };
   const inEveryMode = (): boolean => true;
-  const inBaseMode = (m: GraphMode): boolean => !m.outlines && !m.bloom;
   const inOutlineMode = (m: GraphMode): boolean => m.outlines;
-  const inBloomMode = (m: GraphMode): boolean => m.bloom && !m.outlines;
+  const inBloomMode = (m: GraphMode): boolean => m.bloom;
   const inLightingMode = (m: GraphMode): boolean => m.lighting;
+  const outlineProbe = probe(() => new OutlinePass());
   // The seven primitive pieces: the prelude and one library per type. A write
   // recomposes the six per-type modules and the uber module in place
   // (publishPrimitiveShaders: concatenation only, it cannot throw), so the
@@ -791,24 +671,24 @@ export async function createRenderer(
       read: () => FXAATonemapPass.SHADER_SOURCE,
       write: (src) => { FXAATonemapPass.SHADER_SOURCE = src; },
       probe: probe(() => new FXAATonemapPass()),
-      usedBy: inBaseMode,
+      usedBy: inEveryMode,
     },
     'selection-seed': {
-      read: () => SelectionSeedPass.SHADER_SOURCE,
-      write: (src) => { SelectionSeedPass.SHADER_SOURCE = src; },
-      probe: probe(() => new SelectionSeedPass()),
+      read: () => OutlinePass.SEED_SHADER_SOURCE,
+      write: (src) => { OutlinePass.SEED_SHADER_SOURCE = src; },
+      probe: outlineProbe,
       usedBy: inOutlineMode,
     },
     jfa: {
-      read: () => JFAPass.SHADER_SOURCE,
-      write: (src) => { JFAPass.SHADER_SOURCE = src; },
-      probe: probe(() => new JFAPass(0, 1, 1)),
+      read: () => OutlinePass.JFA_SHADER_SOURCE,
+      write: (src) => { OutlinePass.JFA_SHADER_SOURCE = src; },
+      probe: outlineProbe,
       usedBy: inOutlineMode,
     },
     'outline-composite': {
-      read: () => OutlineCompositePass.SHADER_SOURCE,
-      write: (src) => { OutlineCompositePass.SHADER_SOURCE = src; },
-      probe: probe(() => new OutlineCompositePass(JFAPass.finalOutputResource(1))),
+      read: () => OutlinePass.COMPOSITE_SHADER_SOURCE,
+      write: (src) => { OutlinePass.COMPOSITE_SHADER_SOURCE = src; },
+      probe: outlineProbe,
       usedBy: inOutlineMode,
     },
     bloom: {
@@ -838,9 +718,9 @@ export async function createRenderer(
     validation: gpuValidation,
     slots: shaderSlots,
     applyOutlineOptions(options) {
-      if (!outlineCompositePass) return;
-      outlineCompositePass.outlineColor = options.color;
-      outlineCompositePass.outlineWidth = options.width;
+      if (!outlinePass) return;
+      outlinePass.outlineColor = options.color;
+      outlinePass.outlineWidth = options.width;
     },
     applyBloomConfig: (config) => bloomPass?.configure(config),
     log: console,
@@ -1103,11 +983,6 @@ export async function createRenderer(
         sceneHdrWidth = cw;
         sceneHdrHeight = ch;
 
-        // Recreate the live graph's JFA / bloom textures on resize (the light
-        // node follows the canvas on its own). A pending graph catches up when
-        // it goes live (onSwap).
-        prepareMode(host.mode, jfaPasses.length);
-
         // Pass cost is roughly proportional to pixel count, so samples taken at
         // the old resolution must not be averaged with the new ones.
         if (gpuProfilingEnabled) gpuProfiler?.reset();
@@ -1277,11 +1152,6 @@ export async function createRenderer(
       gpuProfiler?.destroy();
       particleSystem.destroy();
       sceneHdrTexture.destroy();
-      jfaTextureA?.destroy();
-      jfaTextureB?.destroy();
-      bloomHalfTexture?.destroy();
-      bloomQuarterTexture?.destroy();
-      bloomEighthTexture?.destroy();
       selectionManager.destroy();
       host.destroy(); // overlays are detached, not destroyed: their owners do that
       resources.destroy();

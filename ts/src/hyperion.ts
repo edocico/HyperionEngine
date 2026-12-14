@@ -942,20 +942,16 @@ export class Hyperion implements Disposable {
     this.renderer.enableOutlines(options);
   }
 
-  /**
-   * Disable selection outlines. The render graph is rebuilt without the
-   * outline chain, and FXAATonemapPass is the final composite again.
-   */
+  /** Disable selection outlines while keeping any active bloom intact. */
   disableOutlines(): void {
     this.checkDestroyed();
     this.renderer?.disableOutlines();
   }
 
   /**
-   * Enable Dual Kawase bloom post-processing.
-   * Mutually exclusive with outlines (enabling bloom disables outlines).
+   * Enable Dual Kawase bloom post-processing (linear HDR, composable with outlines).
    *
-   * @param config - Optional bloom configuration (threshold, intensity, tonemapMode)
+   * @param config - Optional bloom configuration (threshold, intensity)
    * @throws If no renderer is available (headless mode)
    */
   enableBloom(config?: BloomConfig): void {
@@ -964,9 +960,7 @@ export class Hyperion implements Disposable {
     this.renderer.enableBloom(config);
   }
 
-  /**
-   * Disable bloom post-processing. Restores the standard FXAA/tonemap pipeline.
-   */
+  /** Disable bloom post-processing while keeping outlines and FinalCompositePass intact. */
   disableBloom(): void {
     this.checkDestroyed();
     this.renderer?.disableBloom();
