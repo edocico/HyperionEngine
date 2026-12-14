@@ -72,6 +72,8 @@ function mockRenderer(): Renderer {
     getGpuFrameTiming: vi.fn(() => null),
     lightingEnabled: false,
     setLightingQuality: vi.fn(),
+    setPostProcessing: vi.fn(),
+    postProcessing: { fxaa: true, tonemapping: 'none' },
     debugProbe: null,
     sortProbe: null,
     destroy: vi.fn(),

@@ -12,10 +12,13 @@ export type {
   TiledTextureTile,
   StandaloneTexture,
   KTX2Variants,
+  TonemapMode,
+  PostProcessingOptions,
   SpawnOptions,
   PhysicsConfigOptions,
   ResolvedPhysicsConfig,
 } from './types';
+export { tonemapModeToIndex } from './types';
 export { withNearestFilter, packTextureIndex, unpackTextureIndex } from './texture-manager';
 export {
   WasmBuildError,

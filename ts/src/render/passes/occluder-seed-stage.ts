@@ -107,7 +107,7 @@ export class OccluderSeedStage {
           buffers: [{ arrayStride: 12, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }] }],
         },
         fragment: { module, entryPoint: OCCLUDER_ENTRY, targets: [{ format: JFA_FORMAT }] },
-        primitive: { topology: 'triangle-list', cullMode: 'back' },
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
       }));
     }
     this.tierBinding = new TextureTierBinding(layout1);

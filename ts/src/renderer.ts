@@ -62,7 +62,7 @@ import {
   normalizeTransparentCount, nextFrameStamp, uploadEntityIds, missingSortInputs, overCapacityWarning,
   persistentWarning, untexturedSpriteKeys, untexturedSpriteMessage, UNTEXTURED_SPRITE_MS, textureLayerCounts,
 } from './render/frame-inputs';
-import { MAX_GPU_ENTITIES } from './types';
+import { MAX_GPU_ENTITIES, type PostProcessingOptions } from './types';
 import pixelProbeShaderCode from './shaders/pixel-probe.wgsl?raw';
 
 // 28 draw entries (14 opaque + 14 transparent) x 5 u32 x 4 bytes = 560 bytes
@@ -148,6 +148,8 @@ export interface Renderer {
   enableBloom(config?: BloomConfig): void;
   disableBloom(): void;
   readonly bloomEnabled: boolean;
+  setPostProcessing(options: PostProcessingOptions): void;
+  readonly postProcessing: Required<PostProcessingOptions>;
   /**
    * Whether the lit graph is requested. It follows the engine's lighting
    * backend (`LightingAPI.setBackend`, read back from `GPURenderState`) and,
@@ -621,6 +623,11 @@ export async function createRenderer(
   const BASE_MODE: GraphMode = { outlines: false, bloom: false, lighting: false };
   const gpuValidation = createGpuValidation(device);
   let bloomPass: BloomPass | null = null;
+  let finalCompositePass: FXAATonemapPass | null = null;
+  const postProcessingConfig: Required<PostProcessingOptions> = {
+    fxaa: true,
+    tonemapping: 'none',
+  };
   // Read by onSwap, which first runs inside the RenderGraphHost constructor —
   // before this is assigned.
   let graphRequests: GraphRequests<OutlineOptions, BloomConfig> | undefined;
@@ -646,7 +653,11 @@ export async function createRenderer(
       ];
     },
     bloom: () => new BloomPass(graphRequests?.requested.bloomConfig),
-    fxaaTonemap: () => new FXAATonemapPass(),
+    fxaaTonemap: () => {
+      const pass = new FXAATonemapPass();
+      pass.configure(postProcessingConfig);
+      return pass;
+    },
     // Seed, SDF and accumulation of every light group, in one node. The
     // primitives' own modules cast shadows, through fs_occluder.
     lighting: () => [new LightGroupsPass(ForwardPass.SHADER_SOURCES)],
@@ -675,6 +686,8 @@ export async function createRenderer(
       outlineCompositePass =
         owned.find((p): p is OutlineCompositePass => p instanceof OutlineCompositePass) ?? null;
       bloomPass = owned.find((p): p is BloomPass => p instanceof BloomPass) ?? null;
+      finalCompositePass = owned.find((p): p is FXAATonemapPass => p instanceof FXAATonemapPass) ?? null;
+      if (finalCompositePass) finalCompositePass.configure(postProcessingConfig);
       // Options set while this graph was pending went to the old live pass.
       const wanted = graphRequests?.requested;
       if (wanted?.outlineOptions && outlineCompositePass) {
@@ -943,6 +956,16 @@ export async function createRenderer(
 
     disableBloom(): void {
       requests.disableBloom();
+    },
+
+    get postProcessing(): Required<PostProcessingOptions> {
+      return { ...postProcessingConfig };
+    },
+
+    setPostProcessing(options: PostProcessingOptions): void {
+      if (options.fxaa !== undefined) postProcessingConfig.fxaa = options.fxaa;
+      if (options.tonemapping !== undefined) postProcessingConfig.tonemapping = options.tonemapping;
+      finalCompositePass?.configure(postProcessingConfig);
     },
 
     recompileShader(passName: string, shaderCode: string): void {

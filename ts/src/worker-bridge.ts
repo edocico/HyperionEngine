@@ -122,6 +122,8 @@ export interface EngineBridge {
    * render worker. `LightingAPI.setQuality` emits no ring-buffer command.
    */
   setLightingQuality?(quality: LightingQuality): void;
+  /** Post-processing options for a renderer running in Mode A's worker. */
+  setPostProcessing?(options: import('./types').PostProcessingOptions): void;
   /**
    * Determinism harness (Phase 16): canonical FNV-1a 64 state hash.
    * Resolves null on non-dev-tools WASM builds. Optional: present on all
@@ -683,6 +685,9 @@ export function createFullIsolationBridge(
     },
     setLightingQuality(quality: LightingQuality) {
       renderWorker.postMessage({ type: "lighting-quality", quality });
+    },
+    setPostProcessing(options) {
+      renderWorker.postMessage({ type: "post-processing", options });
     },
   };
 }

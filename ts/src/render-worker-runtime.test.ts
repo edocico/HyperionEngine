@@ -31,6 +31,7 @@ function makeHarness(overrides?: {
   let lostCb: ((reason: string) => void) | undefined;
   const renderCalls: Array<{ entityCount: number; width: number; height: number; aspect: number }> = [];
   const qualityCalls: LightingQuality[] = [];
+  const postProcessingCalls: Array<{ fxaa?: boolean; tonemapping?: 'none' | 'pbr-neutral' | 'aces' }> = [];
 
   const defaultAcquired = makeFakeDevice();
   const acquireDevice = vi.fn(overrides?.acquireDevice ?? (async () => defaultAcquired));
@@ -45,6 +46,7 @@ function makeHarness(overrides?: {
       });
     }),
     setLightingQuality: vi.fn((q: LightingQuality) => qualityCalls.push(q)),
+    setPostProcessing: vi.fn((opts: { fxaa?: boolean; tonemapping?: 'none' | 'pbr-neutral' | 'aces' }) => postProcessingCalls.push(opts)),
     destroy: vi.fn(),
   } as unknown as Renderer;
 
@@ -80,6 +82,7 @@ function makeHarness(overrides?: {
     rafQueue,
     renderCalls,
     qualityCalls,
+    postProcessingCalls,
     defaultAcquired,
     acquireDevice,
     createRenderer,
@@ -378,5 +381,26 @@ describe('createRenderWorkerRuntime (Step 10)', () => {
     };
     await h.runtime.onMessage({ type: 'lighting-quality', quality: postAttachQuality });
     expect(h.qualityCalls).toEqual([postAttachQuality]);
+  });
+
+  it('buffers post-processing before attach-canvas and forwards post-attach updates immediately', async () => {
+    const h = makeHarness();
+    const preOpts = { fxaa: false, tonemapping: 'pbr-neutral' as const };
+    await h.runtime.onMessage({ type: 'post-processing', options: preOpts });
+    expect(h.postProcessingCalls).toEqual([]);
+
+    await h.runtime.onMessage({ type: 'prepare' });
+    await h.runtime.onMessage({
+      type: 'attach-canvas',
+      canvas: { width: 300, height: 150 } as unknown as OffscreenCanvas,
+      width: 800,
+      height: 600,
+      ecsPort: h.ecsPort as unknown as MessagePort,
+    });
+    expect(h.postProcessingCalls).toEqual([preOpts]);
+
+    const postOpts = { fxaa: true, tonemapping: 'aces' as const };
+    await h.runtime.onMessage({ type: 'post-processing', options: postOpts });
+    expect(h.postProcessingCalls).toEqual([preOpts, postOpts]);
   });
 });

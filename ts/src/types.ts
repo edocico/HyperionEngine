@@ -62,6 +62,30 @@ export interface StandaloneTexture {
   destroy(): void;
 }
 
+/** Supported display-space tonemapping curves in {@link FinalCompositePass}. */
+export type TonemapMode = 'none' | 'pbr-neutral' | 'aces';
+
+/** Options for {@link Hyperion.enablePostProcessing}. */
+export interface PostProcessingOptions {
+  /** Toggle FXAA edge anti-aliasing. Default `true` (disable for crisp pixel art/UI). */
+  fxaa?: boolean;
+  /** Display-space tonemap curve applied before FXAA. Default `'none'`. */
+  tonemapping?: TonemapMode;
+}
+
+/** Map a {@link TonemapMode} string to its WGSL uniform enum index (`0|1|2`). */
+export function tonemapModeToIndex(mode: TonemapMode): number {
+  switch (mode) {
+    case 'pbr-neutral':
+      return 1;
+    case 'aces':
+      return 2;
+    case 'none':
+    default:
+      return 0;
+  }
+}
+
 /** Pre-compressed KTX2 variant URLs keyed by GPU format target. */
 export interface KTX2Variants {
   bc7?: string;

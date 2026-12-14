@@ -1,13 +1,14 @@
 import type { RenderPass, FrameState } from '../render-pass';
 import type { ResourcePool } from '../resource-pool';
+import { tonemapModeToIndex, type PostProcessingOptions } from '../../types';
+
+const PARAMS_SIZE = 16;
 
 /**
- * Combined FXAA + tonemapping post-process pass.
- * Reads the scene from an intermediate texture, writes to swapchain.
- * The default final composite: registered only when neither outlines nor
- * bloom is on, since those replace it (see render/graph-assembly.ts).
+ * Unified final composite pass: display-space tonemapping + optional FXAA.
+ * Reads `scene-hdr` and writes directly to `swapchain`.
  */
-export class FXAATonemapPass implements RenderPass {
+export class FinalCompositePass implements RenderPass {
   readonly name = 'fxaa-tonemap';
   readonly reads = ['scene-hdr'];
   readonly writes = ['swapchain'];
@@ -15,22 +16,42 @@ export class FXAATonemapPass implements RenderPass {
 
   private pipeline: GPURenderPipeline | null = null;
   private bindGroup: GPUBindGroup | null = null;
+  private cachedSceneHdrView: GPUTextureView | null = null;
   private paramBuffer: GPUBuffer | null = null;
+  private readonly paramData = new ArrayBuffer(PARAMS_SIZE);
+  private readonly paramF32 = new Float32Array(this.paramData);
+  private readonly paramU32 = new Uint32Array(this.paramData);
   private sampler: GPUSampler | null = null;
   private device: GPUDevice | null = null;
-  private tonemapMode: number = 0; // 0=none, 1=PBR-neutral, 2=ACES
+  private tonemapMode = 0; // 0=none, 1=PBR-neutral, 2=ACES
+  private fxaaEnabled = true;
 
   static SHADER_SOURCE = '';
+
+  configure(options: PostProcessingOptions): void {
+    if (options.fxaa !== undefined) {
+      this.fxaaEnabled = options.fxaa;
+    }
+    if (options.tonemapping !== undefined) {
+      this.tonemapMode = tonemapModeToIndex(options.tonemapping);
+    }
+  }
 
   setTonemapMode(mode: number): void {
     this.tonemapMode = mode;
   }
 
+  setFxaaEnabled(enabled: boolean): void {
+    this.fxaaEnabled = enabled;
+  }
+
   setup(device: GPUDevice, _resources: ResourcePool): void {
     this.device = device;
+    this.cachedSceneHdrView = null;
+    this.bindGroup = null;
 
-    if (!FXAATonemapPass.SHADER_SOURCE) {
-      throw new Error('FXAATonemapPass.SHADER_SOURCE must be set before setup()');
+    if (!FinalCompositePass.SHADER_SOURCE) {
+      throw new Error('FinalCompositePass.SHADER_SOURCE must be set before setup()');
     }
 
     this.sampler = device.createSampler({
@@ -39,18 +60,18 @@ export class FXAATonemapPass implements RenderPass {
     });
 
     this.paramBuffer = device.createBuffer({
-      size: 16, // vec2f texelSize + u32 tonemapMode + u32 pad
+      size: PARAMS_SIZE, // texelSizeX, texelSizeY, tonemapMode, fxaaEnabled
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
 
-    const shaderModule = device.createShaderModule({ code: FXAATonemapPass.SHADER_SOURCE });
+    const shaderModule = device.createShaderModule({ code: FinalCompositePass.SHADER_SOURCE });
     const format = navigator.gpu.getPreferredCanvasFormat();
 
     const bindGroupLayout = device.createBindGroupLayout({
       entries: [
         { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
         { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
-        { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', minBindingSize: PARAMS_SIZE } },
       ],
     });
 
@@ -71,14 +92,13 @@ export class FXAATonemapPass implements RenderPass {
 
   prepare(device: GPUDevice, frame: FrameState): void {
     if (!this.paramBuffer) return;
-    const data = new ArrayBuffer(16);
-    const f32 = new Float32Array(data);
-    const u32 = new Uint32Array(data);
-    f32[0] = 1.0 / frame.canvasWidth;
-    f32[1] = 1.0 / frame.canvasHeight;
-    u32[2] = this.tonemapMode;
-    u32[3] = 0;
-    device.queue.writeBuffer(this.paramBuffer, 0, data);
+    const w = Math.max(1, frame.canvasWidth);
+    const h = Math.max(1, frame.canvasHeight);
+    this.paramF32[0] = 1.0 / w;
+    this.paramF32[1] = 1.0 / h;
+    this.paramU32[2] = this.tonemapMode;
+    this.paramU32[3] = this.fxaaEnabled ? 1 : 0;
+    device.queue.writeBuffer(this.paramBuffer, 0, this.paramData);
   }
 
   execute(encoder: GPUCommandEncoder, _frame: FrameState, resources: ResourcePool): void {
@@ -88,14 +108,17 @@ export class FXAATonemapPass implements RenderPass {
     const swapchainView = resources.getTextureView('swapchain');
     if (!sceneHdr || !swapchainView) return;
 
-    this.bindGroup = this.device.createBindGroup({
-      layout: this.pipeline.getBindGroupLayout(0),
-      entries: [
-        { binding: 0, resource: sceneHdr },
-        { binding: 1, resource: this.sampler },
-        { binding: 2, resource: { buffer: this.paramBuffer } },
-      ],
-    });
+    if (!this.bindGroup || this.cachedSceneHdrView !== sceneHdr) {
+      this.bindGroup = this.device.createBindGroup({
+        layout: this.pipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: sceneHdr },
+          { binding: 1, resource: this.sampler },
+          { binding: 2, resource: { buffer: this.paramBuffer } },
+        ],
+      });
+      this.cachedSceneHdrView = sceneHdr;
+    }
 
     const renderPass = encoder.beginRenderPass({
       colorAttachments: [{
@@ -117,8 +140,11 @@ export class FXAATonemapPass implements RenderPass {
     this.paramBuffer?.destroy();
     this.pipeline = null;
     this.bindGroup = null;
+    this.cachedSceneHdrView = null;
     this.paramBuffer = null;
     this.sampler = null;
     this.device = null;
   }
 }
+
+export { FinalCompositePass as FXAATonemapPass };

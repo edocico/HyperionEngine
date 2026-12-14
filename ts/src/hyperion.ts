@@ -27,7 +27,7 @@ import type { SelectionManager } from './selection';
 import type {
   ResolvedConfig, HyperionConfig, TextureHandle, HyperionStats, MemoryStats,
   CompactOptions, SpawnOptions, LoadTextureOptions, TextureInfo,
-  TiledTexture, StandaloneTexture, KTX2Variants,
+  TiledTexture, StandaloneTexture, KTX2Variants, PostProcessingOptions,
 } from './types';
 import { validateConfig, spawnIs2D } from './types';
 import { EntityIdAllocator, type IdOwner } from './entity-id-allocator';
@@ -829,11 +829,11 @@ export class Hyperion implements Disposable {
     }
   }
 
-  /** Enable or configure post-processing. */
-  enablePostProcessing(_options: { fxaa?: boolean; tonemapping?: 'none' | 'pbr-neutral' | 'aces' }): void {
+  /** Configure display-space tonemapping and FXAA on the final composite pass. */
+  enablePostProcessing(options: PostProcessingOptions): void {
     this.checkDestroyed();
-    // For now, this is a stub that can be wired to the renderer later.
-    // The FXAATonemapPass already runs in the pipeline by default with tonemapMode=0 (passthrough).
+    if (this.renderer) this.renderer.setPostProcessing(options);
+    else this.bridge.setPostProcessing?.(options);
   }
 
   /** Show a performance profiler overlay on the canvas. */

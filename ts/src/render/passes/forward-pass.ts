@@ -268,7 +268,7 @@ export class ForwardPass implements RenderPass {
       vertex: { module, entryPoint: 'vs_main', buffers: [vertexBufferLayout] },
       fragment: { module, entryPoint: 'fs_main', targets: [blendedTarget] },
       depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
-      primitive: { topology: 'triangle-list', cullMode: 'back' },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
     });
 
     // --- Opaque: one pipeline per primitive type (depth write, no blend) ---
@@ -282,7 +282,7 @@ export class ForwardPass implements RenderPass {
         vertex: { module, entryPoint: 'vs_main', buffers: [vertexBufferLayout] },
         fragment: { module, entryPoint: 'fs_main', targets: [{ format }] },
         depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
-        primitive: { topology: 'triangle-list', cullMode: 'back' },
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
       });
       this.opaquePipelines.set(type, opaquePipeline);
     }
