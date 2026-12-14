@@ -154,90 +154,6 @@ impl Default for Parent {
     }
 }
 
-/// Children list. Fixed-capacity inline array (max 32 children).
-#[derive(Debug, Clone)]
-pub struct Children {
-    pub slots: [u32; Self::MAX_CHILDREN],
-    pub count: u8,
-}
-
-impl Children {
-    pub const MAX_CHILDREN: usize = 32;
-
-    pub fn add(&mut self, child_id: u32) -> bool {
-        if (self.count as usize) >= Self::MAX_CHILDREN {
-            return false;
-        }
-        self.slots[self.count as usize] = child_id;
-        self.count += 1;
-        true
-    }
-
-    /// True when `child_id` is already listed. Callers use this to keep the
-    /// list duplicate-free: `remove` only drops the first match, so a duplicate
-    /// entry could never be cleared again (audit 2026-07, P2-1d).
-    pub fn contains(&self, child_id: u32) -> bool {
-        self.as_slice().contains(&child_id)
-    }
-
-    /// Remove **every** occurrence of `child_id`. Returns true if at least one
-    /// was removed.
-    pub fn remove(&mut self, child_id: u32) -> bool {
-        let mut removed = false;
-        let mut i = 0;
-        while i < self.count as usize {
-            if self.slots[i] == child_id {
-                self.count -= 1;
-                self.slots[i] = self.slots[self.count as usize];
-                removed = true;
-                // do not advance: the swapped-in element still needs checking
-            } else {
-                i += 1;
-            }
-        }
-        removed
-    }
-
-    pub fn get(&self, index: usize) -> Option<u32> {
-        if index < self.count as usize {
-            Some(self.slots[index])
-        } else {
-            None
-        }
-    }
-
-    pub fn as_slice(&self) -> &[u32] {
-        &self.slots[..self.count as usize]
-    }
-}
-
-impl Default for Children {
-    fn default() -> Self {
-        Self {
-            slots: [0; Self::MAX_CHILDREN],
-            count: 0,
-        }
-    }
-}
-
-/// Heap fallback for entities with more than 32 children.
-/// Only attached when Children::add() overflows.
-/// NOT #[repr(C)]/Pod — contains Vec (heap-allocated). Never uploaded to GPU.
-#[derive(Debug, Clone)]
-pub struct OverflowChildren {
-    pub items: Vec<u32>,
-}
-
-/// Local-space model matrix (relative to parent).
-#[derive(Debug, Clone, Copy)]
-pub struct LocalMatrix(pub [f32; 16]);
-
-impl Default for LocalMatrix {
-    fn default() -> Self {
-        Self(glam::Mat4::IDENTITY.to_cols_array())
-    }
-}
-
 /// Compact 2D transform: position + rotation angle + scale. 20 bytes.
 /// Used by `transform_system_2d` for opt-in 2D entities (`spawn({ mode: '2d' })`).
 #[repr(C)]
@@ -632,87 +548,12 @@ mod tests {
     }
 
     #[test]
-    fn children_default_is_empty() {
-        let c = Children::default();
-        assert_eq!(c.count, 0);
-    }
-
-    #[test]
-    fn children_add_and_get() {
-        let mut c = Children::default();
-        c.add(5);
-        c.add(10);
-        assert_eq!(c.count, 2);
-        assert_eq!(c.get(0), Some(5));
-        assert_eq!(c.get(1), Some(10));
-        assert_eq!(c.get(2), None);
-    }
-
-    #[test]
-    fn children_remove() {
-        let mut c = Children::default();
-        c.add(1);
-        c.add(2);
-        c.add(3);
-        c.remove(2);
-        assert_eq!(c.count, 2);
-        assert_eq!(c.get(0), Some(1));
-        assert_eq!(c.get(1), Some(3));
-    }
-
-    #[test]
-    fn children_max_capacity() {
-        let mut c = Children::default();
-        for i in 0..Children::MAX_CHILDREN as u32 {
-            assert!(c.add(i));
-        }
-        assert!(!c.add(999));
-    }
-
-    #[test]
-    fn local_matrix_default_is_identity() {
-        let m = LocalMatrix::default();
-        assert_eq!(m.0[0], 1.0);
-        assert_eq!(m.0[5], 1.0);
-        assert_eq!(m.0[10], 1.0);
-        assert_eq!(m.0[15], 1.0);
-    }
-
-    #[test]
     fn primitive_params_is_pod_and_default_zero() {
         let pp = PrimitiveParams::default();
         assert_eq!(pp.0, [0.0f32; 8]);
         let bytes: &[u8] = bytemuck::bytes_of(&pp);
         assert_eq!(bytes.len(), 32);
         assert!(bytes.iter().all(|&b| b == 0));
-    }
-
-    #[test]
-    fn children_remove_returns_true_when_found() {
-        let mut c = Children::default();
-        c.add(1);
-        c.add(2);
-        assert!(c.remove(2));
-        assert_eq!(c.count, 1);
-    }
-
-    #[test]
-    fn children_remove_returns_false_when_not_found() {
-        let mut c = Children::default();
-        c.add(1);
-        assert!(!c.remove(999));
-        assert_eq!(c.count, 1);
-    }
-
-    #[test]
-    fn overflow_children_basic() {
-        let mut oc = OverflowChildren { items: vec![] };
-        oc.items.push(100);
-        oc.items.push(200);
-        assert_eq!(oc.items.len(), 2);
-        oc.items.retain(|&id| id != 100);
-        assert_eq!(oc.items.len(), 1);
-        assert_eq!(oc.items[0], 200);
     }
 
     #[test]

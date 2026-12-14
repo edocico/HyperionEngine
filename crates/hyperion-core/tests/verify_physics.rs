@@ -4,10 +4,9 @@
 //! test could catch. The comment on each names the defect it guards.
 #![cfg(feature = "physics-2d")]
 
-use hyperion_core::components::*;
 use hyperion_core::engine::{Engine, FIXED_DT};
 use hyperion_core::physics::{
-    HyperionCollisionEvent, PhysicsBodyHandle, PhysicsColliderHandle, PhysicsConfig,
+    HyperionCollisionEvent, PhysicsConfig,
     QUERY_EXCLUDE_SENSORS, QUERY_USE_EXCLUDE, QUERY_USE_GROUPS,
 };
 use hyperion_core::rapier2d;
@@ -53,14 +52,13 @@ fn events(id: u32, mask: u8) -> Command {
     cmd(CommandType::SetColliderEvents, id, p)
 }
 fn col_of(e: &Engine, id: u32) -> &rapier2d::prelude::Collider {
-    let ent = e.entity_map.get(id).unwrap();
-    let h = e.world.get::<&PhysicsColliderHandle>(ent).unwrap().0;
+    let h = e.physics.collider_handles[&id];
     &e.physics.collider_set[h]
 }
 fn pos_of(e: &Engine, id: u32) -> (f32, f32) {
-    let ent = e.entity_map.get(id).unwrap();
-    let t = e.world.get::<&Transform2D>(ent).unwrap();
-    (t.x, t.y)
+    let slot = e.store.slot_of(id).unwrap();
+    let p = e.store.pos(slot);
+    (p[0], p[1])
 }
 
 // P1-1 — the five collider-override commands had no handler anywhere.
@@ -112,8 +110,7 @@ fn p1b_collider_and_body_overrides_survive_the_creation_batch() {
     ]);
     e.update(1.0);
 
-    let ent = e.entity_map.get(0).unwrap();
-    let h = e.world.get::<&PhysicsBodyHandle>(ent).unwrap().0;
+    let h = e.physics.body_handles[&0];
     let rb = &e.physics.rigid_body_set[h];
     let (_, y) = pos_of(&e, 0);
     println!("P1b gravity_scale={} linear_damping={} friction={} sensor={} y_after_1s={}",
@@ -402,11 +399,11 @@ fn p10_degenerate_collider_dimensions_are_rejected() {
     println!("P10 colliders created = {} (only the valid one)", e.physics.collider_set.len());
     assert_eq!(e.physics.collider_set.len(), 1, "only the valid collider may exist");
     for id in 0..3u32 {
-        let ent = e.entity_map.get(id).unwrap();
-        let t = e.world.get::<&Transform2D>(ent).unwrap();
-        assert!(t.x.is_finite() && t.y.is_finite(), "no NaN may reach the ECS transform");
-        // The rejected pending component must not be re-scanned forever.
-        assert!(e.world.get::<&hyperion_core::physics::PendingCollider>(ent).is_err(),
+        let slot = e.store.slot_of(id).unwrap();
+        let p = e.store.pos(slot);
+        let (x, y) = (p[0], p[1]);
+        assert!(x.is_finite() && y.is_finite(), "no NaN may reach the store transform");
+        assert!(!e.physics.pending_colliders.contains_key(&id),
             "a rejected PendingCollider must not stay attached");
     }
 }
@@ -432,8 +429,7 @@ fn p11b_teleport_body_clears_velocity() {
     let mut e = pixel_world();
     e.process_commands(&[spawn2d(0), body(0, 0), collider(0, 0, 10.0, 0.0)]);
     for _ in 0..10 { e.update(1.0 / 60.0); }
-    let ent = e.entity_map.get(0).unwrap();
-    let h = e.world.get::<&PhysicsBodyHandle>(ent).unwrap().0;
+    let h = e.physics.body_handles[&0];
     let falling = e.physics.rigid_body_set[h].linvel().y;
     assert!(falling > 1.0, "the body should be falling before the teleport");
 
@@ -444,7 +440,7 @@ fn p11b_teleport_body_clears_velocity() {
     p[12] = 0x01; // zero velocity
     e.process_commands(&[cmd(CommandType::TeleportBody, 0, p)]);
     e.update(1.0 / 60.0);
-    let h = e.world.get::<&PhysicsBodyHandle>(e.entity_map.get(0).unwrap()).unwrap().0;
+    let h = e.physics.body_handles[&0];
     let v = e.physics.rigid_body_set[h].linvel().y;
     let (x, y) = pos_of(&e, 0);
     println!("P11b after TeleportBody: pos=({x},{y}) linvel.y={v} (was {falling})");
@@ -465,7 +461,7 @@ fn p18_rotation_angle_rotates_a_3d_body_and_keeps_its_momentum() {
     let mut e = pixel_world();
     e.process_commands(&[spawn3d(0), body(0, 0), collider(0, 0, 10.0, 0.0)]);
     for _ in 0..10 { e.update(1.0 / 60.0); }
-    let h = e.world.get::<&PhysicsBodyHandle>(e.entity_map.get(0).unwrap()).unwrap().0;
+    let h = e.physics.body_handles[&0];
     let falling = e.physics.rigid_body_set[h].linvel().y;
     assert!(falling > 1.0, "the body should be falling before the rotation");
 
@@ -475,7 +471,8 @@ fn p18_rotation_angle_rotates_a_3d_body_and_keeps_its_momentum() {
     println!("P18 after rotation(1.0): angle={} linvel.y={} (was {falling})", body.rotation().angle(), body.linvel().y);
     assert!((body.rotation().angle() - 1.0).abs() < 1e-3, "Rapier must take the angle");
     assert!(body.linvel().y >= falling, "a rotation is a reposition, not a respawn: momentum stays");
-    let rot = e.world.get::<&Rotation>(e.entity_map.get(0).unwrap()).unwrap().0;
+    let slot = e.store.slot_of(0).unwrap();
+    let rot = glam::Quat::from_array(e.store.rot(slot));
     assert!(rot.abs_diff_eq(glam::Quat::from_rotation_z(body.rotation().angle()), 1e-5));
 }
 
@@ -503,11 +500,17 @@ fn f4(t: CommandType, id: u32, v: [f32; 4]) -> Command {
     cmd(t, id, p)
 }
 fn angle_of(e: &Engine, id: u32) -> f32 {
-    let h = e.world.get::<&PhysicsBodyHandle>(e.entity_map.get(id).unwrap()).unwrap().0;
+    let h = e.physics.body_handles[&id];
     e.physics.rigid_body_set[h].rotation().angle()
 }
 fn ecs_rot(e: &Engine, id: u32) -> glam::Quat {
-    e.world.get::<&Rotation>(e.entity_map.get(id).unwrap()).unwrap().0
+    let slot = e.store.slot_of(id).unwrap();
+    let r = e.store.rot(slot);
+    if e.store.is_2d(slot) {
+        glam::Quat::from_rotation_z(r[0])
+    } else {
+        glam::Quat::from_array(r)
+    }
 }
 
 #[test]
@@ -568,7 +571,7 @@ fn p18g_the_quaternion_form_rotates_a_sleeping_body_too() {
     e.physics.gravity = rapier2d::math::Vector::new(0.0, 0.0);
     e.process_commands(&[spawn3d(0), body(0, 0), collider(0, 0, 10.0, 0.0)]);
     for _ in 0..600 { e.update(1.0 / 60.0); }
-    let h = e.world.get::<&PhysicsBodyHandle>(e.entity_map.get(0).unwrap()).unwrap().0;
+    let h = e.physics.body_handles[&0];
     assert!(e.physics.rigid_body_set[h].is_sleeping(), "the scenario needs a sleeping body");
     let q = glam::Quat::from_rotation_z(0.8);
     e.process_commands(&[f4(CommandType::SetRotation, 0, [q.x, q.y, q.z, q.w])]);
@@ -587,6 +590,30 @@ fn p18h_a_rotation_alone_sticks_on_a_kinematic_body() {
     assert!((angle_of(&e, 0) - 1.0).abs() < 1e-3, "got {}", angle_of(&e, 0));
 }
 
+#[test]
+fn p18i_kinematic_teleport_rotation_applies_and_mirrors_3d_rot() {
+    let mut e = Engine::new();
+    e.process_commands(&[spawn3d(0), body(0, 2), collider(0, 0, 10.0, 0.0)]);
+    e.update(1.0 / 60.0);
+    e.process_commands(&[teleport(0, 12.0, -4.0, 0.9)]);
+    e.update(1.0 / 60.0);
+    assert!((angle_of(&e, 0) - 0.9).abs() < 1e-4, "Rapier kinematic angle mismatch: {}", angle_of(&e, 0));
+    assert!(ecs_rot(&e, 0).abs_diff_eq(glam::Quat::from_rotation_z(0.9), 1e-4));
+}
+
+#[test]
+fn p18j_kinematic_initial_rotation_survives_before_rigid_body() {
+    let mut e = Engine::new();
+    e.process_commands(&[
+        spawn2d(0),
+        f1(CommandType::SetRotation2D, 0, 1.25),
+        body(0, 2),
+        collider(0, 0, 10.0, 0.0),
+    ]);
+    e.update(1.0 / 60.0);
+    assert!((angle_of(&e, 0) - 1.25).abs() < 1e-4, "Kinematic rotation mismatch: {}", angle_of(&e, 0));
+}
+
 // Review 2026-09-26: TeleportBody was applied in a second pass, after every
 // SetPosition/rotation of the batch, so `teleport(t).position(p)` ended at t.
 // It now joins the same ordered, merged reposition: the last call wins, a
@@ -600,7 +627,7 @@ fn teleport(id: u32, x: f32, y: f32, rot: f32) -> Command {
     cmd(CommandType::TeleportBody, id, p)
 }
 fn body_state(e: &Engine, id: u32) -> (f32, f32, f32, f32) {
-    let h = e.world.get::<&PhysicsBodyHandle>(e.entity_map.get(id).unwrap()).unwrap().0;
+    let h = e.physics.body_handles[&id];
     let b = &e.physics.rigid_body_set[h];
     (b.translation().x, b.translation().y, b.rotation().angle(), b.linvel().length())
 }
@@ -835,10 +862,9 @@ fn p16_child_of_a_physics_body_follows_it_on_the_gpu() {
     let (_, body_y) = pos_of(&e, 0);
     assert!(body_y.abs() > 1.0, "gravity must have moved the body (y = {body_y})");
 
-    let child = e.entity_map.get(1).unwrap();
-    let ecs = e.world.get::<&ModelMatrix>(child).unwrap().0;
-    let slot = e.render_state.get_slot(child).unwrap() as usize;
-    let gpu = &e.render_state.gpu_transforms()[slot * 16..slot * 16 + 16];
+    let slot = e.store.slot_of(1).unwrap();
+    let ecs = *e.store.model_matrix(slot);
+    let gpu = &e.store.gpu_transforms()[slot * 16..slot * 16 + 16];
     println!("P16 body y={body_y} child ECS ty={} GPU ty={}", ecs[13], gpu[13]);
     assert!((ecs[13] - body_y).abs() < 1e-3, "the ECS world matrix follows the body");
     for i in 0..16 {
@@ -875,18 +901,16 @@ fn p17_a_parented_physics_body_is_drawn_on_its_collider() {
         e.update(1.0 / 60.0);
     }
 
-    let ent = e.entity_map.get(1).unwrap();
-    let h = e.world.get::<&PhysicsBodyHandle>(ent).unwrap().0;
+    let h = e.physics.body_handles[&1];
     let rapier = e.physics.rigid_body_set[h].translation();
     let (rx, ry) = (rapier.x, rapier.y);
     assert!(ry.abs() > 1.0, "gravity must have moved the body");
 
     for (id, want) in [(1u32, (rx, ry)), (2u32, (rx + 10.0, ry))] {
-        let ent = e.entity_map.get(id).unwrap();
-        let world = e.world.get::<&ModelMatrix>(ent).unwrap().0;
-        let slot = e.render_state.get_slot(ent).unwrap() as usize;
-        let gpu = &e.render_state.gpu_transforms()[slot * 16..slot * 16 + 16];
-        let sphere = &e.render_state.gpu_bounds()[slot * 4..slot * 4 + 2];
+        let slot = e.store.slot_of(id).unwrap();
+        let world = *e.store.model_matrix(slot);
+        let gpu = &e.store.gpu_transforms()[slot * 16..slot * 16 + 16];
+        let sphere = &e.store.gpu_bounds()[slot * 4..slot * 4 + 2];
         println!("P17 id {id}: rapier-derived want ({:.3},{:.3}) world ({:.3},{:.3}) GPU ({:.3},{:.3}) sphere ({:.3},{:.3})",
             want.0, want.1, world[12], world[13], gpu[12], gpu[13], sphere[0], sphere[1]);
         for (label, x, y) in [("world", world[12], world[13]), ("GPU", gpu[12], gpu[13]), ("sphere", sphere[0], sphere[1])] {
@@ -927,8 +951,7 @@ fn sensor(id: u32) -> Command {
 }
 /// The arena index of an entity's live collider.
 fn col_index(e: &Engine, id: u32) -> u32 {
-    let ent = e.entity_map.get(id).unwrap();
-    e.world.get::<&PhysicsColliderHandle>(ent).unwrap().0 .0.into_raw_parts().0
+    e.physics.collider_handles[&id].0.into_raw_parts().0
 }
 /// The pair an event names, smaller id first.
 fn pair(ev: &HyperionCollisionEvent) -> (u32, u32) {
@@ -1320,7 +1343,7 @@ fn walk_through(e: &mut Engine) -> [Records; 3] {
     [before, inside, after]
 }
 fn asleep(e: &Engine, id: u32) -> bool {
-    let h = e.world.get::<&PhysicsBodyHandle>(e.entity_map.get(id).unwrap()).unwrap().0;
+    let h = e.physics.body_handles[&id];
     e.physics.rigid_body_set[h].is_sleeping()
 }
 
@@ -1664,7 +1687,7 @@ fn p44_a_snapshot_with_an_invalid_world_fails_to_restore() {
         e.process_commands(&[spawn2d(7)]);
         assert!(!e.snapshot_restore(&data), "{name}: the restore fails");
         assert_eq!(live(&e), (0.0, -5.0, 3.0), "{name}: the world is untouched");
-        assert!(e.entity_map.get(7).is_some(), "{name}: the entities are untouched");
+        assert!(e.store.slot_of(7).is_some(), "{name}: the entities are untouched");
     }
     let mut e = world_of(0.0, -5.0, 3.0);
     assert!(e.snapshot_restore(&snapshot), "premise: the snapshot as written restores");
@@ -1682,7 +1705,7 @@ fn p45_set_gravity_updates_gravity_and_wakes_sleeping_dynamic_bodies() {
     for _ in 0..300 {
         e.update(FIXED_DT);
     }
-    let h = e.world.get::<&PhysicsBodyHandle>(e.entity_map.get(0).unwrap()).unwrap().0;
+    let h = e.physics.body_handles[&0];
     assert!(e.physics.rigid_body_set[h].is_sleeping(), "premise: weightless dynamic body sleeps after rest");
 
     // Same bit pattern leaves the body asleep.
@@ -1807,6 +1830,25 @@ fn p49_snapshot_restore_rederives_character_up_from_restored_gravity() {
     assert!(dst.snapshot_restore(&snapshot));
     let up = dst.physics.character_map[&1].controller.up;
     assert_eq!((up.x, up.y), (0.0, -1.0), "restore must derive controller up from restored gravity");
+}
+
+#[cfg(feature = "dev-tools")]
+#[test]
+fn p49b_snapshot_v4_preserves_explicit_character_up() {
+    let mut src = world_of(0.0, 980.0, 100.0);
+    src.process_commands(&[
+        spawn2d(1), body(1, 2), collider(1, 0, 5.0, 0.0),
+        cmd(CommandType::CreateCharacterController, 1, [0u8; 16]),
+        f2(CommandType::SetCharacterUp, 1, 1.0, 0.0),
+    ]);
+    src.update(FIXED_DT);
+    let snapshot = src.snapshot_create();
+
+    let mut dst = world_of(0.0, -9.81, 1.0);
+    assert!(dst.snapshot_restore(&snapshot));
+    let entry = &dst.physics.character_map[&1];
+    assert!(entry.up_explicit);
+    assert_eq!((entry.controller.up.x, entry.controller.up.y), (1.0, 0.0));
 }
 
 // ─────────────────────────────────────────────────────────────────

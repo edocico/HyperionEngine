@@ -93,15 +93,6 @@ pub mod types {
         }
     }
 
-    /// Handle to a live Rapier RigidBody.
-    pub struct PhysicsBodyHandle(pub rapier2d::prelude::RigidBodyHandle);
-
-    /// Handle to a live Rapier Collider.
-    pub struct PhysicsColliderHandle(pub rapier2d::prelude::ColliderHandle);
-
-    /// Marker: entity position/rotation driven by Rapier. velocity_system skips these.
-    pub struct PhysicsControlled;
-
     /// State result from the last `move_shape()` call.
     #[derive(Default)]
     pub struct CharacterState {
@@ -364,6 +355,12 @@ mod world {
         /// map entries, once it has translated that step's events.
         pub removed_colliders: Vec<ColliderHandle>,
 
+        // Entity-to-Rapier deterministic lookup & staging tables (P3: decoupled from ECS)
+        pub body_handles: std::collections::BTreeMap<u32, RigidBodyHandle>,
+        pub collider_handles: std::collections::BTreeMap<u32, ColliderHandle>,
+        pub pending_bodies: std::collections::BTreeMap<u32, super::types::PendingRigidBody>,
+        pub pending_colliders: std::collections::BTreeMap<u32, super::types::PendingCollider>,
+
         // Joint tracking
         pub joint_map: std::collections::HashMap<u32, super::types::JointEntry>,
         pub pending_joints: Vec<super::types::PendingJoint>,
@@ -447,6 +444,10 @@ mod world {
                 frame_character_states: Vec::new(),
                 collider_to_entity: std::collections::HashMap::new(),
                 removed_colliders: Vec::new(),
+                body_handles: std::collections::BTreeMap::new(),
+                collider_handles: std::collections::BTreeMap::new(),
+                pending_bodies: std::collections::BTreeMap::new(),
+                pending_colliders: std::collections::BTreeMap::new(),
                 joint_map: std::collections::HashMap::new(),
                 pending_joints: Vec::new(),
                 pending_joint_overrides: std::collections::HashMap::new(),
@@ -731,123 +732,88 @@ pub use world::*;
 
 #[cfg(feature = "physics-2d")]
 pub fn physics_sync_pre(
-    world: &mut hecs::World,
+    store: &mut crate::store::HyperionStore,
     physics: &mut HyperionPhysicsWorld,
-    entity_map: &crate::command_processor::EntityMap,
     dt: f32,
 ) {
     use rapier2d::prelude::*;
-    use crate::components::*;
+    use crate::components::Rotation;
 
-    let mut cmd = hecs::CommandBuffer::new();
-
-    // Pass 1: Consume PendingRigidBody → create Rapier rigid body
-    for (entity, pending, t2d, pos, rot) in world.query_mut::<(
-        hecs::Entity,
-        &PendingRigidBody,
-        Option<&Transform2D>,
-        Option<&Position>,
-        // Ours, not rapier's `Rotation` from the prelude glob.
-        Option<&crate::components::Rotation>,
-    )>() {
-        let translation = match (t2d, pos) {
-            (Some(t), _) => Vector::new(t.x, t.y),
-            (_, Some(p)) => Vector::new(p.0.x, p.0.y),
-            _ => Vector::ZERO,
-        };
-        // The body starts at the entity's rotation too: a rotation sent in the
-        // creation batch (a tilted ramp) found no body to reposition and was
-        // then overwritten by the first write-back (review 2026-09-26). An
-        // unrotated entity gives exactly 0, the builder's default.
-        let angle = match (t2d, rot) {
-            (Some(t), _) => t.rot,
-            (_, Some(r)) => r.z_angle().unwrap_or(0.0),
-            _ => 0.0,
-        };
-
-        let rb = match pending.body_type {
-            0 => RigidBodyBuilder::dynamic(),
-            1 => RigidBodyBuilder::fixed(),
-            2 => RigidBodyBuilder::kinematic_position_based(),
-            // An invalid discriminant used to `continue` while leaving the
-            // component attached, so the entity was re-scanned on every tick for
-            // the rest of its life (audit 2026-07, P1-14e).
-            _ => {
-                cmd.remove::<(PendingRigidBody,)>(entity);
+    // Pass 1: Consume pending_bodies (BTreeMap order = deterministic ext_id order)
+    if !physics.pending_bodies.is_empty() {
+        let queued = std::mem::take(&mut physics.pending_bodies);
+        for (ext_id, pending) in queued {
+            let Some(slot) = store.slot_of(ext_id) else {
                 continue;
+            };
+            let translation = Vector::new(store.pos[slot][0], store.pos[slot][1]);
+            let angle = if store.is_2d(slot) {
+                store.rot[slot][0]
+            } else {
+                Rotation(glam::Quat::from_array(store.rot[slot]))
+                    .z_angle()
+                    .unwrap_or(0.0)
+            };
+
+            let rb = match pending.body_type {
+                0 => RigidBodyBuilder::dynamic(),
+                1 => RigidBodyBuilder::fixed(),
+                2 => RigidBodyBuilder::kinematic_position_based(),
+                _ => continue,
             }
-        }
-        .translation(translation)
-        .rotation(angle)
-        .gravity_scale(pending.gravity_scale)
-        .linear_damping(pending.linear_damping)
-        .angular_damping(pending.angular_damping)
-        .ccd_enabled(pending.ccd_enabled)
-        .build();
+            .translation(translation)
+            .rotation(angle)
+            .gravity_scale(pending.gravity_scale)
+            .linear_damping(pending.linear_damping)
+            .angular_damping(pending.angular_damping)
+            .ccd_enabled(pending.ccd_enabled)
+            .build();
 
-        let handle = physics.rigid_body_set.insert(rb);
-        cmd.insert(entity, (PhysicsBodyHandle(handle), PhysicsControlled));
-        cmd.remove::<(PendingRigidBody,)>(entity);
-    }
-    cmd.run_on(world);
-
-    // Pass 2: Consume PendingCollider (entities now have PhysicsBodyHandle)
-    let mut cmd2 = hecs::CommandBuffer::new();
-    for (entity, pending, body_handle, ext_id) in world.query_mut::<(
-        hecs::Entity,
-        &PendingCollider,
-        &PhysicsBodyHandle,
-        Option<&ExternalId>,
-    )>() {
-        // The component is removed on BOTH paths: a rejected shape used to keep
-        // it attached forever (audit 2026-07, P1-14e / P1-13).
-        cmd2.remove::<(PendingCollider,)>(entity);
-        if let Some(builder) = build_collider_shape(pending) {
-            let collider = builder.build();
-            let col_handle = physics.collider_set.insert_with_parent(
-                collider,
-                body_handle.0,
-                &mut physics.rigid_body_set,
-            );
-
-            // Reverse map for event translation, keyed by the full handle. A
-            // recycled arena index comes back with a new generation, so the
-            // previous owner's entry (kept until the step that reports its
-            // removal) stays apart, and no stale entry can ever match this
-            // handle: an entity without an ExternalId needs no entry (the
-            // index-keyed slot had to be overwritten with None, P3-5).
-            if let Some(e) = ext_id {
-                physics.collider_to_entity.insert(col_handle, e.0);
-            }
-
-            cmd2.insert_one(entity, PhysicsColliderHandle(col_handle));
+            let handle = physics.rigid_body_set.insert(rb);
+            physics.body_handles.insert(ext_id, handle);
+            store.set_physics_controlled(slot, true);
         }
     }
-    cmd2.run_on(world);
+
+    // Pass 2: Consume pending_colliders (entities now have body_handles)
+    if !physics.pending_colliders.is_empty() {
+        let queued = std::mem::take(&mut physics.pending_colliders);
+        for (ext_id, pending) in queued {
+            let Some(&body_handle) = physics.body_handles.get(&ext_id) else {
+                continue;
+            };
+            if let Some(builder) = build_collider_shape(&pending) {
+                let collider = builder.build();
+                let col_handle = physics.collider_set.insert_with_parent(
+                    collider,
+                    body_handle,
+                    &mut physics.rigid_body_set,
+                );
+                physics.collider_to_entity.insert(col_handle, ext_id);
+                physics.collider_handles.insert(ext_id, col_handle);
+            }
+        }
+    }
 
     // Pass 2b: Consume queued teleports.
-    //
-    // Rapier owns the transform of every body it simulates, so a `SetPosition`
-    // on a dynamic or fixed body was overwritten by `physics_sync_post` on the
-    // very next frame — the engine had no reposition path at all
-    // (audit 2026-07, P1-9). Applied after body creation so a teleport issued
-    // in the same batch as `CreateRigidBody` still lands.
     if !physics.pending_teleports.is_empty() {
         let queued = std::mem::take(&mut physics.pending_teleports);
         for t in queued {
-            let Some(entity) = entity_map.get(t.ext_id) else { continue };
-            let Some(handle) = world.get::<&PhysicsBodyHandle>(entity).ok().map(|h| h.0) else {
+            let Some(&handle) = physics.body_handles.get(&t.ext_id) else {
                 continue;
             };
-            let Some(body) = physics.rigid_body_set.get_mut(handle) else { continue };
+            let Some(body) = physics.rigid_body_set.get_mut(handle) else {
+                continue;
+            };
             body.set_translation(Vector::new(t.x, t.y), true);
             if let Some(rot) = t.rot {
                 body.set_rotation(rapier2d::math::Rotation::from_angle(rot), true);
             }
             if body.is_kinematic() {
-                // Keep the interpolation target consistent with the new pose,
-                // otherwise the next step would sweep back from the old one.
                 body.set_next_kinematic_translation(Vector::new(t.x, t.y));
+                if let Some(rot) = t.rot {
+                    body.set_next_kinematic_rotation(rapier2d::math::Rotation::from_angle(rot));
+                }
             }
             if t.zero_velocity {
                 body.set_linvel(Vector::new(0.0, 0.0), true);
@@ -855,52 +821,48 @@ pub fn physics_sync_pre(
                 body.reset_forces(true);
                 body.reset_torques(true);
             }
-            // Mirror into the ECS so the frame that issued the teleport already
-            // renders at the new pose.
-            if let Ok(mut t2d) = world.get::<&mut Transform2D>(entity) {
-                t2d.x = t.x;
-                t2d.y = t.y;
+            if let Some(slot) = store.slot_of(t.ext_id) {
+                store.pos[slot][0] = t.x;
+                store.pos[slot][1] = t.y;
                 if let Some(rot) = t.rot {
-                    t2d.rot = rot;
+                    if store.is_2d(slot) {
+                        store.rot[slot][0] = rot;
+                    } else {
+                        store.rot[slot] = glam::Quat::from_rotation_z(rot).to_array();
+                    }
                 }
-            } else if let Ok(mut pos) = world.get::<&mut crate::components::Position>(entity) {
-                pos.0.x = t.x;
-                pos.0.y = t.y;
+                store.dirty_tracker.mark_transform_dirty(slot);
             }
         }
     }
 
-    // Pass 3: Kinematic body sync — push ECS position into Rapier
-    for (t2d, handle) in world.query_mut::<(&Transform2D, &PhysicsBodyHandle)>() {
-        let body = &mut physics.rigid_body_set[handle.0];
+    // Pass 3: Kinematic body sync — push ECS position + rotation into Rapier
+    for (&ext_id, &handle) in &physics.body_handles {
+        let Some(slot) = store.slot_of(ext_id) else {
+            continue;
+        };
+        let body = &mut physics.rigid_body_set[handle];
         if body.body_type() == RigidBodyType::KinematicPositionBased {
-            body.set_next_kinematic_translation(Vector::new(t2d.x, t2d.y));
-        }
-    }
-    for (pos, handle) in world.query_mut::<(&Position, &PhysicsBodyHandle)>() {
-        let body = &mut physics.rigid_body_set[handle.0];
-        if body.body_type() == RigidBodyType::KinematicPositionBased {
-            body.set_next_kinematic_translation(Vector::new(pos.0.x, pos.0.y));
+            let [x, y, _] = store.pos[slot];
+            body.set_next_kinematic_translation(Vector::new(x, y));
+            let angle = if store.is_2d(slot) {
+                Some(store.rot[slot][0])
+            } else {
+                Rotation(glam::Quat::from_array(store.rot[slot])).z_angle()
+            };
+            if let Some(a) = angle {
+                body.set_next_kinematic_rotation(rapier2d::math::Rotation::from_angle(a));
+            }
         }
     }
 
     // Pass 4: Consume pending joints (AFTER all bodies exist in Rapier)
     for pending in physics.pending_joints.drain(..) {
-        let entity_a = match entity_map.get(pending.entity_a_ext) {
-            Some(e) => e,
-            None => continue,
+        let Some(&handle_a) = physics.body_handles.get(&pending.entity_a_ext) else {
+            continue;
         };
-        let handle_a = match world.get::<&PhysicsBodyHandle>(entity_a) {
-            Ok(h) => h.0,
-            Err(_) => continue,
-        };
-        let entity_b = match entity_map.get(pending.entity_b_ext) {
-            Some(e) => e,
-            None => continue,
-        };
-        let handle_b = match world.get::<&PhysicsBodyHandle>(entity_b) {
-            Ok(h) => h.0,
-            Err(_) => continue,
+        let Some(&handle_b) = physics.body_handles.get(&pending.entity_b_ext) else {
+            continue;
         };
 
         let (mut joint, kind): (GenericJoint, u8) = match pending.joint_type {
@@ -918,10 +880,6 @@ pub fn physics_sync_pre(
                 )
             }
             PendingJointType::Prismatic { axis_x, axis_y } => {
-                // Rapier feeds the axis straight into the joint frame: a
-                // non-unit axis yields a non-orthonormal frame (motor velocities
-                // and limits then scale by |axis|) and a zero axis a degenerate
-                // rotation with no constraint at all (audit 2026-07, P1-14a).
                 let len = (axis_x * axis_x + axis_y * axis_y).sqrt();
                 if !len.is_finite() || len <= f32::EPSILON {
                     physics.pending_joint_overrides.remove(&pending.joint_id);
@@ -974,34 +932,34 @@ pub fn physics_sync_pre(
     }
 
     // Pass 5: Character controller moves.
-    // Invariant: CC moves once per frame. pending_moves is populated by
-    // process_commands (1x/frame) and drained here on the first tick.
     for (ext_id, dx, dy) in physics.pending_moves.drain(..) {
-        let Some(entry) = physics.character_map.get_mut(&ext_id) else { continue };
-        let Some(entity) = entity_map.get(ext_id) else { continue };
-        let Ok(body_handle) = world.get::<&PhysicsBodyHandle>(entity) else { continue };
+        let Some(entry) = physics.character_map.get_mut(&ext_id) else {
+            continue;
+        };
+        let Some(&body_handle) = physics.body_handles.get(&ext_id) else {
+            continue;
+        };
 
-        let body = &physics.rigid_body_set[body_handle.0];
-        if !body.is_kinematic() { continue; }
+        let body = &physics.rigid_body_set[body_handle];
+        if !body.is_kinematic() {
+            continue;
+        }
         let colliders_slice = body.colliders();
-        if colliders_slice.is_empty() { continue; }
+        if colliders_slice.is_empty() {
+            continue;
+        }
 
-        // Copy shape + pos out of borrowed state BEFORE creating QueryPipeline.
-        // as_query_pipeline() borrows rigid_body_set + collider_set — overlapping
-        // borrows with shape/pos would fail the borrow checker.
         let collider = &physics.collider_set[colliders_slice[0]];
         let shape = collider.shared_shape().clone();
-        let pos = *body.position(); // Isometry is Copy
+        let pos = *body.position();
 
         let qp = physics.broad_phase.as_query_pipeline(
             physics.narrow_phase.query_dispatcher(),
             &physics.rigid_body_set,
             &physics.collider_set,
-            // Sensors are trigger volumes: shape-casting against them made the
-            // character physically stop at every trigger (audit 2026-07, P1-14b).
             QueryFilter::default()
                 .exclude_sensors()
-                .exclude_rigid_body(body_handle.0),
+                .exclude_rigid_body(body_handle),
         );
 
         let desired = Vector::new(dx, dy);
@@ -1010,7 +968,7 @@ pub fn physics_sync_pre(
             &qp, &*shape, &pos, desired, |_| {},
         );
 
-        let body_mut = &mut physics.rigid_body_set[body_handle.0];
+        let body_mut = &mut physics.rigid_body_set[body_handle];
         let cur_translation = body_mut.translation();
         let new_pos = Vector::new(
             cur_translation.x + corrected.translation.x,
@@ -1121,33 +1079,40 @@ fn build_collider_shape(pending: &PendingCollider) -> Option<rapier2d::prelude::
 // ---------------------------------------------------------------------------
 
 #[cfg(feature = "physics-2d")]
-pub fn physics_sync_post(world: &mut hecs::World, physics: &HyperionPhysicsWorld) {
-    use crate::components::*;
-
-    // 2D entities
-    for (t2d, handle) in world.query_mut::<(&mut Transform2D, &PhysicsBodyHandle)>() {
-        let body = &physics.rigid_body_set[handle.0];
-        if body.is_sleeping() {
+pub fn physics_sync_post(
+    store: &mut crate::store::HyperionStore,
+    physics: &HyperionPhysicsWorld,
+) {
+    for (&ext_id, &handle) in &physics.body_handles {
+        let body = &physics.rigid_body_set[handle];
+        if body.is_fixed() || body.is_sleeping() {
             continue;
         }
-        let pos = body.translation();
-        t2d.x = pos.x;
-        t2d.y = pos.y;
-        t2d.rot = body.rotation().angle();
-    }
-
-    // 3D entities
-    for (pos, rot, handle) in
-        world.query_mut::<(&mut Position, &mut Rotation, &PhysicsBodyHandle)>()
-    {
-        let body = &physics.rigid_body_set[handle.0];
-        if body.is_sleeping() {
+        let Some(slot) = store.slot_of(ext_id) else {
             continue;
-        }
+        };
         let t = body.translation();
-        pos.0.x = t.x;
-        pos.0.y = t.y;
-        rot.0 = glam::Quat::from_rotation_z(body.rotation().angle());
+        let angle = body.rotation().angle();
+        if store.is_2d(slot) {
+            if store.pos[slot][0] != t.x
+                || store.pos[slot][1] != t.y
+                || store.rot[slot][0] != angle
+            {
+                store.pos[slot][0] = t.x;
+                store.pos[slot][1] = t.y;
+                store.rot[slot][0] = angle;
+                store.dirty_tracker.mark_transform_dirty(slot);
+            }
+        } else {
+            let new_q = glam::Quat::from_rotation_z(angle).to_array();
+            if store.pos[slot][0] != t.x || store.pos[slot][1] != t.y || store.rot[slot] != new_q
+            {
+                store.pos[slot][0] = t.x;
+                store.pos[slot][1] = t.y;
+                store.rot[slot] = new_q;
+                store.dirty_tracker.mark_transform_dirty(slot);
+            }
+        }
     }
 }
 
@@ -1226,9 +1191,7 @@ pub mod debug {
 #[cfg(all(feature = "physics-2d", feature = "dev-tools"))]
 pub mod snapshot {
     use super::*;
-    use crate::command_processor::EntityMap;
-    use crate::components::ExternalId;
-    use hecs::World;
+    use crate::store::HyperionStore;
     use rapier2d::control::{CharacterAutostep, CharacterLength};
     use rapier2d::prelude::*;
 
@@ -1274,28 +1237,17 @@ pub mod snapshot {
     /// Serialize the physics section (bodies, colliders, joints, character
     /// controllers) into `buf`. Records are ordered by external ID / joint ID
     /// so the byte stream is deterministic (Invariant I-2).
-    pub fn serialize_physics(
-        buf: &mut Vec<u8>,
-        world: &World,
-        physics: &HyperionPhysicsWorld,
-    ) {
+    pub fn serialize_physics(buf: &mut Vec<u8>, physics: &HyperionPhysicsWorld) {
         // ── World config (engine_physics_configure knobs) ──
         push_f32(buf, physics.gravity.x);
         push_f32(buf, physics.gravity.y);
         push_f32(buf, physics.integration_parameters.length_unit);
 
-        // ── Bodies ──
-        let mut bodies: Vec<(u32, RigidBodyHandle)> = world
-            .query::<(&ExternalId, &PhysicsBodyHandle)>()
-            .iter()
-            .map(|(ext, h)| (ext.0, h.0))
-            .collect();
-        bodies.sort_unstable_by_key(|(ext, _)| *ext);
-
-        push_u32(buf, bodies.len() as u32);
-        for (ext_id, handle) in &bodies {
-            let body = &physics.rigid_body_set[*handle];
-            push_u32(buf, *ext_id);
+        // ── Bodies (`body_handles` is already sorted by `ext_id`) ──
+        push_u32(buf, physics.body_handles.len() as u32);
+        for (&ext_id, &handle) in &physics.body_handles {
+            let body = &physics.rigid_body_set[handle];
+            push_u32(buf, ext_id);
             let body_type: u8 = match body.body_type() {
                 RigidBodyType::Dynamic => 0,
                 RigidBodyType::Fixed => 1,
@@ -1324,18 +1276,11 @@ pub mod snapshot {
             push_f32(buf, body.angular_damping());
         }
 
-        // ── Colliders ──
-        let mut colliders: Vec<(u32, ColliderHandle)> = world
-            .query::<(&ExternalId, &PhysicsColliderHandle)>()
-            .iter()
-            .map(|(ext, h)| (ext.0, h.0))
-            .collect();
-        colliders.sort_unstable_by_key(|(ext, _)| *ext);
-
-        push_u32(buf, colliders.len() as u32);
-        for (ext_id, handle) in &colliders {
-            let collider = &physics.collider_set[*handle];
-            push_u32(buf, *ext_id);
+        // ── Colliders (`collider_handles` is already sorted by `ext_id`) ──
+        push_u32(buf, physics.collider_handles.len() as u32);
+        for (&ext_id, &handle) in &physics.collider_handles {
+            let collider = &physics.collider_set[handle];
+            push_u32(buf, ext_id);
             let (shape_type, params): (u8, [f32; 3]) = match collider.shape().as_typed_shape() {
                 TypedShape::Ball(b) => (0, [b.radius, 0.0, 0.0]),
                 TypedShape::Cuboid(c) => (1, [c.half_extents.x, c.half_extents.y, 0.0]),
@@ -1466,24 +1411,20 @@ pub mod snapshot {
                 state |= 2;
             }
             buf.push(state);
+            // HSNP v4: character up vector + explicit flag
+            push_f32(buf, c.up.x);
+            push_f32(buf, c.up.y);
+            buf.push(u8::from(entry.up_explicit));
         }
     }
 
-    /// Rebuild a fresh `HyperionPhysicsWorld` from a serialized physics section and
-    /// re-insert handle components on the restored entities.
-    ///
-    /// Returns `false` on malformed data, and on a world that is not valid
-    /// (`PhysicsConfig::is_valid`: a non-finite gravity, a length unit that
-    /// is not a finite number above 0). `physics` must be a fresh world built
-    /// from the engine's base (`HyperionPhysicsWorld::with_config`), whose
-    /// gravity and length unit the section's replace (the caller replaces the
-    /// old world wholesale — this is what fixes the pre-Phase-16 orphan-body
-    /// bug).
+    /// Rebuild a fresh `HyperionPhysicsWorld` from a serialized physics section
+    /// and update physics flags in `HyperionStore`.
     pub fn restore_physics(
         section: &[u8],
-        world: &mut World,
-        entity_map: &EntityMap,
+        store: &mut HyperionStore,
         physics: &mut HyperionPhysicsWorld,
+        version: u32,
     ) -> bool {
         let mut r = Reader { data: section, cursor: 0 };
         macro_rules! read {
@@ -1522,7 +1463,7 @@ pub mod snapshot {
             let lin_damping = read!(f32);
             let ang_damping = read!(f32);
 
-            let Some(entity) = entity_map.get(ext_id) else {
+            let Some(slot) = store.slot_of(ext_id) else {
                 continue;
             };
 
@@ -1548,7 +1489,8 @@ pub mod snapshot {
             if flags & 1 != 0 {
                 physics.rigid_body_set[handle].sleep();
             }
-            let _ = world.insert(entity, (PhysicsBodyHandle(handle), PhysicsControlled));
+            physics.body_handles.insert(ext_id, handle);
+            store.set_physics_controlled(slot, true);
         }
 
         // ── Colliders ──
@@ -1567,10 +1509,10 @@ pub mod snapshot {
             let filter = read!(u32);
             let active_events = read!(u32);
 
-            let Some(entity) = entity_map.get(ext_id) else {
+            if store.slot_of(ext_id).is_none() {
                 continue;
             };
-            let Ok(body_handle) = world.get::<&PhysicsBodyHandle>(entity).map(|h| h.0) else {
+            let Some(&body_handle) = physics.body_handles.get(&ext_id) else {
                 continue;
             };
 
@@ -1600,10 +1542,8 @@ pub mod snapshot {
                 &mut physics.rigid_body_set,
             );
 
-            // Reverse map for event translation (mirrors physics_sync_pre).
             physics.collider_to_entity.insert(col_handle, ext_id);
-
-            let _ = world.insert_one(entity, PhysicsColliderHandle(col_handle));
+            physics.collider_handles.insert(ext_id, col_handle);
         }
 
         // ── Joints ──
@@ -1642,13 +1582,9 @@ pub mod snapshot {
                 limits[i].max = read!(f32);
             }
 
-            let (Some(ea), Some(eb)) = (entity_map.get(entity_a), entity_map.get(entity_b))
-            else {
-                continue;
-            };
-            let (Ok(ha), Ok(hb)) = (
-                world.get::<&PhysicsBodyHandle>(ea).map(|h| h.0),
-                world.get::<&PhysicsBodyHandle>(eb).map(|h| h.0),
+            let (Some(&ha), Some(&hb)) = (
+                physics.body_handles.get(&entity_a),
+                physics.body_handles.get(&entity_b),
             ) else {
                 continue;
             };
@@ -1674,9 +1610,6 @@ pub mod snapshot {
         }
 
         // ── Character controllers ──
-        // HSNP v3 does not serialize per-controller `up` or `up_explicit`;
-        // controllers re-derive their `up` from the restored gravity (explicit
-        // SetCharacterUp overrides are lost across snapshot restore until HSNP v4).
         let default_up = physics.default_character_up();
         let cc_count = read!(u32);
         for _ in 0..cc_count {
@@ -1688,6 +1621,20 @@ pub mod snapshot {
             let step_w = read!(f32);
             let snap_d = read!(f32);
             let state = read!(u8);
+
+            let (up, up_explicit) = if version >= 4 {
+                let ux = read!(f32);
+                let uy = read!(f32);
+                let exp_byte = read!(u8);
+                let len2 = ux * ux + uy * uy;
+                if !ux.is_finite() || !uy.is_finite() || !len2.is_finite() || len2 <= 1e-12 || exp_byte > 1 {
+                    return false;
+                }
+                let len = len2.sqrt();
+                (Vector::new(ux / len, uy / len), exp_byte != 0)
+            } else {
+                (default_up, false)
+            };
 
             let controller = rapier2d::control::KinematicCharacterController {
                 slide: flags & 0x01 != 0,
@@ -1719,7 +1666,7 @@ pub mod snapshot {
                 } else {
                     None
                 },
-                up: default_up,
+                up,
                 ..Default::default()
             };
 
@@ -1731,7 +1678,7 @@ pub mod snapshot {
                         grounded: state & 1 != 0,
                         is_sliding_down_slope: state & 2 != 0,
                     },
-                    up_explicit: false,
+                    up_explicit,
                 },
             );
         }
@@ -2066,96 +2013,67 @@ mod tests {
 
     #[test]
     fn physics_sync_pre_consumes_pending_rigid_body_dynamic() {
-        use hecs::World;
-        let mut world = World::new();
+        let mut store = crate::store::HyperionStore::new();
         let mut physics = HyperionPhysicsWorld::new();
-        let entity_map = crate::command_processor::EntityMap::new();
+        let s = store.spawn(0, true).unwrap();
+        store.pos[s][0] = 100.0;
+        store.pos[s][1] = 200.0;
+        physics.pending_bodies.insert(0, PendingRigidBody::new(0));
 
-        let entity = world.spawn((
-            crate::components::Transform2D { x: 100.0, y: 200.0, rot: 0.0, sx: 1.0, sy: 1.0 },
-            PendingRigidBody::new(0), // dynamic
-            crate::components::ExternalId(0),
-        ));
+        super::physics_sync_pre(&mut store, &mut physics, 1.0 / 60.0);
 
-        super::physics_sync_pre(&mut world, &mut physics, &entity_map, 1.0 / 60.0);
-
-        // PendingRigidBody consumed
-        assert!(world.get::<&PendingRigidBody>(entity).is_err());
-        // PhysicsBodyHandle inserted
-        assert!(world.get::<&PhysicsBodyHandle>(entity).is_ok());
-        // PhysicsControlled inserted
-        assert!(world.get::<&PhysicsControlled>(entity).is_ok());
-        // Rapier body exists
+        assert!(!physics.pending_bodies.contains_key(&0));
+        assert!(physics.body_handles.contains_key(&0));
+        assert!(store.is_physics_controlled(s));
         assert_eq!(physics.rigid_body_set.len(), 1);
     }
 
     #[test]
     fn physics_sync_pre_consumes_pending_collider_circle() {
-        use hecs::World;
-        let mut world = World::new();
+        let mut store = crate::store::HyperionStore::new();
         let mut physics = HyperionPhysicsWorld::new();
-        let entity_map = crate::command_processor::EntityMap::new();
+        store.spawn(42, true);
+        physics.pending_bodies.insert(42, PendingRigidBody::new(0));
+        physics.pending_colliders.insert(42, PendingCollider::new(0, [10.0, 0.0, 0.0, 0.0]));
 
-        let entity = world.spawn((
-            crate::components::Transform2D::default(),
-            PendingRigidBody::new(0),
-            PendingCollider::new(0, [10.0, 0.0, 0.0, 0.0]),
-            crate::components::ExternalId(42),
-        ));
+        super::physics_sync_pre(&mut store, &mut physics, 1.0 / 60.0);
 
-        super::physics_sync_pre(&mut world, &mut physics, &entity_map, 1.0 / 60.0);
-
-        assert!(world.get::<&PendingRigidBody>(entity).is_err());
-        assert!(world.get::<&PendingCollider>(entity).is_err());
-        assert!(world.get::<&PhysicsColliderHandle>(entity).is_ok());
+        assert!(!physics.pending_bodies.contains_key(&42));
+        assert!(!physics.pending_colliders.contains_key(&42));
+        assert!(physics.collider_handles.contains_key(&42));
         assert_eq!(physics.collider_set.len(), 1);
     }
 
     #[test]
     fn physics_sync_pre_consumes_pending_collider_box() {
-        use hecs::World;
-        let mut world = World::new();
+        let mut store = crate::store::HyperionStore::new();
         let mut physics = HyperionPhysicsWorld::new();
-        let entity_map = crate::command_processor::EntityMap::new();
+        store.spawn(0, true);
+        physics.pending_bodies.insert(0, PendingRigidBody::new(0));
+        physics.pending_colliders.insert(0, PendingCollider::new(1, [32.0, 48.0, 0.0, 0.0]));
 
-        let entity = world.spawn((
-            crate::components::Transform2D::default(),
-            PendingRigidBody::new(0),
-            PendingCollider::new(1, [32.0, 48.0, 0.0, 0.0]),
-            crate::components::ExternalId(0),
-        ));
+        super::physics_sync_pre(&mut store, &mut physics, 1.0 / 60.0);
 
-        super::physics_sync_pre(&mut world, &mut physics, &entity_map, 1.0 / 60.0);
-
-        assert!(world.get::<&PhysicsColliderHandle>(entity).is_ok());
+        assert!(physics.collider_handles.contains_key(&0));
         assert_eq!(physics.collider_set.len(), 1);
     }
 
     #[test]
     fn physics_sync_pre_consumes_pending_collider_capsule() {
-        use hecs::World;
-        let mut world = World::new();
+        let mut store = crate::store::HyperionStore::new();
         let mut physics = HyperionPhysicsWorld::new();
-        let entity_map = crate::command_processor::EntityMap::new();
+        store.spawn(0, true);
+        physics.pending_bodies.insert(0, PendingRigidBody::new(0));
+        physics.pending_colliders.insert(0, PendingCollider::new(2, [20.0, 5.0, 0.0, 0.0]));
 
-        let entity = world.spawn((
-            crate::components::Transform2D::default(),
-            PendingRigidBody::new(0),
-            PendingCollider::new(2, [20.0, 5.0, 0.0, 0.0]),
-            crate::components::ExternalId(0),
-        ));
+        super::physics_sync_pre(&mut store, &mut physics, 1.0 / 60.0);
 
-        super::physics_sync_pre(&mut world, &mut physics, &entity_map, 1.0 / 60.0);
-
-        assert!(world.get::<&PhysicsColliderHandle>(entity).is_ok());
+        assert!(physics.collider_handles.contains_key(&0));
         assert_eq!(physics.collider_set.len(), 1);
     }
 
     // --- physics_sync_post tests ---
 
-    /// The world the test below was written for, the default until step 8b:
-    /// gravity (0, +980), down in a y-down pixel space, at length_unit 100
-    /// (rule P2).
     fn pixel_world() -> HyperionPhysicsWorld {
         HyperionPhysicsWorld::with_config(PhysicsConfig {
             units_per_meter: 100.0,
@@ -2165,58 +2083,36 @@ mod tests {
 
     #[test]
     fn physics_sync_post_writes_back_transform2d() {
-        use hecs::World;
-        use crate::components::*;
-        let mut world = World::new();
+        let mut store = crate::store::HyperionStore::new();
         let mut physics = pixel_world();
-        let entity_map = crate::command_processor::EntityMap::new();
+        let s = store.spawn(0, true).unwrap();
+        physics.pending_bodies.insert(0, PendingRigidBody::new(0));
+        physics.pending_colliders.insert(0, PendingCollider::new(0, [5.0, 0.0, 0.0, 0.0]));
 
-        // Create entity with pending body + collider (collider gives mass)
-        let entity = world.spawn((
-            Transform2D { x: 0.0, y: 0.0, rot: 0.0, sx: 1.0, sy: 1.0 },
-            PendingRigidBody::new(0), // dynamic
-            PendingCollider::new(0, [5.0, 0.0, 0.0, 0.0]), // circle r=5
-            ExternalId(0),
-        ));
-
-        // Consume pending -> create Rapier body + collider
-        super::physics_sync_pre(&mut world, &mut physics, &entity_map, 1.0 / 60.0);
-
-        // Step physics (gravity should move the body)
+        super::physics_sync_pre(&mut store, &mut physics, 1.0 / 60.0);
         for _ in 0..10 {
             physics.step();
         }
+        super::physics_sync_post(&mut store, &physics);
 
-        // Sync back
-        super::physics_sync_post(&mut world, &physics);
-
-        let t = world.get::<&Transform2D>(entity).unwrap();
-        // With gravity=(0,980) and length_unit=100, body should have moved down
-        assert!(t.y > 0.1, "body should have fallen: y={}", t.y);
+        assert!(store.pos[s][1] > 0.1, "body should have fallen: y={}", store.pos[s][1]);
     }
 
     #[test]
     fn physics_sync_post_skips_sleeping_bodies() {
-        use hecs::World;
-        use crate::components::*;
-        let mut world = World::new();
+        let mut store = crate::store::HyperionStore::new();
         let mut physics = HyperionPhysicsWorld::new();
-        let entity_map = crate::command_processor::EntityMap::new();
+        let s = store.spawn(0, true).unwrap();
+        store.pos[s][0] = 50.0;
+        store.pos[s][1] = 50.0;
+        physics.pending_bodies.insert(0, PendingRigidBody::new(1));
 
-        // Fixed body (never moves; stays active in Rapier 0.34)
-        let entity = world.spawn((
-            Transform2D { x: 50.0, y: 50.0, rot: 0.0, sx: 1.0, sy: 1.0 },
-            PendingRigidBody::new(1), // fixed
-            ExternalId(0),
-        ));
-        super::physics_sync_pre(&mut world, &mut physics, &entity_map, 1.0 / 60.0);
+        super::physics_sync_pre(&mut store, &mut physics, 1.0 / 60.0);
         physics.step();
-        super::physics_sync_post(&mut world, &physics);
+        super::physics_sync_post(&mut store, &physics);
 
-        let t = world.get::<&Transform2D>(entity).unwrap();
-        // Fixed body stays at same position
-        assert!((t.x - 50.0).abs() < 0.01);
-        assert!((t.y - 50.0).abs() < 0.01);
+        assert!((store.pos[s][0] - 50.0).abs() < 0.01);
+        assert!((store.pos[s][1] - 50.0).abs() < 0.01);
     }
 
     #[test]
@@ -2513,47 +2409,27 @@ mod tests {
 
     // --- Joint consumption tests (physics_sync_pre step 4) ---
 
-    /// Helper: create two entities with bodies+colliders, register in entity_map.
-    fn setup_two_body_entities() -> (
-        hecs::World,
-        HyperionPhysicsWorld,
-        crate::command_processor::EntityMap,
-    ) {
-        use crate::components::*;
-
-        let mut world = hecs::World::new();
+    fn setup_two_body_entities() -> (crate::store::HyperionStore, HyperionPhysicsWorld) {
+        let mut store = crate::store::HyperionStore::new();
         let mut physics = HyperionPhysicsWorld::new();
-        let mut entity_map = crate::command_processor::EntityMap::new();
+        store.spawn(0, true);
+        physics.pending_bodies.insert(0, PendingRigidBody::new(0));
+        physics.pending_colliders.insert(0, PendingCollider::new(0, [5.0, 0.0, 0.0, 0.0]));
 
-        // Entity A (ext_id=0)
-        let ea = world.spawn((
-            Transform2D::default(),
-            PendingRigidBody::new(0),
-            PendingCollider::new(0, [5.0, 0.0, 0.0, 0.0]),
-            ExternalId(0),
-        ));
-        entity_map.insert(0, ea);
+        store.spawn(1, true);
+        physics.pending_bodies.insert(1, PendingRigidBody::new(0));
+        physics.pending_colliders.insert(1, PendingCollider::new(0, [5.0, 0.0, 0.0, 0.0]));
 
-        // Entity B (ext_id=1)
-        let eb = world.spawn((
-            Transform2D::default(),
-            PendingRigidBody::new(0),
-            PendingCollider::new(0, [5.0, 0.0, 0.0, 0.0]),
-            ExternalId(1),
-        ));
-        entity_map.insert(1, eb);
-
-        // Consume bodies + colliders (passes 1-3)
-        super::physics_sync_pre(&mut world, &mut physics, &entity_map, 1.0 / 60.0);
+        super::physics_sync_pre(&mut store, &mut physics, 1.0 / 60.0);
         assert_eq!(physics.rigid_body_set.len(), 2);
         assert_eq!(physics.collider_set.len(), 2);
 
-        (world, physics, entity_map)
+        (store, physics)
     }
 
     #[test]
     fn revolute_joint_creates_rapier_joint() {
-        let (mut world, mut physics, entity_map) = setup_two_body_entities();
+        let (mut store, mut physics) = setup_two_body_entities();
 
         physics.pending_joints.push(PendingJoint {
             joint_id: 1,
@@ -2562,7 +2438,7 @@ mod tests {
             joint_type: PendingJointType::Revolute { anchor_ax: 0.0, anchor_ay: 0.0 },
         });
 
-        super::physics_sync_pre(&mut world, &mut physics, &entity_map, 1.0 / 60.0);
+        super::physics_sync_pre(&mut store, &mut physics, 1.0 / 60.0);
 
         assert!(physics.pending_joints.is_empty(), "pending_joints should be drained");
         assert_eq!(physics.joint_map.len(), 1);
@@ -2575,7 +2451,7 @@ mod tests {
 
     #[test]
     fn prismatic_joint_creation() {
-        let (mut world, mut physics, entity_map) = setup_two_body_entities();
+        let (mut store, mut physics) = setup_two_body_entities();
 
         physics.pending_joints.push(PendingJoint {
             joint_id: 2,
@@ -2584,7 +2460,7 @@ mod tests {
             joint_type: PendingJointType::Prismatic { axis_x: 1.0, axis_y: 0.0 },
         });
 
-        super::physics_sync_pre(&mut world, &mut physics, &entity_map, 1.0 / 60.0);
+        super::physics_sync_pre(&mut store, &mut physics, 1.0 / 60.0);
 
         assert_eq!(physics.joint_map.len(), 1);
         assert!(physics.joint_map.contains_key(&2));
@@ -2593,7 +2469,7 @@ mod tests {
 
     #[test]
     fn fixed_joint_creation() {
-        let (mut world, mut physics, entity_map) = setup_two_body_entities();
+        let (mut store, mut physics) = setup_two_body_entities();
 
         physics.pending_joints.push(PendingJoint {
             joint_id: 3,
@@ -2602,7 +2478,7 @@ mod tests {
             joint_type: PendingJointType::Fixed,
         });
 
-        super::physics_sync_pre(&mut world, &mut physics, &entity_map, 1.0 / 60.0);
+        super::physics_sync_pre(&mut store, &mut physics, 1.0 / 60.0);
 
         assert_eq!(physics.joint_map.len(), 1);
         assert!(physics.joint_map.contains_key(&3));
@@ -2611,7 +2487,7 @@ mod tests {
 
     #[test]
     fn rope_joint_creation() {
-        let (mut world, mut physics, entity_map) = setup_two_body_entities();
+        let (mut store, mut physics) = setup_two_body_entities();
 
         physics.pending_joints.push(PendingJoint {
             joint_id: 4,
@@ -2620,7 +2496,7 @@ mod tests {
             joint_type: PendingJointType::Rope { max_dist: 50.0 },
         });
 
-        super::physics_sync_pre(&mut world, &mut physics, &entity_map, 1.0 / 60.0);
+        super::physics_sync_pre(&mut store, &mut physics, 1.0 / 60.0);
 
         assert_eq!(physics.joint_map.len(), 1);
         assert!(physics.joint_map.contains_key(&4));
@@ -2629,7 +2505,7 @@ mod tests {
 
     #[test]
     fn spring_joint_creation() {
-        let (mut world, mut physics, entity_map) = setup_two_body_entities();
+        let (mut store, mut physics) = setup_two_body_entities();
 
         physics.pending_joints.push(PendingJoint {
             joint_id: 5,
@@ -2638,7 +2514,7 @@ mod tests {
             joint_type: PendingJointType::Spring { rest_length: 30.0 },
         });
 
-        super::physics_sync_pre(&mut world, &mut physics, &entity_map, 1.0 / 60.0);
+        super::physics_sync_pre(&mut store, &mut physics, 1.0 / 60.0);
 
         assert_eq!(physics.joint_map.len(), 1);
         assert!(physics.joint_map.contains_key(&5));
@@ -2647,7 +2523,7 @@ mod tests {
 
     #[test]
     fn joint_entry_records_kind_per_type() {
-        let (mut world, mut physics, entity_map) = setup_two_body_entities();
+        let (mut store, mut physics) = setup_two_body_entities();
 
         let types = [
             PendingJointType::Revolute { anchor_ax: 0.0, anchor_ay: 0.0 },
@@ -2665,7 +2541,7 @@ mod tests {
             });
         }
 
-        super::physics_sync_pre(&mut world, &mut physics, &entity_map, 1.0 / 60.0);
+        super::physics_sync_pre(&mut store, &mut physics, 1.0 / 60.0);
 
         assert_eq!(physics.joint_map.len(), 5);
         assert_eq!(physics.joint_map[&1].kind, JOINT_KIND_REVOLUTE);
@@ -2677,32 +2553,15 @@ mod tests {
 
     #[test]
     fn joint_consumption_order() {
-        use crate::components::*;
-
-        // Stage pending bodies, colliders, AND joints all at once,
-        // then run physics_sync_pre — bodies must be consumed (step 1)
-        // before joints can look up PhysicsBodyHandle (step 4).
-        let mut world = hecs::World::new();
+        let mut store = crate::store::HyperionStore::new();
         let mut physics = HyperionPhysicsWorld::new();
-        let mut entity_map = crate::command_processor::EntityMap::new();
+        store.spawn(0, true);
+        physics.pending_bodies.insert(0, PendingRigidBody::new(0));
+        physics.pending_colliders.insert(0, PendingCollider::new(0, [5.0, 0.0, 0.0, 0.0]));
+        store.spawn(1, true);
+        physics.pending_bodies.insert(1, PendingRigidBody::new(0));
+        physics.pending_colliders.insert(1, PendingCollider::new(0, [5.0, 0.0, 0.0, 0.0]));
 
-        let ea = world.spawn((
-            Transform2D::default(),
-            PendingRigidBody::new(0),
-            PendingCollider::new(0, [5.0, 0.0, 0.0, 0.0]),
-            ExternalId(0),
-        ));
-        entity_map.insert(0, ea);
-
-        let eb = world.spawn((
-            Transform2D::default(),
-            PendingRigidBody::new(0),
-            PendingCollider::new(0, [5.0, 0.0, 0.0, 0.0]),
-            ExternalId(1),
-        ));
-        entity_map.insert(1, eb);
-
-        // Stage joint BEFORE bodies are consumed
         physics.pending_joints.push(PendingJoint {
             joint_id: 99,
             entity_a_ext: 0,
@@ -2710,14 +2569,31 @@ mod tests {
             joint_type: PendingJointType::Revolute { anchor_ax: 0.0, anchor_ay: 0.0 },
         });
 
-        // Single call should handle bodies (step 1), colliders (step 2),
-        // kinematic sync (step 3), then joints (step 4).
-        super::physics_sync_pre(&mut world, &mut physics, &entity_map, 1.0 / 60.0);
+        super::physics_sync_pre(&mut store, &mut physics, 1.0 / 60.0);
 
-        // Bodies created
         assert_eq!(physics.rigid_body_set.len(), 2);
-        // Joint created (depends on bodies existing first)
         assert_eq!(physics.joint_map.len(), 1);
         assert!(physics.joint_map.contains_key(&99));
+    }
+
+    #[test]
+    fn pass3_kinematic_rotation_syncs_from_store_to_rapier() {
+        let mut store = crate::store::HyperionStore::new();
+        let mut physics = HyperionPhysicsWorld::new();
+        let slot = store.spawn(0, true).unwrap();
+        physics.pending_bodies.insert(0, PendingRigidBody::new(2)); // kinematic position-based
+        physics.pending_colliders.insert(0, PendingCollider::new(0, [5.0, 0.0, 0.0, 0.0]));
+
+        super::physics_sync_pre(&mut store, &mut physics, 1.0 / 60.0);
+        physics.step();
+
+        // Update store rotation directly (no pending_teleports) to exercise Pass 3 directly.
+        store.rot[slot][0] = 1.25;
+        super::physics_sync_pre(&mut store, &mut physics, 1.0 / 60.0);
+        physics.step();
+
+        let h = physics.body_handles[&0];
+        let angle = physics.rigid_body_set[h].rotation().angle();
+        assert!((angle - 1.25).abs() < 1e-4, "Pass 3 next_kinematic_rotation mismatch: {angle}");
     }
 }

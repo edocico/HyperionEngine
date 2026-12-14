@@ -204,6 +204,18 @@ impl HyperionStore {
     pub fn has_light_flags(&self, slot: usize) -> bool {
         self.flags[slot] & FLAG_HAS_LIGHT_FLAGS != 0
     }
+    #[inline]
+    pub fn pos(&self, slot: usize) -> [f32; 3] {
+        self.pos[slot]
+    }
+    #[inline]
+    pub fn rot(&self, slot: usize) -> [f32; 4] {
+        self.rot[slot]
+    }
+    #[inline]
+    pub fn parent_ext(&self, slot: usize) -> u32 {
+        self.parent_ext[slot]
+    }
 
     #[inline]
     pub fn has_velocity(&self, slot: usize) -> bool {
@@ -240,6 +252,11 @@ impl HyperionStore {
         self.gpu_prim_params[slot * 8..slot * 8 + 8]
             .try_into()
             .unwrap()
+    }
+
+    #[inline]
+    pub fn gpu_prim_params_mut_slice(&mut self, slot: usize) -> &mut [f32] {
+        &mut self.gpu_prim_params[slot * 8..slot * 8 + 8]
     }
 
     #[inline]

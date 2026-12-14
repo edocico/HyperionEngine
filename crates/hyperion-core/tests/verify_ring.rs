@@ -1,9 +1,8 @@
 //! Verification of ring buffer + dirty tracker edge cases. NOT part of the project.
 
-use hyperion_core::components::*;
 use hyperion_core::engine::Engine;
-use hyperion_core::render_state::RenderState;
 use hyperion_core::ring_buffer::{Command, CommandType, RingBufferConsumer};
+use hyperion_core::store::HyperionStore;
 
 const HDR: usize = 32;
 
@@ -74,42 +73,34 @@ fn r3_full_reads_as_empty() {
         "R3 CONFIRMED: a exactly-full buffer is indistinguishable from empty; usable size is cap-1");
 }
 
-// R4 — a frame ending with zero entities must clear the tracker
-// (audit 2026-07, P2-9).
 #[test]
 fn r4_empty_frame_clears_dirty_bits() {
-    let mut rs = RenderState::new();
-    rs.dirty_tracker.ensure_capacity(8);
-    rs.dirty_tracker.mark_transform_dirty(0);
-    rs.dirty_tracker.mark_transform_dirty(5);
-    let w = hecs::World::new();
-    let _ = rs.collect_dirty_staging(&w); // gpu_count == 0 -> early return
-    println!("R4 after an empty-frame collect: slot0 dirty={} slot5 dirty={}",
-        rs.dirty_tracker.is_transform_dirty(0), rs.dirty_tracker.is_transform_dirty(5));
-    assert!(!rs.dirty_tracker.is_transform_dirty(0),
+    let mut store = HyperionStore::new();
+    store.dirty_tracker.ensure_capacity(8);
+    store.dirty_tracker.mark_transform_dirty(0);
+    store.dirty_tracker.mark_transform_dirty(5);
+    store.collect_and_cache_dirty();
+    assert!(!store.dirty_tracker.is_transform_dirty(0),
         "stale bits must not be inherited by the next frame's slots");
-    assert!(!rs.dirty_tracker.is_transform_dirty(5));
+    assert!(!store.dirty_tracker.is_transform_dirty(5));
 }
 
-// R5 — staging pointer is reallocated every frame
 #[test]
-fn r5_staging_pointer_moves_every_frame() {
+fn r5_staging_pointer_is_reused_across_frames() {
     let mut e = Engine::new();
     let mut p = [0u8; 16];
     p[0] = 1;
     e.process_commands(&[Command { cmd_type: CommandType::SpawnEntity, entity_id: 0, payload: p }]);
     e.update(1.0 / 60.0);
-    let p1 = e.render_state.staging_ptr();
+    let p1 = e.store.staging_ptr();
     let mut v = [0u8; 16];
     v[0..4].copy_from_slice(&5.0f32.to_le_bytes());
     e.process_commands(&[Command { cmd_type: CommandType::SetPosition, entity_id: 0, payload: v }]);
     e.update(1.0 / 60.0);
-    let p2 = e.render_state.staging_ptr();
-    println!("R5 staging_ptr frame1={:p} frame2={:p} same={}", p1, p2, p1 == p2);
+    let p2 = e.store.staging_ptr();
+    assert_eq!(p1, p2, "reusable staging vec keeps buffer allocation when dirty count stays within capacity");
 }
 
-// R6 — the cull/pick radius is derived from the world matrix
-// (audit 2026-07, P1-17).
 #[test]
 fn r6_bounding_radius_follows_scale() {
     let mut e = Engine::new();
@@ -122,19 +113,13 @@ fn r6_bounding_radius_follows_scale() {
     e.process_commands(&[Command {
         cmd_type: CommandType::SetScale, entity_id: 0, payload: s }]);
     e.update(1.0 / 60.0);
-    let ent = e.entity_map.get(0).unwrap();
-    let r = e.world.get::<&BoundingRadius>(ent).unwrap().0;
-    // Half-extents (1000, 500, 0.5): circumradius = sqrt(1000^2 + 500^2 + 0.5^2)
+    let slot = e.store.slot_of(0).unwrap();
+    let r = e.store.bounding_radius(slot);
     let expected = (1000.0f32 * 1000.0 + 500.0 * 500.0 + 0.25).sqrt();
-    println!("R6 entity scaled to 2000x1000 -> BoundingRadius {r} (expected {expected})");
     assert!((r - expected).abs() < 0.01, "radius {r} should be {expected}");
-    let slot = e.render_state.get_slot(ent).unwrap() as usize;
-    assert!((e.render_state.gpu_bounds()[slot * 4 + 3] - expected).abs() < 0.01,
-        "the derived radius must reach the GPU bounds buffer");
+    assert!((e.store.gpu_bounds()[slot * 4 + 3] - expected).abs() < 0.01);
 }
 
-/// An explicit `SetBoundingRadius` pins the value; a negative one restores the
-/// automatic derivation.
 #[test]
 fn r6b_explicit_bounding_radius_wins() {
     let mut e = Engine::new();
@@ -151,15 +136,14 @@ fn r6b_explicit_bounding_radius_wins() {
         Command { cmd_type: CommandType::SetBoundingRadius, entity_id: 0, payload: r },
     ]);
     e.update(1.0 / 60.0);
-    let ent = e.entity_map.get(0).unwrap();
-    assert_eq!(e.world.get::<&BoundingRadius>(ent).unwrap().0, 7.5);
+    let slot = e.store.slot_of(0).unwrap();
+    assert_eq!(e.store.bounding_radius(slot), 7.5);
 
     let mut back = [0u8; 16];
     back[0..4].copy_from_slice(&(-1.0f32).to_le_bytes());
     e.process_commands(&[Command {
         cmd_type: CommandType::SetBoundingRadius, entity_id: 0, payload: back }]);
     e.update(1.0 / 60.0);
-    let auto = e.world.get::<&BoundingRadius>(ent).unwrap().0;
-    println!("R6b pinned 7.5 -> released back to automatic {auto}");
+    let auto = e.store.bounding_radius(slot);
     assert!(auto > 50.0, "a negative value must restore automatic derivation, got {auto}");
 }
