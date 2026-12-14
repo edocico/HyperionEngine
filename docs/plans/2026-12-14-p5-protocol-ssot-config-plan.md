@@ -1,8 +1,9 @@
 # Piano Operativo `P5` — Single Source of Truth Protocollo/Layout, `WasmEngine` Unificato e Bonifica `HyperionConfig`
 
 **Data:** 2026-12-14  
-**Stato:** In esecuzione  
-**Branch:** `feat/p5-protocol-ssot-config`  
+**Stato:** Completato (`master` @ `842cf25`)  
+**Branch:** `feat/p5-protocol-ssot-config` (unito `--no-ff` in `master` @ `842cf25`)  
+**Evidenze:** [`docs/plans/assets/2026-12-14-p5/README.md`](assets/2026-12-14-p5/README.md)  
 **Prerequisito:** `P3` completato (`master` @ `bf277ae`)  
 **Autorità:** `hyperion-masterplan.md` — nessuna nuova deviazione introdotta da `P5` (resta attiva la sola deviazione temporanea `P8a` Mode B default fino a `P8b`; la rimozione di `fixedTimestep`, `textureStreaming`, `streamingBudgetBytesPerFrame` non diverge dal masterplan e il cablaggio di `backpressure: 'drop'` preserva i comandi critici come da masterplan §192/§212).
 
@@ -36,7 +37,7 @@
 
 ## Criteri di Uscita
 
-- `fnm exec --using=24 node scripts/gen-protocol.mjs --check` verde (`< 100 ms`).
-- `fnm exec --using=24 bash scripts/preflight.sh --full` verde su tutte le 4 matrici Rust, Clippy `-D warnings`, build WASM release core/physics + gate dimensione/export, `tsc --noEmit`, Vitest `HYPERION_REQUIRE_REAL_WASM=1`, Vite `build`, Naga WGSL `25/25` e `check-protocol-drift.sh`.
-- Verifica GPU live su AMD Phoenix1 (`amd / rdna-3`) verde su tutti e 4 gli URL harness (`?mode=auto&bench`, `?mode=C&bench`, `?mode=A&bench`, `?physics&mode=B`) con zero errori WebGPU/JS.
-- Evidenze registrate in `docs/plans/assets/2026-12-14-p5/README.md`, `CLAUDE.md`, `.claude/agents/protocol-sync-checker.md`, roadmap e memoria aggiornati, e merge `--no-ff` su `master`.
+- `fnm exec --using=24 node scripts/gen-protocol.mjs --check` verde (`19.64 ms`, `< 100 ms`).
+- `fnm exec --using=24 bash scripts/preflight.sh --full` verde su tutte le 4 matrici Rust (`99/144`, `161/287`, `112/162`, `180/324`), Clippy `-D warnings` (`0` warning), build WASM release (`Core` `56,249 B` raw / `21,978 B` gzip, `Physics` `726,319 B` raw / `289,431 B` gzip) + gate dimensione/export (`core=45`, `physics=60`), `tsc --noEmit`, Vitest `HYPERION_REQUIRE_REAL_WASM=1` (`132/132` file, `2469 passed | 7 skipped`), Vite `build` (`142` moduli), Naga WGSL `25/25 valid` e `check-protocol-drift.sh` (`MAX_COMMAND_TYPE=59, top=58, exports=64`).
+- Verifica GPU live su AMD Phoenix1 (`amd / rdna-3`) verde su tutti e 4 gli URL harness (`?mode=auto&bench` `72/79`, `?mode=C&bench` `73/79`, `?mode=A&bench` `17/79`, `?physics&mode=B` `81/89`, `Rendering FX 7/7` bit-exact `(1.000, 0.502, 0.000)`, zero errori WebGPU/JS), incluso il fix della quantizzazione `f16` HiDPI nel JFA outline (`selection-seed.wgsl`, `jfa.wgsl`, `outline-composite.wgsl` portati a delta relativi in texel + flag esplicito `inside`).
+- Evidenze registrate in `docs/plans/assets/2026-12-14-p5/README.md`, `CLAUDE.md`, `.claude/agents/protocol-sync-checker.md`, roadmap e memoria aggiornati, e merge `--no-ff` su `master` (`842cf25`).

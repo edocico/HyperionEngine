@@ -46,7 +46,7 @@ I punti della roadmap in cui una soluzione progettata da zero massimizza il cont
 | **3°** | **P7** | Modello Texture 2.0 & primitiva sprite completa (abilitante per Game Kit) | `Quad`, `TextureManager`, Sampler, `gradient()`, KTX2/Basis ESM | **completato** (`master` @ `4574d54`, 2026-12-13) | `P2` + `P1` |
 | **4°** | **P4** | Pipeline di Post-Processing componibile & fix definitivo Outline/JFA | `RenderGraph`, Shader Post-FX | **completato** (`master` @ `3405832`, 2026-12-14) | `P2` (indipendente da `P3`; verificato su GPU) |
 | **4°–5°** | **P3** | `HyperionStore` (sostituzione `hecs`), ottimizzazione CPU/RAM, modularizzazione & HSNP v4 | Rust Store SoA GPU-native, `RenderState`, Snapshots | **completato** (`master` @ `2cd8ab1`, 2026-12-14) | `P2` (consigliato prima di `P6`) |
-| **5°** | **P5** | Single Source of Truth protocollo/layout & pulizia `HyperionConfig` | Cross-layer Rust/TS/WGSL, API pubblica | **da fare** | `P2` / `P3` (prima di `P6` bucket cull e `P9`) |
+| **5°** | **P5** | Single Source of Truth protocollo/layout & pulizia `HyperionConfig` | Cross-layer Rust/TS/WGSL, API pubblica | **completato** (`master` @ `842cf25`, 2026-12-14) | `P2` / `P3` (prima di `P6` bucket cull e `P9`) |
 | **5°–6°** | **P5b** | ABI WASM `extern "C"` pura + loader ESM custom (rimozione `wasm-bindgen` / `wasm-pack`) | `lib.rs` FFI, `wasm-loader.ts`, Scratch Buffer, Build | **da fare** | `P5` (prepara `P6` comandi zero-malloc e `P9` packaging) |
 | **6°** | **P6** | Trasporto pooled/SAB zero-churn, `ScatterPass` in A/B, VRAM dinamica & `gpu_light_slots` | Bridge, Worker, GPU Memory, Lighting CPU | **da fare** | `P3` + `P5` (`P5b` consigliato) |
 | **7°** | **P9** | Governance documentale & packaging npm / `.d.ts` (Core + Game Kit) | Packaging, Docs, API pubblica stabile | **da fare** | `P5` + `P5b` + `P7` |
@@ -181,7 +181,7 @@ Sequenza consigliata (Milestone):
 
 ### P5 — Single Source of Truth per Protocollo Binario, Layout GPU e Superficie `HyperionConfig`
 
-- [ ] **Stato:** **da fare** *(Prerequisito: `P2`/`P3`, prima di `P6` bucket cull e `P9` packaging)*
+- [x] **Stato:** **completato** (`master` @ `842cf25`, 2026-12-14; evidenze in [`docs/plans/assets/2026-12-14-p5/README.md`](assets/2026-12-14-p5/README.md); nessun nuovo scostamento dal masterplan; prossimo passo: `P5b`) *(Prerequisito: `P2`/`P3`, prima di `P6` bucket cull e `P9` packaging)*
 - **Problema risolto:** elimina la duplicazione manuale ad alto rischio di desincronizzazione silenziosa (9 copie di `RenderPrimitiveType`, 8 di `renderMeta`, 3 di `CommandType`, 2 di `WasmEngine`, test fragili basati su regex del codice sorgente) e bonifica i 7 campi inattivi di `HyperionConfig` prima di congelare qualsiasi API pubblica.
 - **Azioni e moduli coinvolti (`protocol/`, generatore custom, Rust/TS/WGSL, `ts/src/types.ts`, `ts/src/hyperion.ts`):**
   - *Schema + Generatore zero-dep (progettato da zero):* definire un manifesto unico (es. `protocol/protocol.json`) e uno script generatore deterministico Node/Rust (`< 100 ms`, verificato in `preflight.sh` con controllo di mancato drift / `git diff --exit-code`) che emette:
