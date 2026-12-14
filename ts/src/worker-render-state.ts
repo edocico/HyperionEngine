@@ -38,6 +38,11 @@ export interface WorkerRenderState {
    */
   transparentCount: number;
   entityIdsGeneration: number;
+  hasLightingIndices?: boolean;
+  lightingIndexGeneration?: number;
+  lightSlots?: ArrayBuffer;
+  occluderSlots?: ArrayBuffer;
+  receiverSlots?: ArrayBuffer;
   physicsDebugLines?: ArrayBuffer;
   /**
    * Never set by the engine worker: `tickCount` travels on the message, and
@@ -68,6 +73,8 @@ export function captureRenderState(wasm: WasmEngine): {
     lightingBackend: wasm.engine_lighting_backend?.() ?? 0,
     transparentCount: wasm.engine_gpu_transparent_count?.() ?? NaN,
     entityIdsGeneration: wasm.engine_gpu_entity_ids_generation?.() ?? NaN,
+    hasLightingIndices: typeof wasm.engine_gpu_light_slots_len === 'function',
+    lightingIndexGeneration: wasm.engine_lighting_index_generation?.() ?? NaN,
   };
   if (count === 0) {
     return { renderState: { entityCount: 0, ...scalars }, transfer: [] };
@@ -105,6 +112,22 @@ export function captureRenderState(wasm: WasmEngine): {
   const entityIds = new Uint32Array(eidLen);
   if (eidPtr) entityIds.set(new Uint32Array(wasm.memory.buffer, eidPtr, eidLen));
 
+  const readU32Slice = (
+    ptrFn: (() => number) | undefined,
+    lenFn: (() => number) | undefined,
+  ): ArrayBuffer | undefined => {
+    if (!ptrFn || !lenFn) return undefined;
+    const len = lenFn() >>> 0;
+    if (len === 0) return undefined;
+    const ptr = ptrFn() >>> 0;
+    const out = new Uint32Array(len);
+    if (ptr) out.set(new Uint32Array(wasm.memory.buffer, ptr, len));
+    return out.buffer as ArrayBuffer;
+  };
+  const lightSlots = readU32Slice(wasm.engine_gpu_light_slots_ptr, wasm.engine_gpu_light_slots_len);
+  const occluderSlots = readU32Slice(wasm.engine_gpu_occluder_slots_ptr, wasm.engine_gpu_occluder_slots_len);
+  const receiverSlots = readU32Slice(wasm.engine_gpu_receiver_slots_ptr, wasm.engine_gpu_receiver_slots_len);
+
   // Physics debug lines (physics-debug builds only, empty when disabled)
   let physicsDebugLines: Float32Array | null = null;
   const dbgLen = (wasm.engine_physics_debug_f32_len?.() ?? 0) >>> 0;
@@ -123,15 +146,23 @@ export function captureRenderState(wasm: WasmEngine): {
     primParams: primParams.buffer as ArrayBuffer,
     entityIds: entityIds.buffer as ArrayBuffer,
     ...scalars,
+    ...(lightSlots ? { lightSlots } : {}),
+    ...(occluderSlots ? { occluderSlots } : {}),
+    ...(receiverSlots ? { receiverSlots } : {}),
     ...(physicsDebugLines ? { physicsDebugLines: physicsDebugLines.buffer as ArrayBuffer } : {}),
   };
   const transfer = [
     renderState.transforms!, renderState.bounds!, renderState.renderMeta!,
     renderState.texIndices!, renderState.primParams!, renderState.entityIds!,
   ];
+  if (renderState.lightSlots) transfer.push(renderState.lightSlots);
+  if (renderState.occluderSlots) transfer.push(renderState.occluderSlots);
+  if (renderState.receiverSlots) transfer.push(renderState.receiverSlots);
   if (renderState.physicsDebugLines) transfer.push(renderState.physicsDebugLines);
   return { renderState, transfer };
 }
+
+const EMPTY_U32 = new Uint32Array(0);
 
 /**
  * Mode A's render worker: the forwarded state as a `GPURenderState`, with
@@ -139,6 +170,7 @@ export function captureRenderState(wasm: WasmEngine): {
  * frame is a full upload there) and no physics debug lines, as before.
  */
 export function toGPURenderState(rs: WorkerRenderState): GPURenderState {
+  const hasLighting = rs.hasLightingIndices === true;
   return {
     entityCount: rs.entityCount,
     transforms: rs.transforms ? new Float32Array(rs.transforms) : new Float32Array(0),
@@ -158,6 +190,12 @@ export function toGPURenderState(rs: WorkerRenderState): GPURenderState {
     // The stored state came through an untyped port: `?? NaN`, never `?? 0`.
     transparentCount: rs.transparentCount ?? NaN,
     entityIdsGeneration: rs.entityIdsGeneration ?? NaN,
+    lightingIndexGeneration: rs.lightingIndexGeneration ?? NaN,
+    ...(hasLighting ? {
+      lightSlots: rs.lightSlots ? new Uint32Array(rs.lightSlots) : EMPTY_U32,
+      occluderSlots: rs.occluderSlots ? new Uint32Array(rs.occluderSlots) : EMPTY_U32,
+      receiverSlots: rs.receiverSlots ? new Uint32Array(rs.receiverSlots) : EMPTY_U32,
+    } : {}),
     tickCount: rs.tickCount ?? 0,
     dirtyCount: 0,
     dirtyRatio: 0,

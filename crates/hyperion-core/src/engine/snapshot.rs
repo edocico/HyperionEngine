@@ -628,8 +628,10 @@ impl Engine {
         };
 
         let _ = new_store.take_ids_changed();
+        let _ = new_store.take_lighting_changed();
         self.store = new_store;
         self.ids_generation = self.ids_generation.wrapping_add(1);
+        self.lighting_generation = self.lighting_generation.wrapping_add(1);
         #[cfg(feature = "physics-2d")]
         {
             std::mem::swap(&mut self.physics, &mut new_physics);

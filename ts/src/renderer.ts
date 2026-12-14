@@ -1020,6 +1020,9 @@ export async function createRenderer(
         transparentCount: normalizeTransparentCount(state.transparentCount, state.entityCount),
         frameStamp,
         textureLayersUsed: textureLayerCounts(textureManager, textureLayersUsed),
+        lightSlots: state.lightSlots,
+        occluderSlots: state.occluderSlots,
+        receiverSlots: state.receiverSlots,
       };
       // Light layers: which layers share a light buffer and an SDF, this frame.
       if (host.mode.lighting) {

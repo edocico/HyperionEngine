@@ -41,6 +41,7 @@ pub struct Engine {
     pub(crate) ambient_light: [f32; 4],
     pub(crate) lighting_backend: u8,
     pub(crate) ids_generation: u32,
+    pub(crate) lighting_generation: u32,
 }
 
 impl Default for Engine {
@@ -70,6 +71,7 @@ impl Engine {
             ambient_light: [0.0, 0.0, 0.0, 1.0],
             lighting_backend: 0,
             ids_generation: 0,
+            lighting_generation: 0,
         }
     }
 
@@ -200,9 +202,12 @@ impl Engine {
         // Pack Format-1 dirty staging cache directly from HyperionStore columns
         self.store.collect_and_cache_dirty();
 
-        // Generation bumps once per frame whose slot->extId mapping changed
+        // Generation bumps once per frame whose slot->extId or compact lighting lists changed
         if self.store.take_ids_changed() {
             self.ids_generation = self.ids_generation.wrapping_add(1);
+        }
+        if self.store.take_lighting_changed() {
+            self.lighting_generation = self.lighting_generation.wrapping_add(1);
         }
 
         #[cfg(feature = "physics-2d")]
@@ -277,6 +282,10 @@ impl Engine {
 
     pub fn ids_generation(&self) -> u32 {
         self.ids_generation
+    }
+
+    pub fn lighting_generation(&self) -> u32 {
+        self.lighting_generation
     }
 }
 
@@ -386,6 +395,7 @@ impl Engine {
         self.ambient_light = [0.0, 0.0, 0.0, 1.0];
         self.lighting_backend = 0;
         self.ids_generation = self.ids_generation.wrapping_add(1);
+        self.lighting_generation = self.lighting_generation.wrapping_add(1);
     }
 }
 

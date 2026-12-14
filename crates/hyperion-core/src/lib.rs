@@ -328,6 +328,84 @@ pub extern "C" fn engine_gpu_entity_ids_generation() -> u32 {
     }
 }
 
+/// Pointer to the compact Light2D slot list (`u32` slot per active Light2D entity).
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_gpu_light_slots_ptr() -> *const u32 {
+    // SAFETY: wasm32 is single-threaded; nothing else holds a reference to ENGINE.
+    unsafe {
+        (*addr_of_mut!(ENGINE))
+            .as_ref()
+            .map_or(std::ptr::null(), |e| e.store.gpu_light_slots_ptr())
+    }
+}
+
+/// Number of slots in the compact Light2D slot list.
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_gpu_light_slots_len() -> u32 {
+    // SAFETY: wasm32 is single-threaded; nothing else holds a reference to ENGINE.
+    unsafe {
+        (*addr_of_mut!(ENGINE))
+            .as_ref()
+            .map_or(0, |e| e.store.gpu_light_slots_len())
+    }
+}
+
+/// Pointer to the compact occluder slot list (`u32` slot per non-light `CASTS_SHADOW` entity).
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_gpu_occluder_slots_ptr() -> *const u32 {
+    // SAFETY: wasm32 is single-threaded; nothing else holds a reference to ENGINE.
+    unsafe {
+        (*addr_of_mut!(ENGINE))
+            .as_ref()
+            .map_or(std::ptr::null(), |e| e.store.gpu_occluder_slots_ptr())
+    }
+}
+
+/// Number of slots in the compact occluder slot list.
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_gpu_occluder_slots_len() -> u32 {
+    // SAFETY: wasm32 is single-threaded; nothing else holds a reference to ENGINE.
+    unsafe {
+        (*addr_of_mut!(ENGINE))
+            .as_ref()
+            .map_or(0, |e| e.store.gpu_occluder_slots_len())
+    }
+}
+
+/// Pointer to the compact receiver slot list (`u32` slot per non-light `RECEIVES_LIGHT` entity).
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_gpu_receiver_slots_ptr() -> *const u32 {
+    // SAFETY: wasm32 is single-threaded; nothing else holds a reference to ENGINE.
+    unsafe {
+        (*addr_of_mut!(ENGINE))
+            .as_ref()
+            .map_or(std::ptr::null(), |e| e.store.gpu_receiver_slots_ptr())
+    }
+}
+
+/// Number of slots in the compact receiver slot list.
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_gpu_receiver_slots_len() -> u32 {
+    // SAFETY: wasm32 is single-threaded; nothing else holds a reference to ENGINE.
+    unsafe {
+        (*addr_of_mut!(ENGINE))
+            .as_ref()
+            .map_or(0, |e| e.store.gpu_receiver_slots_len())
+    }
+}
+
+/// Generation of the compact lighting slot lists (lights, occluders, receivers).
+/// Changes whenever any of the three lists adds, removes, or relocates a slot.
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_lighting_index_generation() -> u32 {
+    // SAFETY: wasm32 is single-threaded; nothing else holds a reference to ENGINE.
+    unsafe {
+        (*addr_of_mut!(ENGINE))
+            .as_ref()
+            .map_or(0, |e| e.lighting_generation())
+    }
+}
+
 // ── Dirty staging WASM exports ──────────────────────────────────
 
 /// Returns the number of dirty entities from the last staging collection.

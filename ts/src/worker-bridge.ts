@@ -95,6 +95,11 @@ export interface GPURenderState {
   transparentCount: number;
   /** Changes whenever the slot -> external id mapping changed: gates the entity-ids upload. */
   entityIdsGeneration: number;
+  /** Compact lighting indices (P6c) for O(L + O + R) deriveLightGroups. */
+  lightingIndexGeneration?: number;
+  lightSlots?: Uint32Array;
+  occluderSlots?: Uint32Array;
+  receiverSlots?: Uint32Array;
 }
 
 /**
@@ -324,6 +329,12 @@ export function createWorkerBridge(
         lightingBackend: rs.lightingBackend ?? 0,
         transparentCount: rs.transparentCount ?? NaN,
         entityIdsGeneration: rs.entityIdsGeneration ?? NaN,
+        lightingIndexGeneration: rs.lightingIndexGeneration ?? NaN,
+        ...(rs.hasLightingIndices ? {
+          lightSlots: rs.lightSlots ? new Uint32Array(rs.lightSlots) : new Uint32Array(0),
+          occluderSlots: rs.occluderSlots ? new Uint32Array(rs.occluderSlots) : new Uint32Array(0),
+          receiverSlots: rs.receiverSlots ? new Uint32Array(rs.receiverSlots) : new Uint32Array(0),
+        } : {}),
         tickCount: msg.tickCount ?? 0,
         dirtyCount: rs.dirtyCount ?? 0,
         dirtyRatio: rs.dirtyRatio ?? 0,
@@ -585,6 +596,12 @@ export function createFullIsolationBridge(
         lightingBackend: rs.lightingBackend ?? 0,
         transparentCount: rs.transparentCount ?? NaN,
         entityIdsGeneration: rs.entityIdsGeneration ?? NaN,
+        lightingIndexGeneration: rs.lightingIndexGeneration ?? NaN,
+        ...(rs.hasLightingIndices ? {
+          lightSlots: rs.lightSlots ? new Uint32Array(new Uint32Array(rs.lightSlots)) : new Uint32Array(0),
+          occluderSlots: rs.occluderSlots ? new Uint32Array(new Uint32Array(rs.occluderSlots)) : new Uint32Array(0),
+          receiverSlots: rs.receiverSlots ? new Uint32Array(new Uint32Array(rs.receiverSlots)) : new Uint32Array(0),
+        } : {}),
         tickCount: msg.tickCount ?? 0,
         dirtyCount: rs.dirtyCount ?? 0,
         dirtyRatio: rs.dirtyRatio ?? 0,
@@ -598,6 +615,7 @@ export function createFullIsolationBridge(
       for (const col of [
         rs.transforms, rs.bounds, rs.renderMeta,
         rs.texIndices, rs.primParams, rs.entityIds,
+        rs.lightSlots, rs.occluderSlots, rs.receiverSlots,
         rs.physicsDebugLines,
       ]) {
         if (col instanceof ArrayBuffer) transferables.push(col);
@@ -802,6 +820,14 @@ export async function createDirectBridge(
 
         // Copy from WASM memory — live views become stale after next engine_update().
         const memBuf = engine.memory.buffer;
+        const hasLighting = typeof engine.engine_gpu_light_slots_len === 'function';
+        const copyU32 = (ptrFn: (() => number) | undefined, lenFn: (() => number) | undefined): Uint32Array => {
+          if (!ptrFn || !lenFn) return new Uint32Array(0);
+          const len = lenFn() >>> 0;
+          if (len === 0) return new Uint32Array(0);
+          const ptr = ptrFn() >>> 0;
+          return ptr ? new Uint32Array(new Uint32Array(memBuf, ptr, len)) : new Uint32Array(0);
+        };
         latestRenderState = {
           entityCount: count,
           transforms: tPtr ? new Float32Array(new Float32Array(memBuf, tPtr, tLen)) : new Float32Array(0),
@@ -820,6 +846,12 @@ export async function createDirectBridge(
           lightingBackend: engine.engine_lighting_backend?.() ?? 0,
           transparentCount,
           entityIdsGeneration,
+          lightingIndexGeneration: engine.engine_lighting_index_generation?.() ?? NaN,
+          ...(hasLighting ? {
+            lightSlots: copyU32(engine.engine_gpu_light_slots_ptr, engine.engine_gpu_light_slots_len),
+            occluderSlots: copyU32(engine.engine_gpu_occluder_slots_ptr, engine.engine_gpu_occluder_slots_len),
+            receiverSlots: copyU32(engine.engine_gpu_receiver_slots_ptr, engine.engine_gpu_receiver_slots_len),
+          } : {}),
           tickCount,
           dirtyCount,
           dirtyRatio,

@@ -326,6 +326,13 @@ export interface OptionalCoreWasmExports {
   engine_rejected_command_count?(): number;
   engine_gpu_transparent_count?(): number;
   engine_gpu_entity_ids_generation?(): number;
+  engine_gpu_light_slots_ptr?(): number;
+  engine_gpu_light_slots_len?(): number;
+  engine_gpu_occluder_slots_ptr?(): number;
+  engine_gpu_occluder_slots_len?(): number;
+  engine_gpu_receiver_slots_ptr?(): number;
+  engine_gpu_receiver_slots_len?(): number;
+  engine_lighting_index_generation?(): number;
   engine_ambient_r?(): number;
   engine_ambient_g?(): number;
   engine_ambient_b?(): number;

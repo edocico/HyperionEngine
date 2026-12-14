@@ -163,6 +163,13 @@ export interface LightGroupsInput {
   canvasWidth?: number;
   canvasHeight?: number;
   maxTextureDimension2D?: number;
+  /**
+   * Compact slot indices from `HyperionStore` (`P6c`): when all three are
+   * provided, `deriveLightGroups` iterates in `O(L + O + R)` instead of `O(N)`.
+   */
+  lightSlots?: Uint32Array;
+  occluderSlots?: Uint32Array;
+  receiverSlots?: Uint32Array;
 }
 
 /**
@@ -297,62 +304,111 @@ export function deriveLightGroups(input: LightGroupsInput): LightGroups {
   let shadowedGlobalLight = false;
   let untexturedSpriteLight = false;
 
-  for (let i = 0; i < entityCount; i++) {
-    const word = renderMeta[i * 2 + 1];
-    if ((word & HIDDEN_BIT) !== 0) continue;
+  const processLight = (i: number, word: number): void => {
     const mask = (word >>> LIGHT_MASK_SHIFT) & LIGHT_MASK_MASK;
-    // cull.wgsl's own clamp: a type past the last one is drawn as the last,
-    // Light2D. Rust rejects such a type, but the grouping must agree with the
-    // GPU on whatever reaches it.
-    const primType = Math.min(word & PRIM_TYPE_MASK, LIGHT2D);
-    if (primType === LIGHT2D) {
-      // The cull's own test, radius as is: the light list decides what is drawn.
-      const drawn = isSphereInFrustum(planes, bounds[i * 4], bounds[i * 4 + 1], bounds[i * 4 + 2], bounds[i * 4 + 3]);
-      // `drawn ||` keeps every listed light among the keys, whatever its radius.
-      if (!drawn && !inView(i)) continue;
-      if (drawn) listed.push(i);
-      lightMasks.add(mask);
-      // The shader's gate (shadowedLightType in light-accum.wgsl): point,
-      // spot, directional or sprite, with a shadow strength above 0. A global
-      // light's strength is ignored there: flag it for the renderer's warning.
-      const type = (word >>> LIGHT_TYPE_SHIFT) & LIGHT_TYPE_MASK;
-      // Listed only, as LightAccumStage gets the lights: the renderer's warning.
-      if (drawn && type === SPRITE && untextured(i)) untexturedSpriteLight = true;
-      const strength = Math.min(Math.max(primParams[i * 8 + 7], 0), 1);
-      if (strength > 0) {
-        if (SHADOWED[type] === 1) {
-          // Only a light that reads the flood asks for one, and none does
-          // with a range of 0 or less: sunShadow returns before its first SDF
-          // read, fs_main discards every point or spot pixel at d >= range
-          // before its march, and vs_main drops such a sprite light. Nor does
-          // a sprite light untexturedPredicate flags: vs_main drops layer 0,
-          // fs_main discards a layer past its array, and a layer this renderer
-          // never loaded holds no cookie (zeroes, or ASTC's error colour, which
-          // the dev warning reports).
-          if (primParams[i * 8 + 3] > 0 && (type !== SPRITE || !untextured(i))) shadowedLayers |= mask;
-        } else if (type === GLOBAL) {
-          shadowedGlobalLight = true;
-        }
+    // The cull's own test, radius as is: the light list decides what is drawn.
+    const drawn = isSphereInFrustum(planes, bounds[i * 4], bounds[i * 4 + 1], bounds[i * 4 + 2], bounds[i * 4 + 3]);
+    // `drawn ||` keeps every listed light among the keys, whatever its radius.
+    if (!drawn && !inView(i)) return;
+    if (drawn) listed.push(i);
+    lightMasks.add(mask);
+    // The shader's gate (shadowedLightType in light-accum.wgsl): point,
+    // spot, directional or sprite, with a shadow strength above 0. A global
+    // light's strength is ignored there: flag it for the renderer's warning.
+    const type = (word >>> LIGHT_TYPE_SHIFT) & LIGHT_TYPE_MASK;
+    // Listed only, as LightAccumStage gets the lights: the renderer's warning.
+    if (drawn && type === SPRITE && untextured(i)) untexturedSpriteLight = true;
+    const strength = Math.min(Math.max(primParams[i * 8 + 7], 0), 1);
+    if (strength > 0) {
+      if (SHADOWED[type] === 1) {
+        // Only a light that reads the flood asks for one, and none does
+        // with a range of 0 or less: sunShadow returns before its first SDF
+        // read, fs_main discards every point or spot pixel at d >= range
+        // before its march, and vs_main drops such a sprite light. Nor does
+        // a sprite light untexturedPredicate flags: vs_main drops layer 0,
+        // fs_main discards a layer past its array, and a layer this renderer
+        // never loaded holds no cookie (zeroes, or ASTC's error colour, which
+        // the dev warning reports).
+        if (primParams[i * 8 + 3] > 0 && (type !== SPRITE || !untextured(i))) shadowedLayers |= mask;
+      } else if (type === GLOBAL) {
+        shadowedGlobalLight = true;
       }
-      continue;
     }
-    // Shadow casters use the widened SDF frustum (`inSdfView`) so off-screen
-    // occluders inside the oversize margin still split groups and enter `occluderOrder`.
-    if ((word & CASTS_SHADOW) !== 0 && inSdfView(i)) {
-      occluderMasks.add(mask === 0 ? LIGHT_MASK_MASK : mask);
-      occludersByType[primType].push(i);
+  };
+
+  const { lightSlots, occluderSlots, receiverSlots } = input;
+  if (lightSlots !== undefined && occluderSlots !== undefined && receiverSlots !== undefined) {
+    for (let k = 0; k < lightSlots.length; k++) {
+      const i = lightSlots[k];
+      if (i >= entityCount) continue;
+      const word = renderMeta[i * 2 + 1];
+      if ((word & HIDDEN_BIT) !== 0) continue;
+      if (Math.min(word & PRIM_TYPE_MASK, LIGHT2D) !== LIGHT2D) continue;
+      processLight(i, word);
     }
-    if ((word & RECEIVES_LIGHT) !== 0 && LIT[primType] === 1) {
-      // A layer nobody on screen samples would still get a group, and its own
-      // SDF set if the casters in view split it off. Same conservative test
-      // as lights, so every receiver the GPU draws keeps its layer mapped.
-      if (inView(i)) receiverLayers |= 1 << receiverLayer(mask);
-      if ((mask & (mask - 1)) !== 0) multiBitReceiver = true;
+
+    for (let k = 0; k < occluderSlots.length; k++) {
+      const i = occluderSlots[k];
+      if (i >= entityCount) continue;
+      const word = renderMeta[i * 2 + 1];
+      if ((word & HIDDEN_BIT) !== 0) continue;
+      const primType = Math.min(word & PRIM_TYPE_MASK, LIGHT2D);
+      if (primType === LIGHT2D) continue;
+      if ((word & CASTS_SHADOW) !== 0 && inSdfView(i)) {
+        const mask = (word >>> LIGHT_MASK_SHIFT) & LIGHT_MASK_MASK;
+        occluderMasks.add(mask === 0 ? LIGHT_MASK_MASK : mask);
+        occludersByType[primType].push(i);
+      }
+    }
+    // Preserve ascending slot order across compacted O(1) swap-remove ordering.
+    for (let t = 0; t < LIGHT2D; t++) {
+      if (occludersByType[t].length > 1) occludersByType[t].sort((a, b) => a - b);
+    }
+
+    for (let k = 0; k < receiverSlots.length; k++) {
+      const i = receiverSlots[k];
+      if (i >= entityCount) continue;
+      const word = renderMeta[i * 2 + 1];
+      if ((word & HIDDEN_BIT) !== 0) continue;
+      const primType = Math.min(word & PRIM_TYPE_MASK, LIGHT2D);
+      if (primType === LIGHT2D) continue;
+      if ((word & RECEIVES_LIGHT) !== 0 && LIT[primType] === 1) {
+        const mask = (word >>> LIGHT_MASK_SHIFT) & LIGHT_MASK_MASK;
+        if ((mask & (mask - 1)) !== 0) multiBitReceiver = true;
+        const bit = 1 << receiverLayer(mask);
+        if ((receiverLayers & bit) === 0 && inView(i)) receiverLayers |= bit;
+      }
+    }
+  } else {
+    for (let i = 0; i < entityCount; i++) {
+      const word = renderMeta[i * 2 + 1];
+      if ((word & HIDDEN_BIT) !== 0) continue;
+      const mask = (word >>> LIGHT_MASK_SHIFT) & LIGHT_MASK_MASK;
+      // Primitives >= Light2D are classified as lights by LightAccumStage.
+      const primType = Math.min(word & PRIM_TYPE_MASK, LIGHT2D);
+      if (primType === LIGHT2D) {
+        processLight(i, word);
+        continue;
+      }
+      // Shadow casters use the widened SDF frustum (`inSdfView`) so off-screen
+      // occluders inside the oversize margin still split groups and enter `occluderOrder`.
+      if ((word & CASTS_SHADOW) !== 0 && inSdfView(i)) {
+        occluderMasks.add(mask === 0 ? LIGHT_MASK_MASK : mask);
+        occludersByType[primType].push(i);
+      }
+      if ((word & RECEIVES_LIGHT) !== 0 && LIT[primType] === 1) {
+        // A layer nobody on screen samples would still get a group, and its own
+        // SDF set if the casters in view split it off. Same conservative test
+        // as lights, so every receiver the GPU draws keeps its layer mapped.
+        if ((mask & (mask - 1)) !== 0) multiBitReceiver = true;
+        const bit = 1 << receiverLayer(mask);
+        if ((receiverLayers & bit) === 0 && inView(i)) receiverLayers |= bit;
+      }
     }
   }
 
-  const lights = [...lightMasks];
-  const occluders = [...occluderMasks];
+  const lights = [...lightMasks].sort((a, b) => a - b);
+  const occluders = [...occluderMasks].sort((a, b) => a - b);
   const groups: LightGroup[] = [];
   const sdfSets: Array<{ occluderLayers: number }> = [];
   const groupByKey = new Map<string, number>();
