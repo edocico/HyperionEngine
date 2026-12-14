@@ -1,7 +1,7 @@
 # Piano Operativo — Milestone 5: P4 (Pipeline Post-Processing Componibile, Fix Outline/JFA & `cullMode: 'none'`)
 
 **Data:** 2026-12-14  
-**Stato:** In esecuzione  
+**Stato:** Completato (`master` @ `3405832`, 2026-12-14)  
 **Riferimento roadmap:** [`docs/plans/2026-12-07-post-round-architectural-roadmap.md`](2026-12-07-post-round-architectural-roadmap.md) (§ P4)  
 **Autorità architetturale:** [`hyperion-masterplan.md`](../../hyperion-masterplan.md) (nessuna nuova deviazione introdotta; resta attiva la deviazione temporanea `P8a` del default Mode B in `'auto'` fino a `P8b`).  
 **Decisione proprietario §4 (1b) (`2026-12-14`):** Opzione A — adottare `cullMode: 'none'` sulle 4 famiglie di pipeline entità (`ForwardPass` opaco/uber, `OccluderSeedStage`, `OutlinePass` seed). Le primitive piatte 2D/UI sono double-sided così da abilitare `scale(-1, 1)` su sprite, ombre e outline; eventuali future mesh 3D chiuse opteranno esplicitamente per `cullMode: 'back'`.

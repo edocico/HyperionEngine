@@ -44,7 +44,7 @@ I punti della roadmap in cui una soluzione progettata da zero massimizza il cont
 | **2°** | **P1** | Quick win correttezza, safety, `L3-4` (A2), parser header immagini, hygiene workspace e CI | Rust FFI, TS queue, WGSL, Texture/Particles, Scanner, `Cargo.toml`, CI | **completato** (`master` @ `b406d45`, 2026-12-13) | `P2` portabile chiuso |
 | **2°** | **P8a** | Promozione di Mode B a default su `auto` (Mode A opt-in temporaneo) | Threading / `capabilities.ts` | **completato** (`master` @ `b406d45`, 2026-12-13 — deviazione temporanea da `hyperion-masterplan.md` fino a `P8b`) | Con `P1` / dopo Step 10 |
 | **3°** | **P7** | Modello Texture 2.0 & primitiva sprite completa (abilitante per Game Kit) | `Quad`, `TextureManager`, Sampler, `gradient()`, KTX2/Basis ESM | **completato** (`master` @ `4574d54`, 2026-12-13) | `P2` + `P1` |
-| **4°** | **P4** | Pipeline di Post-Processing componibile & fix definitivo Outline/JFA | `RenderGraph`, Shader Post-FX | **da fare** | `P2` (indipendente da `P3`; richiede verifica GPU) |
+| **4°** | **P4** | Pipeline di Post-Processing componibile & fix definitivo Outline/JFA | `RenderGraph`, Shader Post-FX | **completato** (`master` @ `3405832`, 2026-12-14) | `P2` (indipendente da `P3`; verificato su GPU) |
 | **4°–5°** | **P3** | `HyperionStore` (sostituzione `hecs`), ottimizzazione CPU/RAM, modularizzazione & HSNP v3 | Rust Store SoA GPU-native, `RenderState`, Snapshots | **da fare** | `P2` (consigliato prima di `P6`) |
 | **5°** | **P5** | Single Source of Truth protocollo/layout & pulizia `HyperionConfig` | Cross-layer Rust/TS/WGSL, API pubblica | **da fare** | `P2` / `P3` (prima di `P6` bucket cull e `P9`) |
 | **5°–6°** | **P5b** | ABI WASM `extern "C"` pura + loader ESM custom (rimozione `wasm-bindgen` / `wasm-pack`) | `lib.rs` FFI, `wasm-loader.ts`, Scratch Buffer, Build | **da fare** | `P5` (prepara `P6` comandi zero-malloc e `P9` packaging) |
@@ -145,7 +145,7 @@ Sequenza consigliata (Milestone):
 
 ### P4 — Pipeline di Post-Processing Componibile & Fix Definitivo Outline/JFA
 
-- [ ] **Stato:** **da fare** *(Prerequisito: `P2`; indipendente da `P3`; richiede verifica GPU)*
+- [x] **Stato:** **completato** (`master` @ `3405832`, 2026-12-14) *(Prerequisito: `P2`; indipendente da `P3`; verificato su GPU AMD Phoenix1)*
 - **Problema risolto:** elimina la mutua esclusione tra Bloom e Outlines, rimuove le 3 implementazioni divergenti di FXAA e tonemapping (compreso il bug di direzione FXAA in `bloom.wgsl` e l'FXAA su HDR grezzo in `outline-composite.wgsl`), estende gli outline a tutte le primitive (e trasparenti), risolve la rottura del JFA al `resize()` e la distorsione su aspect non quadrati.
 - **Azioni e moduli coinvolti (`ts/src/render/graph-assembly.ts`, `ts/src/render/passes/*`, `ts/src/shaders/*`):**
   1. `ForwardPass` -> scrive `scene-hdr` (`rgba16float`).
