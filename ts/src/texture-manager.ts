@@ -12,15 +12,24 @@ import type {
   TiledTextureTile,
 } from './types';
 
+import {
+  TEX_HANDLE_GENERATION_MASK,
+  TEX_HANDLE_GENERATION_SHIFT,
+  TEX_HANDLE_LAYER_MASK,
+  TEX_HANDLE_NEAREST_BIT,
+  TEX_HANDLE_OVERFLOW_BIT,
+  TEX_HANDLE_TIER_MASK,
+  TEX_HANDLE_TIER_SHIFT,
+} from './protocol.generated';
+
 /** Texture2DArray size tiers (pixels). */
 export const TIER_SIZES = [64, 128, 256, 512] as const;
 export const NUM_TIERS = TIER_SIZES.length;
 export const MAX_LAYERS_PER_TIER = 256;
 
-const GENERATION_BITS = 11;
-const GENERATION_MASK = (1 << GENERATION_BITS) - 1; // 0x7FF (bits 29..19)
-const NEAREST_BIT = 0x40000000;
-const OVERFLOW_BIT = 0x80000000;
+const GENERATION_MASK = TEX_HANDLE_GENERATION_MASK;
+const NEAREST_BIT = TEX_HANDLE_NEAREST_BIT;
+const OVERFLOW_BIT = TEX_HANDLE_OVERFLOW_BIT;
 
 /**
  * Compute the number of mip levels for a square texture of the given size.
@@ -74,9 +83,9 @@ export function packTextureIndex(
   return (
     (overflow ? OVERFLOW_BIT : 0) |
     (nearest ? NEAREST_BIT : 0) |
-    ((generation & GENERATION_MASK) << 19) |
-    ((tier & 0x7) << 16) |
-    (layer & 0xFFFF)
+    ((generation & GENERATION_MASK) << TEX_HANDLE_GENERATION_SHIFT) |
+    ((tier & TEX_HANDLE_TIER_MASK) << TEX_HANDLE_TIER_SHIFT) |
+    (layer & TEX_HANDLE_LAYER_MASK)
   ) as TextureHandle;
 }
 
@@ -94,9 +103,9 @@ export function unpackTextureIndex(packed: number): {
   return {
     overflow: (packed & OVERFLOW_BIT) !== 0,
     nearest: (packed & NEAREST_BIT) !== 0,
-    generation: (packed >>> 19) & GENERATION_MASK,
-    tier: (packed >>> 16) & 0x7,
-    layer: packed & 0xFFFF,
+    generation: (packed >>> TEX_HANDLE_GENERATION_SHIFT) & GENERATION_MASK,
+    tier: (packed >>> TEX_HANDLE_TIER_SHIFT) & TEX_HANDLE_TIER_MASK,
+    layer: packed & TEX_HANDLE_LAYER_MASK,
   };
 }
 

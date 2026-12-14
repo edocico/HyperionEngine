@@ -78,7 +78,7 @@ fn line_vs(position: vec3f, entityIdx: u32) -> VertexOutput {
     out.edgeScale = select(1.0, quadWidth / strokeWidth, strokeWidth > 0.0);
     // Computed from renderMeta bit 8, never assumed: the uber draws only
     // transparent entities today, but this must not depend on who draws it.
-    out.transparent = select(0u, 1u, (renderMeta[entityIdx * 2u + 1u] & 0x100u) != 0u);
+    out.transparent = select(0u, 1u, (renderMeta[entityIdx * 2u + 1u] & TRANSPARENT_BIT) != 0u);
     return out;
 }
 

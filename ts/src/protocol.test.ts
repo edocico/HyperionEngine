@@ -1,0 +1,109 @@
+import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+// @ts-expect-error — zero-dep Node ESM script tested directly under Vitest
+import { loadSchema, validateSchema, renderRustProtocol, renderTsProtocol, renderPhysicsExportsTs, patchWgslSource, parseRustWasmExports, verifyProtocol, WGSL_TARGETS } from '../../scripts/gen-protocol.mjs';
+
+const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
+
+describe('protocol SSOT generator & schema contracts (P5)', () => {
+  it('validates protocol/protocol.json cleanly and produces deterministic outputs', () => {
+    const schema = loadSchema(REPO_ROOT);
+    expect(() => validateSchema(schema)).not.toThrow();
+
+    expect(renderRustProtocol(schema)).toBe(renderRustProtocol(schema));
+    expect(renderTsProtocol(schema)).toBe(renderTsProtocol(schema));
+    expect(renderPhysicsExportsTs(schema)).toBe(renderPhysicsExportsTs(schema));
+  });
+
+  it('rejects non-contiguous command IDs, oversized payloads, duplicate export names, and overlapping bitfields', () => {
+    const base = loadSchema(REPO_ROOT);
+
+    const gapCmds = structuredClone(base);
+    gapCmds.commands[5].id = 99;
+    expect(() => validateSchema(gapCmds)).toThrow(/command/i);
+
+    const bigPayload = structuredClone(base);
+    bigPayload.commands[1].payloadBytes = 17;
+    expect(() => validateSchema(bigPayload)).toThrow(/payload/i);
+
+    const dupExport = structuredClone(base);
+    dupExport.wasmExports.push({ ...dupExport.wasmExports[0] });
+    expect(() => validateSchema(dupExport)).toThrow(/duplicate.*wasmExport/i);
+
+    const overlapMeta = structuredClone(base);
+    overlapMeta.renderMeta.hiddenBit = 6; // collides with primTypeBits (0..6)
+    expect(() => validateSchema(overlapMeta)).toThrow(/renderMeta/i);
+
+    const overlapTex = structuredClone(base);
+    overlapTex.textureHandle.nearestBit = 29; // collides with generation [19..29]
+    expect(() => validateSchema(overlapTex)).toThrow(/textureHandle/i);
+  });
+
+  it('keeps ts/src/physics-exports.ts import-free and enum-free for Node type-stripping', () => {
+    const schema = loadSchema(REPO_ROOT);
+    const content = renderPhysicsExportsTs(schema);
+    expect(content).not.toMatch(/^\s*import\s+/m);
+    expect(content).not.toMatch(/\bconst\s+enum\b|\benum\s+/);
+  });
+
+  it('parses every #[wasm_bindgen] export and parameter arity from crates/hyperion-core/src/lib.rs', () => {
+    const libRs = readFileSync(join(REPO_ROOT, 'crates/hyperion-core/src/lib.rs'), 'utf8');
+    const parsed = parseRustWasmExports(libRs);
+    const schema = loadSchema(REPO_ROOT);
+    expect(parsed.length).toBe(schema.wasmExports.length);
+    const raycast = parsed.find((e: { name: string }) => e.name === 'engine_physics_raycast');
+    expect(raycast).toEqual({ name: 'engine_physics_raycast', arity: 8 });
+  });
+
+  it('verifyProtocol reports green on committed generated files, WGSL fenced blocks, and lib.rs exports', () => {
+    const res = verifyProtocol(REPO_ROOT);
+    expect(res.errors).toEqual([]);
+    expect(res.ok).toBe(true);
+  });
+
+  it('mutation: detects payload drift, WGSL fenced constant drift, and lib.rs export arity drift', () => {
+    const schema = loadSchema(REPO_ROOT);
+    const files: Record<string, string> = {
+      'crates/hyperion-core/src/protocol_gen.rs': renderRustProtocol(schema),
+      'ts/src/protocol.generated.ts': renderTsProtocol(schema),
+      'ts/src/physics-exports.ts': renderPhysicsExportsTs(schema),
+      'crates/hyperion-core/src/lib.rs': readFileSync(join(REPO_ROOT, 'crates/hyperion-core/src/lib.rs'), 'utf8'),
+    };
+    for (const { path, section } of WGSL_TARGETS) {
+      const raw = readFileSync(join(REPO_ROOT, path), 'utf8');
+      files[path] = patchWgslSource(raw, section, schema, path);
+    }
+
+    // 1. Mutate TS file directly (simulating manual edit to generated file)
+    const mutatedTs: Record<string, string> = {
+      ...files,
+      'ts/src/protocol.generated.ts': files['ts/src/protocol.generated.ts'].replace('MAX_COMMAND_TYPE = 59', 'MAX_COMMAND_TYPE = 99'),
+    };
+    const r1 = verifyProtocol(REPO_ROOT, { schema, readFile: (rel: string) => mutatedTs[rel] });
+    expect(r1.ok).toBe(false);
+    expect(r1.errors.join('\n')).toContain('ts/src/protocol.generated.ts');
+
+    // 2. Mutate WGSL fenced constant
+    const mutatedWgsl: Record<string, string> = {
+      ...files,
+      'ts/src/shaders/cull.wgsl': files['ts/src/shaders/cull.wgsl'].replace('const NUM_PRIM_TYPES: u32 = 7u;', 'const NUM_PRIM_TYPES: u32 = 8u;'),
+    };
+    const r2 = verifyProtocol(REPO_ROOT, { schema, readFile: (rel: string) => mutatedWgsl[rel] });
+    expect(r2.ok).toBe(false);
+    expect(r2.errors.join('\n')).toContain('ts/src/shaders/cull.wgsl');
+
+    // 3. Mutate lib.rs export arity
+    const mutatedLib: Record<string, string> = {
+      ...files,
+      'crates/hyperion-core/src/lib.rs': files['crates/hyperion-core/src/lib.rs'].replace(
+        'pub fn engine_tick_count() -> u64',
+        'pub fn engine_tick_count(extra: u32) -> u64',
+      ),
+    };
+    const r3 = verifyProtocol(REPO_ROOT, { schema, readFile: (rel: string) => mutatedLib[rel] });
+    expect(r3.ok).toBe(false);
+    expect(r3.errors.join('\n')).toContain('engine_tick_count');
+  });
+});

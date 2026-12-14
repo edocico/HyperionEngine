@@ -2,43 +2,23 @@ import type { RenderPass, FrameState } from '../render-pass';
 import type { ResourcePool } from '../resource-pool';
 import { extractFrustumPlanes } from '../../camera';
 import { MAX_GPU_ENTITIES } from '../../types';
+import {
+  NUM_PRIM_TYPES,
+  BUCKETS_PER_TYPE,
+  OPAQUE_DRAW_BUCKETS,
+  TOTAL_DRAW_BUCKETS,
+  RENDER_META_TRANSPARENT_BIT,
+  RENDER_META_HIDDEN_BIT,
+  RENDER_META_PRIM_TYPE_MASK,
+} from '../../protocol.generated';
 
 const WORKGROUP_SIZE = 256;
-
-/**
- * 7 = Quad, Line, SDFGlyph, BezierPath, Gradient, BoxShadow, Light2D.
- *
- * ⚠️ `cull.wgsl` declares its own `NUM_PRIM_TYPES` — the two are independent
- * declarations of the same number and nothing but agreement makes them work.
- * WGSL cannot be compiled headless, so no test can catch a mismatch at the
- * shader end; `cull-pass.test.ts` asserts the shader text instead. Land both
- * in the same commit. This is check #4 of the `wgsl-validator` agent.
- */
-export const NUM_PRIM_TYPES = 7;
 const MAX_SUBGROUPS_PER_WG = 8;
-
-/** Number of material-sort buckets per primitive type (tier0 vs other). */
-export const BUCKETS_PER_TYPE = 2;
 
 /** Number of blend modes: 0 = opaque, 1 = transparent. */
 export const BLEND_MODES = 2;
 
-/** Number of opaque draw buckets (7 prim types x 2 material buckets). */
-export const OPAQUE_DRAW_BUCKETS = NUM_PRIM_TYPES * BUCKETS_PER_TYPE;
-
-/**
- * Total number of indirect draw arg entries including both opaque and transparent.
- * Layout: [0..13] opaque (7 types x 2 buckets), [14..27] transparent (7 types x 2 buckets).
- *
- * Light2D (type 6) is filed like any other type: bucket 1 for a texture of tier
- * > 0, the transparent half for `.transparent()`. Nothing draws those four
- * buckets since round step 7: LightAccumStage draws the light list that
- * deriveLightGroups builds on the CPU with the same sphere test. Their waste is
- * uniform, which is the point — a variable bucket count per type would break the flat
- * `blendOffset + primType * BUCKETS_PER_TYPE + bucket` indexing in `cull.wgsl`
- * and put a branch in the hot loop.
- */
-export const TOTAL_DRAW_BUCKETS = NUM_PRIM_TYPES * BUCKETS_PER_TYPE * BLEND_MODES;
+export { NUM_PRIM_TYPES, BUCKETS_PER_TYPE, OPAQUE_DRAW_BUCKETS, TOTAL_DRAW_BUCKETS };
 
 /** Offset (in number of draw entries) where transparent buckets begin. */
 export const TRANSPARENT_BUCKET_OFFSET = OPAQUE_DRAW_BUCKETS;
@@ -95,17 +75,17 @@ export function prepareShaderSource(
 
 /** Extract the transparent flag (bit 8) from a renderMeta entry. */
 export function extractTransparentFlag(meta: number): boolean {
-    return (meta & 0x100) !== 0;
+    return (meta & RENDER_META_TRANSPARENT_BIT) !== 0;
 }
 
 /** Extract the hidden flag (bit 7) from a renderMeta entry. */
 export function extractHiddenFlag(meta: number): boolean {
-    return (meta & 0x80) !== 0;
+    return (meta & RENDER_META_HIDDEN_BIT) !== 0;
 }
 
 /** Extract the primitive type (bits 0-6) from a renderMeta entry. */
 export function extractPrimType(meta: number): number {
-    return meta & 0x7F;
+    return meta & RENDER_META_PRIM_TYPE_MASK;
 }
 
 /**

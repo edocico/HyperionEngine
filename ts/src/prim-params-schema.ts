@@ -14,17 +14,9 @@
  * Gradient=4, BoxShadow=5, Light2D=6.
  */
 
-// Re-declare RenderPrimitiveType here (NOT imported from entity-handle.ts)
-// to avoid circular dependency. entity-handle.ts is the authoritative source.
-export const enum RenderPrimitiveType {
-  Quad = 0,
-  Line = 1,
-  SDFGlyph = 2,
-  BezierPath = 3,
-  Gradient = 4,
-  BoxShadow = 5,
-  Light2D = 6,
-}
+import { RenderPrimitiveType } from './protocol.generated';
+
+export { RenderPrimitiveType };
 
 /**
  * Maps each RenderPrimitiveType to a record of { paramName: slotIndex }.

@@ -271,12 +271,20 @@ describe('OutlinePass', () => {
   });
 });
 
-describe('Outline WGSL contracts (textureLoad & zero samplers)', () => {
-  it('jfa.wgsl uses textureLoad only, no sampler, 4 f32 JFAParams, and pixel-space distance', () => {
+describe('Outline WGSL contracts (textureLoad, zero samplers, relative texel-delta f16 JFA)', () => {
+  it('selection-seed.wgsl writes exact relative texel delta (0,0,1,1) without normalized UV quantization', () => {
+    expect(selectionSeedSource).toMatch(/return\s+vec4f\(0\.0,\s*0\.0,\s*1\.0,\s*1\.0\);/);
+    expect(selectionSeedSource).not.toMatch(/clipPosition\.xy\s*\/\s*viewport/);
+  });
+
+  it('jfa.wgsl uses textureLoad only, no sampler, 4 f32 JFAParams, preserves own.a inside flag, and accumulates relative texel deltas', () => {
     expect(jfaShaderSource).toMatch(/textureLoad\s*\(/);
     expect(jfaShaderSource).not.toMatch(/textureSample/);
     expect(jfaShaderSource).not.toMatch(/:\s*sampler\b/);
-    expect(jfaShaderSource).toMatch(/texSize/);
+    expect(jfaShaderSource).toMatch(/let\s+inside\s*=\s*own\.a;/);
+    expect(jfaShaderSource).toMatch(/candDelta\s*=\s*s\.rg\s*\+\s*vec2f\(offset\)/);
+    expect(jfaShaderSource).toMatch(/return\s+vec4f\(bestDelta\.x,\s*bestDelta\.y,\s*bestValid,\s*inside\);/);
+    expect(jfaShaderSource).not.toMatch(/texSize/);
   });
 
   it('JFAParams declares four f32 scalars matching the 16-byte uniform buffer', () => {
@@ -285,10 +293,12 @@ describe('Outline WGSL contracts (textureLoad & zero samplers)', () => {
     expect(types).toEqual(['f32', 'f32', 'f32', 'f32']);
   });
 
-  it('outline-composite.wgsl uses textureLoad only, no sampler, no sceneTex, and no FXAA', () => {
+  it('outline-composite.wgsl uses textureLoad only, discards interior via jfa.a > 0.5, measures length(jfa.rg) in texels, no sampler, no sceneTex, and no FXAA', () => {
     expect(outlineCompositeSource).toMatch(/textureLoad\s*\(/);
     expect(outlineCompositeSource).not.toMatch(/textureSample/);
     expect(outlineCompositeSource).not.toMatch(/:\s*sampler\b/);
+    expect(outlineCompositeSource).toMatch(/jfa\.a\s*>\s*0\.5/);
+    expect(outlineCompositeSource).toMatch(/length\(jfa\.rg\)/);
     expect(outlineCompositeSource).not.toMatch(/\bvar\s+sceneTex\b/);
     expect(outlineCompositeSource).not.toContain('applyFXAA');
   });

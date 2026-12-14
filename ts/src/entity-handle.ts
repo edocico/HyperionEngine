@@ -4,6 +4,13 @@ import type { TextureHandle } from './types';
 import type { JointHandle, CharacterControllerConfig } from './physics-api';
 import { packRgb24 } from './prim-params-schema';
 import { gridFrameUv, type UvRect } from './sprite-atlas';
+import {
+  RenderPrimitiveType,
+  LIGHT_TYPE_IDS,
+  LIGHT_BLEND_IDS,
+  type LightType,
+  type LightBlendMode,
+} from './protocol.generated';
 
 /** Gradient stop color and normalized position along the gradient axis. */
 export interface GradientStop {
@@ -37,23 +44,7 @@ export interface ColliderOptions {
   events?: { collision?: boolean; contactForce?: boolean };
 }
 
-/** Render primitive type enum (must match Rust RenderPrimitive values). */
-export const enum RenderPrimitiveType {
-  Quad = 0,
-  Line = 1,
-  SDFGlyph = 2,
-  BezierPath = 3,
-  Gradient = 4,
-  BoxShadow = 5,
-  /**
-   * A 2D light. The one primitive type the ForwardPass never draws — no shader
-   * is registered for it, so the per-type pipeline loop never finds it.
-   * `LightAccumStage` (inside LightGroupsPass) draws every light in view from
-   * the frame's light list, which `deriveLightGroups` builds on the CPU (round
-   * step 7), not from the cull's buckets.
-   */
-  Light2D = 6,
-}
+export { RenderPrimitiveType, type LightType, type LightBlendMode };
 
 /**
  * Light shape.
@@ -141,7 +132,7 @@ export const enum RenderPrimitiveType {
  * ignored, because a light's extent is its range. An x-scale of 0 aims it
  * along world +x.
  */
-export type LightType = 'point' | 'spot' | 'directional' | 'global' | 'sprite';
+/** Light shape (`LightType`) and blend mode (`LightBlendMode`) are generated in `protocol.generated.ts`. */
 
 /**
  * How a light combines into the light buffer of its layers, which every frame
@@ -173,31 +164,6 @@ export type LightType = 'point' | 'spot' | 'directional' | 'global' | 'sprite';
  * half-float buffer (a few steps where several overlap): the order decides
  * which `mix` light ends on top. It comes from the ECS state alone, never from
  * the GPU's culling, so a still scene lights the same from frame to frame.
- */
-export type LightBlendMode = 'add' | 'sub' | 'mix';
-
-/**
- * Wire values for `renderMeta` bits 11-13. 5, 6 and 7 are deliberately left
- * unclaimed for `Point3D`, `Spot3D` and `Area`: reserving them costs nothing
- * now and avoids renumbering a shipped protocol later.
- */
-const LIGHT_TYPE_IDS: Record<LightType, number> = {
-  point: 0, spot: 1, directional: 2, global: 3, sprite: 4,
-};
-
-/**
- * Wire values for `renderMeta` bits 14-15. 3 is unclaimed: Rust keeps it as
- * sent, and the light list and `light-accum.wgsl` sort and draw it like `add`.
- */
-const LIGHT_BLEND_IDS: Record<LightBlendMode, number> = { add: 0, sub: 1, mix: 2 };
-
-/**
- * The largest finite f32. A directional light's range beyond ±F32_MAX can
- * reach the wire as ±inf (`±Infinity` does, and so does `±Number.MAX_VALUE`),
- * and Rust rejects a non-finite `SetPrimParams0` whole, the light's colour
- * with it. At F32_MAX the shadows are endless already (light-accum.wgsl
- * `directionalRay` bounds range × texels); at −F32_MAX there are none (it
- * clamps the range at 0).
  */
 const F32_MAX = 3.4028234663852886e38;
 

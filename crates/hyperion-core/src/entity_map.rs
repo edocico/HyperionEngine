@@ -1,10 +1,6 @@
 //! Dense external-ID → store-slot lookup table.
 
-/// Upper bound on external entity IDs accepted by `EntityMap::insert()`.
-/// An out-of-range ID cannot resize `ext_to_slot` into an OOM allocation;
-/// it is dropped and counted in `rejected_ids()`.
-/// Set to 2^20 - 1 (1,048,575 = ~4 MB max lookup table).
-pub const MAX_EXTERNAL_ID: u32 = 1_048_575;
+pub use crate::protocol_gen::MAX_EXTERNAL_ID;
 
 const UNMAPPED: u32 = u32::MAX;
 

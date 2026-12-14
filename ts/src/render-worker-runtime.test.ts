@@ -403,4 +403,24 @@ describe('createRenderWorkerRuntime (Step 10)', () => {
     await h.runtime.onMessage({ type: 'post-processing', options: postOpts });
     expect(h.postProcessingCalls).toEqual([preOpts, postOpts]);
   });
+
+  it('forwards attach-canvas scatterThreshold to deps.createRenderer (P5)', async () => {
+    const h = makeHarness();
+    const canvas = { width: 300, height: 150 } as unknown as OffscreenCanvas;
+    await h.runtime.onMessage({ type: 'prepare' });
+    await h.runtime.onMessage({
+      type: 'attach-canvas',
+      canvas,
+      width: 800,
+      height: 600,
+      ecsPort: h.ecsPort as unknown as MessagePort,
+      scatterThreshold: 0.75,
+    });
+    expect(h.createRenderer).toHaveBeenCalledWith(
+      canvas,
+      expect.any(Function),
+      0.75,
+      h.defaultAcquired,
+    );
+  });
 });

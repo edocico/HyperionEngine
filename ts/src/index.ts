@@ -18,7 +18,8 @@ export type {
   PhysicsConfigOptions,
   ResolvedPhysicsConfig,
 } from './types';
-export { tonemapModeToIndex } from './types';
+export { tonemapModeToIndex, FIXED_TIMESTEP } from './types';
+export type { BackpressureMode } from './backpressure';
 export { withNearestFilter, packTextureIndex, unpackTextureIndex } from './texture-manager';
 export {
   WasmBuildError,

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { RENDER_META_RECEIVES_LIGHT_BIT } from '../../protocol.generated';
 import { ForwardPass } from './forward-pass';
 import { BUCKETS_PER_TYPE, OPAQUE_DRAW_BUCKETS } from './cull-pass';
 import { primitiveGroup0LayoutEntries, textureTierLayoutEntries } from '../primitive-bindings';
@@ -549,7 +549,7 @@ describe('line: pixel widths, anti-aliasing, the half-open stroke', () => {
       expect(vs).toMatch(/quadWidth = strokeWidth \+ 1\.0/);
       // From renderMeta bit 8, never hard-wired: the uber draws only
       // transparent lines because of the buckets it is fed, not by construction.
-      expect(vs).toMatch(/out\.transparent = select\(0u, 1u, \(renderMeta\[entityIdx \* 2u \+ 1u\] & 0x100u\) != 0u\);/);
+      expect(vs).toMatch(/out\.transparent = select\(0u, 1u, \(renderMeta\[entityIdx \* 2u \+ 1u\] & TRANSPARENT_BIT\) != 0u\);/);
       // The opaque pipeline has no blending: there a margin fragment (alpha
       // < 0.5) must be dropped, or opaque lines draw one pixel wider.
       expect(body(src, fnOf('line', 'fs'))).toMatch(new RegExp(`if \\(in\\.transparent == 0u && !${inside}\\(in\\)\\) \\{\\s*discard;`));
@@ -639,12 +639,10 @@ describe('lit primitives: group 2 is reached from fs_main of the lit types only'
     expect(body(prelude, 'applyLighting')).toMatch(/textureSampleLevel\(lightBuffer, lightSampler, in\.screenUV, lightGroupOf\(/);
   });
 
-  it('RECEIVES_LIGHT_BIT matches RENDER_META_RECEIVES_LIGHT_BIT in components.rs', () => {
-    const rust = readFileSync(new URL('../../../../crates/hyperion-core/src/components.rs', import.meta.url), 'utf8');
-    const rustBit = Number(/RENDER_META_RECEIVES_LIGHT_BIT: u32 = 1 << (\d+);/.exec(rust)?.[1]);
+  it('RECEIVES_LIGHT_BIT matches protocol RENDER_META_RECEIVES_LIGHT_BIT', () => {
     const wgslBit = Number(/const RECEIVES_LIGHT_BIT\s*:\s*u32\s*=\s*1u << (\d+)u;/.exec(prelude)?.[1]);
-    expect(rustBit).toBe(10);
-    expect(wgslBit).toBe(rustBit);
+    expect(1 << wgslBit).toBe(RENDER_META_RECEIVES_LIGHT_BIT);
+    expect(wgslBit).toBe(10);
   });
 });
 

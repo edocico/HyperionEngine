@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { vi } from 'vitest';
 import { Hyperion } from './hyperion';
-import { validateConfig, type ResolvedConfig, type PhysicsConfigOptions } from './types';
+import { validateConfig, FIXED_TIMESTEP, type PhysicsConfigOptions } from './types';
 import {
   loadEngineGlue,
   type InitializedWasm,
@@ -376,7 +376,7 @@ export async function createHeadlessRealEngine(opts: {
     transferControlToOffscreen: () => ({ width: 800, height: 600 }),
   } as unknown as HTMLCanvasElement;
 
-  const resolved: ResolvedConfig = validateConfig({
+  const resolved = validateConfig({
     canvas,
     preferredMode: opts.mode,
     physics: opts.physics ?? false,
@@ -385,7 +385,13 @@ export async function createHeadlessRealEngine(opts: {
 
   const forwardedRenderStates: WorkerRenderState[] = [];
   const loopback = createLoopbackGlobals(repoRoot, forwardedRenderStates);
-  const bridgeOptions = { build, physicsConfig: resolved.physicsConfig };
+  const bridgeOptions = {
+    build,
+    physicsConfig: resolved.physicsConfig,
+    commandBufferSize: resolved.commandBufferSize,
+    backpressure: resolved.backpressure,
+    onOverflow: resolved.onOverflow,
+  };
 
   let bridge: EngineBridge;
   if (opts.mode === 'C') {
@@ -393,7 +399,7 @@ export async function createHeadlessRealEngine(opts: {
   } else if (opts.mode === 'B') {
     bridge = createWorkerBridge(bridgeOptions);
   } else {
-    bridge = createFullIsolationBridge(canvas, bridgeOptions);
+    bridge = createFullIsolationBridge(canvas, { ...bridgeOptions, scatterThreshold: resolved.scatterThreshold });
   }
 
   try {
@@ -411,7 +417,7 @@ export async function createHeadlessRealEngine(opts: {
   const advance = async () => {
     const loop = (engine as unknown as { loop: { frame(now: number): void } }).loop;
     loop.frame(nowMs);
-    nowMs += resolved.fixedTimestep * 1000;
+    nowMs += FIXED_TIMESTEP * 1000;
     if (opts.mode !== 'C') {
       await loopback.flush();
     }

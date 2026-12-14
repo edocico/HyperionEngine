@@ -280,7 +280,13 @@ mod world {
         /// (`ts/src/types.ts`) resolves the same defaults, and `types.test.ts`
         /// reads this literal to pin them.
         fn default() -> Self {
-            Self { units_per_meter: 1.0, gravity: Vector::new(0.0, -9.81) }
+            Self {
+                units_per_meter: crate::protocol_gen::DEFAULT_PHYSICS_UNITS_PER_METER,
+                gravity: Vector::new(
+                    crate::protocol_gen::DEFAULT_PHYSICS_GRAVITY_X,
+                    crate::protocol_gen::DEFAULT_PHYSICS_GRAVITY_Y,
+                ),
+            }
         }
     }
 

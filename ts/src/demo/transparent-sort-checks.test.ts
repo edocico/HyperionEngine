@@ -7,6 +7,7 @@ import { orthographic, extractFrustumPlanes, isSphereInFrustum } from '../camera
 import { CAP, GATHER_REGIONS, PASSES, RADIX, DIAG_WORDS } from '../render/passes/transparent-sort-constants';
 import { RenderPrimitiveType } from '../entity-handle';
 import { RenderPrimitiveType as SchemaPrimitiveType } from '../prim-params-schema';
+import { NUM_PRIM_TYPES, RenderPrimitiveType as ProtocolPrimitiveType } from '../protocol.generated';
 
 /** Looking down -Z at [-10, 10] x [-10, 10]; z from -1000 to 1 is in view. */
 const VP = orthographic(-10, 10, -10, 10, -1, 1000);
@@ -215,13 +216,9 @@ describe('verifySortReadback', () => {
 });
 
 describe('LIGHT2D, LAST_SORTED_TYPE and REGION_CLASSES', () => {
-  it("are Light2D everywhere (cull.wgsl's last type, Rust's PRIM_TYPE_LIGHT2D, both RenderPrimitiveType enums) and the type before it", () => {
-    // A new drawable type moves Light2D (/new-primitive step 4): left behind,
-    // the checks would expect the gather to skip the new type's rows.
-    const cull = readFileSync(new URL('../shaders/cull.wgsl', import.meta.url), 'utf8');
-    const rust = readFileSync(new URL('../../../crates/hyperion-core/src/components.rs', import.meta.url), 'utf8');
-    expect(LIGHT2D, "cull.wgsl's NUM_PRIM_TYPES - 1").toBe(Number(/const NUM_PRIM_TYPES: u32 = (\d+)u;/.exec(cull)?.[1]) - 1);
-    expect(LIGHT2D, "Rust's PRIM_TYPE_LIGHT2D").toBe(Number(/pub const PRIM_TYPE_LIGHT2D: u8 = (\d+);/.exec(rust)?.[1]));
+  it('are Light2D everywhere (protocol SSOT and both RenderPrimitiveType enums) and the type before it', () => {
+    expect(LIGHT2D, 'NUM_PRIM_TYPES - 1').toBe(NUM_PRIM_TYPES - 1);
+    expect(LIGHT2D, 'protocol SSOT Light2D').toBe(ProtocolPrimitiveType.Light2D);
     expect(LIGHT2D, 'RenderPrimitiveType.Light2D (entity-handle.ts)').toBe(RenderPrimitiveType.Light2D);
     expect(LIGHT2D, 'RenderPrimitiveType.Light2D (prim-params-schema.ts)').toBe(SchemaPrimitiveType.Light2D);
     expect(LAST_SORTED_TYPE, 'the last type the gather takes: the one before Light2D').toBe(LIGHT2D - 1);

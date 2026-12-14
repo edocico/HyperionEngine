@@ -13,7 +13,11 @@
  */
 
 import type { SpatialGrid } from './spatial-grid';
-import { RenderPrimitiveType } from './entity-handle';
+import {
+  RenderPrimitiveType,
+  RENDER_META_HIDDEN_BIT,
+  RENDER_META_PRIM_TYPE_MASK,
+} from './protocol.generated';
 
 export interface Ray {
   origin: [number, number, number];
@@ -85,7 +89,7 @@ export function hitTestRay(
   const isSkipped = (i: number): boolean => {
     if (renderMeta === undefined) return false;
     const word = renderMeta[i * 2 + 1];
-    return (word & 0x80) !== 0 || (word & 0x7f) === RenderPrimitiveType.Light2D;
+    return (word & RENDER_META_HIDDEN_BIT) !== 0 || (word & RENDER_META_PRIM_TYPE_MASK) === RenderPrimitiveType.Light2D;
   };
 
   const [ox, oy, oz] = ray.origin;

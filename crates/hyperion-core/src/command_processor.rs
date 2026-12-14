@@ -17,8 +17,7 @@ use crate::store::{
 /// Maximum hierarchy chain depth tolerated during cycle checking / propagation.
 pub const MAX_HIERARCHY_DEPTH: usize = STORE_MAX_DEPTH;
 
-/// Number of core render primitive types (0=Quad .. 6=Light2D).
-pub const NUM_PRIM_TYPES: u8 = 7;
+pub use crate::protocol_gen::NUM_PRIM_TYPES;
 
 #[inline]
 pub(crate) fn read_f32(payload: &[u8; 16]) -> Option<f32> {
@@ -485,5 +484,37 @@ mod tests {
         process_commands(&[cmd(CommandType::SetVisible, 5, vis)], &mut s);
         assert!(s.gpu_render_meta()[slot * 2 + 1] & RENDER_META_HIDDEN_BIT != 0);
         assert_eq!(s.transparent_count(), 0);
+    }
+
+    #[cfg(not(feature = "physics-2d"))]
+    #[test]
+    fn every_physics_only_command_is_a_noop_without_physics() {
+        let mut s = HyperionStore::new();
+        process_commands(&[spawn(1, false)], &mut s);
+        let baseline_meta = s.gpu_render_meta().to_vec();
+        let baseline_bounds = s.gpu_bounds().to_vec();
+        let baseline_transforms = s.gpu_transforms().to_vec();
+
+        for raw in 0..crate::ring_buffer::MAX_COMMAND_TYPE {
+            let cmd_type = CommandType::from_u8(raw).expect("contiguous opcode");
+            if !cmd_type.is_physics_only() {
+                continue;
+            }
+            process_commands(&[cmd(cmd_type, 1, [0u8; 16])], &mut s);
+            assert_eq!(s.len(), 1, "physics command {cmd_type:?} altered entity count");
+            assert_eq!(s.gpu_render_meta(), baseline_meta.as_slice(), "physics command {cmd_type:?} altered meta");
+            assert_eq!(s.gpu_bounds(), baseline_bounds.as_slice(), "physics command {cmd_type:?} altered bounds");
+            assert_eq!(s.gpu_transforms(), baseline_transforms.as_slice(), "physics command {cmd_type:?} altered transforms");
+        }
+    }
+
+    #[test]
+    fn engine_level_and_physics_only_classification_matches_protocol() {
+        assert!(CommandType::SetGravity.is_engine_level());
+        assert!(CommandType::SetGravity.is_physics_only());
+        assert!(CommandType::SetPhysicsDebugRender.is_engine_level());
+        assert!(!CommandType::SetPhysicsDebugRender.is_physics_only());
+        assert!(!CommandType::SetBoundingRadius.is_engine_level());
+        assert!(!CommandType::SetBoundingRadius.is_physics_only());
     }
 }

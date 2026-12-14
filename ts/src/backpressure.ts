@@ -1,5 +1,15 @@
 import { RingBufferProducer, CommandType } from './ring-buffer';
 import type { JointHandle, CharacterControllerConfig } from './physics-api';
+import {
+  MAX_COMMAND_TYPE,
+  ENGINE_LEVEL_COMMANDS,
+  PHYSICS_ONLY_COMMANDS,
+  NON_COALESCABLE_COMMANDS,
+  PARTIAL_UPDATE_COMMANDS,
+  ADDITIVE_UPDATE_COMMANDS,
+} from './protocol.generated';
+
+export { PHYSICS_ONLY_COMMANDS };
 
 export type BackpressureMode = 'retry-queue' | 'drop';
 
@@ -16,125 +26,25 @@ export interface FlushStats {
   coalescedCount: number;
   /** Pending overwrites purged because the entity was despawned. */
   purgedByDespawn: number;
+  /** Overwrite commands dropped in 'drop' backpressure mode when the ring buffer was full. */
+  droppedCount: number;
 }
 
-/**
- * Maximum command type value (exclusive). Used for despawn purge iteration.
- * Must be updated if new CommandType variants are added.
- */
-const MAX_COMMAND_TYPE = 59; // CommandType values: 0..58 — keep in sync with ring_buffer.rs MAX_COMMAND_TYPE
+export interface BackpressuredProducerOptions {
+  mode?: BackpressureMode;
+  onOverflow?: (count: number) => void;
+}
 
-/**
- * Commands that address *engine* state through the `entity_id = 0` sentinel
- * rather than an entity.
- *
- * Their coalescing key is `0 * 256 + cmd`, and `0` is also a perfectly valid
- * external entity id — so despawning entity 0 used to purge a pending listener
- * position along with it, silently. These are exempt from the purge.
- */
-const ENGINE_LEVEL_COMMANDS: ReadonlySet<number> = new Set<number>([
-  CommandType.SetListenerPosition,   // 13
-  CommandType.SetPhysicsDebugRender, // 47
-  CommandType.SetAmbientLight,       // 55
-  CommandType.SetLightingBackend,    // 56
-  CommandType.SetGravity,            // 57
-]);
-
-/**
- * Commands handled exclusively by Rapier when compiled with `physics-2d`
- * (pinned by test to the core no-op arm in `command_processor.rs`). Excludes
- * engine-level `SetPhysicsDebugRender` (47) and core-handled `SetBoundingRadius` (50).
- */
-export const PHYSICS_ONLY_COMMANDS: ReadonlySet<number> = new Set<number>([
-  CommandType.CreateRigidBody,
-  CommandType.DestroyRigidBody,
-  CommandType.CreateCollider,
-  CommandType.DestroyCollider,
-  CommandType.SetLinearDamping,
-  CommandType.SetAngularDamping,
-  CommandType.SetGravityScale,
-  CommandType.SetCCDEnabled,
-  CommandType.ApplyForce,
-  CommandType.ApplyImpulse,
-  CommandType.ApplyTorque,
-  CommandType.SetColliderSensor,
-  CommandType.SetColliderDensity,
-  CommandType.SetColliderRestitution,
-  CommandType.SetColliderFriction,
-  CommandType.SetCollisionGroups,
-  CommandType.CreateRevoluteJoint,
-  CommandType.CreatePrismaticJoint,
-  CommandType.CreateFixedJoint,
-  CommandType.CreateRopeJoint,
-  CommandType.RemoveJoint,
-  CommandType.SetJointMotor,
-  CommandType.SetJointLimits,
-  CommandType.CreateSpringJoint,
-  CommandType.SetSpringParams,
-  CommandType.SetJointAnchorB,
-  CommandType.SetJointAnchorA,
-  CommandType.CreateCharacterController,
-  CommandType.SetCharacterConfig,
-  CommandType.MoveCharacter,
-  CommandType.SetColliderEvents,
-  CommandType.TeleportBody,
-  CommandType.DestroyCharacterController,
-  CommandType.SetCharacterUp,
-  CommandType.SetGravity,
-]);
-
-/**
- * Returns true for commands that must NOT be coalesced (last-write-wins).
- * - Lifecycle: SpawnEntity, DespawnEntity
- * - Physics create/destroy: CreateRigidBody, DestroyRigidBody, CreateCollider, DestroyCollider
- * - Physics additive: ApplyForce, ApplyImpulse, ApplyTorque
- * - Physics joints: ALL joint commands (33-43) are non-coalescable
- *
- * The four Phase 17 lighting commands (53-56) are all coalescable: none
- * accumulates, none is a lifecycle edge, none carries a secondary id in its
- * payload. That matters in practice — an ambient-light slider dragged while
- * the ring buffer is under backpressure must collapse to one command per
- * frame, not flood the non-coalescable queue.
- *
- * But 53 and 54 are *partial* updates (see `isPartialUpdate`), so for them
- * "coalesce" means merge field by field, not replace: `castsShadow(true)
- * .receivesLight(true)` in one frame used to reach Rust as receivesLight only.
- */
 function isNonCoalescable(cmd: CommandType): boolean {
-  if (cmd === CommandType.SpawnEntity || cmd === CommandType.DespawnEntity) return true;
-  if (cmd >= CommandType.CreateRigidBody && cmd <= CommandType.DestroyCollider) return true; // 17-20
-  if (cmd >= CommandType.ApplyForce && cmd <= CommandType.ApplyTorque) return true; // 25-27
-  // Joint commands 33-43 are ALL non-coalescable.
-  // Entity-based coalescing key doesn't work for joints:
-  // same entity with two joints + same cmdType = same key = silent overwrite.
-  if (cmd >= CommandType.CreateRevoluteJoint && cmd <= CommandType.SetJointAnchorA) return true; // 33-43
-  if (cmd === CommandType.CreateCharacterController) return true; // 44
-  // Audit 2026-07: lifecycle commands must not be coalesced.
-  // TeleportBody (49) is a discrete event — two teleports in one frame are two
-  // distinct repositionings and the intermediate one may matter (e.g. respawn
-  // then nudge). DestroyCharacterController (51) is a lifecycle edge.
-  // SetColliderEvents (48), SetBoundingRadius (50) and SetCharacterUp (52) are
-  // pure state and coalesce with last-write-wins.
-  if (cmd === CommandType.TeleportBody) return true; // 49
-  if (cmd === CommandType.DestroyCharacterController) return true; // 51
-  return false;
+  return NON_COALESCABLE_COMMANDS.has(cmd);
 }
 
-/**
- * Commands whose payload is a *partial* update: some fields carry a "preserve
- * the stored value" marker instead of a value. Coalescing them by plain
- * replacement would drop the fields the newer command left alone.
- */
 function isPartialUpdate(cmd: CommandType): boolean {
-  return cmd === CommandType.SetLightFlags || cmd === CommandType.SetLightingFlags;
+  return PARTIAL_UPDATE_COMMANDS.has(cmd);
 }
 
-/**
- * Commands whose queued payloads accumulate additively per entity instead of
- * replacing the prior queued value (`MoveCharacter` dx/dy).
- */
 function isAdditiveUpdate(cmd: CommandType): boolean {
-  return cmd === CommandType.MoveCharacter;
+  return ADDITIVE_UPDATE_COMMANDS.has(cmd);
 }
 
 function readMoveDelta(payload: Uint8Array): [number, number] {
@@ -361,16 +271,18 @@ export class PrioritizedCommandQueue {
     rb: RingBufferProducer,
     tap?: ((type: number, entityId: number, payload: Uint8Array) => void) | null,
     onDespawnWritten?: ((entityId: number) => void) | null,
+    mode: BackpressureMode = 'retry-queue',
   ): FlushStats {
     const stats: FlushStats = {
       writtenCount: 0,
       coalescedCount: this._coalescedCount,
       purgedByDespawn: this._purgedByDespawn,
+      droppedCount: 0,
     };
     this._coalescedCount = 0;
     this._purgedByDespawn = 0;
 
-    // Critical first
+    // Critical first (never dropped even under 'drop' backpressure).
     let i = 0;
     for (; i < this.critical.length; i++) {
       const c = this.critical[i];
@@ -387,12 +299,23 @@ export class PrioritizedCommandQueue {
     this.critical.splice(0, i);
 
     // Do not attempt overwrites if any criticals remain unwritten.
-    if (this.critical.length > 0) return stats;
+    if (this.critical.length > 0) {
+      if (mode === 'drop' && this.overwrites.size > 0) {
+        stats.droppedCount = this.overwrites.size;
+        this.overwrites.clear();
+        this.childrenOf.clear();
+      }
+      return stats;
+    }
 
     // Overwrites
     const toDelete: number[] = [];
+    let overflowed = false;
     for (const [key, c] of this.overwrites) {
-      if (!rb.tryWriteCommand(c.cmd, c.entityId, c.payload)) break;
+      if (!rb.tryWriteCommand(c.cmd, c.entityId, c.payload)) {
+        overflowed = true;
+        break;
+      }
       stats.writtenCount++;
       toDelete.push(key);
       // The entry is in hand: unindex here rather than look it up again below
@@ -405,8 +328,14 @@ export class PrioritizedCommandQueue {
         tap(c.cmd, c.entityId, bytes);
       }
     }
-    for (const key of toDelete) {
-      this.overwrites.delete(key);
+    if (overflowed && mode === 'drop') {
+      stats.droppedCount = this.overwrites.size - toDelete.length;
+      this.overwrites.clear();
+      this.childrenOf.clear();
+    } else {
+      for (const key of toDelete) {
+        this.overwrites.delete(key);
+      }
     }
 
     return stats;
@@ -433,6 +362,9 @@ export class PrioritizedCommandQueue {
 export class BackpressuredProducer {
   private readonly inner: RingBufferProducer;
   private readonly queue = new PrioritizedCommandQueue();
+  private readonly mode: BackpressureMode;
+  private readonly onOverflow?: (count: number) => void;
+  private _totalDroppedCount = 0;
   private recordingTap: ((type: number, entityId: number, payload: Uint8Array) => void) | null = null;
   private despawnWritten: ((entityId: number) => void) | null = null;
   private referenceGuard: ((entityId: number) => boolean) | null = null;
@@ -440,8 +372,10 @@ export class BackpressuredProducer {
   /** True from a flush that left commands queued until one drains the queue (noteDeferral). */
   private deferring = false;
 
-  constructor(inner: RingBufferProducer) {
+  constructor(inner: RingBufferProducer, options: BackpressuredProducerOptions = {}) {
     this.inner = inner;
+    this.mode = options.mode ?? 'retry-queue';
+    this.onOverflow = options.onOverflow;
   }
 
   setRecordingTap(tap: ((type: number, entityId: number, payload: Uint8Array) => void) | null): void {
@@ -479,12 +413,39 @@ export class BackpressuredProducer {
     return this.queue.criticalCount + this.queue.overwriteCount;
   }
 
+  get totalDroppedCount(): number {
+    return this._totalDroppedCount;
+  }
+
+  get overflowCount(): number {
+    return this.pendingCount + this._totalDroppedCount;
+  }
+
+  get ringBufferCapacity(): number {
+    return this.inner.capacityBytes;
+  }
+
+  get backpressureMode(): BackpressureMode {
+    return this.mode;
+  }
+
   get freeSpace(): number {
     return this.inner.freeSpace;
   }
 
   flush(): FlushStats {
-    const stats = this.queue.drainTo(this.inner, this.recordingTap, this.despawnWritten);
+    const stats = this.queue.drainTo(this.inner, this.recordingTap, this.despawnWritten, this.mode);
+    if (stats.droppedCount > 0) {
+      this._totalDroppedCount += stats.droppedCount;
+      this.inner.recordOverflow(stats.droppedCount);
+    }
+    const overflowed = stats.droppedCount + this.pendingCount;
+    if (overflowed > 0) {
+      if (stats.droppedCount === 0 && !this.deferring) {
+        this.inner.recordOverflow(this.pendingCount);
+      }
+      this.onOverflow?.(overflowed);
+    }
     this.noteDeferral();
     return stats;
   }

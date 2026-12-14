@@ -3,7 +3,7 @@ import type { EntityHandle } from '../entity-handle';
 import type { PrefabTemplate, PrefabNode, SpawnOverrides } from './types';
 import { validateTemplate } from './types';
 import { PrefabInstance } from './instance';
-import { resolvePrimParams } from '../prim-params-schema';
+import { resolvePrimParams, type RenderPrimitiveType } from '../prim-params-schema';
 
 /**
  * Registry for prefab templates.
@@ -134,7 +134,7 @@ export class PrefabRegistry {
     if (node.primitive !== undefined) {
       handle.primitive(node.primitive);
       if (node.primParams) {
-        const floats = resolvePrimParams(node.primitive, node.primParams);
+        const floats = resolvePrimParams(node.primitive as RenderPrimitiveType, node.primParams);
         // Access the producer directly for setPrimParams0/setPrimParams1.
         // These are split into two ring buffer commands due to 16-byte payload limit.
         const p = (handle as any)._producer;

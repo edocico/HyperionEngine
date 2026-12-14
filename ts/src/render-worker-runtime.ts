@@ -12,6 +12,7 @@ export type RenderWorkerInMessage =
       readonly width: number;
       readonly height: number;
       readonly ecsPort: MessagePort;
+      readonly scatterThreshold?: number;
     }
   | {
       readonly type: 'lighting-quality';
@@ -111,7 +112,7 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
               deviceLost = true;
               deps.post({ type: 'device-lost', reason });
             },
-            undefined,
+            msg.scatterThreshold,
             acquired,
           );
           if (pendingQuality) {

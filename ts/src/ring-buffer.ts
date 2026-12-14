@@ -1,4 +1,13 @@
-const HEADER_SIZE = 32;
+import {
+  CommandType,
+  PAYLOAD_SIZES,
+  RING_HEADER_SIZE as HEADER_SIZE,
+  HEARTBEAT_W1_OFFSET,
+  HEARTBEAT_W2_OFFSET,
+  SUPERVISOR_FLAGS_OFFSET,
+  OVERFLOW_COUNTER_OFFSET,
+} from './protocol.generated';
+
 const WRITE_HEAD_OFFSET = 0; // byte offset in i32 units = 0
 const READ_HEAD_OFFSET = 1;  // byte offset 4 in i32 units = 1
 
@@ -6,172 +15,13 @@ const READ_HEAD_OFFSET = 1;  // byte offset 4 in i32 units = 1
 export const IS_LITTLE_ENDIAN =
   new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
 
-/** Header field offsets (i32 indices) for Worker Supervisor (Phase 4.5). */
-export const HEARTBEAT_W1_OFFSET = 4;   // i32 index: byte 16 / 4 = 4
-export const HEARTBEAT_W2_OFFSET = 5;   // i32 index: byte 20 / 4 = 5
-export const SUPERVISOR_FLAGS_OFFSET = 6; // i32 index: byte 24 / 4 = 6
-export const OVERFLOW_COUNTER_OFFSET = 7; // i32 index: byte 28 / 4 = 7
-
-export const enum CommandType {
-  Noop = 0,
-  SpawnEntity = 1,
-  DespawnEntity = 2,
-  SetPosition = 3,
-  SetRotation = 4,
-  SetScale = 5,
-  SetVelocity = 6,
-  SetTextureLayer = 7,
-  SetMeshHandle = 8,
-  SetRenderPrimitive = 9,
-  SetParent = 10,
-  SetPrimParams0 = 11,
-  SetPrimParams1 = 12,
-  SetListenerPosition = 13,
-  SetRotation2D = 14,
-  SetTransparent = 15,
-  SetDepth = 16,
-
-  // Physics: body
-  CreateRigidBody = 17,
-  DestroyRigidBody = 18,
-  CreateCollider = 19,
-  DestroyCollider = 20,
-  SetLinearDamping = 21,
-  SetAngularDamping = 22,
-  SetGravityScale = 23,
-  SetCCDEnabled = 24,
-  ApplyForce = 25,
-  ApplyImpulse = 26,
-  ApplyTorque = 27,
-
-  // Physics: collider overrides
-  SetColliderSensor = 28,
-  SetColliderDensity = 29,
-  SetColliderRestitution = 30,
-  SetColliderFriction = 31,
-  SetCollisionGroups = 32,
-
-  // Physics: joints (handle-based, joint_id in every payload)
-  CreateRevoluteJoint = 33,
-  CreatePrismaticJoint = 34,
-  CreateFixedJoint = 35,
-  CreateRopeJoint = 36,
-  RemoveJoint = 37,
-  SetJointMotor = 38,
-  SetJointLimits = 39,
-  CreateSpringJoint = 40,
-  SetSpringParams = 41,
-  SetJointAnchorB = 42,
-  SetJointAnchorA = 43,
-
-  // Physics: character controller
-  CreateCharacterController = 44,
-  SetCharacterConfig = 45,
-  MoveCharacter = 46,
-  SetPhysicsDebugRender = 47,
-
-  // Audit 2026-07: commands added to close unreachable behaviour
-  /** Enable Rapier event reporting on a collider (bit0 = collision, bit1 = contact force). */
-  SetColliderEvents = 48,
-  /** Reposition a physics body — the only way to move a dynamic/fixed body. */
-  TeleportBody = 49,
-  /** Pin an explicit cull/pick radius. Negative restores automatic derivation. */
-  SetBoundingRadius = 50,
-  /** Remove a character controller without destroying the entity. */
-  DestroyCharacterController = 51,
-  /** Explicit "up" axis for the character controller. */
-  SetCharacterUp = 52,
-
-  // Phase 17: 2D lighting
-  /** Light shape, blend mode and layer mask — renderMeta bits 11-31. */
-  SetLightFlags = 53,
-  /** Per-entity lighting participation — renderMeta bits 9-10. */
-  SetLightingFlags = 54,
-  /** Global ambient light. Engine-level: entity_id = 0 sentinel. */
-  SetAmbientLight = 55,
-  /** Active lighting backend (0=off, 1=lit, 2=gi). Engine-level: entity_id = 0. */
-  SetLightingBackend = 56,
-  /** Physics gravity at runtime (gx, gy). Engine-level: entity_id = 0. */
-  SetGravity = 57,
-  /** Per-entity visibility toggle (renderMeta bit 7). */
-  SetVisible = 58,
-}
-
-/** Payload sizes in bytes for each command type (excluding type + entity_id). */
-export const PAYLOAD_SIZES: Record<CommandType, number> = {
-  [CommandType.Noop]: 0,
-  [CommandType.SpawnEntity]: 1,   // u8: 0=3D, 1=2D
-  [CommandType.DespawnEntity]: 0,
-  [CommandType.SetPosition]: 12,
-  [CommandType.SetRotation]: 16,
-  [CommandType.SetScale]: 12,
-  [CommandType.SetVelocity]: 12,
-  [CommandType.SetTextureLayer]: 4,
-  [CommandType.SetMeshHandle]: 4,
-  [CommandType.SetRenderPrimitive]: 4,
-  [CommandType.SetParent]: 4,
-  [CommandType.SetPrimParams0]: 16,
-  [CommandType.SetPrimParams1]: 16,
-  [CommandType.SetListenerPosition]: 12,
-  [CommandType.SetRotation2D]: 4,
-  [CommandType.SetTransparent]: 1,
-  [CommandType.SetDepth]: 4,
-
-  // Physics: body
-  [CommandType.CreateRigidBody]: 1,
-  [CommandType.DestroyRigidBody]: 0,
-  [CommandType.CreateCollider]: 16,
-  [CommandType.DestroyCollider]: 0,
-  [CommandType.SetLinearDamping]: 4,
-  [CommandType.SetAngularDamping]: 4,
-  [CommandType.SetGravityScale]: 4,
-  [CommandType.SetCCDEnabled]: 1,
-  [CommandType.ApplyForce]: 8,
-  [CommandType.ApplyImpulse]: 8,
-  [CommandType.ApplyTorque]: 4,
-
-  // Physics: collider overrides
-  [CommandType.SetColliderSensor]: 1,
-  [CommandType.SetColliderDensity]: 4,
-  [CommandType.SetColliderRestitution]: 4,
-  [CommandType.SetColliderFriction]: 4,
-  [CommandType.SetCollisionGroups]: 4,
-
-  // Physics: joints (handle-based)
-  [CommandType.CreateRevoluteJoint]: 16,
-  [CommandType.CreatePrismaticJoint]: 16,
-  [CommandType.CreateFixedJoint]: 8,
-  [CommandType.CreateRopeJoint]: 12,
-  [CommandType.RemoveJoint]: 4,
-  [CommandType.SetJointMotor]: 12,
-  [CommandType.SetJointLimits]: 12,
-  [CommandType.CreateSpringJoint]: 12,
-  [CommandType.SetSpringParams]: 12,
-  [CommandType.SetJointAnchorB]: 12,
-  [CommandType.SetJointAnchorA]: 12,
-
-  // Physics: character controller
-  [CommandType.CreateCharacterController]: 1,
-  [CommandType.SetCharacterConfig]: 16,
-  [CommandType.MoveCharacter]: 8,
-  [CommandType.SetPhysicsDebugRender]: 1,
-
-  // Audit 2026-07 additions
-  [CommandType.SetColliderEvents]: 1,          // event bitmask (u8)
-  [CommandType.TeleportBody]: 13,              // x + y + rot (3 × f32) + flags (u8)
-  [CommandType.SetBoundingRadius]: 4,          // f32
-  [CommandType.DestroyCharacterController]: 0,
-  [CommandType.SetCharacterUp]: 8,             // ux + uy (2 × f32)
-
-  // Phase 17: lighting. These must equal the Rust `payload_size()` arms
-  // exactly — a mismatch raises no error on either side, it just mis-frames
-  // every command that follows in the batch.
-  [CommandType.SetLightFlags]: 4,              // type(u8) + blend(u8) + mask(u16)
-  [CommandType.SetLightingFlags]: 1,           // flag bitmask (u8)
-  [CommandType.SetAmbientLight]: 16,           // r + g + b + intensity (4 × f32)
-  [CommandType.SetLightingBackend]: 1,         // backend id (u8)
-  [CommandType.SetGravity]: 8,                 // gx + gy (2 × f32)
-  [CommandType.SetVisible]: 1,                 // visible flag (u8: 0=hidden, !=0=visible)
+export {
+  CommandType,
+  PAYLOAD_SIZES,
+  HEARTBEAT_W1_OFFSET,
+  HEARTBEAT_W2_OFFSET,
+  SUPERVISOR_FLAGS_OFFSET,
+  OVERFLOW_COUNTER_OFFSET,
 };
 
 export class RingBufferProducer {
@@ -201,6 +51,23 @@ export class RingBufferProducer {
   /** Current ring write head offset in bytes `[0, capacity)`. */
   get writeHead(): number {
     return Atomics.load(this.header, WRITE_HEAD_OFFSET);
+  }
+
+  /** Ring buffer data capacity in bytes (excluding the 32-byte header). */
+  get capacityBytes(): number {
+    return this.capacity;
+  }
+
+  /** Cumulative overflow count recorded in the shared ring buffer header. */
+  get overflowCounter(): number {
+    return Atomics.load(this.header, OVERFLOW_COUNTER_OFFSET);
+  }
+
+  /** Atomically add `count` to the shared ring buffer overflow counter slot. */
+  recordOverflow(count: number): void {
+    if (count > 0) {
+      Atomics.add(this.header, OVERFLOW_COUNTER_OFFSET, count);
+    }
   }
 
   private setWriteHead(val: number): void {

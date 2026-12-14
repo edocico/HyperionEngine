@@ -28,34 +28,35 @@ fn vs_main(@builtin(vertex_index) vertexIndex: u32) -> VertexOutput {
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     let size = vec2i(textureDimensions(inputTex));
-    let texSize = vec2f(size);
     let texel = vec2i(in.position.xy);
-    let here = (vec2f(texel) + 0.5) / texSize;
 
-    var bestSeed = textureLoad(inputTex, texel, 0);
-    var bestDist = 1e30;
-    if (bestSeed.b > 0.5) {
-        bestDist = length((bestSeed.rg - here) * texSize);
-    }
+    let own = textureLoad(inputTex, texel, 0);
+    let inside = own.a;
+    var bestDelta = own.rg;
+    var bestValid = own.b;
+    var bestDist = select(1e30, length(own.rg), own.b > 0.5);
 
     let step = i32(params.stepSize);
     for (var dy = -1; dy <= 1; dy++) {
         for (var dx = -1; dx <= 1; dx++) {
             if (dx == 0 && dy == 0) { continue; }
-            let q = texel + vec2i(dx, dy) * step;
+            let offset = vec2i(dx, dy) * step;
+            let q = texel + offset;
             if (any(q < vec2i(0)) || any(q >= size)) {
                 continue;
             }
             let s = textureLoad(inputTex, q, 0);
             if (s.b > 0.5) {
-                let dist = length((s.rg - here) * texSize);
+                let candDelta = s.rg + vec2f(offset);
+                let dist = length(candDelta);
                 if (dist < bestDist) {
                     bestDist = dist;
-                    bestSeed = s;
+                    bestDelta = candDelta;
+                    bestValid = 1.0;
                 }
             }
         }
     }
 
-    return bestSeed;
+    return vec4f(bestDelta.x, bestDelta.y, bestValid, inside);
 }
