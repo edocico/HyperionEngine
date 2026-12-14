@@ -21,10 +21,10 @@ Esito: **exit 0 — 15/15 step verdi**:
 
 | Step | Controllo | Risultato |
 |---|---|---|
-| `[01]` | `cargo test -p hyperion-core` (no default features) | OK (`101` unit + `9+19+8+1+8` integration, `1` ignored) |
-| `[02]` | `cargo test -p hyperion-core --features dev-tools` | OK (`164` unit + `9+19+8+72+10+8`, `1` ignored) |
-| `[03]` | `cargo test -p hyperion-core --features physics-2d` | OK (`115` unit + `9+19+8+1+8+5`, `1` ignored) |
-| `[04]` | `cargo test -p hyperion-core --all-features` | OK (`184` unit + `9+4+19+8+80+10+8+6`, `1` ignored) |
+| `[01]` | `cargo test -p hyperion-core` (no default features) | OK (`101` unit + `45` [`9+19+8+1+8`] integration = `146`, `1` ignored) |
+| `[02]` | `cargo test -p hyperion-core --features physics-2d` | OK (`164` unit + `126` [`9+19+8+72+10+8`] integration = `290`, `1` ignored) |
+| `[03]` | `cargo test -p hyperion-core --features dev-tools` | OK (`115` unit + `50` [`9+19+8+1+8+5`] integration = `165`, `1` ignored) |
+| `[04]` | `cargo test -p hyperion-core --all-features` | OK (`184` unit + `144` [`9+4+19+8+80+10+8+6`] integration = `328`, `1` ignored) |
 | `[05]` | `cargo clippy --all-features --all-targets -- -D warnings` | OK (0 warning) |
 | `[06]` | `build:wasm:release` | OK (`57.823 B` raw, `22.109 B` gzip, `49` exports, `0` imports) |
 | `[07]` | Gate WASM `< 200 KB` | OK (`22 KB` gzip PASS) |
@@ -71,9 +71,9 @@ Eseguito sul dev server `vite --port 5173 --strictPort` via `chrome-devtools-gpu
 
 | URL harness | Tab totali | Pass / Skip / Pending / Failed | Evidenze chiave (`2D Twins`, scatter, `device-lost`, errori WebGPU) |
 |---|---:|---|---|
-| `http://localhost:5173/?mode=B&bench` | 10 | **`62` passed / `4` skipped / `4` pending (`Input`) / `0` failed** | `2D Twins`: `6/7 passed · 1 skipped` — **`12 frames, 4 via scatter (Mode B); worst GPU/CPU difference 0.0e+0`**. 0 errori WebGPU, 0 `device-lost`, `viteWsCloses: []` |
-| `http://localhost:5173/?mode=C&bench` | 10 | **`63` passed / `3` skipped / `4` pending (`Input`) / `0` failed** | `2D Twins`: `7/7 passed` — **`12 frames, 3 via scatter (Mode C); worst GPU/CPU difference 0.0e+0`**. 0 errori WebGPU, 0 `device-lost`, `viteWsCloses: []` |
-| `http://localhost:5173/?mode=A&bench` | 10 | **`17` passed / `49` skipped / `4` pending (`Input`) / `0` failed** | Adapter worker verificato `amd / rdna-3, subgroups 32-64`; rendering e `memoryStats.gpuBufferBytes` (`24.910.612 B`) riportati via `gpu-stats`. 0 errori WebGPU, 0 `device-lost` |
-| `http://localhost:5173/?physics&mode=B` | 11 | **`71` passed / `5` skipped / `4` pending (`Input`) / `0` failed** | Tab `Physics`: `9/10 passed · 1 skipped` (`Physics debug lines` skippato su build `release`). 0 errori WebGPU, 0 `device-lost` |
+| `http://localhost:5173/?mode=B&bench` | 10 | **`72` passed / `3` skipped / `4` pending (`Input`) / `0` failed** (`79` tot.) | `2D Twins`: `6/7 passed · 1 skipped` — **`12 frames, 4 via scatter (Mode B); worst GPU/CPU difference 0.0e+0`**. 0 errori WebGPU, 0 `device-lost`, `viteWsCloses: []` |
+| `http://localhost:5173/?mode=C&bench` | 10 | **`73` passed / `2` skipped / `4` pending (`Input`) / `0` failed** (`79` tot.) | `2D Twins`: `7/7 passed` — **`12 frames, 3 via scatter (Mode C); worst GPU/CPU difference 0.0e+0`**. 0 errori WebGPU, 0 `device-lost`, `viteWsCloses: []` |
+| `http://localhost:5173/?mode=A&bench` | 10 | **`17` passed / `58` skipped / `4` pending (`Input`) / `0` failed** (`79` tot.) | Adapter worker verificato `amd / rdna-3, subgroups 32-64`; rendering e `memoryStats.gpuBufferBytes` (`24.910.612 B`) riportati via `gpu-stats`. 0 errori WebGPU, 0 `device-lost` |
+| `http://localhost:5173/?physics&mode=B` | 11 | **`81` passed / `4` skipped / `4` pending (`Input`) / `0` failed** (`89` tot.) | Tab `Physics`: `9/10 passed · 1 skipped` (`Physics debug lines` skippato su build `release`). 0 errori WebGPU, 0 `device-lost` |
 
 > **Nota sui 404 console:** ogni caricamento segnala un singolo `Failed to load resource: 404` standard dell'harness (risorsa assente/favicon o check negativo), zero errori JS non gestiti e zero WebGPU validation error in tutte e 4 le configurazioni.
