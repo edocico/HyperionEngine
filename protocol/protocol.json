@@ -238,7 +238,9 @@
       "debug-probe-pixels",
       "debug-probe-transforms",
       "debug-probe-sort",
-      "set-debug-overlay"
+      "set-debug-overlay",
+      "set-paused",
+      "shutdown"
     ],
     "events": [
       "prepared",

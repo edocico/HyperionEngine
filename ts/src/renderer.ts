@@ -402,7 +402,11 @@ export async function createRenderer(
     preAcquired ?? (await acquireWebGpuDevice(powerPreference));
 
   let destroyed = false;
-  wireDeviceLostHandler(device, onDeviceLost, () => destroyed);
+  let deviceLost = false;
+  wireDeviceLostHandler(device, (reason) => {
+    deviceLost = true;
+    onDeviceLost?.(reason);
+  }, () => destroyed);
 
   try {
   const context = canvas.getContext("webgpu");
@@ -981,6 +985,7 @@ export async function createRenderer(
     },
 
     render(state: GPURenderState, camera: { viewProjection: Float32Array }, dt?: number, forceFullUpload = false) {
+      if (deviceLost || destroyed) return;
       frameStamp = nextFrameStamp(frameStamp);
       followBackend(state.lightingBackend);
       if (dev && !warnedMissingSortInputs) {

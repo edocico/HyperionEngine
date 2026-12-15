@@ -955,4 +955,176 @@ describe('createRenderWorkerRuntime (Step 10)', () => {
     expect(pdPass2).not.toBe(pdPass1);
     expect((pdPass2 as any).maxVerts).toBe(250 * 2);
   });
+
+  it('Task 12: pauses and resumes RAF loop, particle simulation, and heartbeat on set-paused without losing state, and destroys renderer on shutdown', async () => {
+    const posted: RenderWorkerOutMessage[] = [];
+    const rafQueue = new Map<number, FrameRequestCallback>();
+    let nextRafId = 1;
+    const cancelFrame = vi.fn((id: number) => {
+      rafQueue.delete(id);
+    });
+    const particleUpdate = vi.fn();
+    const renderSpy = vi.fn((_state: any, _cam: any, dt?: number) => {
+      particleUpdate(dt);
+    });
+    const destroySpy = vi.fn();
+    const removePass = vi.fn();
+    const addedPasses: Array<BoundsVisualizerPass | DebugLinePass> = [];
+
+    const mockRenderer = {
+      render: renderSpy,
+      setLightingQuality: vi.fn(),
+      setPostProcessing: vi.fn(),
+      addPass: vi.fn((p: any) => addedPasses.push(p)),
+      removePass,
+      destroy: destroySpy,
+    } as unknown as Renderer;
+
+    const runtime = createRenderWorkerRuntime({
+      post: (msg) => posted.push(msg),
+      acquireDevice: async () => makeFakeDevice(),
+      createRenderer: async () => mockRenderer,
+      requestFrame: (cb) => {
+        const id = nextRafId++;
+        rafQueue.set(id, cb);
+        return id;
+      },
+      cancelFrame,
+    });
+
+    const sab = new SharedArrayBuffer(64);
+    const header = new Int32Array(sab, 0, 8);
+    const ecsPort = { onmessage: null as ((ev: any) => void) | null, postMessage: vi.fn() };
+
+    await runtime.onMessage({ type: 'prepare' });
+    await runtime.onMessage({
+      type: 'attach-canvas',
+      canvas: { width: 800, height: 600 } as unknown as OffscreenCanvas,
+      width: 800,
+      height: 600,
+      ecsPort: ecsPort as unknown as MessagePort,
+      commandBuffer: sab,
+    });
+    await runtime.onMessage({
+      type: 'set-debug-overlay',
+      overlay: 'bounds-visualizer',
+      enabled: true,
+      maxItems: 8,
+    });
+    const bvDestroySpy = vi.spyOn(addedPasses[0], 'destroy');
+
+    // Deliver render state and run 1 frame before pause
+    ecsPort.onmessage?.({
+      data: {
+        renderState: {
+          kind: 'full',
+          entityCount: 1,
+          transforms: new Float32Array(16).buffer,
+          bounds: new Float32Array(4).buffer,
+          renderMeta: new Uint32Array(2).buffer,
+          texIndices: new Uint32Array(1).buffer,
+          primParams: new Float32Array(8).buffer,
+          entityIds: new Uint32Array([1]).buffer,
+          listenerX: 0, listenerY: 0, listenerZ: 0,
+          ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0,
+          transparentCount: 0, entityIdsGeneration: 1,
+        },
+      },
+    });
+
+    const flushNext = (now = 16) => {
+      const first = rafQueue.entries().next();
+      if (first.done) return false;
+      const [id, cb] = first.value;
+      rafQueue.delete(id);
+      cb(now);
+      return true;
+    };
+
+    expect(flushNext(16)).toBe(true);
+    expect(renderSpy).toHaveBeenCalledTimes(1);
+    expect(particleUpdate).toHaveBeenCalledTimes(1);
+    expect(Atomics.load(header, HEARTBEAT_W2_OFFSET)).toBe(1);
+    expect(rafQueue.size).toBe(1);
+
+    // Pause: cancels pending RAF, stops loop, skips render/particles/heartbeat
+    await runtime.onMessage({ type: 'set-paused', paused: true });
+    expect(cancelFrame).toHaveBeenCalledTimes(1);
+    expect(rafQueue.size).toBe(0);
+    expect(flushNext(1000)).toBe(false);
+    expect(renderSpy).toHaveBeenCalledTimes(1);
+    expect(particleUpdate).toHaveBeenCalledTimes(1);
+    expect(Atomics.load(header, HEARTBEAT_W2_OFFSET)).toBe(1);
+
+    // Resume (without new ecsPort frame): restarts RAF and renders preserved shadow state
+    await runtime.onMessage({ type: 'set-paused', paused: false });
+    expect(rafQueue.size).toBe(1);
+    // Duplicate resume must not double-schedule
+    await runtime.onMessage({ type: 'set-paused', paused: false });
+    expect(rafQueue.size).toBe(1);
+
+    expect(flushNext(1016)).toBe(true);
+    expect(renderSpy).toHaveBeenCalledTimes(2);
+    expect(particleUpdate).toHaveBeenCalledTimes(2);
+    expect(particleUpdate).toHaveBeenLastCalledWith(1 / 60);
+    expect(Atomics.load(header, HEARTBEAT_W2_OFFSET)).toBe(2);
+    expect(rafQueue.size).toBe(1);
+
+    // Shutdown: stops RAF loop, destroys overlays and renderer
+    await runtime.onMessage({ type: 'shutdown' });
+    expect(rafQueue.size).toBe(0);
+    expect(removePass).toHaveBeenCalledWith('bounds-visualizer');
+    expect(bvDestroySpy).toHaveBeenCalledTimes(1);
+    expect(destroySpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('Task 12: handles pre-attach pause and shutdown while lifecycle attach-canvas is in flight', async () => {
+    const rafQueue: FrameRequestCallback[] = [];
+    const acquired = makeFakeDevice('in-flight');
+    let resolveRenderer!: (r: Renderer) => void;
+    const lateRenderer = {
+      render: vi.fn(),
+      setLightingQuality: vi.fn(),
+      setPostProcessing: vi.fn(),
+      destroy: vi.fn(),
+    } as unknown as Renderer;
+
+    // Case 1: pause before attach-canvas suppresses initial RAF until resumed
+    const h1 = makeHarness();
+    await h1.runtime.onMessage({ type: 'set-paused', paused: true });
+    await h1.runtime.onMessage({ type: 'prepare' });
+    await h1.runtime.onMessage({
+      type: 'attach-canvas',
+      canvas: { width: 300, height: 150 } as unknown as OffscreenCanvas,
+      width: 300,
+      height: 150,
+      ecsPort: h1.ecsPort as unknown as MessagePort,
+    });
+    expect(h1.rafQueue).toHaveLength(0);
+    await h1.runtime.onMessage({ type: 'set-paused', paused: false });
+    expect(h1.rafQueue).toHaveLength(1);
+
+    // Case 2: shutdown while createRenderer is awaiting destroys the late renderer cleanly
+    const h2 = makeHarness({
+      acquireDevice: async () => acquired,
+      createRenderer: () => new Promise<Renderer>((r) => {
+        resolveRenderer = r;
+      }),
+    });
+    await h2.runtime.onMessage({ type: 'prepare' });
+    const attachPromise = h2.runtime.onMessage({
+      type: 'attach-canvas',
+      canvas: { width: 300, height: 150 } as unknown as OffscreenCanvas,
+      width: 300,
+      height: 150,
+      ecsPort: h2.ecsPort as unknown as MessagePort,
+    });
+    await Promise.resolve();
+    await h2.runtime.onMessage({ type: 'shutdown' });
+    resolveRenderer(lateRenderer);
+    await attachPromise;
+    expect(lateRenderer.destroy).toHaveBeenCalledTimes(1);
+    expect(h2.posted.some((m) => m.type === 'ready')).toBe(false);
+    void rafQueue;
+  });
 });

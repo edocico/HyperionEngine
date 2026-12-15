@@ -31,6 +31,7 @@ export interface RenderWorkerRuntimeDeps {
     maxEntities?: number,
   ) => Promise<Renderer>;
   readonly requestFrame?: (cb: FrameRequestCallback) => number;
+  readonly cancelFrame?: (id: number) => void;
 }
 
 function clampExtent(n: number): number {
@@ -51,6 +52,13 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
   onMessage(msg: RenderWorkerInMessage): Promise<void>;
 } {
   const scheduleFrame = deps.requestFrame ?? ((cb) => requestAnimationFrame(cb));
+  const cancelScheduledFrame: (id: number) => void =
+    deps.cancelFrame
+    ?? (deps.requestFrame
+      ? () => {}
+      : (id) => {
+          if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(id);
+        });
   const fallbackCamera = new Camera();
   const remoteCamera = { viewProjection: new Float32Array(16) };
   let hasRemoteCamera = false;
@@ -85,11 +93,34 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
   let lastReportedSampleCount = -1;
   let lastFrameTimeMs: number | null = null;
   let deviceLost = false;
+  let paused = false;
+  let shutDown = false;
   let loopStarted = false;
+  let pendingRafId: number | null = null;
+  let rafToken = 0;
+  let activeEcsPort: MessagePort | null = null;
   let lastReportedGpuBytes = -1;
   let uncapturedHandler: ((ev: Event) => void) | null = null;
   const inFlightProbes = new Map<string, (reason: string) => void>();
   let queue: Promise<void> = Promise.resolve();
+
+  function stopLoop(): void {
+    rafToken++;
+    if (pendingRafId !== null) {
+      cancelScheduledFrame(pendingRafId);
+      pendingRafId = null;
+    }
+  }
+
+  function scheduleNextFrame(): void {
+    if (deviceLost || paused || shutDown || pendingRafId !== null) return;
+    const token = ++rafToken;
+    pendingRafId = scheduleFrame((now) => {
+      if (token !== rafToken) return;
+      pendingRafId = null;
+      renderFrame(now);
+    });
+  }
 
   function activeCamera(): { viewProjection: Float32Array } {
     return hasRemoteCamera ? remoteCamera : fallbackCamera;
@@ -173,7 +204,7 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
   }
 
   function renderFrame(now = 0): void {
-    if (deviceLost) return;
+    if (deviceLost || paused || shutDown) return;
     if (heartbeatHeader) {
       Atomics.add(heartbeatHeader, HEARTBEAT_W2_OFFSET, 1);
     }
@@ -204,7 +235,7 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
       reportGpuBytesIfChanged();
       reportGpuTimingsIfUpdated();
     }
-    scheduleFrame(renderFrame);
+    scheduleNextFrame();
   }
 
   function applySelectionOp(op: 'select' | 'deselect' | 'clear', entityId?: number): void {
@@ -218,13 +249,13 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
   }
 
   async function handleLoadTexture(msg: Extract<RenderWorkerInMessage, { type: 'load-texture' }>): Promise<void> {
-    if (!renderer) await queue.catch(() => {});
-    if (deviceLost || !renderer?.textureManager) {
+    if (!renderer && !shutDown) await queue.catch(() => {});
+    if (shutDown || deviceLost || !renderer?.textureManager) {
       deps.post({
         type: 'texture-result',
         requestId: msg.requestId,
         ok: false,
-        error: deviceLost ? 'Device lost' : 'Renderer unavailable',
+        error: shutDown ? 'Renderer shut down' : (deviceLost ? 'Device lost' : 'Renderer unavailable'),
       });
       return;
     }
@@ -270,13 +301,13 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
   }
 
   async function handleLoadTiledTexture(msg: Extract<RenderWorkerInMessage, { type: 'load-tiled-texture' }>): Promise<void> {
-    if (!renderer) await queue.catch(() => {});
-    if (deviceLost || !renderer?.textureManager) {
+    if (!renderer && !shutDown) await queue.catch(() => {});
+    if (shutDown || deviceLost || !renderer?.textureManager) {
       deps.post({
         type: 'tiled-texture-result',
         requestId: msg.requestId,
         ok: false,
-        error: deviceLost ? 'Device lost' : 'Renderer unavailable',
+        error: shutDown ? 'Renderer shut down' : (deviceLost ? 'Device lost' : 'Renderer unavailable'),
       });
       return;
     }
@@ -317,7 +348,7 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
       | Extract<RenderWorkerInMessage, { type: 'debug-probe-transforms' }>
       | Extract<RenderWorkerInMessage, { type: 'debug-probe-sort' }>,
   ): Promise<void> {
-    if (!renderer) await queue.catch(() => {});
+    if (!renderer && !shutDown) await queue.catch(() => {});
     const replyError = (error: string) => {
       if (msg.type === 'debug-probe-pixels') {
         deps.post({ type: 'debug-probe-pixels-result', requestId: msg.requestId, ok: false, error });
@@ -328,8 +359,8 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
       }
     };
 
-    if (deviceLost) {
-      replyError('Device lost');
+    if (shutDown || deviceLost) {
+      replyError(shutDown ? 'Renderer shut down' : 'Device lost');
       return;
     }
 
@@ -378,12 +409,20 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
   const handleLifecycleMessage = async (msg: RenderWorkerInMessage): Promise<void> => {
     switch (msg.type) {
       case 'prepare': {
+        if (shutDown) break;
         try {
-          preAcquired = await deps.acquireDevice(msg.powerPreference);
+          const acquired = await deps.acquireDevice(msg.powerPreference);
+          if (shutDown) {
+            try { acquired.device.destroy(); } catch {}
+            break;
+          }
+          preAcquired = acquired;
           deps.post({ type: 'prepared' });
         } catch (e) {
           preAcquired = undefined;
-          deps.post({ type: 'error', error: String(e) });
+          if (!shutDown) {
+            deps.post({ type: 'error', error: String(e) });
+          }
         }
         break;
       }
@@ -391,6 +430,10 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
       case 'attach-canvas': {
         const acquired = preAcquired;
         preAcquired = undefined;
+        if (shutDown) {
+          try { acquired?.device.destroy(); } catch {}
+          break;
+        }
         try {
           offscreenCanvas = msg.canvas;
           const width = clampExtent(pendingResize?.width ?? msg.width);
@@ -400,8 +443,9 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
           heartbeatHeader = msg.commandBuffer ? new Int32Array(msg.commandBuffer, 0, 8) : null;
 
           const onLost = (reason: string) => {
-            if (deviceLost) return;
+            if (deviceLost || shutDown) return;
             deviceLost = true;
+            stopLoop();
             if (uncapturedHandler) {
               try { renderer?.device?.removeEventListener?.('uncapturederror', uncapturedHandler); } catch {}
               uncapturedHandler = null;
@@ -412,9 +456,14 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
             }
             deps.post({ type: 'device-lost', reason });
           };
-          renderer = msg.maxEntities !== undefined
+          const createdRenderer = msg.maxEntities !== undefined
             ? await deps.createRenderer(offscreenCanvas, onLost, msg.scatterThreshold, acquired, msg.maxEntities)
             : await deps.createRenderer(offscreenCanvas, onLost, msg.scatterThreshold, acquired);
+          if (shutDown) {
+            try { createdRenderer.destroy(); } catch {}
+            break;
+          }
+          renderer = createdRenderer;
 
           if (renderer.device && typeof renderer.device.addEventListener === 'function') {
             uncapturedHandler = (event: Event) => {
@@ -465,7 +514,9 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
           const finalHeight = pendingResize?.height ?? height;
           updateOrtho(fallbackCamera, finalWidth, finalHeight);
 
+          activeEcsPort = msg.ecsPort;
           msg.ecsPort.onmessage = (e: MessageEvent) => {
+            if (shutDown) return;
             if (e.data && 'renderState' in e.data && e.data.renderState) {
               const rs = e.data.renderState as WorkerRenderState;
               shadow.applyWorkerState(rs, rs.tickCount ?? 0);
@@ -478,7 +529,7 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
 
           if (!loopStarted) {
             loopStarted = true;
-            scheduleFrame(renderFrame);
+            scheduleNextFrame();
           }
 
           const readyExtra: Partial<Extract<RenderWorkerOutMessage, { type: 'ready' }>> = {};
@@ -496,7 +547,9 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
           deps.post({ type: 'ready', ...readyExtra });
         } catch (e) {
           try { acquired?.device.destroy(); } catch {}
-          deps.post({ type: 'error', error: String(e) });
+          if (!shutDown) {
+            deps.post({ type: 'error', error: String(e) });
+          }
         }
         break;
       }
@@ -507,6 +560,7 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
 
   return {
     onMessage(msg: RenderWorkerInMessage): Promise<void> {
+      if (shutDown) return Promise.resolve();
       switch (msg.type) {
         case 'prepare':
         case 'attach-canvas': {
@@ -648,6 +702,50 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
             if (msg.maxItems !== undefined) boundsVisualizerMaxEntities = msg.maxItems;
           }
           syncDebugOverlays();
+          return Promise.resolve();
+        }
+        case 'set-paused': {
+          if (msg.paused === paused) return Promise.resolve();
+          paused = msg.paused;
+          if (paused) {
+            lastFrameTimeMs = null;
+            stopLoop();
+          } else if (loopStarted) {
+            scheduleNextFrame();
+          }
+          return Promise.resolve();
+        }
+        case 'shutdown': {
+          shutDown = true;
+          stopLoop();
+          if (activeEcsPort) {
+            activeEcsPort.onmessage = null;
+            activeEcsPort = null;
+          }
+          if (uncapturedHandler) {
+            try { renderer?.device?.removeEventListener?.('uncapturederror', uncapturedHandler); } catch {}
+            uncapturedHandler = null;
+          }
+          for (const [k, rejectProbe] of Array.from(inFlightProbes.entries())) {
+            inFlightProbes.delete(k);
+            rejectProbe('Renderer shut down');
+          }
+          physicsDebugPass = retireOverlayPass(physicsDebugPass, 'physics-debug');
+          boundsVisualizerPass = retireOverlayPass(boundsVisualizerPass, 'bounds-visualizer');
+          pendingParticles.clear();
+          remoteToLocalParticles.clear();
+          pendingSelectionOps.length = 0;
+          immediateState.clearAll();
+          shadow.reset();
+          if (preAcquired) {
+            try { preAcquired.device.destroy(); } catch {}
+            preAcquired = undefined;
+          }
+          if (renderer) {
+            const r = renderer;
+            renderer = null;
+            try { r.destroy(); } catch {}
+          }
           return Promise.resolve();
         }
       }

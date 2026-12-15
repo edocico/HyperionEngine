@@ -102,7 +102,9 @@ export type RenderWorkerInMessage =
       readonly overlay: RemoteDebugOverlayKind;
       readonly enabled: boolean;
       readonly maxItems?: number;
-    };
+    }
+  | { readonly type: 'set-paused'; readonly paused: boolean }
+  | { readonly type: 'shutdown' };
 
 /** Outbound event channel messages (Render Worker -> Main Thread). */
 export type RenderWorkerOutMessage =

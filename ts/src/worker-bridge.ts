@@ -178,6 +178,7 @@ export interface EngineBridge {
   setPostProcessing?(options: PostProcessingOptions): void;
   /** Mode A RenderWorker Command Channel methods (absent in Modes B & C). */
   readonly hasRemoteRenderer?: boolean;
+  setPaused?(paused: boolean): void;
   setCameraViewProjection?(vp: Float32Array): void;
   setBloom?(enabled: boolean, config?: BloomConfig): void;
   setOutlines?(enabled: boolean, options?: RenderOutlineOptions): void;
@@ -319,6 +320,7 @@ export function createWorkerBridge(
     w1TicksSinceCheckB = 0;
     supervisor.check({ w1Expected });
   }, 1000);
+  (supervisorInterval as { unref?: () => void }).unref?.();
 
   const worker = new Worker(
     new URL("./engine-worker.ts", import.meta.url),
@@ -503,8 +505,9 @@ export function createFullIsolationBridge(
     const w1Expected = w1TicksSinceCheckA > 0 || hasInFlightW1;
     w1TicksSinceCheckA = 0;
     const pageHidden = typeof document !== "undefined" && document.visibilityState === "hidden";
-    supervisor.check({ w1Expected, w2Expected: !pageHidden });
+    supervisor.check({ w1Expected, w2Expected: !pageHidden && !pausedA });
   }, 1000);
+  (supervisorInterval as { unref?: () => void }).unref?.();
 
   const ecsWorker = new Worker(
     new URL("./engine-worker.ts", import.meta.url),
@@ -531,6 +534,7 @@ export function createFullIsolationBridge(
   let readyReject: (err: Error) => void;
   let settledA = false;
   let destroyedA = false;
+  let pausedA = false;
   let canvasTransferred = false;
   let attachSent = false;
   const readyPromise = new Promise<void>((resolve, reject) => {
@@ -937,6 +941,7 @@ export function createFullIsolationBridge(
       await readyPromise;
     },
     destroy() {
+      if (destroyedA) return;
       destroyedA = true;
       sharedReader.reset();
       sharedDebugLines = null;
@@ -949,11 +954,30 @@ export function createFullIsolationBridge(
       try { channel.port1.close?.(); } catch {}
       try { channel.port2.close?.(); } catch {}
       ecsWorker.terminate();
-      renderWorker.terminate();
+      let shutdownSent = false;
+      try {
+        renderWorker.postMessage({ type: "shutdown" });
+        shutdownSent = true;
+      } catch {}
+      if (shutdownSent) {
+        const terminateTimer = setTimeout(() => {
+          try { renderWorker.terminate(); } catch {}
+        }, 50);
+        if (typeof (terminateTimer as { unref?: () => void }).unref === "function") {
+          (terminateTimer as { unref: () => void }).unref();
+        }
+      } else {
+        renderWorker.terminate();
+      }
       if (!settledA) {
         settledA = true;
         readyReject(new DOMException("Engine destroyed", "AbortError"));
       }
+    },
+    setPaused(paused: boolean) {
+      if (destroyedA) return;
+      pausedA = paused;
+      renderWorker.postMessage({ type: "set-paused", paused });
     },
     get latestRenderState() {
       if (destroyedA) return null;

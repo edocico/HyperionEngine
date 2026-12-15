@@ -809,6 +809,16 @@ describe('Hyperion audio lifecycle', () => {
     engine.resume();
     expect(spy).toHaveBeenCalled();
   });
+
+  it('pause and resume forward setPaused to bridge (Task 12)', () => {
+    const bridge = mockBridge();
+    bridge.setPaused = vi.fn();
+    const engine = Hyperion.fromParts(defaultConfig(), bridge, null);
+    engine.pause();
+    expect(bridge.setPaused).toHaveBeenLastCalledWith(true);
+    engine.resume();
+    expect(bridge.setPaused).toHaveBeenLastCalledWith(false);
+  });
 });
 
 describe('Hyperion audio listener auto-update', () => {

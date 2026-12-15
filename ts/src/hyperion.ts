@@ -899,19 +899,23 @@ export class Hyperion implements Disposable {
   /** Start the game loop (requestAnimationFrame). */
   start(): void {
     this.checkDestroyed();
+    const wasRunning = this.loop.running;
     this.loop.start();
+    if (!wasRunning) this.bridge.setPaused?.(false);
   }
 
   /** Pause the game loop (frames still fire but tick is skipped). */
   pause(): void {
     this.loop.pause();
     void this.audioManager.suspend();
+    if (!this.destroyed) this.bridge.setPaused?.(true);
   }
 
   /** Resume the game loop after a pause. */
   resume(): void {
     this.loop.resume();
     void this.audioManager.resume();
+    if (!this.destroyed) this.bridge.setPaused?.(false);
   }
 
   /**

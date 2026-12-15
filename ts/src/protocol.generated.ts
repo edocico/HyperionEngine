@@ -455,6 +455,8 @@ export const RENDER_WORKER_COMMANDS = [
   'debug-probe-transforms',
   'debug-probe-sort',
   'set-debug-overlay',
+  'set-paused',
+  'shutdown',
 ] as const;
 export type RenderWorkerCommandType = (typeof RENDER_WORKER_COMMANDS)[number];
 

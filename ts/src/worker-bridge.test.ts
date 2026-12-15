@@ -1702,4 +1702,73 @@ describe('P8b Mode A RenderWorker Command Channel, SAB growth, RPC lifecycle, an
     });
     bridge.destroy();
   });
+
+  it('Task 12: unrefs supervisor intervals in Mode B and Mode A', () => {
+    const unrefSpies: Array<ReturnType<typeof vi.fn>> = [];
+    const realSetInterval = globalThis.setInterval;
+    vi.stubGlobal('setInterval', ((fn: (...args: any[]) => void, ms?: number, ...args: any[]) => {
+      const handle = realSetInterval(fn, ms, ...args);
+      const unrefSpy = vi.fn();
+      unrefSpies.push(unrefSpy);
+      if (handle && typeof handle === 'object') {
+        (handle as unknown as { unref: () => void }).unref = unrefSpy;
+      }
+      return handle;
+    }) as typeof setInterval);
+
+    vi.stubGlobal('Worker', FakeWorker);
+    vi.stubGlobal('MessageChannel', FakeChannel);
+    vi.stubGlobal('crossOriginIsolated', true);
+    vi.stubGlobal('window', { devicePixelRatio: 1 });
+    vi.stubGlobal('location', { href: 'http://localhost:5173/app/' });
+
+    const bridgeB = createWorkerBridge();
+    expect(unrefSpies).toHaveLength(1);
+    expect(unrefSpies[0]).toHaveBeenCalledTimes(1);
+    bridgeB.destroy();
+
+    FakeWorker.all = [];
+    const { bridge: bridgeA } = bootModeABridge();
+    expect(unrefSpies).toHaveLength(2);
+    expect(unrefSpies[1]).toHaveBeenCalledTimes(1);
+    bridgeA.destroy();
+  });
+
+  it('Task 12: propagates Mode A setPaused, suppresses W2 timeout while paused, and sends shutdown before terminate()', async () => {
+    vi.useFakeTimers();
+    try {
+      const onWorkerTimeout = vi.fn();
+      const { bridge, ecs, render } = bootModeABridge({ onWorkerTimeout });
+      const terminateRenderSpy = vi.spyOn(render, 'terminate');
+      const terminateEcsSpy = vi.spyOn(ecs, 'terminate');
+
+      ecs.deliver({ type: 'ready', features: { physics2d: false, devTools: false, physicsDebug: false } });
+      render.deliver({ type: 'prepared' });
+      render.deliver({ type: 'ready' });
+      await bridge.ready();
+
+      // Pause forwards set-paused(true) and suppresses W2 supervisor timeout while paused
+      bridge.setPaused?.(true);
+      expect(render.postMessage).toHaveBeenCalledWith({ type: 'set-paused', paused: true });
+      vi.advanceTimersByTime(4000);
+      expect(onWorkerTimeout).not.toHaveBeenCalled();
+
+      // Resume forwards set-paused(false) and restores W2 monitoring
+      bridge.setPaused?.(false);
+      expect(render.postMessage).toHaveBeenCalledWith({ type: 'set-paused', paused: false });
+      vi.advanceTimersByTime(3000);
+      expect(onWorkerTimeout).toHaveBeenCalledWith(2);
+
+      // Destroy sends shutdown to renderWorker before terminating it after micro-wait
+      bridge.destroy();
+      expect(terminateEcsSpy).toHaveBeenCalledTimes(1);
+      expect(render.postMessage).toHaveBeenCalledWith({ type: 'shutdown' });
+      expect(terminateRenderSpy).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(60);
+      expect(terminateRenderSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
