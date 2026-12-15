@@ -373,3 +373,362 @@ describe('behaviour kept from the six shaders', () => {
     expect(output).toMatch(/@location\(8\) @interpolate\(flat\) primType: u32,/);
   });
 });
+
+// Minimal WGSL-subset interpreter to evaluate pure f32/vec2f math functions in
+// box-shadow.wgsl on CPU so tests fail if the WGSL itself regresses.
+type WgslVal = number | [number, number];
+function evalWgslBoxShadow2d(
+  src: string,
+  uv: [number, number],
+  rectSize: [number, number],
+  cornerRadius: number,
+  blur: number,
+  fwidthD = 0.002,
+): number {
+  const code = stripComments(src);
+  const fns = new Map<string, { params: string[]; body: string }>();
+  for (const decl of topLevelDecls(code).filter((d) => d.kind === 'fn')) {
+    const body = functionBody(code, decl.name);
+    if (!body) continue;
+    const sigMatch = new RegExp(`\\bfn\\s+${decl.name}\\s*\\(([^)]*)\\)`).exec(code);
+    const params = (sigMatch?.[1] ?? '')
+      .split(',')
+      .map((p) => p.trim().split(':')[0]?.trim())
+      .filter((p): p is string => Boolean(p));
+    fns.set(decl.name, { params, body });
+  }
+
+  const isVec = (v: WgslVal): v is [number, number] => Array.isArray(v);
+  const vecMap2 = (a: WgslVal, b: WgslVal, op: (x: number, y: number) => number): WgslVal => {
+    if (!isVec(a) && !isVec(b)) return op(a, b);
+    const va: [number, number] = isVec(a) ? a : [a, a];
+    const vb: [number, number] = isVec(b) ? b : [b, b];
+    return [op(va[0], vb[0]), op(va[1], vb[1])];
+  };
+  const vecMap1 = (a: WgslVal, op: (x: number) => number): WgslVal => (isVec(a) ? [op(a[0]), op(a[1])] : op(a));
+  const num = (v: WgslVal): number => {
+    if (isVec(v)) throw new Error('Expected scalar f32, got vec2f');
+    return v;
+  };
+
+  const builtins: Record<string, (...args: WgslVal[]) => WgslVal> = {
+    vec2f: (x = 0, y?: WgslVal) => (y === undefined ? [num(x), num(x)] : [num(x), num(y)]),
+    f32: (x) => num(x),
+    abs: (x) => vecMap1(x, Math.abs),
+    sign: (x) => vecMap1(x, Math.sign),
+    min: (a, b) => vecMap2(a, b, Math.min),
+    max: (a, b) => vecMap2(a, b, Math.max),
+    clamp: (x, lo, hi) => vecMap2(vecMap2(x, lo, Math.max), hi, Math.min),
+    sqrt: (x) => vecMap1(x, Math.sqrt),
+    exp: (x) => vecMap1(x, Math.exp),
+    length: (v) => (isVec(v) ? Math.hypot(v[0], v[1]) : Math.abs(v)),
+    smoothstep: (e0, e1, x) => {
+      const a = num(e0);
+      const b = num(e1);
+      const t = Math.max(0, Math.min(1, (num(x) - a) / (b - a)));
+      return t * t * (3 - 2 * t);
+    },
+    select: (f, t, cond) => (num(cond) !== 0 ? t : f),
+    fwidth: () => fwidthD,
+  };
+
+  type Tok = { kind: 'num' | 'id' | 'op'; val: string };
+  const tokenize = (s: string): Tok[] => {
+    const out: Tok[] = [];
+    let i = 0;
+    while (i < s.length) {
+      if (/\s/.test(s[i])) { i++; continue; }
+      const two = s.slice(i, i + 2);
+      if (['<=', '>=', '==', '!=', '++', '+=', '&&', '||'].includes(two)) {
+        out.push({ kind: 'op', val: two }); i += 2; continue;
+      }
+      const numMatch = /^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?[fu]?/.exec(s.slice(i));
+      if (numMatch && (/\d/.test(s[i]) || (s[i] === '.' && /\d/.test(s[i + 1] ?? '')))) {
+        out.push({ kind: 'num', val: numMatch[0].replace(/[fu]$/, '') });
+        i += numMatch[0].length;
+        continue;
+      }
+      const idMatch = /^[A-Za-z_]\w*/.exec(s.slice(i));
+      if (idMatch) { out.push({ kind: 'id', val: idMatch[0] }); i += idMatch[0].length; continue; }
+      out.push({ kind: 'op', val: s[i] });
+      i++;
+    }
+    return out;
+  };
+
+  const runFn = (name: string, args: WgslVal[]): WgslVal => {
+    const fn = fns.get(name);
+    if (!fn) throw new Error(`Unknown WGSL function: ${name}`);
+    const env = new Map<string, WgslVal>();
+    fn.params.forEach((p, idx) => env.set(p, args[idx]));
+    const toks = tokenize(fn.body);
+    let pos = 0;
+    const peek = () => toks[pos];
+    const next = () => toks[pos++];
+    const expect = (v: string) => {
+      const t = next();
+      if (!t || t.val !== v) throw new Error(`Expected '${v}', got '${t?.val}' in ${name}`);
+    };
+
+    const parseExpr = (): WgslVal => parseOr();
+    const parseOr = (): WgslVal => {
+      let v = parseAnd();
+      while (peek()?.val === '||') { next(); const r = parseAnd(); v = (num(v) !== 0 || num(r) !== 0) ? 1 : 0; }
+      return v;
+    };
+    const parseAnd = (): WgslVal => {
+      let v = parseCmp();
+      while (peek()?.val === '&&') { next(); const r = parseCmp(); v = (num(v) !== 0 && num(r) !== 0) ? 1 : 0; }
+      return v;
+    };
+    const parseCmp = (): WgslVal => {
+      let v = parseAdd();
+      while (['<', '>', '<=', '>=', '==', '!='].includes(peek()?.val ?? '')) {
+        const op = next().val;
+        const r = parseAdd();
+        const a = num(v);
+        const b = num(r);
+        v = (op === '<' ? a < b : op === '>' ? a > b : op === '<=' ? a <= b : op === '>=' ? a >= b : op === '==' ? a === b : a !== b) ? 1 : 0;
+      }
+      return v;
+    };
+    const parseAdd = (): WgslVal => {
+      let v = parseMul();
+      while (peek()?.val === '+' || peek()?.val === '-') {
+        const op = next().val;
+        const r = parseMul();
+        v = op === '+' ? vecMap2(v, r, (a, b) => a + b) : vecMap2(v, r, (a, b) => a - b);
+      }
+      return v;
+    };
+    const parseMul = (): WgslVal => {
+      let v = parseUnary();
+      while (peek()?.val === '*' || peek()?.val === '/') {
+        const op = next().val;
+        const r = parseUnary();
+        v = op === '*' ? vecMap2(v, r, (a, b) => a * b) : vecMap2(v, r, (a, b) => a / b);
+      }
+      return v;
+    };
+    const parseUnary = (): WgslVal => {
+      if (peek()?.val === '-') { next(); return vecMap1(parseUnary(), (x) => -x); }
+      if (peek()?.val === '!') { next(); return num(parseUnary()) === 0 ? 1 : 0; }
+      return parsePostfix();
+    };
+    const parsePostfix = (): WgslVal => {
+      let v = parsePrimary();
+      while (peek()?.val === '.') {
+        next();
+        const field = next().val;
+        if (!isVec(v)) throw new Error(`Member .${field} on scalar`);
+        v = field === 'x' ? v[0] : field === 'y' ? v[1] : (() => { throw new Error(`.${field}`); })();
+      }
+      return v;
+    };
+    const parsePrimary = (): WgslVal => {
+      const t = next();
+      if (!t) throw new Error(`Unexpected EOF in ${name}`);
+      if (t.kind === 'num') return Number(t.val);
+      if (t.val === '(') { const v = parseExpr(); expect(')'); return v; }
+      if (t.kind === 'id') {
+        if (t.val === 'true') return 1;
+        if (t.val === 'false') return 0;
+        if (peek()?.val === '(') {
+          next();
+          const callArgs: WgslVal[] = [];
+          if (peek()?.val !== ')') {
+            do { callArgs.push(parseExpr()); } while (peek()?.val === ',' && next());
+          }
+          expect(')');
+          if (builtins[t.val]) return builtins[t.val](...callArgs);
+          return runFn(t.val, callArgs);
+        }
+        if (!env.has(t.val)) throw new Error(`Unbound identifier ${t.val} in ${name}`);
+        return env.get(t.val)!;
+      }
+      throw new Error(`Unexpected token '${t.val}' in ${name}`);
+    };
+
+    const execBlock = (): WgslVal | undefined => {
+      while (pos < toks.length && peek()?.val !== '}') {
+        const res = execStmt();
+        if (res !== undefined) return res;
+      }
+      return undefined;
+    };
+    const skipTypeAnnotation = () => {
+      if (peek()?.val === ':') { next(); next(); }
+    };
+    const execStmt = (): WgslVal | undefined => {
+      const t = peek();
+      if (!t) return undefined;
+      if (t.val === '{') {
+        next();
+        const res = execBlock();
+        expect('}');
+        return res;
+      }
+      if (t.val === 'return') { next(); const v = parseExpr(); expect(';'); return v; }
+      if (t.val === 'let' || t.val === 'var') {
+        next();
+        const varName = next().val;
+        skipTypeAnnotation();
+        expect('=');
+        env.set(varName, parseExpr());
+        expect(';');
+        return undefined;
+      }
+      if (t.val === 'if') {
+        next(); expect('(');
+        const cond = num(parseExpr()) !== 0;
+        expect(')');
+        if (cond) {
+          const res = execStmt();
+          if (peek()?.val === 'else') {
+            next();
+            skipStmt();
+          }
+          return res;
+        }
+        skipStmt();
+        if (peek()?.val === 'else') { next(); return execStmt(); }
+        return undefined;
+      }
+      if (t.val === 'for') {
+        next(); expect('(');
+        if (peek()?.val === 'var') {
+          next();
+          const varName = next().val;
+          skipTypeAnnotation();
+          expect('=');
+          env.set(varName, parseExpr());
+        }
+        expect(';');
+        const condPos = pos;
+        const evalCond = () => {
+          pos = condPos;
+          const c = num(parseExpr()) !== 0;
+          expect(';');
+          return c;
+        };
+        while (toks[pos]?.val !== ';') pos++;
+        pos++;
+        const stepPos = pos;
+        let depth = 0;
+        while (pos < toks.length && (toks[pos].val !== ')' || depth > 0)) {
+          if (toks[pos].val === '(') depth++;
+          else if (toks[pos].val === ')') depth--;
+          pos++;
+        }
+        expect(')');
+        const bodyPos = pos;
+        let endBodyPos = pos;
+        {
+          let bDepth = 0;
+          do {
+            if (toks[endBodyPos].val === '{') bDepth++;
+            else if (toks[endBodyPos].val === '}') bDepth--;
+            endBodyPos++;
+          } while (endBodyPos < toks.length && bDepth > 0);
+        }
+        while (evalCond()) {
+          pos = bodyPos;
+          const res = execStmt();
+          if (res !== undefined) return res;
+          pos = stepPos;
+          const id = next().val;
+          if (peek()?.val === '++') { next(); env.set(id, num(env.get(id)!) + 1); }
+          else if (peek()?.val === '+=') { next(); env.set(id, vecMap2(env.get(id)!, parseExpr(), (a, b) => a + b)); }
+        }
+        pos = endBodyPos;
+        return undefined;
+      }
+      if (t.kind === 'id') {
+        const id = next().val;
+        const op = next().val;
+        if (op === '=') { env.set(id, parseExpr()); expect(';'); return undefined; }
+        if (op === '+=') { env.set(id, vecMap2(env.get(id)!, parseExpr(), (a, b) => a + b)); expect(';'); return undefined; }
+      }
+      throw new Error(`Unsupported statement starting with '${t.val}' in ${name}`);
+    };
+    const skipStmt = () => {
+      if (peek()?.val === '{') {
+        next();
+        let depth = 1;
+        while (pos < toks.length && depth > 0) {
+          const v = next().val;
+          if (v === '{') depth++;
+          else if (v === '}') depth--;
+        }
+        return;
+      }
+      while (pos < toks.length && next().val !== ';') { /* skip */ }
+    };
+
+    const res = execBlock();
+    if (res === undefined) throw new Error(`Missing return in ${name}`);
+    return res;
+  };
+
+  return num(runFn('boxshadow_box2d', [uv, rectSize, cornerRadius, blur]));
+}
+
+describe('boxshadow_box2d', () => {
+  const boxShadowLib = pieces.libraries[RenderPrimitiveType.BoxShadow];
+
+  it('does not shrink half by cornerRadius in the blurred branch and uses rounded Y-quadrature', () => {
+    const body = stripComments(functionBody(boxShadowLib, 'boxshadow_box2d')!);
+    const blurBranchStart = body.indexOf('if (sigma < 0.001)');
+    expect(blurBranchStart).toBeGreaterThanOrEqual(0);
+    const blurBranch = body.slice(blurBranchStart);
+    expect(blurBranch).not.toMatch(/rectSize\s*\*\s*0\.5\s*-\s*(?:cornerRadius|r)\b/);
+    expect(body).toMatch(/clamp\s*\(\s*cornerRadius\s*,\s*0\.0\s*,\s*min\s*\(\s*rectSize\.x\s*,\s*rectSize\.y\s*\)\s*\*\s*0\.5\s*\)/);
+    expect(boxShadowLib).toMatch(/\bfn\s+boxshadow_rounded_x\s*\(/);
+    expect(blurBranch).toContain('boxshadow_rounded_x(');
+    expect(blurBranch).toMatch(/3\.0\s*\*\s*sigma/);
+  });
+
+  it('applies fwidth(d) anti-aliasing in uniform control flow on the sharp branch', () => {
+    const body = stripComments(functionBody(boxShadowLib, 'boxshadow_box2d')!);
+    const fwidthIdx = body.search(/\bfwidth\s*\(\s*d\s*\)/);
+    const branchIdx = body.search(BRANCH);
+    expect(fwidthIdx).toBeGreaterThanOrEqual(0);
+    expect(fwidthIdx).toBeLessThan(indexOrInfinity(branchIdx));
+    expect(body).toMatch(/\bsmoothstep\s*\(/);
+  });
+
+  it('computes non-zero coverage for circular and pill blurred shadows', () => {
+    // Circle: rectSize=(2,2), cornerRadius=1, blur=0.5 (previously alpha(0,0) == 0.0)
+    const center = evalWgslBoxShadow2d(boxShadowLib, [0, 0], [2, 2], 1, 0.5);
+    expect(center).toBeGreaterThan(0.2);
+    expect(center).toBeGreaterThan(0.95);
+    const axisEdge = evalWgslBoxShadow2d(boxShadowLib, [1, 0], [2, 2], 1, 0.5);
+    expect(axisEdge).toBeGreaterThan(0.35);
+    expect(axisEdge).toBeLessThan(0.55);
+    const corner = evalWgslBoxShadow2d(boxShadowLib, [1, 1], [2, 2], 1, 0.5);
+    expect(corner).toBeLessThan(0.1);
+    const outside = evalWgslBoxShadow2d(boxShadowLib, [2, 0], [2, 2], 1, 0.5);
+    expect(outside).toBeLessThan(0.01);
+
+    // Pill: rectSize=(4,2), cornerRadius=1, blur=0.5
+    expect(evalWgslBoxShadow2d(boxShadowLib, [0, 0], [4, 2], 1, 0.5)).toBeGreaterThan(0.95);
+    expect(evalWgslBoxShadow2d(boxShadowLib, [2, 0], [4, 2], 1, 0.5)).toBeGreaterThan(0.35);
+    expect(evalWgslBoxShadow2d(boxShadowLib, [2, 1], [4, 2], 1, 0.5)).toBeLessThan(0.1);
+
+    // Clamps cornerRadius > min(w,h)/2 to a circle
+    const clamped = evalWgslBoxShadow2d(boxShadowLib, [0, 0], [2, 2], 5, 0.5);
+    expect(clamped).toBeCloseTo(center, 5);
+  });
+
+  it('anti-aliases the sharp branch (sigma < 0.001) using fwidth(d)', () => {
+    expect(evalWgslBoxShadow2d(boxShadowLib, [0, 0], [2, 2], 1, 0, 0.02)).toBe(1);
+    expect(evalWgslBoxShadow2d(boxShadowLib, [1.1, 0], [2, 2], 1, 0, 0.02)).toBe(0);
+    expect(evalWgslBoxShadow2d(boxShadowLib, [0.8, 0.8], [2, 2], 1, 0, 0.02)).toBe(0);
+    // Exactly on the boundary d == 0: smoothstep(-aa, aa, 0) = 0.5 -> alpha = 0.5
+    expect(evalWgslBoxShadow2d(boxShadowLib, [1, 0], [2, 2], 1, 0, 0.02)).toBeCloseTo(0.5, 5);
+    // Just outside boundary within AA half-width (d = 0.005, aa = 0.01): strictly in (0, 0.5)
+    const softOuter = evalWgslBoxShadow2d(boxShadowLib, [1.005, 0], [2, 2], 1, 0, 0.02);
+    expect(softOuter).toBeGreaterThan(0);
+    expect(softOuter).toBeLessThan(0.5);
+  });
+});

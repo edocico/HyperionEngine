@@ -23,23 +23,45 @@ fn boxshadow_erf(x: f32) -> f32 {
     return s * y;
 }
 
-fn boxshadow_integral(x: f32, sigma: f32) -> f32 {
-    let s = x / (sigma * 1.4142135);
-    return boxshadow_erf(s);
+fn boxshadow_gaussian(x: f32, sigma: f32) -> f32 {
+    // 1 / sqrt(2 * pi) = 0.3989422804
+    return exp(-(x * x) / (2.0 * sigma * sigma)) * (0.3989422804 / sigma);
+}
+
+// Horizontal 1D Gaussian coverage of a rounded box slice at height y.
+fn boxshadow_rounded_x(x: f32, y: f32, sigma: f32, corner: f32, halfSize: vec2f) -> f32 {
+    let delta = min(halfSize.y - corner - abs(y), 0.0);
+    let curved = halfSize.x - corner + sqrt(max(0.0, corner * corner - delta * delta));
+    let k = 0.7071067812 / sigma;
+    return 0.5 * (boxshadow_erf((x + curved) * k) - boxshadow_erf((x - curved) * k));
 }
 
 fn boxshadow_box2d(uv: vec2f, rectSize: vec2f, cornerRadius: f32, blur: f32) -> f32 {
+    let r = clamp(cornerRadius, 0.0, min(rectSize.x, rectSize.y) * 0.5);
+    let halfSize = rectSize * 0.5;
+    let q = abs(uv) - halfSize + r;
+    let d = length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - r;
+    // Compute screen-space derivative in uniform control flow before branching on per-instance sigma.
+    let aa = max(fwidth(d) * 0.5, 1e-4);
+
     let sigma = blur * 0.5;
     if (sigma < 0.001) {
-        // Sharp shadow — SDF rounded box
-        let q = abs(uv) - rectSize * 0.5 + cornerRadius;
-        let d = length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - cornerRadius;
-        return select(0.0, 1.0, d < 0.0);
+        return 1.0 - smoothstep(-aa, aa, d);
     }
-    let half = rectSize * 0.5 - cornerRadius;
-    let ax = boxshadow_integral(uv.x + half.x, sigma) - boxshadow_integral(uv.x - half.x, sigma);
-    let ay = boxshadow_integral(uv.y + half.y, sigma) - boxshadow_integral(uv.y - half.y, sigma);
-    return ax * ay * 0.25;
+
+    // 5-point quadrature over [-3*sigma, +3*sigma] intersected with [-halfSize.y, +halfSize.y].
+    let low = max(-halfSize.y, uv.y - 3.0 * sigma);
+    let high = min(halfSize.y, uv.y + 3.0 * sigma);
+    if (high <= low) {
+        return 0.0;
+    }
+    let step = (high - low) / 5.0;
+    var sum = 0.0;
+    for (var i = 0; i < 5; i++) {
+        let y = low + (f32(i) + 0.5) * step;
+        sum += boxshadow_rounded_x(uv.x, y, sigma, r, halfSize) * boxshadow_gaussian(uv.y - y, sigma) * step;
+    }
+    return clamp(sum, 0.0, 1.0);
 }
 
 // The box shadow's colour and coverage. Shared by both entry points: a box
