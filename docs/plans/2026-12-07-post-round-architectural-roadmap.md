@@ -50,14 +50,14 @@ I punti della roadmap in cui una soluzione progettata da zero massimizza il cont
 | **5°–6°** | **P5b** | ABI WASM `extern "C"` pura + loader ESM custom (rimozione `wasm-bindgen` / `wasm-pack`) | `lib.rs` FFI, `wasm-loader.ts`, Scratch Buffer, Build | **completato** (`master` @ `2327f73`, 2026-12-14) | `P5` (prepara `P6` comandi zero-malloc e `P9` packaging) |
 | **6°** | **P6** | Trasporto pooled zero-churn, `ScatterPass` in A/B/C, VRAM dinamica & `gpu_light_slots` | Bridge, Worker, GPU Memory, Lighting CPU | **completato** (`master` @ `677fd06`, 2026-12-14) | `P3` + `P5` (`P5b` consigliato) |
 | **7°** | **P9** | Governance documentale & packaging npm / `.d.ts` (Core + Game Kit) | Packaging, Docs, API pubblica stabile | **completato** (`master` @ `c6d0443`, 2026-12-15) | `P5` + `P5b` + `P7` |
-| **8°** | **P8b** | RenderWorker Command Channel & parità completa Mode A (Mode A completa) | Mode A Full Isolation | **da fare** *(opzionale / target desktop — unico step residuo)* | `P6` + `P7` |
+| **8°** | **P8b** | RenderWorker Command Channel & parità completa Mode A (Mode A completa) | Mode A Full Isolation | **completato** (`master` @ `2653f23`, 2026-12-15 — roadmap 100% chiusa, 0 deviazioni da `hyperion-masterplan.md`) | `P6` + `P7` |
 
 Sequenza consigliata (Milestone):
 1. **Milestone 1–2:** chiudere il giro aperto **`P2`** (`8b → 8c → 10 → 9`).
 2. **Milestone 3 (hardening rapido):** eseguire **`P1` + `P8a`** per mettere al sicuro il core Rust/WGSL, riparare `scanner.ts`, ripulire `Cargo.lock` e impedire a Chromium di cadere di default su Mode A incompleta.
 3. **Milestone 4 (valore prodotto & Game Kit):** eseguire **`P7`** (Texture 2.0 / sprite complete) e **`P4`** (Post-Processing componibile).
 4. **Milestone 5 (fondamenta & scala):** eseguire **`P3` (`HyperionStore`) → `P5` → `P5b` (ABI `extern "C"` pura) → `P6`** per unificare storage ECS/GPU, abbattere RAM/CPU/GC e automatizzare i contratti binari.
-5. **Milestone 6 (distribuzione & desktop multi-thread):** eseguire **`P9`** e, se richiesto dal target Electron/Tauri/desktop embedding, **`P8b`**.
+5. **Milestone 6–7 (distribuzione & Mode A completa — chiusi):** eseguiti **`P9`** (`c6d0443`) e **`P8b`** (`2653f23`), chiudendo al 100% la roadmap post-round con **zero deviazioni attive da `hyperion-masterplan.md`**.
 
 ---
 
@@ -251,7 +251,7 @@ Sequenza consigliata (Milestone):
 
 ### P8b — RenderWorker Command Channel & Parità Completa Mode A *(Target Desktop Embedding)*
 
-- [ ] **Stato:** **da fare** *(Opzionale / orientato a desktop embedding con Electron/Tauri; Prerequisito: `P6` + `P7`)*
+- [x] **Stato:** **COMPLETATO** (`master` @ `2653f23`, branch `feat/p8b-mode-a-full-isolation` @ `aeab4b8`, 2026-12-15; evidenze [`docs/plans/assets/2026-12-15-p8b/README.md`](assets/2026-12-15-p8b/README.md): `renderWorkerProtocol` SSOT 24 comandi / 13 eventi, `SharedRenderState` SAB doppio buffer, canale diretto `ECS -> Render` su `renderPort`, `RemoteTextureMirror`, command channel & RPC completi, `selectExecutionMode()` ripristinato a `'auto'` -> Mode A, `preflight.sh --full` 16/16 verdi, AMD Phoenix1 WebGPU `?mode=A&bench` & `?mode=auto&bench` `72/79`, `?physics&mode=A` `81/89`, `?mode=B&bench` `72/79`, `?mode=C&bench` `73/79`, smoke pacchetto `P9` `mode: "A"` con 0 errori — **0 deviazioni attive da `hyperion-masterplan.md`**). *(Prerequisito: `P6` + `P7`)*
 - **Problema risolto:** porta **Mode A** alla piena parità API con Mode B/C ed elimina la doppia copia di `RenderState` (25,6 MB/frame) sul thread principale realizzando l'isolamento reale a 3 thread promesso dal masterplan.
 - **Azioni e moduli coinvolti (`ts/src/worker-bridge.ts`, `ts/src/render-worker.ts`, `ts/src/engine-worker-runtime.ts`, `ts/src/capabilities.ts`):**
   - progettare un **RenderWorker Command Channel** tipizzato (generato dentro `P5`) per inoltrare `camera-update`, `load-texture`/`unload-texture` (via `fetch` nel worker o `ImageBitmap` trasferibili dove supportati), `set-fx`, `set-selection`, `resize`, `particles`, `immediate-patch` e `device-lost`;

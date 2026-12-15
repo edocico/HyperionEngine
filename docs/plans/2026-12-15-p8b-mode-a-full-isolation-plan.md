@@ -1,6 +1,6 @@
 # Piano Esecutivo Milestone 11 (`P8b`): RenderWorker Command Channel, Trasporto Diretto ECS→Render e Parità Completa Mode A
 
-**Stato:** In corso (branch `feat/p8b-mode-a-full-isolation`, base `master` `6cda71d`)  
+**Stato:** **COMPLETATO** (`master` @ `2653f23`, branch `feat/p8b-mode-a-full-isolation` @ `aeab4b8`, 2026-12-15; evidenze in [`docs/plans/assets/2026-12-15-p8b/README.md`](assets/2026-12-15-p8b/README.md))  
 **Riferimento roadmap:** [`2026-12-07-post-round-architectural-roadmap.md` §P8b](file:///home/edoardo/Code/HyperionEngine/docs/plans/2026-12-07-post-round-architectural-roadmap.md#L252-L261)  
 **Autorità:** `hyperion-masterplan.md` — il completamento di `P8b` chiude la deviazione temporanea `P8a` ripristinando `ExecutionMode.FullIsolation` (`A`) come default su `'auto'` con supporto WebGPU in Worker.
 
