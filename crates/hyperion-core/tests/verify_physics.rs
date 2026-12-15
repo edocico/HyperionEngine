@@ -2312,3 +2312,215 @@ fn p61_pending_forces_respect_lifecycle_zero_tick_and_collider_replacement() {
     e.update(FIXED_DT);
     assert!(linvel_of(&e, 3).0 > 0.0, "ApplyImpulse alongside collider replacement must apply once collider attaches");
 }
+
+// ─────────────────────────────────────────────────────────────────
+// Batch C0.4 Task 15: CC collision_groups, pending_joint_overrides leak,
+// query bounds/finiteness validation, orphan CreateCollider, removed_colliders cap.
+// ─────────────────────────────────────────────────────────────────
+
+#[test]
+fn p62_character_controller_respects_collision_groups() {
+    let mut e = world_of(0.0, 0.0, 1.0);
+    // Entity 1 (CC): membership 0x0001, filter 0x0002 at (0, 0), radius 0.5.
+    // Entity 2 (excluded wall): membership 0x0004, filter 0x0001 at (2, 0), width 1.0.
+    // Entity 3 (matching wall): membership 0x0002, filter 0x0001 at (6, 0), width 1.0.
+    e.process_commands(&[
+        spawn2d(1), setpos(1, 0.0, 0.0), body(1, 2), collider(1, 0, 0.5, 0.0),
+        collision_groups(1, 0x0001, 0x0002),
+        cmd(CommandType::CreateCharacterController, 1, [0u8; 16]),
+        spawn2d(2), setpos(2, 2.0, 0.0), body(2, 1), collider(2, 1, 1.0, 10.0),
+        collision_groups(2, 0x0004, 0x0001),
+        spawn2d(3), setpos(3, 6.0, 0.0), body(3, 1), collider(3, 1, 1.0, 10.0),
+        collision_groups(3, 0x0002, 0x0001),
+    ]);
+    e.update(FIXED_DT);
+
+    // Move across the excluded wall at x=2.0 -> must pass through without stopping at x=1.0.
+    e.process_commands(&[f2(CommandType::MoveCharacter, 1, 3.0, 0.0)]);
+    e.update(FIXED_DT);
+    let (x1, _) = pos_of(&e, 1);
+    assert!(
+        x1 > 2.5,
+        "CC with filter 0x0002 must pass through wall in group 0x0004, got x={x1}"
+    );
+
+    // Move into the matching wall at x=6.0 (left face 5.5 - radius 0.5 = 5.0) -> must collide and stop.
+    e.process_commands(&[f2(CommandType::MoveCharacter, 1, 4.0, 0.0)]);
+    e.update(FIXED_DT);
+    let (x2, _) = pos_of(&e, 1);
+    assert!(
+        (4.9..=5.05).contains(&x2),
+        "CC with filter 0x0002 must stop against wall in group 0x0002 near x=5.0, got x={x2}"
+    );
+}
+
+#[test]
+fn p63_orphan_pending_joint_does_not_leak_pending_joint_overrides() {
+    let mut e = world_of(0.0, 0.0, 1.0);
+    let mut j_rev = [0u8; 16];
+    j_rev[0..4].copy_from_slice(&42u32.to_le_bytes());
+    j_rev[4..8].copy_from_slice(&1u32.to_le_bytes());
+
+    let mut motor = [0u8; 16];
+    motor[0..4].copy_from_slice(&42u32.to_le_bytes());
+    motor[4..8].copy_from_slice(&3.0f32.to_le_bytes());
+    motor[8..12].copy_from_slice(&20.0f32.to_le_bytes());
+
+    let mut j_spring = [0u8; 16];
+    j_spring[0..4].copy_from_slice(&43u32.to_le_bytes());
+    j_spring[4..8].copy_from_slice(&2u32.to_le_bytes());
+    j_spring[8..12].copy_from_slice(&1.0f32.to_le_bytes());
+
+    let mut spring = [0u8; 16];
+    spring[0..4].copy_from_slice(&43u32.to_le_bytes());
+    spring[4..8].copy_from_slice(&100.0f32.to_le_bytes());
+    spring[8..12].copy_from_slice(&5.0f32.to_le_bytes());
+
+    // Entity 1 and 3 are spawned without rigid bodies.
+    e.process_commands(&[
+        spawn2d(0), body(0, 0), collider(0, 0, 1.0, 0.0),
+        spawn2d(1),
+        spawn2d(2), body(2, 0), collider(2, 0, 1.0, 0.0),
+        spawn2d(3),
+        cmd(CommandType::CreateRevoluteJoint, 0, j_rev),
+        cmd(CommandType::SetJointMotor, 0, motor),
+        cmd(CommandType::CreateSpringJoint, 3, j_spring),
+        cmd(CommandType::SetSpringParams, 3, spring),
+    ]);
+    assert_eq!(e.physics.pending_joints.len(), 2);
+    assert_eq!(e.physics.pending_joint_overrides.len(), 2);
+
+    e.update(FIXED_DT);
+    assert!(e.physics.pending_joints.is_empty());
+    assert!(
+        e.physics.pending_joint_overrides.is_empty(),
+        "pending_joint_overrides must be drained even when an endpoint body is missing"
+    );
+    assert!(e.physics.joint_map.is_empty());
+    assert!(e.physics.impulse_joint_set.is_empty());
+}
+
+#[test]
+fn p64_spatial_queries_reject_invalid_bounds_and_non_finite_inputs() {
+    let mut e = world_of(0.0, 0.0, 1.0);
+    e.process_commands(&[
+        spawn2d(1), setpos(1, 0.0, 0.0), body(1, 1), collider(1, 1, 4.0, 4.0),
+    ]);
+    e.update(FIXED_DT);
+
+    // Baseline valid queries hit entity 1.
+    assert_eq!(e.physics_raycast(-5.0, 0.0, 1.0, 0.0, 20.0, 0, 0, 0), 1);
+    assert_eq!(e.physics_overlap_aabb(-3.0, -3.0, 3.0, 3.0, 0, 0, 0), 1);
+    assert_eq!(e.physics_overlap_results(), vec![1]);
+    assert_eq!(e.physics_overlap_circle(0.0, 0.0, 2.0, 0, 0, 0), 1);
+    assert_eq!(e.physics_overlap_results(), vec![1]);
+
+    // Invalid raycasts return -1 without panicking.
+    assert_eq!(e.physics_raycast(f32::NAN, 0.0, 1.0, 0.0, 20.0, 0, 0, 0), -1);
+    assert_eq!(e.physics_raycast(0.0, f32::INFINITY, 1.0, 0.0, 20.0, 0, 0, 0), -1);
+    assert_eq!(e.physics_raycast(0.0, 0.0, f32::NAN, 0.0, 20.0, 0, 0, 0), -1);
+    assert_eq!(e.physics_raycast(0.0, 0.0, 1.0, 0.0, -1.0, 0, 0, 0), -1);
+    assert_eq!(e.physics_raycast(0.0, 0.0, 1.0, 0.0, f32::NAN, 0, 0, 0), -1);
+    assert_eq!(e.physics_raycast(0.0, 0.0, 0.0, 0.0, 20.0, 0, 0, 0), -1);
+
+    // Invalid overlap_aabb clears overlap_results and returns 0 without panicking.
+    assert_eq!(e.physics_overlap_aabb(-3.0, -3.0, 3.0, 3.0, 0, 0, 0), 1);
+    assert_eq!(e.physics_overlap_aabb(5.0, -3.0, -5.0, 3.0, 0, 0, 0), 0);
+    assert!(e.physics_overlap_results().is_empty());
+
+    assert_eq!(e.physics_overlap_aabb(-3.0, -3.0, 3.0, 3.0, 0, 0, 0), 1);
+    assert_eq!(e.physics_overlap_aabb(-3.0, 5.0, 3.0, -5.0, 0, 0, 0), 0);
+    assert!(e.physics_overlap_results().is_empty());
+
+    assert_eq!(e.physics_overlap_aabb(-3.0, -3.0, 3.0, 3.0, 0, 0, 0), 1);
+    assert_eq!(e.physics_overlap_aabb(f32::NAN, -3.0, 3.0, 3.0, 0, 0, 0), 0);
+    assert!(e.physics_overlap_results().is_empty());
+
+    assert_eq!(e.physics_overlap_aabb(-3.0, -3.0, 3.0, 3.0, 0, 0, 0), 1);
+    assert_eq!(e.physics_overlap_aabb(-3.0, -3.0, f32::INFINITY, 3.0, 0, 0, 0), 0);
+    assert!(e.physics_overlap_results().is_empty());
+
+    // Invalid overlap_circle clears overlap_results and returns 0 without panicking.
+    for (cx, cy, r) in [
+        (0.0, 0.0, f32::NAN),
+        (0.0, 0.0, f32::INFINITY),
+        (0.0, 0.0, -1.0),
+        (0.0, 0.0, 0.0),
+        (f32::NAN, 0.0, 2.0),
+        (0.0, f32::NEG_INFINITY, 2.0),
+    ] {
+        assert_eq!(e.physics_overlap_circle(0.0, 0.0, 2.0, 0, 0, 0), 1);
+        assert_eq!(e.physics_overlap_circle(cx, cy, r, 0, 0, 0), 0);
+        assert!(e.physics_overlap_results().is_empty());
+    }
+
+    // Valid queries continue working afterwards.
+    assert_eq!(e.physics_raycast(-5.0, 0.0, 1.0, 0.0, 20.0, 0, 0, 0), 1);
+    assert_eq!(e.physics_overlap_aabb(-3.0, -3.0, 3.0, 3.0, 0, 0, 0), 1);
+    assert_eq!(e.physics_overlap_circle(0.0, 0.0, 2.0, 0, 0, 0), 1);
+}
+
+#[test]
+fn p65_orphan_create_collider_increments_rejected_command_count() {
+    let mut e = world_of(0.0, 0.0, 1.0);
+    let mut seg = [0u8; 16];
+    seg[0..4].copy_from_slice(&(-1.0f32).to_le_bytes());
+    seg[8..12].copy_from_slice(&1.0f32.to_le_bytes());
+    e.process_commands(&[
+        spawn2d(0),
+        collider(0, 0, 1.0, 0.0),
+        spawn2d(1),
+        cmd(CommandType::CreateSegmentCollider, 1, seg),
+    ]);
+    let before = e.rejected_command_count();
+    e.update(FIXED_DT);
+
+    assert_eq!(e.physics.collider_set.len(), 0);
+    assert!(e.physics.pending_colliders.is_empty());
+    assert_eq!(
+        e.rejected_command_count(),
+        before + 2,
+        "orphan CreateCollider / CreateSegmentCollider without a rigid body must increment rejected_command_count"
+    );
+}
+
+#[test]
+fn p66_removed_colliders_are_capped_when_stepped_zero_ticks() {
+    let mut e = world_of(0.0, 0.0, 1.0);
+    const TOTAL: u32 = 1500;
+    let mut spawn_cmds = Vec::with_capacity(TOTAL as usize * 4);
+    for id in 0..TOTAL {
+        spawn_cmds.push(spawn2d(id));
+        spawn_cmds.push(setpos(id, id as f32 * 10.0, 0.0));
+        spawn_cmds.push(body(id, 1));
+        spawn_cmds.push(collider(id, 0, 0.5, 0.0));
+    }
+    e.process_commands(&spawn_cmds);
+    e.update(FIXED_DT);
+    assert_eq!(e.physics.collider_set.len(), TOTAL as usize);
+
+    // Despawn all 1500 colliders across zero-tick updates; removed_colliders and
+    // collider_to_entity must stay bounded instead of growing unboundedly.
+    for chunk_start in (0..TOTAL).step_by(100) {
+        let despawns: Vec<Command> = (chunk_start..chunk_start + 100).map(despawn).collect();
+        e.process_commands(&despawns);
+        e.update(0.0);
+    }
+
+    assert!(e.physics.collider_set.is_empty());
+    assert!(
+        e.physics.removed_colliders.len() <= 1024,
+        "removed_colliders must be capped on zero-tick frames, got {}",
+        e.physics.removed_colliders.len()
+    );
+    assert!(
+        e.physics.collider_to_entity.len() <= 1024,
+        "collider_to_entity stale entries must be evicted with removed_colliders cap, got {}",
+        e.physics.collider_to_entity.len()
+    );
+
+    // Next real step drains whatever remained inside the cap.
+    e.update(FIXED_DT);
+    assert!(e.physics.removed_colliders.is_empty());
+    assert!(e.physics.collider_to_entity.is_empty());
+}

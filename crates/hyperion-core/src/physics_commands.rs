@@ -673,7 +673,7 @@ fn remove_live_collider(ext_id: u32, physics: &mut HyperionPhysicsWorld) {
             )
             .is_some()
     {
-        physics.removed_colliders.push(h);
+        physics.record_removed_collider(h);
     }
 }
 
@@ -685,6 +685,7 @@ fn remove_body_and_colliders(ext_id: u32, physics: &mut HyperionPhysicsWorld) ->
     if let Some(rb) = physics.rigid_body_set.get(body_handle) {
         physics.removed_colliders.extend_from_slice(rb.colliders());
     }
+    physics.enforce_removed_colliders_cap();
     physics.rigid_body_set.remove(
         body_handle,
         &mut physics.island_manager,

@@ -251,6 +251,8 @@ mod world {
         pub max_force_direction_y: f32,     // 4B
     }  // 20 bytes total, naturally aligned
 
+    pub const MAX_REMOVED_COLLIDERS: usize = 1024;
+
     pub const QUERY_EXCLUDE_SENSORS: u32 = 1 << 0;
     pub const QUERY_USE_GROUPS: u32 = 1 << 1;
     pub const QUERY_USE_EXCLUDE: u32 = 1 << 2;
@@ -511,6 +513,25 @@ mod world {
             });
         }
 
+        /// Queue a removed collider handle for `collider_to_entity` cleanup on
+        /// the next `step()`, evicting the oldest entries if `MAX_REMOVED_COLLIDERS`
+        /// is exceeded while the simulation runs zero ticks.
+        pub fn record_removed_collider(&mut self, handle: ColliderHandle) {
+            self.removed_colliders.push(handle);
+            self.enforce_removed_colliders_cap();
+        }
+
+        /// Evict oldest `removed_colliders` and their `collider_to_entity` map
+        /// entries whenever the queue exceeds `MAX_REMOVED_COLLIDERS`.
+        pub fn enforce_removed_colliders_cap(&mut self) {
+            if self.removed_colliders.len() > MAX_REMOVED_COLLIDERS {
+                let excess = self.removed_colliders.len() - MAX_REMOVED_COLLIDERS;
+                for handle in self.removed_colliders.drain(..excess) {
+                    self.collider_to_entity.remove(&handle);
+                }
+            }
+        }
+
         /// Advance the physics simulation by one integration step.
         ///
         /// Drains Rapier event channels and translates ColliderHandle pairs
@@ -607,8 +628,17 @@ mod world {
             // 2026-07 audit (P1-14) both were implicitly scaled by |dir|, so an
             // un-normalised direction produced hits well past the requested
             // maximum distance.
+            if !ox.is_finite()
+                || !oy.is_finite()
+                || !dx.is_finite()
+                || !dy.is_finite()
+                || !max_toi.is_finite()
+                || max_toi < 0.0
+            {
+                return -1;
+            }
             let len = (dx * dx + dy * dy).sqrt();
-            if !len.is_finite() || len <= f32::EPSILON || !max_toi.is_finite() {
+            if !len.is_finite() || len <= f32::EPSILON {
                 return -1;
             }
             let ray = Ray::new(Vector::new(ox, oy), Vector::new(dx / len, dy / len));
@@ -652,6 +682,15 @@ mod world {
             filter: QueryFilter<'_>,
         ) -> u32 {
             self.overlap_results.clear();
+            if !min_x.is_finite()
+                || !min_y.is_finite()
+                || !max_x.is_finite()
+                || !max_y.is_finite()
+                || min_x > max_x
+                || min_y > max_y
+            {
+                return 0;
+            }
             let aabb = Aabb::new(Vector::new(min_x, min_y), Vector::new(max_x, max_y));
             // NOTE: broad-phase conservative — a rotated or round collider whose
             // AABB overlaps but whose actual shape does not is still reported.
@@ -692,6 +731,9 @@ mod world {
             filter: QueryFilter<'_>,
         ) -> u32 {
             self.overlap_results.clear();
+            if !cx.is_finite() || !cy.is_finite() || !radius.is_finite() || radius <= 0.0 {
+                return 0;
+            }
             let shape = Ball::new(radius);
             let pose = Pose::translation(cx, cy);
             {
@@ -816,6 +858,7 @@ pub fn physics_sync_pre(
         let queued = std::mem::take(&mut physics.pending_colliders);
         for (ext_id, pending) in queued {
             let Some(&body_handle) = physics.body_handles.get(&ext_id) else {
+                store.entity_map.note_rejected_id();
                 continue;
             };
             if let Some(builder) = build_collider_shape(&pending) {
@@ -827,6 +870,8 @@ pub fn physics_sync_pre(
                 );
                 physics.collider_to_entity.insert(col_handle, ext_id);
                 physics.collider_handles.insert(ext_id, col_handle);
+            } else {
+                store.entity_map.note_rejected_id();
             }
         }
     }
@@ -931,9 +976,11 @@ pub fn physics_sync_pre(
     // Pass 4: Consume pending joints (AFTER all bodies exist in Rapier)
     for pending in physics.pending_joints.drain(..) {
         let Some(&handle_a) = physics.body_handles.get(&pending.entity_a_ext) else {
+            physics.pending_joint_overrides.remove(&pending.joint_id);
             continue;
         };
         let Some(&handle_b) = physics.body_handles.get(&pending.entity_b_ext) else {
+            physics.pending_joint_overrides.remove(&pending.joint_id);
             continue;
         };
 
@@ -1031,7 +1078,8 @@ pub fn physics_sync_pre(
             &physics.collider_set,
             QueryFilter::default()
                 .exclude_sensors()
-                .exclude_rigid_body(body_handle),
+                .exclude_rigid_body(body_handle)
+                .groups(collider.collision_groups()),
         );
 
         let desired = Vector::new(dx, dy);
@@ -1114,7 +1162,8 @@ fn build_collider_shape(pending: &PendingCollider) -> Option<rapier2d::prelude::
         }
         3 => {
             // params are (ax, ay, bx, by) — matches `collider('segment', { ax, ay, bx, by })`.
-            if !(p.iter().all(|v| v.is_finite()) && (p[2] - p[0]).hypot(p[3] - p[1]) > 0.0) {
+            let seg_len = (p[2] - p[0]).hypot(p[3] - p[1]);
+            if !(p.iter().all(|v| v.is_finite()) && seg_len.is_finite() && seg_len > 0.0) {
                 return None;
             }
             ColliderBuilder::segment(Vector::new(p[0], p[1]), Vector::new(p[2], p[3]))
@@ -1526,8 +1575,8 @@ pub mod snapshot {
         if !config.is_valid() {
             return false;
         }
-        physics.gravity = config.gravity;
-        physics.integration_parameters.length_unit = config.units_per_meter;
+        let mut new_physics = HyperionPhysicsWorld::with_config(config);
+        let mut controlled_slots = Vec::new();
 
         // ── Bodies ──
         let body_count = read!(u32);
@@ -1545,9 +1594,14 @@ pub mod snapshot {
             let lin_damping = read!(f32);
             let ang_damping = read!(f32);
 
-            let Some(slot) = store.slot_of(ext_id) else {
-                continue;
-            };
+            if ![tx, ty, rot, lvx, lvy, angv, gravity_scale, lin_damping, ang_damping]
+                .iter()
+                .all(|v| v.is_finite())
+                || lin_damping < 0.0
+                || ang_damping < 0.0
+            {
+                return false;
+            }
 
             let builder = match body_type {
                 0 => RigidBodyBuilder::dynamic(),
@@ -1556,6 +1610,11 @@ pub mod snapshot {
                 3 => RigidBodyBuilder::kinematic_velocity_based(),
                 _ => return false,
             };
+
+            let Some(slot) = store.slot_of(ext_id) else {
+                continue;
+            };
+
             let rb = builder
                 .translation(Vector::new(tx, ty))
                 .rotation(rot)
@@ -1567,12 +1626,12 @@ pub mod snapshot {
                 .ccd_enabled(flags & 2 != 0)
                 .build();
 
-            let handle = physics.rigid_body_set.insert(rb);
+            let handle = new_physics.rigid_body_set.insert(rb);
             if flags & 1 != 0 {
-                physics.rigid_body_set[handle].sleep();
+                new_physics.rigid_body_set[handle].sleep();
             }
-            physics.body_handles.insert(ext_id, handle);
-            store.set_physics_controlled(slot, true);
+            new_physics.body_handles.insert(ext_id, handle);
+            controlled_slots.push(slot);
         }
 
         // ── Colliders ──
@@ -1592,25 +1651,52 @@ pub mod snapshot {
             let filter = read!(u32);
             let active_events = read!(u32);
 
-            if store.slot_of(ext_id).is_none() {
-                continue;
-            };
-            let Some(&body_handle) = physics.body_handles.get(&ext_id) else {
-                continue;
-            };
+            if ![p0, p1, p2, p3, density, friction, restitution]
+                .iter()
+                .all(|v| v.is_finite())
+                || density < 0.0
+                || friction < 0.0
+                || restitution < 0.0
+            {
+                return false;
+            }
 
             let builder = match shape_type {
-                0 => ColliderBuilder::ball(p0),
-                1 => ColliderBuilder::cuboid(p0, p1),
-                2 => ColliderBuilder::capsule_y(p0, p1),
+                0 => {
+                    if p0 <= 0.0 {
+                        return false;
+                    }
+                    ColliderBuilder::ball(p0)
+                }
+                1 => {
+                    if p0 <= 0.0 || p1 <= 0.0 {
+                        return false;
+                    }
+                    ColliderBuilder::cuboid(p0, p1)
+                }
+                2 => {
+                    if p0 <= 0.0 || p1 <= 0.0 {
+                        return false;
+                    }
+                    ColliderBuilder::capsule_y(p0, p1)
+                }
                 3 => {
-                    if !([p0, p1, p2, p3].iter().all(|v| v.is_finite()) && (p2 - p0).hypot(p3 - p1) > 0.0) {
+                    let seg_len = (p2 - p0).hypot(p3 - p1);
+                    if !seg_len.is_finite() || seg_len <= 0.0 {
                         return false;
                     }
                     ColliderBuilder::segment(Vector::new(p0, p1), Vector::new(p2, p3))
                 }
                 _ => return false,
             };
+
+            if store.slot_of(ext_id).is_none() {
+                continue;
+            };
+            let Some(&body_handle) = new_physics.body_handles.get(&ext_id) else {
+                continue;
+            };
+
             let collider = builder
                 .sensor(is_sensor != 0)
                 .active_collision_types(collision_types_for(is_sensor != 0))
@@ -1625,14 +1711,14 @@ pub mod snapshot {
                 .active_events(ActiveEvents::from_bits_truncate(active_events))
                 .build();
 
-            let col_handle = physics.collider_set.insert_with_parent(
+            let col_handle = new_physics.collider_set.insert_with_parent(
                 collider,
                 body_handle,
-                &mut physics.rigid_body_set,
+                &mut new_physics.rigid_body_set,
             );
 
-            physics.collider_to_entity.insert(col_handle, ext_id);
-            physics.collider_handles.insert(ext_id, col_handle);
+            new_physics.collider_to_entity.insert(col_handle, ext_id);
+            new_physics.collider_handles.insert(ext_id, col_handle);
         }
 
         // ── Joints ──
@@ -1654,6 +1740,12 @@ pub mod snapshot {
             let coupled = read!(u8);
             let contacts = read!(u8);
 
+            if kind > types::JOINT_KIND_SPRING
+                || ![f1x, f1y, f1a, f2x, f2y, f2a].iter().all(|v| v.is_finite())
+            {
+                return false;
+            }
+
             let mut motors = [JointMotor::default(); AXES];
             let mut limits = [JointLimits::default(); AXES];
             for i in 0..AXES {
@@ -1669,18 +1761,35 @@ pub mod snapshot {
                 };
                 limits[i].min = read!(f32);
                 limits[i].max = read!(f32);
-            }
 
-            let (Some(&ha), Some(&hb)) = (
-                physics.body_handles.get(&entity_a),
-                physics.body_handles.get(&entity_b),
-            ) else {
-                continue;
-            };
+                if ![
+                    motors[i].target_vel,
+                    motors[i].target_pos,
+                    motors[i].stiffness,
+                    motors[i].damping,
+                    motors[i].max_force,
+                    limits[i].min,
+                    limits[i].max,
+                ]
+                .iter()
+                .all(|v| v.is_finite())
+                    || limits[i].min > limits[i].max
+                {
+                    return false;
+                }
+            }
 
             let Some(locked_axes) = JointAxesMask::from_bits(locked) else {
                 return false;
             };
+
+            let (Some(&ha), Some(&hb)) = (
+                new_physics.body_handles.get(&entity_a),
+                new_physics.body_handles.get(&entity_b),
+            ) else {
+                continue;
+            };
+
             let mut data = GenericJoint::new(locked_axes);
             data.local_frame1 = Pose::new(Vector::new(f1x, f1y), f1a);
             data.local_frame2 = Pose::new(Vector::new(f2x, f2y), f2a);
@@ -1691,15 +1800,15 @@ pub mod snapshot {
             data.motors = motors;
             data.limits = limits;
 
-            let handle = physics.impulse_joint_set.insert(ha, hb, data, true);
-            physics.joint_map.insert(
+            let handle = new_physics.impulse_joint_set.insert(ha, hb, data, true);
+            new_physics.joint_map.insert(
                 joint_id,
                 JointEntry { handle, entity_a, entity_b, kind },
             );
         }
 
         // ── Character controllers ──
-        let default_up = physics.default_character_up();
+        let default_up = new_physics.default_character_up();
         let cc_count = read!(u32);
         for _ in 0..cc_count {
             let ext_id = read!(u32);
@@ -1710,6 +1819,18 @@ pub mod snapshot {
             let step_w = read!(f32);
             let snap_d = read!(f32);
             let state = read!(u8);
+
+            if !climb.is_finite()
+                || !slide_angle.is_finite()
+                || !step_h.is_finite()
+                || step_h < 0.0
+                || !step_w.is_finite()
+                || step_w < 0.0
+                || !snap_d.is_finite()
+                || snap_d < 0.0
+            {
+                return false;
+            }
 
             let (up, up_explicit) = if version >= 4 {
                 let ux = read!(f32);
@@ -1759,7 +1880,7 @@ pub mod snapshot {
                 ..Default::default()
             };
 
-            physics.character_map.insert(
+            new_physics.character_map.insert(
                 ext_id,
                 CharacterEntry {
                     controller,
@@ -1773,7 +1894,14 @@ pub mod snapshot {
         }
 
         // The entire section must have been consumed.
-        r.cursor == section.len()
+        if r.cursor != section.len() {
+            return false;
+        }
+        for slot in controlled_slots {
+            store.set_physics_controlled(slot, true);
+        }
+        *physics = new_physics;
+        true
     }
 }
 
