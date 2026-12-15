@@ -9,8 +9,8 @@ export interface DebugCameraOptions {
 }
 
 export function debugCameraPlugin(options?: DebugCameraOptions): HyperionPlugin {
-  const moveSpeed = options?.moveSpeed ?? 300;
-  const zoomSpeed = options?.zoomSpeed ?? 0.1;
+  const moveSpeed = options?.moveSpeed ?? 10;
+  const zoomSpeed = options?.zoomSpeed ?? 0.001;
   const enableKey = options?.enableKey ?? 'F1';
 
   return {
@@ -32,13 +32,12 @@ export function debugCameraPlugin(options?: DebugCameraOptions): HyperionPlugin 
       };
 
       let enabled = true;
-      let camX = engine.cam.x;
-      let camY = engine.cam.y;
 
       const unsubKey = engine.input.onKey(enableKey, () => { enabled = !enabled; });
       const unsubScroll = engine.input.onScroll((_dx, dy) => {
         if (!enabled) return;
-        engine.cam.zoom(engine.cam.zoomLevel * (1 - dy * zoomSpeed));
+        const nextZoom = Math.min(100, Math.max(0.01, engine.cam.zoomLevel * Math.exp(-dy * zoomSpeed)));
+        engine.cam.zoom(nextZoom);
       });
 
       const hook: HookFn = (dt) => {
@@ -49,9 +48,8 @@ export function debugCameraPlugin(options?: DebugCameraOptions): HyperionPlugin 
         if (engine.input.isKeyDown('KeyA') || engine.input.isKeyDown('ArrowLeft'))  dx -= moveSpeed * dt;
         if (engine.input.isKeyDown('KeyD') || engine.input.isKeyDown('ArrowRight')) dx += moveSpeed * dt;
         if (dx !== 0 || dy !== 0) {
-          camX += dx;
-          camY += dy;
-          engine.cam.position(camX, camY, 0);
+          const zoom = Math.max(0.01, engine.cam.zoomLevel);
+          engine.cam.position(engine.cam.x + dx / zoom, engine.cam.y + dy / zoom, 0);
         }
       };
 
