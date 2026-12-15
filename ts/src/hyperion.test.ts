@@ -427,6 +427,49 @@ describe('Hyperion', () => {
     const engine = Hyperion.fromParts(defaultConfig(), mockBridge(), mockRenderer());
     engine.resize(1920, 1080);
     expect(engine.cam.zoomLevel).toBe(1.0);
+    const vp = engine.cam.viewProjection;
+    const expectedWidth = 20 * (1920 / 1080);
+    expect(vp[0]).toBeCloseTo(2 / expectedWidth, 6);
+    expect(vp[5]).toBeCloseTo(2 / 20, 6);
+    expect(vp[10]).toBeCloseTo(-1 / 1001, 6);
+    expect(vp[14]).toBeCloseTo(1 / 1001, 6);
+  });
+
+  it('resize() preserves custom setOrthographic height, near/far, and zoom while scaling width by aspect', () => {
+    const engine = Hyperion.fromParts(defaultConfig(), mockBridge(), mockRenderer());
+    engine.cam.setOrthographic(1280, 720, -10, 500);
+    engine.cam.zoom(2);
+    engine.resize(1920, 1080);
+
+    const vp16x9 = engine.cam.viewProjection;
+    const expectedWidth16x9 = 720 * (1920 / 1080);
+    expect(vp16x9[0]).toBeCloseTo(2 / (expectedWidth16x9 / 2), 6);
+    expect(vp16x9[5]).toBeCloseTo(2 / (720 / 2), 6);
+    expect(vp16x9[10]).toBeCloseTo(-1 / 510, 6);
+    expect(vp16x9[14]).toBeCloseTo(10 / 510, 6);
+
+    // Non-16:9 aspect scales width from custom height 720 while preserving height, near/far, and zoom
+    engine.resize(900, 900);
+    const vpSquare = engine.cam.viewProjection;
+    expect(vpSquare[0]).toBeCloseTo(2 / (720 / 2), 6);
+    expect(vpSquare[5]).toBeCloseTo(2 / (720 / 2), 6);
+    expect(vpSquare[10]).toBeCloseTo(-1 / 510, 6);
+    expect(vpSquare[14]).toBeCloseTo(10 / 510, 6);
+  });
+
+  it('resize() repaints once when paused in Mode B/C with latestRenderState, and skips repaint when unpaused', () => {
+    const bridge = mockBridge();
+    bridge.latestRenderState = makeRenderState();
+    const renderer = mockRenderer();
+    const engine = Hyperion.fromParts(defaultConfig(), bridge, renderer);
+
+    engine.resize(1280, 720);
+    expect(renderer.render).not.toHaveBeenCalled();
+
+    engine.pause();
+    engine.resize(1920, 1080);
+    expect(renderer.render).toHaveBeenCalledTimes(1);
+    expect(renderer.render).toHaveBeenCalledWith(bridge.latestRenderState, expect.anything(), 0, false);
   });
 
   it('compact() is callable', () => {

@@ -3,7 +3,7 @@ import {
   selectExecutionMode,
   ExecutionMode,
 } from './capabilities';
-import type { EngineBridge, BridgeOptions } from './worker-bridge';
+import type { EngineBridge, BridgeOptions, GPURenderState } from './worker-bridge';
 import {
   createWorkerBridge,
   createDirectBridge,
@@ -850,8 +850,9 @@ export class Hyperion implements Disposable {
 
   /**
    * Update the camera projection for a new viewport size.
-   * Uses a fixed vertical extent of 20 world units, scaling
-   * the horizontal extent by aspect ratio.
+   * Uses a fixed vertical extent of 20 world units (or preserves any
+   * custom height, near/far planes, and zoom set via `cam.setOrthographic`),
+   * scaling the horizontal extent by aspect ratio.
    */
   resize(width: number, height: number): void {
     this.checkDestroyed();
@@ -861,7 +862,12 @@ export class Hyperion implements Disposable {
     this.viewportWidth = width;
     this.viewportHeight = height;
     const aspect = width / height;
-    this.cameraApi.setOrthographic(20 * aspect, 20);
+    if (this.cameraApi.hasCustomOrtho) {
+      const h = this.cameraApi.orthoHeight;
+      this.cameraApi.setOrthographic(h * aspect, h, this.cameraApi.near, this.cameraApi.far);
+    } else {
+      this.cameraApi.applyDefaultOrthographic(20 * aspect, 20);
+    }
     // In Mode A the canvas is owned by the render worker — forward resize there.
     // In Mode B/C the main thread owns the canvas — set dimensions directly.
     if (this.bridge.resize) {
@@ -871,6 +877,10 @@ export class Hyperion implements Disposable {
       this.config.canvas.height = height;
     }
     this.syncRenderWorkerState();
+    // Mode B/C skips ticks while paused; repaint immediately so the resized swapchain is not stale.
+    if (this.renderer && this.loop.paused && this.bridge.latestRenderState) {
+      this.renderFrame(this.bridge.latestRenderState, 0);
+    }
   }
 
   /**
@@ -1184,27 +1194,36 @@ export class Hyperion implements Disposable {
     // An empty world renders too: the frame is the clear. Skipping it left the
     // last image on screen after the last entity was destroyed.
     if (this.renderer && state) {
-      let patchedImmediate = false;
-      if (state.entityIds && this.immediateState.count > 0) {
-        patchedImmediate = this.immediateState.patchAndCapture(
-          state.transforms,
-          state.bounds,
-          state.entityIds,
-          state.entityCount,
-        );
-      }
-      const forceFull = patchedImmediate || this.hadImmediateOverrides;
-      this.hadImmediateOverrides = patchedImmediate;
-      this.renderer.render(state, this.camera, dt, forceFull);
-      if (patchedImmediate) {
-        this.immediateState.restore(state.transforms, state.bounds);
-      }
+      this.renderFrame(state, dt);
     }
     this.inputManager.resetFrame();
 
     // Read WASM-extrapolated listener position from render state
     if (state && this.audioManager.isInitialized) {
       this.audioManager.setListenerPosition(state.listenerX, state.listenerY);
+    }
+  }
+
+  /** Render one frame through the main-thread renderer, applying and restoring any immediate overrides. */
+  private renderFrame(state: GPURenderState, dt: number): void {
+    if (!this.renderer) return;
+    let patchedImmediate = false;
+    if (state.entityIds && this.immediateState.count > 0) {
+      patchedImmediate = this.immediateState.patchAndCapture(
+        state.transforms,
+        state.bounds,
+        state.entityIds,
+        state.entityCount,
+      );
+    }
+    const forceFull = patchedImmediate || this.hadImmediateOverrides;
+    this.hadImmediateOverrides = patchedImmediate;
+    try {
+      this.renderer.render(state, this.camera, dt, forceFull);
+    } finally {
+      if (patchedImmediate) {
+        this.immediateState.restore(state.transforms, state.bounds);
+      }
     }
   }
 
