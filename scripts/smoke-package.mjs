@@ -241,7 +241,7 @@ declare global {
 
 window.__smokeRun = async () => {
   const canvas = document.getElementById('c') as HTMLCanvasElement;
-  const cfg: HyperionConfig = { canvas, preferredMode: 'B', maxEntities: 1024 };
+  const cfg: HyperionConfig = { canvas, preferredMode: 'auto', maxEntities: 1024 };
   const engine = await Hyperion.create(cfg);
   const e = engine.spawn({ mode: '2d' }).position(0, 0).scale(1, 1);
   engine.start();
