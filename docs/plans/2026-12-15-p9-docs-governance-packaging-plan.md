@@ -1,6 +1,6 @@
 # Piano Esecutivo Milestone 10 (`P9`): Governance Documentale & Packaging npm / `.d.ts`
 
-**Stato:** In corso (branch `feat/p9-docs-governance-packaging`, base `master` `1cbef93`)  
+**Stato:** **COMPLETATO** (branch `feat/p9-docs-governance-packaging` @ `69fbab3`, merge `--no-ff` su `master` @ `c6d0443`, evidenze [`docs/plans/assets/2026-12-15-p9/README.md`](assets/2026-12-15-p9/README.md))  
 **Riferimento roadmap:** [`2026-12-07-post-round-architectural-roadmap.md` §P9](file:///home/edoardo/Code/HyperionEngine/docs/plans/2026-12-07-post-round-architectural-roadmap.md#L238-L249)  
 **Autorità:** `hyperion-masterplan.md` (nessuna nuova deviazione introdotta da P9; resta invariato il default Mode B di `P8a` fino a `P8b`).
 

@@ -49,8 +49,8 @@ I punti della roadmap in cui una soluzione progettata da zero massimizza il cont
 | **5°** | **P5** | Single Source of Truth protocollo/layout & pulizia `HyperionConfig` | Cross-layer Rust/TS/WGSL, API pubblica | **completato** (`master` @ `842cf25`, 2026-12-14) | `P2` / `P3` (prima di `P6` bucket cull e `P9`) |
 | **5°–6°** | **P5b** | ABI WASM `extern "C"` pura + loader ESM custom (rimozione `wasm-bindgen` / `wasm-pack`) | `lib.rs` FFI, `wasm-loader.ts`, Scratch Buffer, Build | **completato** (`master` @ `2327f73`, 2026-12-14) | `P5` (prepara `P6` comandi zero-malloc e `P9` packaging) |
 | **6°** | **P6** | Trasporto pooled zero-churn, `ScatterPass` in A/B/C, VRAM dinamica & `gpu_light_slots` | Bridge, Worker, GPU Memory, Lighting CPU | **completato** (`master` @ `677fd06`, 2026-12-14) | `P3` + `P5` (`P5b` consigliato) |
-| **7°** | **P9** | Governance documentale & packaging npm / `.d.ts` (Core + Game Kit) | Packaging, Docs, API pubblica stabile | **da fare** *(prossimo passo)* | `P5` + `P5b` + `P7` |
-| **8°** | **P8b** | RenderWorker Command Channel & parità completa Mode A (Mode A completa) | Mode A Full Isolation | **da fare** *(opzionale / target desktop)* | `P6` + `P7` |
+| **7°** | **P9** | Governance documentale & packaging npm / `.d.ts` (Core + Game Kit) | Packaging, Docs, API pubblica stabile | **completato** (`master` @ `c6d0443`, 2026-12-15) | `P5` + `P5b` + `P7` |
+| **8°** | **P8b** | RenderWorker Command Channel & parità completa Mode A (Mode A completa) | Mode A Full Isolation | **da fare** *(opzionale / target desktop — unico step residuo)* | `P6` + `P7` |
 
 Sequenza consigliata (Milestone):
 1. **Milestone 1–2:** chiudere il giro aperto **`P2`** (`8b → 8c → 10 → 9`).
@@ -237,7 +237,7 @@ Sequenza consigliata (Milestone):
 
 ### P9 — Governance Documentale & Packaging per l'Ecosistema Core + Game Kit
 
-- [ ] **Stato:** **da fare** *(Prerequisito: `P5` + `P7`)*
+- [x] **Stato:** **COMPLETATO** (`master` @ `c6d0443`, branch `feat/p9-docs-governance-packaging` @ `69fbab3`, 2026-12-15; piano [`2026-12-15-p9-docs-governance-packaging-plan.md`](2026-12-15-p9-docs-governance-packaging-plan.md), evidenze [`docs/plans/assets/2026-12-15-p9/README.md`](assets/2026-12-15-p9/README.md): `PLAN_DOC_SYNC.md` archiviato, `PROJECT_ARCHITECTURE.md` 89 righe, `.nvmrc` `24`, `build-lib.mjs` ESM + `.d.ts` con `@webgpu/types` `preserve="true"` + `hyperionVite()`, `exports` map in `ts/package.json` `license: "MIT"`, `smoke-package.mjs` tarball `1,041,015 B` / `117` file + `tsc` strict + Node 24 ESM + Vite consumer build, `preflight.sh --full` 16/16 verdi, AMD Phoenix1 WebGPU `amd / rdna-3` `mode: "B"` `crossOriginIsolated: true` con 0 errori). *(Prerequisito: `P5` + `P7`)*
 - **Problema risolto:** elimina il drift cronico tra più documenti architetturali e rende `HyperionEngine` consumabile come pacchetto pulito da applicazioni esterne e dal futuro Game Kit (`scelta (a)`).
 - **Azioni e moduli coinvolti (`PLAN_DOC_SYNC.md`, `PROJECT_ARCHITECTURE.md`, `CLAUDE.md`, `ts/package.json`, build/packaging):**
   - archiviare `PLAN_DOC_SYNC.md` e snellire `PROJECT_ARCHITECTURE.md` trasformandolo in una panoramica architetturale ad alto livello priva di contatori volatili (numeri di test o elenchi di file ridondanti), mantenendo `CLAUDE.md` + schema `P5` come riferimento operativo;
