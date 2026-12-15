@@ -79,10 +79,12 @@ pub enum CommandType {
     SetGravity = 57,
     SetVisible = 58,
     CreateSegmentCollider = 59,
+    ResetForces = 60,
+    AddTorque = 61,
 }
 
 /// One past the highest `CommandType` discriminant.
-pub const MAX_COMMAND_TYPE: u8 = 60;
+pub const MAX_COMMAND_TYPE: u8 = 62;
 
 impl CommandType {
     /// Try to convert a raw byte into a `CommandType`.
@@ -148,6 +150,8 @@ impl CommandType {
             57 => Some(Self::SetGravity),
             58 => Some(Self::SetVisible),
             59 => Some(Self::CreateSegmentCollider),
+            60 => Some(Self::ResetForces),
+            61 => Some(Self::AddTorque),
             _ => None,
         }
     }
@@ -215,6 +219,8 @@ impl CommandType {
             Self::SetGravity => 8,
             Self::SetVisible => 1,
             Self::CreateSegmentCollider => 16,
+            Self::ResetForces => 0,
+            Self::AddTorque => 4,
         }
     }
 
@@ -270,6 +276,8 @@ impl CommandType {
                 | Self::SetCharacterUp
                 | Self::SetGravity
                 | Self::CreateSegmentCollider
+                | Self::ResetForces
+                | Self::AddTorque
         )
     }
 }

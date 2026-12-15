@@ -28,6 +28,10 @@ function mockProducer(): BackpressuredProducer {
     createSegmentCollider: vi.fn(() => true),
     applyForce: vi.fn(() => true),
     applyImpulse: vi.fn(() => true),
+    applyTorque: vi.fn(() => true),
+    applyTorqueImpulse: vi.fn(() => true),
+    addTorque: vi.fn(() => true),
+    resetForces: vi.fn(() => true),
     setGravityScale: vi.fn(() => true),
     setLinearDamping: vi.fn(() => true),
     createRevoluteJoint: vi.fn((_eA: number, _eB: number, _ax: number, _ay: number) => ({
@@ -490,6 +494,25 @@ describe('EntityHandle', () => {
       const result = h.applyImpulse(200, 0);
       expect(result).toBe(h);
       expect(p.applyImpulse).toHaveBeenCalledWith(0, 200, 0);
+    });
+
+    it('resetForces, addTorque, applyTorqueImpulse, and applyTorque delegate to producer and return this', () => {
+      const p = mockProducer();
+      const h = new EntityHandle(4, p);
+      expect(h.resetForces()).toBe(h);
+      expect(h.addTorque(5.5)).toBe(h);
+      expect(h.applyTorqueImpulse(2.5)).toBe(h);
+      expect(h.applyTorque(1.5)).toBe(h);
+      expect(p.resetForces).toHaveBeenCalledWith(4);
+      expect(p.addTorque).toHaveBeenCalledWith(4, 5.5);
+      expect(p.applyTorqueImpulse).toHaveBeenCalledWith(4, 2.5);
+      expect(p.applyTorque).toHaveBeenCalledWith(4, 1.5);
+
+      h.destroy();
+      expect(() => h.resetForces()).toThrow('destroyed');
+      expect(() => h.addTorque(1)).toThrow('destroyed');
+      expect(() => h.applyTorqueImpulse(1)).toThrow('destroyed');
+      expect(() => h.applyTorque(1)).toThrow('destroyed');
     });
 
     it('gravityScale sends SetGravityScale', () => {

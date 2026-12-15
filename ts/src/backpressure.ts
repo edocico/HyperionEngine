@@ -610,16 +610,37 @@ export class BackpressuredProducer {
     return this.writeCommand(CommandType.SetCCDEnabled, entityId, new Uint8Array([enabled ? 1 : 0]));
   }
 
+  /** Apply a continuous force (persists across physics steps until {@link resetForces} is called). */
   applyForce(entityId: number, fx: number, fy: number): boolean {
     return this.writeCommand(CommandType.ApplyForce, entityId, new Float32Array([fx, fy]));
   }
 
+  /** Apply an instantaneous linear impulse. */
   applyImpulse(entityId: number, ix: number, iy: number): boolean {
     return this.writeCommand(CommandType.ApplyImpulse, entityId, new Float32Array([ix, iy]));
   }
 
-  applyTorque(entityId: number, torque: number): boolean {
-    return this.writeCommand(CommandType.ApplyTorque, entityId, new Float32Array([torque]));
+  /**
+   * Apply an instantaneous angular (torque) impulse (`CommandType.ApplyTorque`).
+   * Compatibility alias for {@link applyTorqueImpulse}; use {@link addTorque} for continuous torque.
+   */
+  applyTorque(entityId: number, torqueImpulse: number): boolean {
+    return this.applyTorqueImpulse(entityId, torqueImpulse);
+  }
+
+  /** Apply an instantaneous angular (torque) impulse (`CommandType.ApplyTorque`). */
+  applyTorqueImpulse(entityId: number, torqueImpulse: number): boolean {
+    return this.writeCommand(CommandType.ApplyTorque, entityId, new Float32Array([torqueImpulse]));
+  }
+
+  /** Apply a continuous torque (`CommandType.AddTorque`, persists until {@link resetForces} is called). */
+  addTorque(entityId: number, torque: number): boolean {
+    return this.writeCommand(CommandType.AddTorque, entityId, new Float32Array([torque]));
+  }
+
+  /** Reset accumulated continuous forces and torques on this body (preserves linear and angular velocity). */
+  resetForces(entityId: number): boolean {
+    return this.writeCommand(CommandType.ResetForces, entityId);
   }
 
   // ── Physics: collider overrides ──

@@ -2156,3 +2156,159 @@ fn p58_non_finite_or_negative_joint_params_are_rejected() {
     let (x1, y1) = pos_of(&e, 1);
     assert!(x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite());
 }
+
+// ─────────────────────────────────────────────────────────────────
+// Batch C0.4 Task 14: pending forces/impulses on creation + ResetForces + AddTorque.
+// ─────────────────────────────────────────────────────────────────
+
+fn linvel_of(e: &Engine, id: u32) -> (f32, f32) {
+    let h = e.physics.body_handles[&id];
+    let v = e.physics.rigid_body_set[h].linvel();
+    (v.x, v.y)
+}
+
+fn angvel_of(e: &Engine, id: u32) -> f32 {
+    let h = e.physics.body_handles[&id];
+    e.physics.rigid_body_set[h].angvel()
+}
+
+#[test]
+fn p59_same_frame_pending_impulse_force_and_torque_apply_on_first_tick() {
+    let mut e = world_of(0.0, 0.0, 1.0);
+    e.process_commands(&[
+        // Entity 0: impulse in the same frame as Spawn + CreateRigidBody + CreateCollider
+        spawn2d(0), setpos(0, 0.0, 0.0), body(0, 0), collider(0, 0, 1.0, 0.0), f2(CommandType::ApplyImpulse, 0, 10.0, 0.0),
+        // Entity 1: continuous force in the same frame as Spawn + CreateRigidBody + CreateCollider
+        spawn2d(1), setpos(1, 0.0, 50.0), body(1, 0), collider(1, 0, 1.0, 0.0), f2(CommandType::ApplyForce, 1, 20.0, 0.0),
+        // Entity 2: angular impulse in the same frame as Spawn + CreateRigidBody + CreateCollider
+        spawn2d(2), setpos(2, 0.0, 100.0), body(2, 0), collider(2, 0, 1.0, 0.0), f1(CommandType::ApplyTorque, 2, 5.0),
+    ]);
+
+    e.update(FIXED_DT);
+    let (vx_imp_1, _) = linvel_of(&e, 0);
+    let (vx_frc_1, _) = linvel_of(&e, 1);
+    let w_imp_1 = angvel_of(&e, 2);
+    assert!(vx_imp_1 > 0.0, "same-frame ApplyImpulse must produce vx > 0 on tick 1, got {vx_imp_1}");
+    assert!(pos_of(&e, 0).0 > 0.0, "same-frame ApplyImpulse must advance x on tick 1");
+    assert!(vx_frc_1 > 0.0, "same-frame ApplyForce must produce vx > 0 on tick 1, got {vx_frc_1}");
+    assert!(w_imp_1 > 0.0, "same-frame ApplyTorque impulse must produce angvel > 0 on tick 1, got {w_imp_1}");
+
+    // Tick 2 with no new commands: impulse stays constant, continuous force keeps accelerating.
+    e.update(FIXED_DT);
+    let (vx_imp_2, _) = linvel_of(&e, 0);
+    let (vx_frc_2, _) = linvel_of(&e, 1);
+    let w_imp_2 = angvel_of(&e, 2);
+    assert!((vx_imp_2 - vx_imp_1).abs() < 1e-5, "impulse is one-shot: {vx_imp_1} -> {vx_imp_2}");
+    assert!(vx_frc_2 > vx_frc_1, "continuous force accelerates on tick 2: {vx_frc_1} -> {vx_frc_2}");
+    assert!((w_imp_2 - w_imp_1).abs() < 1e-5, "torque impulse is one-shot: {w_imp_1} -> {w_imp_2}");
+}
+
+#[test]
+fn p60_reset_forces_stops_acceleration_and_add_torque_differs_from_impulse() {
+    let mut e = world_of(0.0, 0.0, 1.0);
+    e.process_commands(&[
+        spawn2d(0), setpos(0, 0.0, 0.0), body(0, 0), collider(0, 0, 1.0, 0.0),
+        f2(CommandType::ApplyForce, 0, 10.0, 0.0),
+        f1(CommandType::AddTorque, 0, 5.0),
+        // Entity 1: impulse torque vs continuous torque comparison
+        spawn2d(1), setpos(1, 0.0, 50.0), body(1, 0), collider(1, 0, 1.0, 0.0),
+        f1(CommandType::ApplyTorque, 1, 5.0),
+    ]);
+
+    for _ in 0..5 {
+        e.update(FIXED_DT);
+    }
+    let (vx_5, _) = linvel_of(&e, 0);
+    let w_cont_5 = angvel_of(&e, 0);
+    let w_imp_5 = angvel_of(&e, 1);
+    assert!(vx_5 > 0.0, "ApplyForce must accelerate body over 5 ticks, got {vx_5}");
+    assert!(w_cont_5 > 0.0, "AddTorque must spin body over 5 ticks, got {w_cont_5}");
+
+    // One more tick without reset: continuous torque keeps accelerating, impulse torque stays constant.
+    e.update(FIXED_DT);
+    assert!(angvel_of(&e, 0) > w_cont_5, "AddTorque must continue accelerating on tick 6");
+    assert!((angvel_of(&e, 1) - w_imp_5).abs() < 1e-5, "ApplyTorque impulse must stay constant");
+
+    // ResetForces stops both force and torque acceleration, preserving current velocity.
+    e.process_commands(&[cmd(CommandType::ResetForces, 0, [0u8; 16])]);
+    e.update(FIXED_DT);
+    let (vx_after_reset, _) = linvel_of(&e, 0);
+    let w_after_reset = angvel_of(&e, 0);
+    for _ in 0..5 {
+        e.update(FIXED_DT);
+    }
+    let (vx_later, _) = linvel_of(&e, 0);
+    let w_later = angvel_of(&e, 0);
+    assert!(
+        (vx_later - vx_after_reset).abs() < 1e-5,
+        "after ResetForces linear velocity must stop accelerating: {vx_after_reset} -> {vx_later}"
+    );
+    assert!(
+        (w_later - w_after_reset).abs() < 1e-5,
+        "after ResetForces angular velocity must stop accelerating: {w_after_reset} -> {w_later}"
+    );
+
+    // Same-frame ResetForces cancels prior pending ApplyForce/AddTorque, keeps prior ApplyImpulse,
+    // and allows subsequent ApplyForce in the same frame.
+    e.process_commands(&[
+        spawn2d(2), setpos(2, 0.0, 100.0), body(2, 0), collider(2, 0, 1.0, 0.0),
+        f2(CommandType::ApplyForce, 2, 10.0, 0.0),
+        f1(CommandType::AddTorque, 2, 5.0),
+        cmd(CommandType::ResetForces, 2, [0u8; 16]),
+        spawn2d(3), setpos(3, 0.0, 150.0), body(3, 0), collider(3, 0, 1.0, 0.0),
+        f2(CommandType::ApplyForce, 3, 20.0, 0.0),
+        cmd(CommandType::ResetForces, 3, [0u8; 16]),
+        f2(CommandType::ApplyForce, 3, 5.0, 0.0),
+        spawn2d(4), setpos(4, 0.0, 200.0), body(4, 0), collider(4, 0, 1.0, 0.0),
+        f2(CommandType::ApplyImpulse, 4, 10.0, 0.0),
+        cmd(CommandType::ResetForces, 4, [0u8; 16]),
+    ]);
+    e.update(FIXED_DT);
+    assert_eq!(linvel_of(&e, 2).0, 0.0, "same-frame ResetForces cancels prior pending ApplyForce");
+    assert_eq!(angvel_of(&e, 2), 0.0, "same-frame ResetForces cancels prior pending AddTorque");
+    assert!(linvel_of(&e, 3).0 > 0.0, "ApplyForce after ResetForces in same frame still applies");
+    assert!(linvel_of(&e, 4).0 > 0.0, "ResetForces does not erase velocity from prior ApplyImpulse");
+}
+
+#[test]
+fn p61_pending_forces_respect_lifecycle_zero_tick_and_collider_replacement() {
+    let mut e = world_of(0.0, 0.0, 1.0);
+
+    // 1. 0-tick frame keeps pending impulse alive until the first fixed tick.
+    e.process_commands(&[
+        spawn2d(0), setpos(0, 0.0, 0.0), body(0, 0), collider(0, 0, 1.0, 0.0), f2(CommandType::ApplyImpulse, 0, 10.0, 0.0),
+    ]);
+    e.update(0.0);
+    e.update(FIXED_DT);
+    assert!(linvel_of(&e, 0).0 > 0.0, "pending impulse must survive a 0-tick frame");
+
+    // 2. DestroyRigidBody + recreate in same batch must NOT inherit old pending forces.
+    e.process_commands(&[
+        spawn2d(1), setpos(1, 0.0, 50.0), body(1, 0), f2(CommandType::ApplyForce, 1, 100.0, 0.0),
+        cmd(CommandType::DestroyRigidBody, 1, [0u8; 16]),
+        body(1, 0), collider(1, 0, 1.0, 0.0),
+    ]);
+    e.update(FIXED_DT);
+    assert_eq!(linvel_of(&e, 1).0, 0.0, "DestroyRigidBody must discard pending forces");
+
+    // 3. Despawn + respawn on same id in same batch must NOT leak pending forces.
+    e.process_commands(&[
+        spawn2d(2), setpos(2, 0.0, 100.0), body(2, 0), f2(CommandType::ApplyForce, 2, 100.0, 0.0),
+        despawn(2),
+        spawn2d(2), setpos(2, 0.0, 100.0), body(2, 0), collider(2, 0, 1.0, 0.0),
+    ]);
+    e.update(FIXED_DT);
+    assert_eq!(linvel_of(&e, 2).0, 0.0, "DespawnEntity must discard pending forces");
+
+    // 4. Replacing collider on live body + ApplyImpulse in same frame uses the new collider's mass.
+    e.process_commands(&[
+        spawn2d(3), setpos(3, 0.0, 150.0), body(3, 0), collider(3, 0, 1.0, 0.0),
+    ]);
+    e.update(FIXED_DT);
+    e.process_commands(&[
+        collider(3, 0, 2.0, 0.0),
+        f2(CommandType::ApplyImpulse, 3, 10.0, 0.0),
+    ]);
+    e.update(FIXED_DT);
+    assert!(linvel_of(&e, 3).0 > 0.0, "ApplyImpulse alongside collider replacement must apply once collider attaches");
+}

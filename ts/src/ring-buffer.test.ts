@@ -356,7 +356,7 @@ describe('audit 2026-07 command types', () => {
   // the last member every time a CommandType is added, or the new command is
   // silently excluded from both checks. Declared once so there is one place to
   // change rather than two to forget.
-  const LAST_COMMAND_TYPE = CommandType.SetVisible;
+  const LAST_COMMAND_TYPE = CommandType.AddTorque;
 
   it('keeps every payload within the 16-byte wire limit', () => {
     for (let t = 0; t <= LAST_COMMAND_TYPE; t++) {
@@ -413,6 +413,13 @@ describe('step 8b SetGravity command type', () => {
   it('declares CreateSegmentCollider at 59 with 16-byte payload (R6)', () => {
     expect(CommandType.CreateSegmentCollider).toBe(59);
     expect(PAYLOAD_SIZES[CommandType.CreateSegmentCollider]).toBe(16);
+  });
+
+  it('declares ResetForces at 60 (0 B) and AddTorque at 61 (4 B)', () => {
+    expect(CommandType.ResetForces).toBe(60);
+    expect(PAYLOAD_SIZES[CommandType.ResetForces]).toBe(0);
+    expect(CommandType.AddTorque).toBe(61);
+    expect(PAYLOAD_SIZES[CommandType.AddTorque]).toBe(4);
   });
 });
 

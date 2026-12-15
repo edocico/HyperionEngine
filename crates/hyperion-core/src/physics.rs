@@ -14,6 +14,17 @@ pub mod types {
         pub ccd_enabled: bool,
     }
 
+    /// Pending force/impulse/torque/reset operations staged while the target
+    /// body or its pending collider is being constructed in `physics_sync_pre`.
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct PendingBodyForces {
+        pub reset_forces: bool,
+        pub force: [f32; 2],
+        pub impulse: [f32; 2],
+        pub torque_force: f32,
+        pub torque_impulse: f32,
+    }
+
     impl Default for PendingRigidBody {
         fn default() -> Self {
             Self {
@@ -383,6 +394,7 @@ mod world {
         pub collider_handles: std::collections::BTreeMap<u32, ColliderHandle>,
         pub pending_bodies: std::collections::BTreeMap<u32, super::types::PendingRigidBody>,
         pub pending_colliders: std::collections::BTreeMap<u32, super::types::PendingCollider>,
+        pub pending_body_forces: std::collections::BTreeMap<u32, super::types::PendingBodyForces>,
 
         // Joint tracking
         pub joint_map: std::collections::HashMap<u32, super::types::JointEntry>,
@@ -471,6 +483,7 @@ mod world {
                 collider_handles: std::collections::BTreeMap::new(),
                 pending_bodies: std::collections::BTreeMap::new(),
                 pending_colliders: std::collections::BTreeMap::new(),
+                pending_body_forces: std::collections::BTreeMap::new(),
                 joint_map: std::collections::HashMap::new(),
                 pending_joints: Vec::new(),
                 pending_joint_overrides: std::collections::HashMap::new(),
@@ -814,6 +827,42 @@ pub fn physics_sync_pre(
                 );
                 physics.collider_to_entity.insert(col_handle, ext_id);
                 physics.collider_handles.insert(ext_id, col_handle);
+            }
+        }
+    }
+
+    // Pass 2a: Apply pending forces/impulses/torques/resets AFTER body and collider creation
+    // so Rapier has computed mass and angular inertia.
+    if !physics.pending_body_forces.is_empty() {
+        let queued = std::mem::take(&mut physics.pending_body_forces);
+        for (ext_id, f) in queued {
+            let Some(&handle) = physics.body_handles.get(&ext_id) else {
+                continue;
+            };
+            let Some(rb) = physics.rigid_body_set.get_mut(handle) else {
+                continue;
+            };
+            if f.reset_forces {
+                rb.reset_forces(true);
+                rb.reset_torques(true);
+            }
+            if (f.force[0] != 0.0 || f.force[1] != 0.0)
+                && f.force[0].is_finite()
+                && f.force[1].is_finite()
+            {
+                rb.add_force(Vector::new(f.force[0], f.force[1]), true);
+            }
+            if f.torque_force != 0.0 && f.torque_force.is_finite() {
+                rb.add_torque(f.torque_force, true);
+            }
+            if (f.impulse[0] != 0.0 || f.impulse[1] != 0.0)
+                && f.impulse[0].is_finite()
+                && f.impulse[1].is_finite()
+            {
+                rb.apply_impulse(Vector::new(f.impulse[0], f.impulse[1]), true);
+            }
+            if f.torque_impulse != 0.0 && f.torque_impulse.is_finite() {
+                rb.apply_torque_impulse(f.torque_impulse, true);
             }
         }
     }

@@ -101,7 +101,7 @@ describe('protocol SSOT generator & schema contracts (P5)', () => {
     // 1. Mutate TS file directly (simulating manual edit to generated file)
     const mutatedTs: Record<string, string> = {
       ...files,
-      'ts/src/protocol.generated.ts': files['ts/src/protocol.generated.ts'].replace('MAX_COMMAND_TYPE = 60', 'MAX_COMMAND_TYPE = 99'),
+      'ts/src/protocol.generated.ts': files['ts/src/protocol.generated.ts'].replace(`MAX_COMMAND_TYPE = ${schema.commands.length}`, 'MAX_COMMAND_TYPE = 99'),
     };
     const r1 = verifyProtocol(REPO_ROOT, { schema, readFile: (rel: string) => mutatedTs[rel] });
     expect(r1.ok).toBe(false);

@@ -970,7 +970,7 @@ export class EntityHandle implements Disposable {
     return this;
   }
 
-  /** Apply a force (accumulated until next physics step). Returns `this` for chaining. */
+  /** Apply a continuous force (persists across physics steps until {@link resetForces} is called). Returns `this` for chaining. */
   applyForce(fx: number, fy: number): this {
     this.check();
     this._producer!.applyForce(this._id, fx, fy);
@@ -981,6 +981,38 @@ export class EntityHandle implements Disposable {
   applyImpulse(ix: number, iy: number): this {
     this.check();
     this._producer!.applyImpulse(this._id, ix, iy);
+    return this;
+  }
+
+  /** Apply an instantaneous angular (torque) impulse. Returns `this` for chaining. */
+  applyTorqueImpulse(torqueImpulse: number): this {
+    this.check();
+    this._producer!.applyTorqueImpulse(this._id, torqueImpulse);
+    return this;
+  }
+
+  /**
+   * Apply an instantaneous angular (torque) impulse (`CommandType.ApplyTorque`).
+   * Kept for compatibility; prefer {@link applyTorqueImpulse} for impulses or {@link addTorque} for continuous torque.
+   * Returns `this` for chaining.
+   */
+  applyTorque(torqueImpulse: number): this {
+    this.check();
+    this._producer!.applyTorque(this._id, torqueImpulse);
+    return this;
+  }
+
+  /** Apply a continuous torque (persists across physics steps until {@link resetForces} is called). Returns `this` for chaining. */
+  addTorque(torque: number): this {
+    this.check();
+    this._producer!.addTorque(this._id, torque);
+    return this;
+  }
+
+  /** Reset accumulated continuous forces and torques (does not clear linear or angular velocity). Returns `this` for chaining. */
+  resetForces(): this {
+    this.check();
+    this._producer!.resetForces(this._id);
     return this;
   }
 
