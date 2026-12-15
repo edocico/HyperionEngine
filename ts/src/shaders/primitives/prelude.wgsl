@@ -236,13 +236,14 @@ fn sampleTierOrWhite(in: VertexOutput) -> vec4f {
     return sampleTierOrWhiteLod(in, 0.0);
 }
 
-// The occluder seed of a fragment at least half covered: (u, v, valid,
-// inside), the layout the SDF chain floods (design §9.4). Nothing below.
+// The occluder seed of a fragment at least half covered: non-zero r channel for
+// SDF_SEED_FORMAT ('r8unorm'). Returns vec4f(1.0, 0.0, 0.0, 1.0) so .r = 1.0 even
+// at screenUV.x == 0, while keeping the @location(0) vec4f fragment return type.
 fn occluderSeed(in: VertexOutput, alpha: f32) -> vec4f {
     if (alpha < 0.5) {
         discard;
     }
-    return vec4f(in.screenUV, 1.0, 1.0);
+    return vec4f(1.0, 0.0, 0.0, 1.0);
 }
 
 // The light buffer applied to a receiver's colour. Only the lit libraries'

@@ -47,7 +47,24 @@
 export const SCENE_HDR_FORMAT: GPUTextureFormat = 'rgba16float';
 
 /**
- * Format of the selection-seed and jump-flood ping-pong textures.
+ * Format of the lighting occluder-seed target (`OccluderSeedStage`, `light-seed`).
+ *
+ * Only inside/outside coverage is needed (1 B/texel `r8unorm` instead of 8 B/texel
+ * `rgba16float`); coordinates come from integer `texel` indices in `fs_load`.
+ */
+export const SDF_SEED_FORMAT: GPUTextureFormat = 'r8unorm';
+
+/**
+ * Format of the packed signed-distance JFA targets (`light-sdf-a`, `light-sdf-b`,
+ * `light-no-occluder`, `SdfChainStage`, `LightAccumStage`).
+ *
+ * Packs `(inside: 1b | valid: 1b | nearestX: 15b | nearestY: 15b)` into one `u32`
+ * (4 B/texel, integer texel coordinates up to 32767 px with zero `f16` quantization).
+ */
+export const SDF_FORMAT: GPUTextureFormat = 'r32uint';
+
+/**
+ * Format of the selection-seed and jump-flood ping-pong textures (`OutlinePass`).
  *
  * Deliberately a separate constant from {@link SCENE_HDR_FORMAT} even though
  * the two currently hold the same value: these textures carry encoded seed

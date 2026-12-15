@@ -40,7 +40,7 @@ function setUp(poolBuffers = POOL_BUFFERS, { tiers = true }: { tiers?: boolean }
   const pipelines: GPURenderPipelineDescriptor[] = [];
   const buffers: Array<{ size: number; usage: number; label?: string; destroyed: boolean }> = [];
   const bindGroups: GPUBindGroupDescriptor[] = [];
-  const writes: Array<{ buffer: unknown; offset: number; data: ArrayBuffer }> = [];
+  const writes: Array<{ buffer: unknown; offset: number; data: ArrayBuffer; rawData: ArrayBuffer | ArrayBufferView }> = [];
   const layouts: GPUBindGroupLayoutDescriptor[] = [];
   const pipelineLayouts: GPUPipelineLayoutDescriptor[] = [];
   const device = {
@@ -60,7 +60,7 @@ function setUp(poolBuffers = POOL_BUFFERS, { tiers = true }: { tiers?: boolean }
         const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
         const unit = data instanceof ArrayBuffer ? 1 : ((data as unknown as { BYTES_PER_ELEMENT?: number }).BYTES_PER_ELEMENT ?? 1);
         const start = dataOffset * unit;
-        writes.push({ buffer, offset, data: bytes.slice(start, size === undefined ? bytes.length : start + size * unit).buffer });
+        writes.push({ buffer, offset, data: bytes.slice(start, size === undefined ? bytes.length : start + size * unit).buffer, rawData: data });
       },
     },
   } as unknown as GPUDevice;
@@ -933,5 +933,18 @@ describe('light-accum.wgsl: the sprite light (round step 8)', () => {
   it('vs_main drops out-of-range light types (kind > SPRITE) cleanly', () => {
     const vs = body('vs_main');
     expect(vs).toMatch(/let kind = lightType\(e\);\s*if \(kind > SPRITE\) \{\s*out\.position = vec4f\(0\.0, 0\.0, 0\.0, 1\.0\);\s*return out;\s*\}/);
+  });
+
+  it('reads packed u32 SDF (sampleType uint in layout, texture_2d<u32> in WGSL) and reuses uniform scratch in prepare() (R1)', () => {
+    const { stage, device, layouts, writes, uniform, frame } = setUp();
+    const sdfEntry = [...layouts[0].entries].find((e) => e.binding === 5)!;
+    expect(sdfEntry.texture?.sampleType).toBe('uint');
+    expect(lightShaderSource).toMatch(/@group\(0\)\s*@binding\(5\)\s*var sdf:\s*texture_2d<u32>/);
+
+    stage.prepare(device, frame(), groups3, NO_LIGHTS);
+    stage.prepare(device, frame(), groups3.slice(0, 1), NO_LIGHTS);
+    const uWrites = writes.filter((w) => w.buffer === uniform());
+    expect(uWrites).toHaveLength(2);
+    expect(uWrites[1].rawData).toBe(uWrites[0].rawData);
   });
 });

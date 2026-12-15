@@ -3,7 +3,7 @@ import { RENDER_META_CASTS_SHADOW_BIT } from '../../protocol.generated';
 import { OccluderSeedStage, halfResolution } from './occluder-seed-stage';
 import { computeSdfRect } from '../sdf-geometry';
 import { ResourcePool } from '../resource-pool';
-import { JFA_FORMAT } from '../formats';
+import { SDF_SEED_FORMAT } from '../formats';
 import type { FrameState } from '../render-pass';
 import { PRIMITIVE_LIBRARIES, composeTypeModules, composeUberModule, type PrimitiveLibrary } from '../primitive-shaders';
 import { loadPrimitivePieces } from '../primitive-pieces.fixture';
@@ -27,7 +27,7 @@ function setUp(sources: Record<number, string>) {
   const pipelines: GPURenderPipelineDescriptor[] = [];
   const buffers: Array<{ size: number; usage: number; destroyed: boolean }> = [];
   const bindGroups: GPUBindGroupDescriptor[] = [];
-  const writes: Array<{ buffer: unknown; data: ArrayBuffer }> = [];
+  const writes: Array<{ buffer: unknown; data: ArrayBuffer; rawData: ArrayBuffer | ArrayBufferView }> = [];
   const device = {
     createBuffer: (d: GPUBufferDescriptor) => {
       const b = { size: d.size, usage: d.usage, destroyed: false, destroy() { b.destroyed = true; } };
@@ -40,8 +40,11 @@ function setUp(sources: Record<number, string>) {
     createRenderPipeline: (d: GPURenderPipelineDescriptor) => { pipelines.push(d); return { d }; },
     createBindGroup: (d: GPUBindGroupDescriptor) => { bindGroups.push(d); return { entries: [...d.entries] }; },
     queue: {
-      writeBuffer: (buffer: unknown, _o: number, data: ArrayBuffer | ArrayBufferView) => {
-        writes.push({ buffer, data: data instanceof ArrayBuffer ? data : (data.buffer as ArrayBuffer).slice(data.byteOffset, data.byteOffset + data.byteLength) });
+      writeBuffer: (buffer: unknown, _o: number, data: ArrayBuffer | ArrayBufferView, dataOffset = 0, size?: number) => {
+        const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+        const unit = data instanceof ArrayBuffer ? 1 : ((data as unknown as { BYTES_PER_ELEMENT?: number }).BYTES_PER_ELEMENT ?? 1);
+        const start = dataOffset * unit;
+        writes.push({ buffer, data: bytes.slice(start, size === undefined ? bytes.length : start + size * unit).buffer, rawData: data });
       },
     },
   } as unknown as GPUDevice;
@@ -95,13 +98,13 @@ const view = (name: string) => ({ name }) as unknown as GPUTextureView;
 const sets = [{ occluderLayers: 0b01 }, { occluderLayers: 0b10 }];
 
 describe('OccluderSeedStage', () => {
-  it('builds one occluder pipeline per primitive with fs_occluder, OCCLUDER_PASS on, into JFA_FORMAT', () => {
+  it('builds one occluder pipeline per primitive with fs_occluder, OCCLUDER_PASS on, into SDF_SEED_FORMAT (r8unorm)', () => {
     const { pipelines } = setUp({ 0: OCCLUDER_SHADER, 1: 'no occluder entry', 3: OCCLUDER_SHADER });
     expect(pipelines).toHaveLength(2);
     for (const p of pipelines) {
       expect(p.vertex.constants).toEqual({ OCCLUDER_PASS: 1 });
       expect(p.fragment?.entryPoint).toBe('fs_occluder');
-      expect([...(p.fragment?.targets ?? [])][0]?.format).toBe(JFA_FORMAT);
+      expect([...(p.fragment?.targets ?? [])][0]?.format).toBe(SDF_SEED_FORMAT);
       expect(p.primitive).toEqual({ topology: 'triangle-list', cullMode: 'none' });
     }
   });
@@ -177,6 +180,15 @@ describe('OccluderSeedStage', () => {
     const many = Uint32Array.from({ length: 100 }, (_, i) => i);
     stage.prepare(device, frame, sets, many, [[0, 100], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0]]);
     expect(encode(0, view('seed')).group0[0]).not.toBe(b);
+  });
+
+  it('reuses its grow-only CPU camera scratch buffer across steady-state prepare() calls (R1)', () => {
+    const { stage, device, frame, writes, camera } = setUp({ 0: OCCLUDER_SHADER });
+    stage.prepare(device, frame, sets);
+    stage.prepare(device, frame, sets.slice(0, 1));
+    const camWrites = writes.filter((w) => w.buffer === camera());
+    expect(camWrites).toHaveLength(2);
+    expect(camWrites[1].rawData).toBe(camWrites[0].rawData);
   });
 });
 

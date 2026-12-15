@@ -78,7 +78,7 @@ export type { RenderPass, FrameState } from './render/render-pass';
 export type { ResourcePool } from './render/resource-pool';
 export type { BloomConfig } from './render/passes/bloom-pass';
 export type { PassTiming, GpuFrameTiming } from './render/gpu-profiler';
-export { SCENE_HDR_FORMAT, JFA_FORMAT } from './render/formats';
+export { SCENE_HDR_FORMAT, JFA_FORMAT, SDF_SEED_FORMAT, SDF_FORMAT } from './render/formats';
 
 // GPU Particle System
 export type { ParticleEmitterConfig, ParticleHandle } from './particle-types';

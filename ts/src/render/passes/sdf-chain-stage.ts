@@ -1,5 +1,5 @@
 import type { ResourcePool } from '../resource-pool';
-import { JFA_FORMAT } from '../formats';
+import { SDF_FORMAT } from '../formats';
 import { jfaIterationsForDimension } from './outline-pass';
 import { SLICE } from './light-accum-stage';
 
@@ -10,22 +10,10 @@ const PARAMS_SIZE = 16;
  * Floods an occluder seed into the signed SDF (Phase 17; a stage of
  * LightGroupsPass, run once per SDF set over the SAME ping-pong pair).
  *
- * Every texel ends up knowing its nearest texel of the OPPOSITE kind: an
- * outside texel the nearest occluder texel, an inside texel the nearest free
- * one. Each keeps its own kind in alpha, which gives the sign. That is Godot's
- * single-chain trick (`canvas_sdf.glsl`): a neighbour of the other kind is its
- * own seed, so both fronts flood in one chain. Layout: (nearest-opposite u, v,
- * valid, inside), in JFA_FORMAT.
- *
- * The chain is 1+JFA (Rong & Tan): a step-1 pass before the halving steps. JFA
- * only over-estimates distance, and an over-estimate is what lets a
- * sphere-march step tunnel through a thin occluder; 1+JFA gets about JFA+2
- * accuracy for the cost of JFA+1. The first pass also converts the raw seed
- * into the signed state (`LOAD_PASS`).
- *
- * The steps are powers of two, 2^(m-1) … 1: their reach, 2^m - 1, covers every
- * target up to 2^m. The length comes from the target size every frame
- * (`prepare`), so a resize needs no new graph.
+ * Every texel stores a packed 32-bit unsigned integer `(inside | valid<<1 |
+ * x<<2 | y<<17)` in `SDF_FORMAT` (`r32uint`). Pass 0 (`fs_load`) reads the
+ * `r8unorm` occluder seed at binding 0; passes 1..N (`fs_step`) read the
+ * ping-pong `r32uint` target at binding 1.
  */
 export class SdfChainStage {
   /** WGSL shader source (`sdf-jfa.wgsl`). Set before calling `setup()`. */
@@ -44,8 +32,11 @@ export class SdfChainStage {
 
   private loadPipeline: GPURenderPipeline | null = null;
   private stepPipeline: GPURenderPipeline | null = null;
-  private layout: GPUBindGroupLayout | null = null;
+  private loadLayout: GPUBindGroupLayout | null = null;
+  private stepLayout: GPUBindGroupLayout | null = null;
   private paramBuffer: GPUBuffer | null = null;
+  private paramData: ArrayBuffer | null = null;
+  private paramFloatView: Float32Array | null = null;
   private slices = 0;
   private stepCount = 0;
   /** Per step: the bind group, and the input view it was made with. */
@@ -57,40 +48,57 @@ export class SdfChainStage {
       throw new Error('SdfChainStage.SHADER_SOURCE must be set before setup()');
     }
     this.device = device;
-    // sdf-jfa.wgsl reads with textureLoad only: no sampler (binding 1 is unused).
-    this.layout = device.createBindGroupLayout({
+    this.loadLayout = device.createBindGroupLayout({
       entries: [
         { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } },
         { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', minBindingSize: PARAMS_SIZE } },
       ],
     });
+    this.stepLayout = device.createBindGroupLayout({
+      entries: [
+        { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'uint' } },
+        { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', minBindingSize: PARAMS_SIZE } },
+      ],
+    });
     const module = device.createShaderModule({ code: SdfChainStage.SHADER_SOURCE });
-    const layout = device.createPipelineLayout({ bindGroupLayouts: [this.layout] });
-    const pipeline = (load: number) => device.createRenderPipeline({
-      layout,
+    this.loadPipeline = device.createRenderPipeline({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [this.loadLayout] }),
       vertex: { module, entryPoint: 'vs_main' },
-      fragment: { module, entryPoint: 'fs_main', targets: [{ format: JFA_FORMAT }], constants: { LOAD_PASS: load } },
+      fragment: { module, entryPoint: 'fs_load', targets: [{ format: SDF_FORMAT }] },
       primitive: { topology: 'triangle-list' },
     });
-    this.loadPipeline = pipeline(1);
-    this.stepPipeline = pipeline(0);
+    this.stepPipeline = device.createRenderPipeline({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [this.stepLayout] }),
+      vertex: { module, entryPoint: 'vs_main' },
+      fragment: { module, entryPoint: 'fs_step', targets: [{ format: SDF_FORMAT }] },
+      primitive: { topology: 'triangle-list' },
+    });
   }
 
-  /** One param slice per step for a `width` × `height` target, written in one call. Grow-only. */
+  /** One param slice per step for a `width` × `height` target, written in one call. Grow-only scratch. */
   prepare(device: GPUDevice, width: number, height: number): void {
-    if (!this.layout) return;
+    if (!this.loadLayout || !this.stepLayout) return;
     const steps = SdfChainStage.steps(Math.max(width, height));
-    if (!this.paramBuffer || steps.length > this.slices) {
+    if (!this.paramBuffer || !this.paramData || !this.paramFloatView || steps.length > this.slices) {
       this.paramBuffer?.destroy();
       this.paramBuffer = device.createBuffer({ size: steps.length * SLICE, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      this.paramData = new ArrayBuffer(steps.length * SLICE);
+      this.paramFloatView = new Float32Array(this.paramData);
       this.slices = steps.length;
       this.bindGroups.clear();
     }
-    const data = new ArrayBuffer(steps.length * SLICE);
-    steps.forEach((step, i) => {
-      new Float32Array(data, i * SLICE, 4).set([step, 1 / width, 1 / height, 0]);
-    });
-    device.queue.writeBuffer(this.paramBuffer, 0, data);
+    const floats = this.paramFloatView;
+    const invW = 1 / width;
+    const invH = 1 / height;
+    const stride = SLICE / 4;
+    for (let i = 0; i < steps.length; i++) {
+      const base = i * stride;
+      floats[base] = steps[i];
+      floats[base + 1] = invW;
+      floats[base + 2] = invH;
+      floats[base + 3] = 0;
+    }
+    device.queue.writeBuffer(this.paramBuffer, 0, this.paramData, 0, steps.length * SLICE);
     this.stepCount = steps.length;
   }
 
@@ -120,13 +128,15 @@ export class SdfChainStage {
   }
 
   private bindGroupFor(step: number, input: GPUTextureView): GPUBindGroup | null {
-    if (!this.device || !this.layout || !this.paramBuffer) return null;
+    const layout = step === 0 ? this.loadLayout : this.stepLayout;
+    const texBinding = step === 0 ? 0 : 1;
+    if (!this.device || !layout || !this.paramBuffer) return null;
     const cached = this.bindGroups.get(step);
     if (cached && cached.input === input) return cached.group;
     const group = this.device.createBindGroup({
-      layout: this.layout,
+      layout,
       entries: [
-        { binding: 0, resource: input },
+        { binding: texBinding, resource: input },
         { binding: 2, resource: { buffer: this.paramBuffer, offset: step * SLICE, size: PARAMS_SIZE } },
       ],
     });
@@ -137,12 +147,15 @@ export class SdfChainStage {
   destroy(): void {
     this.paramBuffer?.destroy();
     this.paramBuffer = null;
+    this.paramData = null;
+    this.paramFloatView = null;
     this.slices = 0;
     this.stepCount = 0;
     this.bindGroups.clear();
     this.loadPipeline = null;
     this.stepPipeline = null;
-    this.layout = null;
+    this.loadLayout = null;
+    this.stepLayout = null;
     this.device = null;
   }
 }

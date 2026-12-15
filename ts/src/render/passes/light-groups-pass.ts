@@ -1,7 +1,7 @@
 import type { RenderPass, FrameState } from '../render-pass';
 import type { ResourcePool } from '../resource-pool';
 import type { LightGroups } from '../light-groups';
-import { JFA_FORMAT, SCENE_HDR_FORMAT } from '../formats';
+import { SCENE_HDR_FORMAT, SDF_FORMAT, SDF_SEED_FORMAT } from '../formats';
 import { computeSdfRect, DEFAULT_MAX_TEXTURE_DIM, type SdfRect } from '../sdf-geometry';
 import { OccluderSeedStage } from './occluder-seed-stage';
 import { SdfChainStage } from './sdf-chain-stage';
@@ -89,10 +89,10 @@ export class LightGroupsPass implements RenderPass {
     this.seed.setup(device, resources);
     this.chain.setup(device, resources);
     this.accum.setup(device, resources);
-    // New textures are zero-initialised: (0, 0, 0, 0) is "no occluder anywhere".
+    // New textures are zero-initialised: 0u means (valid = 0, inside = 0), "no occluder anywhere".
     this.noOccluder = device.createTexture({
       size: { width: 1, height: 1 },
-      format: JFA_FORMAT,
+      format: SDF_FORMAT,
       usage: GPUTextureUsage.TEXTURE_BINDING,
       label: 'light-no-occluder',
     });
@@ -148,15 +148,15 @@ export class LightGroupsPass implements RenderPass {
     const sdfResized = sdfWidth !== this.sdfWidth || sdfHeight !== this.sdfHeight;
     if (sdfResized || !this.seedTex) {
       for (const t of [this.seedTex, this.sdfA, this.sdfB]) t?.destroy();
-      const make = (label: string) => this.device!.createTexture({
+      const make = (label: string, format: GPUTextureFormat) => this.device!.createTexture({
         size: { width: sdfWidth, height: sdfHeight },
-        format: JFA_FORMAT,
+        format,
         usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
         label,
       });
-      this.seedTex = make('light-seed');
-      this.sdfA = make('light-sdf-a');
-      this.sdfB = make('light-sdf-b');
+      this.seedTex = make('light-seed', SDF_SEED_FORMAT);
+      this.sdfA = make('light-sdf-a', SDF_FORMAT);
+      this.sdfB = make('light-sdf-b', SDF_FORMAT);
       this.seedView = this.seedTex.createView();
       this.aView = this.sdfA.createView();
       this.bView = this.sdfB.createView();
