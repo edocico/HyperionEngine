@@ -4,7 +4,7 @@ import { DEFAULT_LIGHTING_QUALITY } from '../lighting-api';
 import type { DemoSection, TestReporter } from './types';
 import type { EntityHandle } from '../entity-handle';
 import type { HookFn } from '../game-loop';
-import { pixelCheck, fmt, fitView, frames } from './probe-checks';
+import { pixelCheck, fmt, fitView, frames, luminance } from './probe-checks';
 import { checkDirectional } from './lighting-directional';
 import { checkMix } from './lighting-mix';
 import { checkSprite } from './lighting-sprite';
@@ -49,6 +49,58 @@ function buildPanel(onShadow: (v: number) => void, onLit: (on: boolean) => void)
   el.append(shadowLabel, litLabel);
   document.body.appendChild(el);
   return el;
+}
+
+/**
+ * Verifies that a Line occluder in the left half-plane (x < 0, screenUV.x < 0.5)
+ * casts a shadow from a point light on the right (x > 0).
+ */
+async function checkLineOccluder(
+  engine: Hyperion,
+  reporter: TestReporter,
+  floor: readonly [number, number, number],
+  restoreView: () => void,
+): Promise<void> {
+  const [cx, cy] = [0, 400];
+  const scene: EntityHandle[] = [];
+  const keep = (h: EntityHandle): EntityHandle => {
+    scene.push(h);
+    entities.push(h);
+    return h;
+  };
+  const floorGroup = (): number => (engine.lighting.groups?.layerToGroup[0] ?? 0) & 0xf;
+
+  try {
+    fitView(engine, cx, cy, SCENE_HALF_WIDTH);
+    engine.batch(() => {
+      keep(engine.spawn().position(cx, cy, -0.5).scale(200, 100, 1).receivesLight(true));
+      // Vertical line occluder at x = -3 (screenUV.x < 0.5) and point light at x = 2.
+      keep(engine.spawn().position(-3, cy, 0).line(0, -2.5, 0, 2.5, 0.5).castsShadow(true));
+      keep(engine.spawn().position(2, cy, 0).light({
+        type: 'point', color: [1, 0.85, 0.55], energy: 2, range: 18, falloff: 1, shadowIntensity: 1,
+      }));
+    });
+    await frames(4);
+
+    await pixelCheck(reporter, 'Line occluder left-half shadow', engine, async (probe) => {
+      // (-7, cy) sits behind the line; (11, cy) is at the same distance (9) on the open side.
+      const [shadow, open] = await probe('light-buffer', [[-7, cy], [11, cy]], floorGroup());
+      const floorLum = luminance([floor[0], floor[1], floor[2], 1]);
+      const shadowLum = luminance(shadow);
+      const openLum = luminance(open);
+      const allFinite = [shadow, open].every((px) => px.slice(0, 3).every(Number.isFinite));
+      const gain = openLum - floorLum;
+      const ok = allFinite && gain > 0.2 && shadowLum <= floorLum + 0.35 * gain;
+      return {
+        ok,
+        detail: `shadow lum=${fmt([shadowLum])}, open lum=${fmt([openLum])}, floor lum=${fmt([floorLum])}`,
+      };
+    });
+  } finally {
+    for (const h of scene) h.destroy();
+    await frames(4);
+    restoreView();
+  }
 }
 
 const section: DemoSection = {
@@ -189,6 +241,9 @@ const section: DemoSection = {
 
     // ── 9. SDF oversize & off-screen point exit, West sub-scene ─────────
     await checkOversize(engine, reporter, entities, floor, () => fitView(engine, 0, 0, SCENE_HALF_WIDTH));
+
+    // ── 10. Line occluder in left half-plane (screenUV.x <= 0.5) ────────
+    await checkLineOccluder(engine, reporter, floor, () => fitView(engine, 0, 0, SCENE_HALF_WIDTH));
 
     // ── Motion: the point light circles, the spot sweeps ──────────────
     let t = 0;
