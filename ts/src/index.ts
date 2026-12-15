@@ -19,8 +19,9 @@ export type {
   SpawnOptions,
   PhysicsConfigOptions,
   ResolvedPhysicsConfig,
+  WebGpuUnavailableReason,
 } from './types';
-export { tonemapModeToIndex, FIXED_TIMESTEP } from './types';
+export { WebGpuUnavailableError, tonemapModeToIndex, FIXED_TIMESTEP } from './types';
 export type { BackpressureMode } from './backpressure';
 export { withNearestFilter, packTextureIndex, unpackTextureIndex } from './texture-manager';
 export {

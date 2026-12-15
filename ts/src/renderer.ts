@@ -60,7 +60,7 @@ import {
   normalizeTransparentCount, nextFrameStamp, uploadEntityIds, missingSortInputs, overCapacityWarning,
   persistentWarning, untexturedSpriteKeys, untexturedSpriteMessage, UNTEXTURED_SPRITE_MS, textureLayerCounts,
 } from './render/frame-inputs';
-import { MAX_GPU_ENTITIES, type PostProcessingOptions } from './types';
+import { MAX_GPU_ENTITIES, WebGpuUnavailableError, type PostProcessingOptions } from './types';
 import pixelProbeShaderCode from './shaders/pixel-probe.wgsl?raw';
 
 // 24 draw entries (12 opaque + 12 transparent) x 5 u32 x 4 bytes = 480 bytes
@@ -300,9 +300,17 @@ export interface AcquiredWebGpuDevice {
 export async function acquireWebGpuDevice(
   powerPreference?: GPUPowerPreference,
 ): Promise<AcquiredWebGpuDevice> {
-  const adapter = await navigator.gpu?.requestAdapter(
-    powerPreference ? { powerPreference } : undefined,
-  );
+  if (typeof navigator === 'undefined' || !navigator.gpu) {
+    throw new WebGpuUnavailableError('unsupported');
+  }
+  let adapter: GPUAdapter | null;
+  try {
+    adapter = await navigator.gpu.requestAdapter(
+      powerPreference ? { powerPreference } : undefined,
+    );
+  } catch (err) {
+    throw new WebGpuUnavailableError('adapter-unavailable', 'No WebGPU adapter', { cause: err });
+  }
   if (!adapter) throw new Error("No WebGPU adapter");
   const adapterDescription = describeAdapter(adapter.info);
   if (adapterDescription.fallback) console.warn(adapterDescription.message);
@@ -326,9 +334,17 @@ export async function acquireWebGpuDevice(
     // Feature request failed — retry without the features the engine can do without.
     useSubgroups = false;
     const fallbackFeatures = retryDeviceFeatures(requiredFeatures);
-    device = await adapter.requestDevice({
-      requiredFeatures: fallbackFeatures.length > 0 ? fallbackFeatures : undefined,
-    });
+    try {
+      device = await adapter.requestDevice({
+        requiredFeatures: fallbackFeatures.length > 0 ? fallbackFeatures : undefined,
+      });
+    } catch (err) {
+      throw new WebGpuUnavailableError(
+        'adapter-unavailable',
+        err instanceof Error ? err.message : 'Failed to acquire WebGPU device',
+        { cause: err },
+      );
+    }
   }
 
   // Derived from the *device*, never the adapter. The fallback path above drops

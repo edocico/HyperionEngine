@@ -106,6 +106,42 @@ export interface KTX2Variants {
   fallback?: string;
 }
 
+/** Machine-readable reason why WebGPU initialization failed. */
+export type WebGpuUnavailableReason =
+  | 'unsupported'
+  | 'adapter-unavailable'
+  | 'context-failed'
+  | 'canvas-already-transferred';
+
+const WEBGPU_UNAVAILABLE_MESSAGES: Record<WebGpuUnavailableReason, string> = {
+  unsupported:
+    'WebGPU is not supported in this environment (navigator.gpu is unavailable). Pass { headless: true } for simulation-only execution.',
+  'adapter-unavailable':
+    'No WebGPU adapter or device could be acquired. Pass { headless: true } for simulation-only execution.',
+  'context-failed':
+    'Failed to acquire or configure a WebGPU canvas context.',
+  'canvas-already-transferred':
+    'Canvas control has already been transferred to an OffscreenCanvas (for example during a React StrictMode double mount).',
+};
+
+/**
+ * Thrown by `Hyperion.create()` when WebGPU rendering cannot be initialized
+ * and `{ headless: true }` was not explicitly requested (Decision 5A).
+ */
+export class WebGpuUnavailableError extends Error {
+  readonly reason: WebGpuUnavailableReason;
+
+  constructor(
+    reason: WebGpuUnavailableReason,
+    message: string = WEBGPU_UNAVAILABLE_MESSAGES[reason],
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+    this.name = 'WebGpuUnavailableError';
+    this.reason = reason;
+  }
+}
+
 /** Configuration for Hyperion.create(). */
 export interface HyperionConfig {
   canvas: HTMLCanvasElement;
@@ -131,6 +167,11 @@ export interface HyperionConfig {
   physicsConfig?: PhysicsConfigOptions;
   /** Which WASM build to load: `false` (core, default) or `'2d'` (`ts/wasm-physics`). */
   physics?: false | '2d';
+  /**
+   * Opt in to simulation-only execution without a WebGPU renderer
+   * (`engine.hasRenderer === false`). Default `false`.
+   */
+  headless?: boolean;
 }
 
 /** The physics world's scale and gravity, both optional (`physicsConfig`). */
@@ -170,6 +211,7 @@ export interface ResolvedConfig {
   scatterThreshold: number;
   physicsConfig: ResolvedPhysicsConfig;
   physics: false | '2d';
+  headless: boolean;
 }
 
 /** Live engine statistics. */
@@ -271,6 +313,10 @@ export function validateConfig(config: HyperionConfig): ResolvedConfig {
       `Invalid powerPreference '${String(powerPreference)}': expected 'low-power' or 'high-performance'`,
     );
   }
+  const headless = config.headless ?? false;
+  if (typeof headless !== 'boolean') {
+    throw new Error(`Invalid headless option '${String(headless)}': expected boolean`);
+  }
   return {
     canvas: config.canvas,
     maxEntities,
@@ -285,6 +331,7 @@ export function validateConfig(config: HyperionConfig): ResolvedConfig {
     scatterThreshold,
     physicsConfig: resolvePhysicsConfig(config.physicsConfig),
     physics,
+    headless,
   };
 }
 

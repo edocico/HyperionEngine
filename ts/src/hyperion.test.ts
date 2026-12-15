@@ -9,7 +9,18 @@ vi.mock('./worker-bridge', async (importOriginal) => {
     createFullIsolationBridge: vi.fn(actual.createFullIsolationBridge),
   };
 });
-import { Hyperion } from './hyperion';
+const realRendererRef = vi.hoisted(() => ({
+  createRenderer: undefined as unknown as typeof import('./renderer').createRenderer,
+}));
+vi.mock('./renderer', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./renderer')>();
+  realRendererRef.createRenderer = actual.createRenderer;
+  return {
+    ...actual,
+    createRenderer: vi.fn(actual.createRenderer),
+  };
+});
+import { Hyperion, WebGpuUnavailableError } from './index';
 import {
   type EngineBridge,
   createWorkerBridge,
@@ -17,7 +28,7 @@ import {
   createFullIsolationBridge,
 } from './worker-bridge';
 import { WasmBuildError, WorkerStartError } from './wasm-loader';
-import type { Renderer } from './renderer';
+import { createRenderer, type Renderer } from './renderer';
 import type { ResolvedConfig } from './types';
 import { ExecutionMode } from './capabilities';
 import { SelectionManager } from './selection';
@@ -121,6 +132,7 @@ function defaultConfig(): ResolvedConfig {
     scatterThreshold: 0.3,
     physicsConfig: { unitsPerMeter: 1, gravity: { x: 0, y: -9.81 } },
     physics: false,
+    headless: false,
   };
 }
 
@@ -143,6 +155,8 @@ afterEach(() => {
     }
   } finally {
     fromPartsSpy.mockRestore();
+    vi.mocked(createRenderer).mockReset();
+    vi.mocked(createRenderer).mockImplementation(realRendererRef.createRenderer);
   }
 });
 
@@ -1498,6 +1512,7 @@ describe('Hyperion.create build selection, fallback chain, and wasmFeatures (ste
       preferredMode: 'B',
       physics: '2d',
       physicsConfig,
+      headless: true,
     });
     try {
       expect(bFail.destroy).toHaveBeenCalledTimes(1);
@@ -1519,7 +1534,7 @@ describe('Hyperion.create build selection, fallback chain, and wasmFeatures (ste
     vi.mocked(createWorkerBridge).mockReturnValueOnce(bFail);
 
     await expect(
-      Hyperion.create({ canvas: fakeCanvas(), preferredMode: 'B', physics: '2d' }),
+      Hyperion.create({ canvas: fakeCanvas(), preferredMode: 'B', physics: '2d', headless: true }),
     ).rejects.toBe(buildErr);
     expect(bFail.destroy).toHaveBeenCalledTimes(1);
     expect(createDirectBridge).not.toHaveBeenCalled();
@@ -1544,6 +1559,7 @@ describe('Hyperion.create build selection, fallback chain, and wasmFeatures (ste
       preferredMode: 'B',
       physics: '2d',
       physicsConfig,
+      headless: true,
     });
     try {
       expect(createDirectBridge).toHaveBeenNthCalledWith(2, undefined, expect.objectContaining({ build: 'physics', physicsConfig }));
@@ -1558,7 +1574,7 @@ describe('Hyperion.create build selection, fallback chain, and wasmFeatures (ste
     vi.mocked(createDirectBridge).mockResolvedValueOnce(cCore);
 
     await expect(
-      Hyperion.create({ canvas: fakeCanvas(), preferredMode: 'C', physics: '2d' }),
+      Hyperion.create({ canvas: fakeCanvas(), preferredMode: 'C', physics: '2d', headless: true }),
     ).rejects.toMatchObject({
       name: 'WasmBuildError',
       build: 'physics',
@@ -1570,7 +1586,7 @@ describe('Hyperion.create build selection, fallback chain, and wasmFeatures (ste
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const cPhys = okBridge(ExecutionMode.SingleThread, { physics2d: true, devTools: false, physicsDebug: false });
     vi.mocked(createDirectBridge).mockResolvedValueOnce(cPhys);
-    const engine = await Hyperion.create({ canvas: fakeCanvas(), preferredMode: 'C', physics: false });
+    const engine = await Hyperion.create({ canvas: fakeCanvas(), preferredMode: 'C', physics: false, headless: true });
     try {
       expect(warn).toHaveBeenCalled();
     } finally {
@@ -1946,6 +1962,7 @@ describe('Hyperion.create Mode A onDeviceLost & P16 fallback rules (step 10)', (
     const bOk = makeBridge(ExecutionMode.PartialIsolation);
     vi.mocked(createFullIsolationBridge).mockReturnValueOnce(aFail);
     vi.mocked(createWorkerBridge).mockReturnValueOnce(bOk);
+    vi.mocked(createRenderer).mockResolvedValueOnce(mockRenderer());
     const canvas = { addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as HTMLCanvasElement;
 
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -1981,6 +1998,10 @@ describe('Hyperion.create Mode A onDeviceLost & P16 fallback rules (step 10)', (
     vi.stubGlobal('navigator', { gpu: { requestAdapter } });
     const cOk = makeBridge(ExecutionMode.SingleThread);
     vi.mocked(createDirectBridge).mockResolvedValueOnce(cOk);
+    vi.mocked(createRenderer).mockImplementationOnce(async () => {
+      await navigator.gpu.requestAdapter();
+      return mockRenderer();
+    });
     const canvas = { addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as HTMLCanvasElement;
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
@@ -2004,6 +2025,10 @@ describe('Hyperion.create Mode A onDeviceLost & P16 fallback rules (step 10)', (
     vi.stubGlobal('OffscreenCanvas', undefined);
     const bOk = makeBridge(ExecutionMode.PartialIsolation);
     vi.mocked(createWorkerBridge).mockReturnValueOnce(bOk);
+    vi.mocked(createRenderer).mockImplementationOnce(async () => {
+      await navigator.gpu.requestAdapter();
+      return mockRenderer();
+    });
     const warn2 = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
     const engine2 = await Hyperion.create({ canvas, preferredMode: 'A' });
@@ -2095,6 +2120,7 @@ describe('Hyperion.create Mode A onDeviceLost & P16 fallback rules (step 10)', (
       commandBufferSize: 32 * 1024,
       backpressure: 'drop',
       onOverflow,
+      headless: true,
     });
     expect(createWorkerBridge).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -2113,6 +2139,7 @@ describe('Hyperion.create Mode A onDeviceLost & P16 fallback rules (step 10)', (
       commandBufferSize: 16 * 1024,
       backpressure: 'drop',
       onOverflow,
+      headless: true,
     });
     expect(createDirectBridge).toHaveBeenCalledWith(
       undefined,
@@ -2145,15 +2172,17 @@ describe('Hyperion.create Mode A onDeviceLost & P16 fallback rules (step 10)', (
       });
       vi.mocked(createFullIsolationBridge).mockReturnValueOnce(aFail);
       vi.mocked(createWorkerBridge).mockReturnValueOnce(makeBridge(ExecutionMode.PartialIsolation));
+      vi.mocked(createRenderer).mockResolvedValueOnce(mockRenderer());
       const engAB = await Hyperion.create({ canvas, preferredMode: 'A', onModeChange: onModeChangeAB });
       expect(onModeChangeAB).toHaveBeenCalledTimes(1);
       expect(onModeChangeAB).toHaveBeenCalledWith('A', 'B', expect.stringContaining('adapter lost'));
       engAB.destroy();
 
-      // 3. Mode A without WebGPU adapter -> Mode B fallback
+      // 3. Mode A without WebGPU adapter -> Mode B fallback (when Mode B renderer succeeds)
       vi.stubGlobal('navigator', { gpu: { requestAdapter: vi.fn(async () => null) } });
       const onModeChangeNoGpu = vi.fn();
       vi.mocked(createWorkerBridge).mockReturnValueOnce(makeBridge(ExecutionMode.PartialIsolation));
+      vi.mocked(createRenderer).mockResolvedValueOnce(mockRenderer());
       const engNoGpu = await Hyperion.create({ canvas, preferredMode: 'A', onModeChange: onModeChangeNoGpu });
       expect(onModeChangeNoGpu).toHaveBeenCalledTimes(1);
       expect(onModeChangeNoGpu).toHaveBeenCalledWith('A', 'B', expect.stringContaining('WebGPU'));
@@ -2165,7 +2194,7 @@ describe('Hyperion.create Mode A onDeviceLost & P16 fallback rules (step 10)', (
       vi.stubGlobal('navigator', {});
       const onModeChangeAC = vi.fn();
       vi.mocked(createDirectBridge).mockResolvedValueOnce(makeBridge(ExecutionMode.SingleThread));
-      const engAC = await Hyperion.create({ canvas, preferredMode: 'A', onModeChange: onModeChangeAC });
+      const engAC = await Hyperion.create({ canvas, preferredMode: 'A', onModeChange: onModeChangeAC, headless: true });
       expect(onModeChangeAC).toHaveBeenCalledTimes(1);
       expect(onModeChangeAC).toHaveBeenCalledWith('A', 'C', expect.stringContaining('SharedArrayBuffer'));
       engAC.destroy();
@@ -2173,7 +2202,7 @@ describe('Hyperion.create Mode A onDeviceLost & P16 fallback rules (step 10)', (
       // 5. Mode B without SAB -> Mode C fallback
       const onModeChangeBC = vi.fn();
       vi.mocked(createDirectBridge).mockResolvedValueOnce(makeBridge(ExecutionMode.SingleThread));
-      const engBC = await Hyperion.create({ canvas, preferredMode: 'B', onModeChange: onModeChangeBC });
+      const engBC = await Hyperion.create({ canvas, preferredMode: 'B', onModeChange: onModeChangeBC, headless: true });
       expect(onModeChangeBC).toHaveBeenCalledTimes(1);
       expect(onModeChangeBC).toHaveBeenCalledWith('B', 'C', expect.stringContaining('SharedArrayBuffer'));
       engBC.destroy();
@@ -2518,5 +2547,237 @@ describe('P8b Mode A facade parity over RenderWorker Command Channel', () => {
       eA.destroy();
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe('WebGpuUnavailableError & explicit headless mode (Task 11, Decision 5A)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.mocked(createWorkerBridge).mockReset();
+    vi.mocked(createDirectBridge).mockReset();
+    vi.mocked(createFullIsolationBridge).mockReset();
+  });
+
+  function fakeCanvas(getContextImpl?: () => unknown): HTMLCanvasElement {
+    return {
+      width: 800,
+      height: 600,
+      clientWidth: 800,
+      clientHeight: 600,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      ...(getContextImpl ? { getContext: vi.fn(getContextImpl) } : {}),
+    } as unknown as HTMLCanvasElement;
+  }
+
+  function makeStubWebGpuGlobals(requestAdapterImpl?: () => Promise<unknown>) {
+    const device = {
+      features: new Set<string>(),
+      lost: new Promise(() => {}),
+      destroy: vi.fn(),
+    };
+    const adapter = {
+      info: { vendor: 'amd', architecture: 'rdna-3', device: '', subgroupMinSize: 32, subgroupMaxSize: 64 },
+      features: new Set<string>(),
+      limits: { maxTextureDimension2D: 8192 },
+      requestDevice: vi.fn(async () => device),
+    };
+    const requestAdapter = vi.fn(requestAdapterImpl ?? (async () => adapter));
+    vi.stubGlobal('navigator', {
+      userAgent: 'Mozilla/5.0 Chrome/130.0.0.0',
+      gpu: {
+        requestAdapter,
+        getPreferredCanvasFormat: () => 'bgra8unorm',
+      },
+    });
+    return { device, adapter, requestAdapter };
+  }
+
+  it('rejects with WebGpuUnavailableError(unsupported) when navigator.gpu is missing and headless is omitted, destroying bridge without calling onModeChange', async () => {
+    vi.stubGlobal('crossOriginIsolated', false);
+    vi.stubGlobal('navigator', { userAgent: 'Node.js/24' });
+    const cOk = mockBridge();
+    cOk.mode = ExecutionMode.SingleThread;
+    vi.mocked(createDirectBridge).mockResolvedValueOnce(cOk);
+    const onModeChange = vi.fn();
+
+    const err = await Hyperion.create({
+      canvas: fakeCanvas(),
+      preferredMode: 'C',
+      onModeChange,
+    }).catch((e) => e);
+
+    expect(err).toBeInstanceOf(WebGpuUnavailableError);
+    expect((err as WebGpuUnavailableError).reason).toBe('unsupported');
+    expect(cOk.destroy).toHaveBeenCalledTimes(1);
+    expect(onModeChange).not.toHaveBeenCalled();
+  });
+
+  it('rejects with WebGpuUnavailableError(adapter-unavailable) when requestAdapter returns null (including Mode A -> B fallback), destroying bridge without calling onModeChange', async () => {
+    vi.stubGlobal('crossOriginIsolated', true);
+    vi.stubGlobal('SharedArrayBuffer', SharedArrayBuffer);
+    vi.stubGlobal('OffscreenCanvas', class OffscreenCanvas {});
+    makeStubWebGpuGlobals(async () => null);
+    const bOk = mockBridge();
+    bOk.mode = ExecutionMode.PartialIsolation;
+    vi.mocked(createWorkerBridge).mockReturnValueOnce(bOk);
+    const onModeChange = vi.fn();
+
+    const err = await Hyperion.create({
+      canvas: fakeCanvas(),
+      preferredMode: 'A',
+      onModeChange,
+    }).catch((e) => e);
+
+    expect(err).toBeInstanceOf(WebGpuUnavailableError);
+    expect((err as WebGpuUnavailableError).reason).toBe('adapter-unavailable');
+    expect((err as WebGpuUnavailableError).cause).toBeInstanceOf(Error);
+    expect(bOk.destroy).toHaveBeenCalledTimes(1);
+    expect(onModeChange).not.toHaveBeenCalled();
+
+    // Also when requestDevice() itself rejects with an OperationError
+    vi.stubGlobal('crossOriginIsolated', false);
+    const { adapter } = makeStubWebGpuGlobals();
+    const deviceErr = new DOMException('GPU device creation blocked', 'OperationError');
+    adapter.requestDevice.mockRejectedValue(deviceErr);
+    const cOk = mockBridge();
+    cOk.mode = ExecutionMode.SingleThread;
+    vi.mocked(createDirectBridge).mockResolvedValueOnce(cOk);
+
+    const err2 = await Hyperion.create({
+      canvas: fakeCanvas(),
+      preferredMode: 'C',
+    }).catch((e) => e);
+
+    expect(err2).toBeInstanceOf(WebGpuUnavailableError);
+    expect((err2 as WebGpuUnavailableError).reason).toBe('adapter-unavailable');
+    expect((err2 as WebGpuUnavailableError).cause).toBe(deviceErr);
+    expect(cOk.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects with WebGpuUnavailableError(context-failed) when canvas.getContext("webgpu") returns null, destroying bridge and preserving cause', async () => {
+    vi.stubGlobal('crossOriginIsolated', false);
+    makeStubWebGpuGlobals();
+    const cOk = mockBridge();
+    cOk.mode = ExecutionMode.SingleThread;
+    vi.mocked(createDirectBridge).mockResolvedValueOnce(cOk);
+
+    const err = await Hyperion.create({
+      canvas: fakeCanvas(() => null),
+      preferredMode: 'C',
+    }).catch((e) => e);
+
+    expect(err).toBeInstanceOf(WebGpuUnavailableError);
+    expect((err as WebGpuUnavailableError).reason).toBe('context-failed');
+    expect((err as WebGpuUnavailableError).cause).toBeInstanceOf(Error);
+    expect(cOk.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects with WebGpuUnavailableError(canvas-already-transferred) on React StrictMode double-mount in Mode B/C when getContext throws InvalidStateError', async () => {
+    vi.stubGlobal('crossOriginIsolated', false);
+    makeStubWebGpuGlobals();
+    const cOk = mockBridge();
+    cOk.mode = ExecutionMode.SingleThread;
+    vi.mocked(createDirectBridge).mockResolvedValueOnce(cOk);
+    const domErr = new DOMException(
+      'Cannot get context from a canvas that has transferred its control to offscreen',
+      'InvalidStateError',
+    );
+
+    const err = await Hyperion.create({
+      canvas: fakeCanvas(() => { throw domErr; }),
+      preferredMode: 'C',
+    }).catch((e) => e);
+
+    expect(err).toBeInstanceOf(WebGpuUnavailableError);
+    expect((err as WebGpuUnavailableError).reason).toBe('canvas-already-transferred');
+    expect((err as WebGpuUnavailableError).cause).toBe(domErr);
+    expect(cOk.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects with WebGpuUnavailableError(canvas-already-transferred) on React StrictMode double-mount in Mode A without falling back to B/C', async () => {
+    vi.stubGlobal('crossOriginIsolated', true);
+    vi.stubGlobal('SharedArrayBuffer', SharedArrayBuffer);
+    vi.stubGlobal('OffscreenCanvas', class OffscreenCanvas {});
+    makeStubWebGpuGlobals();
+
+    const domErr = new DOMException(
+      'Cannot transfer control from a canvas for more than one time.',
+      'InvalidStateError',
+    );
+    const transferErr = new WorkerStartError(
+      'Canvas transfer to OffscreenCanvas failed: InvalidStateError',
+      { cause: domErr, canvasTransferred: false },
+    );
+    const aFail = mockBridge();
+    aFail.mode = ExecutionMode.FullIsolation;
+    aFail.ready = vi.fn(async () => { throw transferErr; });
+    vi.mocked(createFullIsolationBridge).mockReturnValueOnce(aFail);
+    const onModeChange = vi.fn();
+
+    const err = await Hyperion.create({
+      canvas: fakeCanvas(),
+      preferredMode: 'A',
+      onModeChange,
+    }).catch((e) => e);
+
+    expect(err).toBeInstanceOf(WebGpuUnavailableError);
+    expect((err as WebGpuUnavailableError).reason).toBe('canvas-already-transferred');
+    expect((err as WebGpuUnavailableError).cause).toBe(transferErr);
+    expect(aFail.destroy).toHaveBeenCalledTimes(1);
+    expect(createWorkerBridge).not.toHaveBeenCalled();
+    expect(createDirectBridge).not.toHaveBeenCalled();
+    expect(onModeChange).not.toHaveBeenCalled();
+  });
+
+  it('succeeds explicitly with engine.hasRenderer === false when headless: true is passed without WebGPU (and skips Mode A RenderWorker)', async () => {
+    vi.stubGlobal('crossOriginIsolated', false);
+    vi.stubGlobal('navigator', { userAgent: 'Node.js/24' });
+    const cOk = mockBridge();
+    cOk.mode = ExecutionMode.SingleThread;
+    vi.mocked(createDirectBridge).mockResolvedValueOnce(cOk);
+
+    const engineC = await Hyperion.create({
+      canvas: fakeCanvas(),
+      preferredMode: 'C',
+      headless: true,
+    });
+    expect(engineC.hasRenderer).toBe(false);
+    engineC.destroy();
+
+    // Even when full Mode A capabilities are present, headless: true with preferredMode: 'auto' skips Mode A
+    vi.stubGlobal('crossOriginIsolated', true);
+    vi.stubGlobal('SharedArrayBuffer', SharedArrayBuffer);
+    vi.stubGlobal('OffscreenCanvas', class OffscreenCanvas {});
+    makeStubWebGpuGlobals();
+    const bOk = mockBridge();
+    bOk.mode = ExecutionMode.PartialIsolation;
+    vi.mocked(createWorkerBridge).mockReturnValueOnce(bOk);
+
+    const engineAuto = await Hyperion.create({
+      canvas: fakeCanvas(),
+      headless: true,
+    });
+    expect(createFullIsolationBridge).not.toHaveBeenCalled();
+    expect(engineAuto.mode).toBe(ExecutionMode.PartialIsolation);
+    expect(engineAuto.hasRenderer).toBe(false);
+    engineAuto.destroy();
+  });
+
+  it('reports engine.hasRenderer === true for main-thread renderer and Mode A remote renderer, and false for fromParts(..., null)', () => {
+    const withLocal = Hyperion.fromParts(defaultConfig(), mockBridge(), mockRenderer());
+    expect(withLocal.hasRenderer).toBe(true);
+    withLocal.destroy();
+
+    const modeABridge = mockBridge();
+    modeABridge.mode = ExecutionMode.FullIsolation;
+    (modeABridge as { hasRemoteRenderer?: boolean }).hasRemoteRenderer = true;
+    const withRemote = Hyperion.fromParts(defaultConfig(), modeABridge, null);
+    expect(withRemote.hasRenderer).toBe(true);
+    withRemote.destroy();
+
+    const headlessParts = Hyperion.fromParts(defaultConfig(), mockBridge(), null);
+    expect(headlessParts.hasRenderer).toBe(false);
+    headlessParts.destroy();
   });
 });

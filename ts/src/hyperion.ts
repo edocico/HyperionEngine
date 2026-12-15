@@ -31,7 +31,7 @@ import type {
   CompactOptions, SpawnOptions, LoadTextureOptions, TextureInfo,
   TiledTexture, StandaloneTexture, KTX2Variants, PostProcessingOptions,
 } from './types';
-import { validateConfig, spawnIs2D, FIXED_TIMESTEP } from './types';
+import { WebGpuUnavailableError, validateConfig, spawnIs2D, FIXED_TIMESTEP } from './types';
 import { EntityIdAllocator, type IdOwner } from './entity-id-allocator';
 import { EntityHandle } from './entity-handle';
 import { GameLoop } from './game-loop';
@@ -62,6 +62,37 @@ import { textureLayerCounts } from './render/frame-inputs';
 
 const NO_DEBUG_PROBE = 'The debug probe needs the main-thread renderer of a dev build (not headless)';
 const PROBE_PAUSED = 'The engine is paused: the debug probe reads the next rendered frame';
+
+function isInvalidStateError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: unknown; message?: unknown; cause?: unknown };
+  if (e.name === 'InvalidStateError') return true;
+  if (
+    typeof e.message === 'string'
+    && /InvalidStateError|already been transferred|Cannot transfer control/i.test(e.message)
+  ) {
+    return true;
+  }
+  if (e.cause !== undefined && e.cause !== err) {
+    return isInvalidStateError(e.cause);
+  }
+  return false;
+}
+
+function classifyWebGpuError(err: unknown): WebGpuUnavailableError {
+  if (err instanceof WebGpuUnavailableError) return err;
+  if (isInvalidStateError(err)) {
+    return new WebGpuUnavailableError('canvas-already-transferred', undefined, { cause: err });
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  if (typeof navigator === 'undefined' || !navigator.gpu || /webgpu.*not supported|navigator\.gpu/i.test(msg)) {
+    return new WebGpuUnavailableError('unsupported', undefined, { cause: err });
+  }
+  if (/no webgpu adapter|requestadapter|requestdevice/i.test(msg)) {
+    return new WebGpuUnavailableError('adapter-unavailable', undefined, { cause: err });
+  }
+  return new WebGpuUnavailableError('context-failed', undefined, { cause: err });
+}
 
 /**
  * Top-level engine facade. Owns the bridge, renderer, camera, game loop,
@@ -217,7 +248,9 @@ export class Hyperion implements Disposable {
       C: ExecutionMode.SingleThread,
     };
     const preferredMode = config.preferredMode === 'auto'
-      ? selectExecutionMode(caps)
+      ? (config.headless
+          ? (caps.sharedArrayBuffer ? ExecutionMode.PartialIsolation : ExecutionMode.SingleThread)
+          : selectExecutionMode(caps))
       : modeMap[config.preferredMode] ?? selectExecutionMode(caps);
 
     // Build the fallback chain: try preferred mode, then degrade gracefully
@@ -252,6 +285,11 @@ export class Hyperion implements Disposable {
           if (!caps.sharedArrayBuffer || !caps.offscreenCanvas) {
             degradeReasons.push('SharedArrayBuffer or OffscreenCanvas unavailable');
             console.warn('[Hyperion] SharedArrayBuffer or OffscreenCanvas unavailable, skipping Mode A');
+            continue;
+          }
+          if (config.headless) {
+            degradeReasons.push('Headless mode disables Mode A RenderWorker');
+            console.warn('[Hyperion] Headless mode requested, skipping Mode A RenderWorker');
             continue;
           }
           // Quick adapter check — transferControlToOffscreen is irreversible,
@@ -291,6 +329,9 @@ export class Hyperion implements Disposable {
         if (err instanceof WasmBuildError || (err instanceof WorkerStartError && err.canvasTransferred)) {
           throw err;
         }
+        if (!config.headless && err instanceof WorkerStartError && isInvalidStateError(err.cause)) {
+          throw new WebGpuUnavailableError('canvas-already-transferred', undefined, { cause: err });
+        }
         degradeReasons.push(err instanceof Error ? err.message : String(err));
         console.warn(`[Hyperion] Mode ${mode} failed, trying next fallback:`, err);
       }
@@ -299,7 +340,12 @@ export class Hyperion implements Disposable {
     if (!bridge) {
       // Last resort: Mode C should always work
       bridge = await createDirectBridge(undefined, bridgeOptions);
-      await bridge.ready();
+      try {
+        await bridge.ready();
+      } catch (err) {
+        bridge.destroy();
+        throw err;
+      }
       rendererOnMain = true;
     }
 
@@ -317,16 +363,13 @@ export class Hyperion implements Disposable {
     if (config.physics === false && features.physics2d) {
       console.warn("[Hyperion] Loaded WASM build includes physics-2d even though config.physics is false");
     }
-    if (bridge.mode !== preferredMode) {
-      config.onModeChange?.(
-        preferredMode,
-        bridge.mode,
-        degradeReasons.join('; ') || 'Fallback to lower execution mode',
-      );
-    }
 
     let renderer: Renderer | null = null;
-    if (rendererOnMain && caps.webgpu) {
+    if (rendererOnMain && !config.headless) {
+      if (!caps.webgpu) {
+        bridge.destroy();
+        throw new WebGpuUnavailableError('unsupported');
+      }
       try {
         renderer = await createRenderer(
           config.canvas,
@@ -336,9 +379,18 @@ export class Hyperion implements Disposable {
           config.maxEntities,
           config.powerPreference,
         );
-      } catch {
-        renderer = null;
+      } catch (err) {
+        bridge.destroy();
+        throw classifyWebGpuError(err);
       }
+    }
+
+    if (bridge.mode !== preferredMode) {
+      config.onModeChange?.(
+        preferredMode,
+        bridge.mode,
+        degradeReasons.join('; ') || 'Fallback to lower execution mode',
+      );
     }
 
     const instance = new Hyperion(config, bridge, renderer);
@@ -354,6 +406,15 @@ export class Hyperion implements Disposable {
   /** The execution mode label (e.g., "A", "B", "C"). */
   get mode(): string {
     return this.bridge.mode;
+  }
+
+  /**
+   * Whether this engine instance has an active WebGPU renderer (either on
+   * the main thread in Mode B/C or in the Mode A Render Worker). `false` when
+   * created with `{ headless: true }` or `fromParts(..., null)`.
+   */
+  get hasRenderer(): boolean {
+    return Boolean(this.renderer || this.bridge.hasRemoteRenderer);
   }
 
   /** High-level camera API with zoom support. */
