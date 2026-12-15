@@ -409,6 +409,11 @@ describe('step 8b SetGravity command type', () => {
     expect(dv.getFloat32(5, true)).toBeCloseTo(1.5);
     expect(dv.getFloat32(9, true)).toBeCloseTo(-20);
   });
+
+  it('declares CreateSegmentCollider at 59 with 16-byte payload (R6)', () => {
+    expect(CommandType.CreateSegmentCollider).toBe(59);
+    expect(PAYLOAD_SIZES[CommandType.CreateSegmentCollider]).toBe(16);
+  });
 });
 
 // ── Step 8b Task 9: extractUnread(sab, limit) ──────────────────

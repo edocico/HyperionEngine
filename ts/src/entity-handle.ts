@@ -687,17 +687,22 @@ export class EntityHandle implements Disposable {
   collider(shape: 'circle', opts: { radius: number } & ColliderOptions): this;
   collider(shape: 'box', opts: { width: number; height: number } & ColliderOptions): this;
   collider(shape: 'capsule', opts: { halfHeight: number; radius: number } & ColliderOptions): this;
+  collider(shape: 'segment', opts: { ax: number; ay: number; bx: number; by: number } & ColliderOptions): this;
   collider(shape: string, opts: Record<string, any> & ColliderOptions): this {
     this.check();
-    const shapeMap: Record<string, number> = { circle: 0, box: 1, capsule: 2 };
-    const st = shapeMap[shape] ?? 0;
-    let p0 = 0, p1 = 0, p2 = 0;
-    switch (shape) {
-      case 'circle': p0 = opts.radius; break;
-      case 'box': p0 = opts.width; p1 = opts.height; break;
-      case 'capsule': p0 = opts.halfHeight; p1 = opts.radius; break;
+    if (shape === 'segment') {
+      this._producer!.createSegmentCollider(this._id, opts.ax, opts.ay, opts.bx, opts.by);
+    } else {
+      const shapeMap: Record<string, number> = { circle: 0, box: 1, capsule: 2 };
+      const st = shapeMap[shape] ?? 0;
+      let p0 = 0, p1 = 0, p2 = 0;
+      switch (shape) {
+        case 'circle': p0 = opts.radius; break;
+        case 'box': p0 = opts.width; p1 = opts.height; break;
+        case 'capsule': p0 = opts.halfHeight; p1 = opts.radius; break;
+      }
+      this._producer!.createCollider(this._id, st, p0, p1, p2);
     }
-    this._producer!.createCollider(this._id, st, p0, p1, p2);
 
     const o: ColliderOptions = opts;
     if (o.sensor !== undefined) this._producer!.setColliderSensor(this._id, o.sensor);

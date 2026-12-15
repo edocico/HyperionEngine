@@ -25,6 +25,7 @@ function mockProducer(): BackpressuredProducer {
     writeCommand: vi.fn(() => true),
     createRigidBody: vi.fn(() => true),
     createCollider: vi.fn(() => true),
+    createSegmentCollider: vi.fn(() => true),
     applyForce: vi.fn(() => true),
     applyImpulse: vi.fn(() => true),
     setGravityScale: vi.fn(() => true),
@@ -640,6 +641,17 @@ describe('EntityHandle — audit 2026-07 additions', () => {
     expect(p.createCollider).toHaveBeenCalledWith(2, 1, 40, 60, 0);
     h.collider('capsule', { halfHeight: 40, radius: 5 });
     expect(p.createCollider).toHaveBeenCalledWith(2, 2, 40, 5, 0);
+  });
+
+  it('segment dispatches createSegmentCollider with endpoints and forwards ColliderOptions (R6)', () => {
+    const p = mockProducer();
+    const h = new EntityHandle(9, p);
+    h.collider('segment', { ax: -10, ay: 2, bx: 30, by: -4, friction: 0.9, sensor: true });
+    expect(p.createSegmentCollider).toHaveBeenCalledWith(9, -10, 2, 30, -4);
+    expect(p.createCollider).not.toHaveBeenCalled();
+    expect(p.setColliderFriction).toHaveBeenCalledWith(9, 0.9);
+    expect(p.setColliderSensor).toHaveBeenCalledWith(9, true);
+    expect(p.setColliderEvents).toHaveBeenCalledWith(9, true, false);
   });
 
   it('exposes teleport, boundingRadius and character-controller controls', () => {

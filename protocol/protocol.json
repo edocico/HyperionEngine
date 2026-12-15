@@ -84,7 +84,8 @@
     { "id": 55, "name": "SetAmbientLight", "payloadBytes": 16, "engineLevel": true, "physicsOnly": false, "coalescing": "overwrite" },
     { "id": 56, "name": "SetLightingBackend", "payloadBytes": 1, "engineLevel": true, "physicsOnly": false, "coalescing": "overwrite" },
     { "id": 57, "name": "SetGravity", "payloadBytes": 8, "engineLevel": true, "physicsOnly": true, "coalescing": "overwrite" },
-    { "id": 58, "name": "SetVisible", "payloadBytes": 1, "engineLevel": false, "physicsOnly": false, "coalescing": "overwrite" }
+    { "id": 58, "name": "SetVisible", "payloadBytes": 1, "engineLevel": false, "physicsOnly": false, "coalescing": "overwrite" },
+    { "id": 59, "name": "CreateSegmentCollider", "payloadBytes": 16, "engineLevel": false, "physicsOnly": true, "coalescing": "none" }
   ],
   "primitives": {
     "bucketsPerType": 2,

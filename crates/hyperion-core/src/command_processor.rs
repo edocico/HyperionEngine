@@ -305,6 +305,7 @@ pub fn apply_core_command(cmd: &Command, store: &mut HyperionStore) {
         CommandType::CreateRigidBody
         | CommandType::DestroyRigidBody
         | CommandType::CreateCollider
+        | CommandType::CreateSegmentCollider
         | CommandType::DestroyCollider
         | CommandType::SetLinearDamping
         | CommandType::SetAngularDamping

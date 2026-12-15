@@ -1475,8 +1475,9 @@ describe('entity id reuse support (step 1b)', () => {
 describe('PHYSICS_ONLY_COMMANDS and setAbsentPhysicsHook (P14)', () => {
   it('matches generated protocol physics-only set (incl. 57, excl. 47 and 50)', () => {
     expect(PHYSICS_ONLY_COMMANDS).toEqual(PROTO_PHYSICS_ONLY);
-    expect(PHYSICS_ONLY_COMMANDS.size).toBe(35);
+    expect(PHYSICS_ONLY_COMMANDS.size).toBe(36);
     expect(PHYSICS_ONLY_COMMANDS.has(CommandType.SetGravity)).toBe(true); // 57
+    expect(PHYSICS_ONLY_COMMANDS.has(CommandType.CreateSegmentCollider)).toBe(true); // 59
     expect(PHYSICS_ONLY_COMMANDS.has(CommandType.SetPhysicsDebugRender)).toBe(false); // 47
     expect(PHYSICS_ONLY_COMMANDS.has(CommandType.SetBoundingRadius)).toBe(false); // 50
   });
@@ -1515,6 +1516,31 @@ describe('PHYSICS_ONLY_COMMANDS and setAbsentPhysicsHook (P14)', () => {
     q.enqueue(CommandType.SetColliderSensor, 5, new Uint8Array([1]));
     q.enqueue(CommandType.DestroyCollider, 5);
     expect(q.overwriteCount).toBe(0);
+  });
+
+  it('CreateSegmentCollider supersedes earlier pending collider overrides and writes 16-byte LE endpoints (R6)', () => {
+    const q = new PrioritizedCommandQueue();
+    q.enqueue(CommandType.SetColliderSensor, 7, new Uint8Array([1]));
+    q.enqueue(CommandType.SetColliderFriction, 7, new Float32Array([0.8]));
+    expect(q.overwriteCount).toBe(2);
+
+    q.enqueue(CommandType.CreateSegmentCollider, 7, new Float32Array([-5, 1, 5, 2]));
+    expect(q.overwriteCount).toBe(0);
+    expect(q.criticalCount).toBe(1);
+
+    const sab = new SharedArrayBuffer(32 + 1024);
+    const bp = new BackpressuredProducer(new RingBufferProducer(sab));
+    expect((bp as unknown as { createSegmentCollider: (id: number, ax: number, ay: number, bx: number, by: number) => boolean }).createSegmentCollider(7, -5.5, 1.25, 12.5, -3.5)).toBe(true);
+    bp.flush();
+    const { bytes } = extractUnread(sab);
+    expect(bytes[0]).toBe(CommandType.CreateSegmentCollider);
+    expect(bytes.length).toBe(21);
+    const dv = new DataView(bytes.buffer, bytes.byteOffset);
+    expect(dv.getUint32(1, true)).toBe(7);
+    expect(dv.getFloat32(5, true)).toBeCloseTo(-5.5);
+    expect(dv.getFloat32(9, true)).toBeCloseTo(1.25);
+    expect(dv.getFloat32(13, true)).toBeCloseTo(12.5);
+    expect(dv.getFloat32(17, true)).toBeCloseTo(-3.5);
   });
 
   it('setVisible coalesces last-write-wins and purges on despawn (P7)', () => {

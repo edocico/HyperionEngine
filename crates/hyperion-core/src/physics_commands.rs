@@ -161,6 +161,14 @@ fn process_single_command_physics(
                     .insert(cmd.entity_id, PendingCollider::from_payload(&cmd.payload));
             }
         }
+        CommandType::CreateSegmentCollider => {
+            if store.entity_map.contains(cmd.entity_id) {
+                remove_live_collider(cmd.entity_id, physics);
+                physics
+                    .pending_colliders
+                    .insert(cmd.entity_id, PendingCollider::from_segment_payload(&cmd.payload));
+            }
+        }
         CommandType::DestroyRigidBody => {
             if let Some(slot) = store.slot_of(cmd.entity_id) {
                 physics_detach_body(cmd.entity_id, slot, store, physics);

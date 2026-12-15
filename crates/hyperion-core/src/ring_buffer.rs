@@ -958,9 +958,16 @@ mod tests {
 
     #[test]
     fn set_visible_protocol_entry_matches_wire_contract() {
-        assert_eq!(MAX_COMMAND_TYPE, 59);
         assert_eq!(CommandType::from_u8(58), Some(CommandType::SetVisible));
         assert_eq!(CommandType::SetVisible.payload_size(), 1);
         assert_eq!(CommandType::SetVisible.message_size(), 6);
+    }
+
+    #[test]
+    fn create_segment_collider_protocol_entry_matches_wire_contract() {
+        assert_eq!(MAX_COMMAND_TYPE, 60);
+        assert_eq!(CommandType::from_u8(59), Some(CommandType::CreateSegmentCollider));
+        assert_eq!(CommandType::CreateSegmentCollider.payload_size(), 16);
+        assert_eq!(CommandType::CreateSegmentCollider.message_size(), 21);
     }
 }
