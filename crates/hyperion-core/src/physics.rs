@@ -2708,6 +2708,7 @@ mod tests {
         assert!(!physics.collider_handles.contains_key(&2));
     }
 
+    #[cfg(feature = "dev-tools")]
     #[test]
     fn snapshot_round_trip_preserves_segment_and_existing_shapes() {
         use crate::ring_buffer::{Command, CommandType};
