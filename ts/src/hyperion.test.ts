@@ -2791,3 +2791,59 @@ describe('WebGpuUnavailableError & explicit headless mode (Task 11, Decision 5A)
     headlessParts.destroy();
   });
 });
+
+describe('Hyperion GameLoop wiring & pause input reset (Task 13)', () => {
+  let rafCallbacks: ((time: number) => void)[];
+  let originalRAF: typeof globalThis.requestAnimationFrame;
+  let originalCAF: typeof globalThis.cancelAnimationFrame;
+
+  beforeEach(() => {
+    rafCallbacks = [];
+    originalRAF = globalThis.requestAnimationFrame;
+    originalCAF = globalThis.cancelAnimationFrame;
+    globalThis.requestAnimationFrame = vi.fn((cb) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    }) as unknown as typeof requestAnimationFrame;
+    globalThis.cancelAnimationFrame = vi.fn();
+  });
+
+  afterEach(() => {
+    globalThis.requestAnimationFrame = originalRAF;
+    globalThis.cancelAnimationFrame = originalCAF;
+  });
+
+  it('invokes HyperionConfig.onError when tick() throws', () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const onError = vi.fn();
+      const bridge = mockBridge();
+      const tickErr = new Error('tick failure');
+      (bridge.tick as any).mockImplementation(() => { throw tickErr; });
+      const engine = Hyperion.fromParts({ ...defaultConfig(), onError }, bridge, null);
+
+      engine.start();
+      rafCallbacks[0](16.67);
+
+      expect(onError).toHaveBeenCalledTimes(1);
+      expect(onError).toHaveBeenCalledWith(tickErr);
+      engine.destroy();
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('pause() resets inputManager scroll accumulators and cancels RAF', () => {
+    const engine = Hyperion.fromParts(defaultConfig(), mockBridge(), null);
+    engine.start();
+    engine.input.handleScroll(12, -34);
+    expect(engine.input.scrollDeltaX).toBe(12);
+    expect(engine.input.scrollDeltaY).toBe(-34);
+
+    engine.pause();
+    expect(engine.input.scrollDeltaX).toBe(0);
+    expect(engine.input.scrollDeltaY).toBe(0);
+    expect(globalThis.cancelAnimationFrame).toHaveBeenCalledWith(1);
+    engine.destroy();
+  });
+});

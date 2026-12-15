@@ -153,6 +153,8 @@ export interface HyperionConfig {
   /** Called on any flush that overflows the ring buffer, with `droppedCount + pendingCount`. */
   onOverflow?: (count: number) => void;
   onDeviceLost?: (reason: string) => void;
+  /** Called when an uncaught error is thrown inside the per-frame tick. */
+  onError?: (err: unknown) => void;
   /** Called if Worker 1 (ECS) or Worker 2 (Render) misses `maxMissedBeats` expected heartbeats. */
   onWorkerTimeout?: (workerId: 1 | 2) => void;
   /** WebGPU adapter power preference (`'low-power'` or `'high-performance'`). */
@@ -206,6 +208,7 @@ export interface ResolvedConfig {
   onModeChange?: (from: string, to: string, reason: string) => void;
   onOverflow?: (count: number) => void;
   onDeviceLost?: (reason: string) => void;
+  onError?: (err: unknown) => void;
   onWorkerTimeout?: (workerId: 1 | 2) => void;
   powerPreference?: GPUPowerPreference;
   scatterThreshold: number;
@@ -326,6 +329,7 @@ export function validateConfig(config: HyperionConfig): ResolvedConfig {
     onModeChange: config.onModeChange,
     onOverflow: config.onOverflow,
     onDeviceLost: config.onDeviceLost,
+    onError: config.onError,
     onWorkerTimeout: config.onWorkerTimeout,
     powerPreference,
     scatterThreshold,

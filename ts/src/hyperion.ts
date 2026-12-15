@@ -212,7 +212,7 @@ export class Hyperion implements Disposable {
       ? new SelectionManager(config.maxEntities, (op, id) => bridge.setSelection!(op, id))
       : null;
     this.prefabRegistry = new PrefabRegistry(this);
-    this.loop = new GameLoop((dt) => this.tick(dt));
+    this.loop = new GameLoop((dt) => this.tick(dt), config.onError);
   }
 
   /** Logical canvas pixel dimensions `[width, height]` preserved across Mode A OffscreenCanvas transfer. */
@@ -904,9 +904,10 @@ export class Hyperion implements Disposable {
     if (!wasRunning) this.bridge.setPaused?.(false);
   }
 
-  /** Pause the game loop (frames still fire but tick is skipped). */
+  /** Pause the game loop (stops scheduling frames and skips ticks until resumed). */
   pause(): void {
     this.loop.pause();
+    this.inputManager.resetFrame();
     void this.audioManager.suspend();
     if (!this.destroyed) this.bridge.setPaused?.(true);
   }

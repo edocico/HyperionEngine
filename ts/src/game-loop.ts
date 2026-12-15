@@ -7,6 +7,14 @@ export type HookFn = (dt: number, views?: SystemViews) => void;
 export type TickFn = (dt: number) => void;
 
 const DEFAULT_DT = 1 / 60;
+const DEFAULT_MAX_DELTA_TIME = 0.1;
+
+export interface GameLoopOptions {
+  /** Maximum frame delta time in seconds (clamps tab-switch spikes). Default `0.1`. */
+  maxDeltaTime?: number;
+  /** Optional callback invoked if a frame callback fires while paused. */
+  onPauseFrame?: () => void;
+}
 
 /**
  * A hook that throws on this many calls in a row is removed: about a second at
@@ -25,6 +33,8 @@ interface HookEntry {
 export class GameLoop {
   private readonly tickFn: TickFn;
   private readonly onError?: (err: unknown) => void;
+  private readonly maxDeltaTime: number;
+  private readonly onPauseFrame?: () => void;
   private tickFailures = 0;
   /**
    * `null` is a registration removed while its phase was running: the list is
@@ -57,10 +67,27 @@ export class GameLoop {
   private dtSum = 0;
   private dtMax = 0;
   private _systemViews: SystemViews | null = null;
+  private visibilityAttached = false;
 
-  constructor(tickFn: TickFn, onError?: (err: unknown) => void) {
+  constructor(
+    tickFn: TickFn,
+    onErrorOrOptions?: ((err: unknown) => void) | GameLoopOptions,
+    options?: GameLoopOptions,
+  ) {
     this.tickFn = tickFn;
-    this.onError = onError;
+    let resolvedOptions: GameLoopOptions | undefined;
+    if (typeof onErrorOrOptions === 'function') {
+      this.onError = onErrorOrOptions;
+      resolvedOptions = options;
+    } else {
+      resolvedOptions = onErrorOrOptions ?? options;
+    }
+    const maxDt = resolvedOptions?.maxDeltaTime ?? DEFAULT_MAX_DELTA_TIME;
+    if (!Number.isFinite(maxDt) || maxDt <= 0) {
+      throw new Error(`GameLoop maxDeltaTime must be a finite number > 0, got ${String(maxDt)}`);
+    }
+    this.maxDeltaTime = maxDt;
+    this.onPauseFrame = resolvedOptions?.onPauseFrame;
   }
 
   get running(): boolean {
@@ -101,21 +128,70 @@ export class GameLoop {
     this.dtSum = 0;
     this.dtMax = 0;
     this.tickFailures = 0;
+    this.attachVisibilityListener();
     this.rafId = requestAnimationFrame((t) => this.frame(t));
   }
 
   stop(): void {
     if (!this._running) return;
     this._running = false;
-    cancelAnimationFrame(this.rafId);
+    this.detachVisibilityListener();
+    this.cancelScheduledFrame();
   }
 
   pause(): void {
+    if (this._paused) return;
     this._paused = true;
+    this.cancelScheduledFrame();
   }
 
   resume(): void {
+    if (!this._paused) return;
     this._paused = false;
+    this.lastTime = -1;
+    if (this._running && this.rafId === 0) {
+      this.rafId = requestAnimationFrame((t) => this.frame(t));
+    }
+  }
+
+  private readonly onVisibilityChange = (): void => {
+    if (
+      typeof document !== 'undefined' &&
+      (document.visibilityState === 'hidden' || document.hidden === true)
+    ) {
+      this.lastTime = -1;
+    }
+  };
+
+  private attachVisibilityListener(): void {
+    if (
+      !this.visibilityAttached &&
+      typeof document !== 'undefined' &&
+      typeof document.addEventListener === 'function'
+    ) {
+      document.addEventListener('visibilitychange', this.onVisibilityChange);
+      this.visibilityAttached = true;
+    }
+  }
+
+  private detachVisibilityListener(): void {
+    if (
+      this.visibilityAttached &&
+      typeof document !== 'undefined' &&
+      typeof document.removeEventListener === 'function'
+    ) {
+      document.removeEventListener('visibilitychange', this.onVisibilityChange);
+      this.visibilityAttached = false;
+    }
+  }
+
+  private cancelScheduledFrame(): void {
+    if (this.rafId !== 0) {
+      if (typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(this.rafId);
+      }
+      this.rafId = 0;
+    }
   }
 
   setSystemViews(views: SystemViews | null): void {
@@ -141,14 +217,15 @@ export class GameLoop {
   }
 
   private frame(now: number): void {
+    this.rafId = 0;
     if (!this._running) return;
-
-    let dt: number;
-    if (this.lastTime < 0) {
-      dt = DEFAULT_DT;
-    } else {
-      dt = (now - this.lastTime) / 1000;
+    if (this._paused) {
+      this.onPauseFrame?.();
+      return;
     }
+
+    const rawDt = this.lastTime < 0 ? DEFAULT_DT : (now - this.lastTime) / 1000;
+    const dt = Math.max(0, Math.min(rawDt, this.maxDeltaTime));
     this.lastTime = now;
 
     this._frameDt = dt;
@@ -167,34 +244,34 @@ export class GameLoop {
       this.fpsAccum = 0;
     }
 
-    if (!this._paused) {
-      const vPre = this._systemViews ?? undefined;
-      this.runHooks('preTick', dt, vPre);
-      try {
-        this.tickFn(dt);
-        this.tickFailures = 0;
-      } catch (err) {
-        this.tickFailures++;
-        if (this.tickFailures === 1) {
-          console.error('[Hyperion] tickFn threw:', err);
-        }
-        this.onError?.(err);
-        if (this.tickFailures >= MAX_CONSECUTIVE_HOOK_FAILURES) {
-          console.error(
-            `[Hyperion] GameLoop stopped after ${this.tickFailures} consecutive tick failures. Last error:`,
-            err,
-          );
-          this.stop();
-          return;
-        }
+    const vPre = this._systemViews ?? undefined;
+    this.runHooks('preTick', dt, vPre);
+    try {
+      this.tickFn(dt);
+      this.tickFailures = 0;
+    } catch (err) {
+      this.tickFailures++;
+      if (this.tickFailures === 1) {
+        console.error('[Hyperion] tickFn threw:', err);
       }
-      // Re-read: tickFn may update _systemViews with current frame data
-      const vPost = this._systemViews ?? undefined;
-      this.runHooks('postTick', dt, vPost);
-      this.runHooks('frameEnd', dt, vPost);
+      this.onError?.(err);
+      if (this.tickFailures >= MAX_CONSECUTIVE_HOOK_FAILURES) {
+        console.error(
+          `[Hyperion] GameLoop stopped after ${this.tickFailures} consecutive tick failures. Last error:`,
+          err,
+        );
+        this.stop();
+        return;
+      }
     }
+    // Re-read: tickFn may update _systemViews with current frame data
+    const vPost = this._systemViews ?? undefined;
+    this.runHooks('postTick', dt, vPost);
+    this.runHooks('frameEnd', dt, vPost);
 
-    this.rafId = requestAnimationFrame((t) => this.frame(t));
+    if (this._running && !this._paused && this.rafId === 0) {
+      this.rafId = requestAnimationFrame((t) => this.frame(t));
+    }
   }
 
   /**

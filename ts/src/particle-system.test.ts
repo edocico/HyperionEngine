@@ -256,4 +256,50 @@ describe('ParticleSystem entity tracking', () => {
     ps.destroyEmitter(h);
     expect((ps as unknown as { trackedPositions: Map<number, unknown> }).trackedPositions.size).toBe(0);
   });
+
+  it('clamps dt to 0.1s and caps spawnCount to maxParticles when dt = 600', () => {
+    const device = mockDevice();
+    const ps = new ParticleSystem(device);
+    ps.setupPipelines('sim', 'render', 'bgra8unorm' as GPUTextureFormat);
+    ps.createEmitter({ ...DEFAULT_PARTICLE_CONFIG, emissionRate: 1000, maxParticles: 500 });
+
+    const computeDispatches: number[] = [];
+    const computePass = {
+      setPipeline() {},
+      setBindGroup() {},
+      dispatchWorkgroups(x: number) { computeDispatches.push(x); },
+      end() {},
+    };
+    const renderPass = {
+      setPipeline() {},
+      setBindGroup() {},
+      setIndexBuffer() {},
+      drawIndexed() {},
+      end() {},
+    };
+    const encoder = {
+      beginComputePass: () => computePass,
+      beginRenderPass: () => renderPass,
+    } as unknown as GPUCommandEncoder;
+
+    const upload = vi.spyOn(ps as unknown as { uploadConfig: (...a: unknown[]) => void }, 'uploadConfig');
+
+    ps.update(encoder, {} as GPUTextureView, new Float32Array(16), 600);
+
+    // 1st dispatch = simulate (ceil(500 / 64) = 8), 2nd dispatch = spawn
+    expect(computeDispatches).toHaveLength(2);
+    const maxWorkgroups = Math.ceil(500 / 64);
+    expect(computeDispatches[1]).toBeLessThanOrEqual(maxWorkgroups);
+    // With dt clamped to 0.1s and emissionRate 1000 -> 100 particles -> ceil(100 / 64) = 2
+    expect(computeDispatches[1]).toBe(Math.ceil(100 / 64));
+    expect(upload.mock.calls[0][3]).toBeCloseTo(0.1, 6);
+    expect(upload.mock.calls[0][4]).toBe(100);
+
+    // Even with extreme emissionRate where clamped dt * rate > maxParticles, spawnCount is capped at maxParticles
+    ps.createEmitter({ ...DEFAULT_PARTICLE_CONFIG, emissionRate: 100_000, maxParticles: 500 });
+    computeDispatches.length = 0;
+    ps.update(encoder, {} as GPUTextureView, new Float32Array(16), 600);
+    // 2nd emitter's spawn dispatch is the 4th compute dispatch
+    expect(computeDispatches[3]).toBe(maxWorkgroups);
+  });
 });
