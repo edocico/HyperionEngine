@@ -1,6 +1,7 @@
 import { isKTX2, parseKTX2, VK_FORMAT } from './ktx2-parser';
 import { BasisTranscoder } from './basis-transcoder';
 import { GpuMipmapGenerator } from './render/mipmap-generator';
+import type { RemoteTextureStateSnapshot } from './render-worker-protocol';
 import { tileGridLayout, type UvRect } from './sprite-atlas';
 import type {
   KTX2Variants,
@@ -947,6 +948,95 @@ export class TextureManager {
   }
 
   /**
+   * Load a texture from an already-decoded `ImageBitmap` (used by Mode A
+   * main-thread fallback when Worker `createImageBitmap` is unavailable).
+   */
+  async loadTextureFromBitmap(
+    url: string,
+    orig: ImageBitmap,
+    tierOrOpts?: number | LoadTextureOptions,
+  ): Promise<TextureHandle> {
+    const opts = normalizeOptions(url, tierOrOpts);
+    if (opts.tierOverride !== -1 && (opts.tierOverride < 0 || opts.tierOverride >= NUM_TIERS)) {
+      orig.close();
+      throw new Error(`Invalid tier override: ${opts.tierOverride}, must be 0-${NUM_TIERS - 1}`);
+    }
+
+    const cached = this.cache.get(opts.cacheKey);
+    if (cached !== undefined) {
+      const u = unpackTextureIndex(cached);
+      const rec = this.slotRecord(u.tier, u.layer, u.overflow);
+      if (rec) {
+        rec.refCount++;
+        if (opts.mipmaps && rec.mipCount === 1) {
+          this.enableTierMipmaps(u.tier, u.overflow);
+        }
+        orig.close();
+        return withNearestFilter(cached, opts.filter === 'nearest');
+      }
+      this.cache.delete(opts.cacheKey);
+    }
+
+    let bitmap: ImageBitmap = orig;
+    try {
+      let actualTier: number;
+      let uploadedWidth: number;
+      let uploadedHeight: number;
+      let uvRect: UvRect;
+
+      if (opts.preserveAspect) {
+        actualTier = opts.tierOverride === -1
+          ? selectTier(orig.width, orig.height)
+          : opts.tierOverride;
+        const tierSize = TIER_SIZES[actualTier];
+        if (orig.width <= tierSize && orig.height <= tierSize) {
+          uploadedWidth = orig.width;
+          uploadedHeight = orig.height;
+        } else {
+          const scale = tierSize / Math.max(orig.width, orig.height);
+          uploadedWidth = Math.max(1, Math.round(orig.width * scale));
+          uploadedHeight = Math.max(1, Math.round(orig.height * scale));
+          bitmap = await createImageBitmap(orig, {
+            resizeWidth: uploadedWidth,
+            resizeHeight: uploadedHeight,
+            resizeQuality: 'high',
+          });
+          orig.close();
+        }
+        uvRect = [0, 0, uploadedWidth / tierSize, uploadedHeight / tierSize];
+      } else {
+        actualTier = opts.tierOverride === -1
+          ? selectTier(orig.width, orig.height)
+          : opts.tierOverride;
+        const targetSize = TIER_SIZES[actualTier];
+        if (orig.width === targetSize && orig.height === targetSize) {
+          uploadedWidth = targetSize;
+          uploadedHeight = targetSize;
+        } else {
+          bitmap = await createImageBitmap(orig, {
+            resizeWidth: targetSize,
+            resizeHeight: targetSize,
+            resizeQuality: 'high',
+          });
+          orig.close();
+          uploadedWidth = targetSize;
+          uploadedHeight = targetSize;
+        }
+        uvRect = [0, 0, 1, 1];
+      }
+
+      this.total++;
+      return this.commitBitmapUpload(bitmap, actualTier, uploadedWidth, uploadedHeight, uvRect, opts, 1);
+    } catch (err) {
+      try { bitmap.close(); } catch {}
+      if (bitmap !== orig) {
+        try { orig.close(); } catch {}
+      }
+      throw err;
+    }
+  }
+
+  /**
    * Load a texture from a URL into the appropriate tier.
    * Returns a branded `TextureHandle` encoding overflow, nearest, generation, tier, and layer.
    */
@@ -1346,6 +1436,27 @@ export class TextureManager {
       uvRect = [0, 0, 1, 1];
     }
 
+    const handle = this.commitBitmapUpload(
+      bitmap,
+      actualTier,
+      uploadedWidth,
+      uploadedHeight,
+      uvRect,
+      options,
+      this.inFlightRefs.get(options.cacheKey) ?? 1,
+    );
+    job.resolve(handle);
+  }
+
+  private commitBitmapUpload(
+    bitmap: ImageBitmap,
+    actualTier: number,
+    uploadedWidth: number,
+    uploadedHeight: number,
+    uvRect: UvRect,
+    options: NormalizedLoadOptions,
+    refCount: number,
+  ): TextureHandle {
     const isOverflow = this.compressedFormat !== null;
     if (options.mipmaps) {
       this.enableTierMipmaps(actualTier, isOverflow);
@@ -1385,7 +1496,6 @@ export class TextureManager {
 
     const generation = gens[layer];
     const baseHandle = packTextureIndex(actualTier, layer, isOverflow, false, generation);
-    const refCount = this.inFlightRefs.get(options.cacheKey) ?? 1;
     slots[layer] = {
       cacheKey: options.cacheKey,
       bitmapKey: options.cacheKey,
@@ -1400,7 +1510,7 @@ export class TextureManager {
     this.cache.set(options.cacheKey, baseHandle);
     this.loaded++;
     this.onProgress?.(this.loaded, this.total);
-    job.resolve(packTextureIndex(actualTier, layer, isOverflow, options.filter === 'nearest', generation));
+    return packTextureIndex(actualTier, layer, isOverflow, options.filter === 'nearest', generation);
   }
 
   private async handleKTX2(arrayBuffer: ArrayBuffer, job: FetchJob): Promise<void> {
@@ -1547,4 +1657,22 @@ export class TextureManager {
     for (const bm of this.bitmapCache.values()) bm.close();
     this.bitmapCache.clear();
   }
+}
+
+/** Snapshot TextureManager tier/utilization state for Mode A worker -> main sync. */
+export function snapshotTextureState(tm: TextureManager): RemoteTextureStateSnapshot {
+  return {
+    compressedFormat: tm.compressedFormat,
+    textureTiers: {
+      compressedFormat: tm.compressedFormat,
+      tiers: TIER_SIZES.map((size, tier) => ({
+        size,
+        layers: tm.getLayerCount(tier),
+        allocated: tm.getAllocatedLayers(tier),
+        overflowLayers: tm.getOverflowLayerCount(tier),
+        overflowAllocated: tm.getOverflowAllocatedLayers(tier),
+      })),
+    },
+    tierUtilization: tm.getTierUtilization(),
+  };
 }

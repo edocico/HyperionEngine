@@ -425,3 +425,48 @@ export interface DirectWasmEngine
     PhysicsOptionalWasmExports,
     DevToolsWasmExports,
     PhysicsDebugWasmExports {}
+
+export const RENDER_WORKER_COMMANDS = [
+  'prepare',
+  'attach-canvas',
+  'resize',
+  'camera-update',
+  'lighting-quality',
+  'post-processing',
+  'set-bloom',
+  'set-outlines',
+  'set-selection',
+  'load-texture',
+  'unload-texture',
+  'load-tiled-texture',
+  'unload-tiled-texture',
+  'compact-textures',
+  'particle-create',
+  'particle-destroy',
+  'particle-forget-entity',
+  'immediate-patch',
+  'recompile-shader',
+  'gpu-profiling',
+  'debug-probe-pixels',
+  'debug-probe-transforms',
+  'debug-probe-sort',
+  'set-debug-overlay',
+] as const;
+export type RenderWorkerCommandType = (typeof RENDER_WORKER_COMMANDS)[number];
+
+export const RENDER_WORKER_EVENTS = [
+  'prepared',
+  'ready',
+  'gpu-stats',
+  'texture-state',
+  'texture-result',
+  'tiled-texture-result',
+  'gpu-timings',
+  'debug-probe-pixels-result',
+  'debug-probe-transforms-result',
+  'debug-probe-sort-result',
+  'gpu-uncaptured-error',
+  'device-lost',
+  'error',
+] as const;
+export type RenderWorkerEventType = (typeof RENDER_WORKER_EVENTS)[number];

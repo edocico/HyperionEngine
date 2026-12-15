@@ -10,24 +10,34 @@ export class SelectionManager {
   private selected = new Set<number>();
   private dirty = false;
   private readonly maxEntities: number;
+  private readonly onChange?: (op: 'select' | 'deselect' | 'clear', entityId?: number) => void;
   /** Scratch mask by slot, reused across frames. */
   private slotMask = new Uint32Array(0);
 
-  constructor(maxEntities: number) {
+  constructor(
+    maxEntities: number,
+    onChange?: (op: 'select' | 'deselect' | 'clear', entityId?: number) => void,
+  ) {
     this.maxEntities = maxEntities;
+    this.onChange = onChange;
   }
 
   /** Mark an entity as selected. */
   select(entityId: number): void {
+    const added = !this.selected.has(entityId);
     this.selected.add(entityId);
     this.dirty = true;
+    if (added) this.onChange?.('select', entityId);
   }
 
   /** Remove an entity from the selection set. */
   deselect(entityId: number): void {
     // Only a real change re-uploads the mask: the facade deselects every id it
     // frees, and with outlines on each upload is a full-size mask.
-    if (this.selected.delete(entityId)) this.dirty = true;
+    if (this.selected.delete(entityId)) {
+      this.dirty = true;
+      this.onChange?.('deselect', entityId);
+    }
   }
 
   /** Toggle an entity's selection state. Returns the new state. */
@@ -35,10 +45,12 @@ export class SelectionManager {
     if (this.selected.has(entityId)) {
       this.selected.delete(entityId);
       this.dirty = true;
+      this.onChange?.('deselect', entityId);
       return false;
     } else {
       this.selected.add(entityId);
       this.dirty = true;
+      this.onChange?.('select', entityId);
       return true;
     }
   }
@@ -48,6 +60,7 @@ export class SelectionManager {
     if (this.selected.size === 0) return;
     this.selected.clear();
     this.dirty = true;
+    this.onChange?.('clear');
   }
 
   /** Whether a specific entity is currently selected. */

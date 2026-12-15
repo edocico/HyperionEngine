@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { createEngineWorkerRuntime } from './engine-worker-runtime';
 import { WasmBuildError, type WasmLoader } from './wasm-loader';
 import { RingBufferProducer } from './ring-buffer';
+import { computeSharedRenderStateByteLength, SharedRenderStateReader } from './shared-render-state';
 
 const HEADER_SIZE = 32;
 
@@ -408,5 +409,114 @@ describe('engine-worker-runtime', () => {
     const f4 = posted[4];
     expect(f4.msg.renderState.kind).toBe('full');
     expect(f4.msg.renderState.transforms).toBe(firstTransformsBuf);
+  });
+
+  it('Mode A (P8b): sends renderState directly to renderPort, recycles directly on renderPort, updates SharedRenderState SAB, and posts scalar-only tick-done', async () => {
+    const mem = new WebAssembly.Memory({ initial: 2 });
+    const BASE = 4096;
+    const count = 2;
+    new Float32Array(mem.buffer, BASE, count * 16).set([
+      1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 7, 8, 0, 1,
+      1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 11, 12, 0, 1,
+    ]);
+    new Uint32Array(mem.buffer, BASE + 2048, count).set([901, 902]);
+
+    const glue = {
+      engine_init: () => {},
+      engine_push_commands: () => {},
+      engine_update: () => {},
+      engine_tick_count: () => 42n,
+      engine_gpu_entity_count: () => count,
+      engine_gpu_transforms_ptr: () => BASE,
+      engine_gpu_transforms_f32_len: () => count * 16,
+      engine_gpu_bounds_ptr: () => BASE + 512,
+      engine_gpu_bounds_f32_len: () => count * 4,
+      engine_gpu_render_meta_ptr: () => BASE + 1024,
+      engine_gpu_render_meta_len: () => count * 2,
+      engine_gpu_tex_indices_ptr: () => BASE + 1536,
+      engine_gpu_tex_indices_len: () => count,
+      engine_gpu_prim_params_ptr: () => BASE + 1792,
+      engine_gpu_prim_params_f32_len: () => count * 8,
+      engine_gpu_entity_ids_ptr: () => BASE + 2048,
+      engine_gpu_entity_ids_len: () => count,
+      engine_gpu_entity_ids_generation: () => 1,
+      engine_dirty_count: () => 0,
+      engine_dirty_ratio: () => 0,
+      engine_staging_ptr: () => 0,
+      engine_staging_u32_len: () => 0,
+      engine_staging_indices_ptr: () => 0,
+      engine_staging_indices_len: () => 0,
+      engine_listener_x: () => 3,
+      engine_listener_y: () => 4,
+      engine_listener_z: () => 0,
+      memory: mem,
+    };
+
+    const mainPosted: Array<{ msg: any; transfer: Transferable[] }> = [];
+    const renderPosted: Array<{ msg: any; transfer: Transferable[] }> = [];
+    const renderPort = {
+      onmessage: null as ((e: { data: any }) => void) | null,
+      postMessage: vi.fn((msg: any, transfer: Transferable[] = []) => {
+        renderPosted.push({ msg, transfer });
+      }),
+    };
+
+    const runtime = createEngineWorkerRuntime({
+      post: (msg, transfer = []) => mainPosted.push({ msg, transfer }),
+      loadWasm: async () => ({ glue, output: {} }),
+    });
+
+    const sab = new SharedArrayBuffer(HEADER_SIZE + 128);
+    const sharedCap = 16;
+    const sharedStateSab = new SharedArrayBuffer(computeSharedRenderStateByteLength(sharedCap));
+    const reader = new SharedRenderStateReader(sharedStateSab, sharedCap);
+
+    await runtime.onMessage({
+      type: 'init',
+      commandBuffer: sab,
+      build: 'core',
+      renderPort: renderPort as unknown as MessagePort,
+      sharedStateSab,
+      sharedStateCapacity: sharedCap,
+      maxEntities: 1024,
+    });
+
+    expect(renderPort.onmessage).toBeTypeOf('function');
+    await runtime.onMessage({ type: 'tick', dt: 1 / 60, seq: 1, head: 0 });
+
+    // Main thread receives scalar-only tick-done (no renderState field, no SoA buffers)
+    expect(mainPosted).toHaveLength(2); // ready + tick-done
+    expect(mainPosted[1].msg.type).toBe('tick-done');
+    expect(mainPosted[1].msg.tickCount).toBe(42);
+    expect(mainPosted[1].msg.renderState).toBeUndefined();
+    expect(mainPosted[1].transfer).toEqual([]);
+
+    // Render port receives full WorkerRenderState directly with tickCount stamped
+    expect(renderPosted).toHaveLength(1);
+    expect(renderPosted[0].msg.renderState.kind).toBe('full');
+    expect(renderPosted[0].msg.renderState.tickCount).toBe(42);
+    expect(renderPosted[0].transfer.length).toBeGreaterThan(0);
+
+    // Main-thread SharedRenderStateReader sees the full state without copying via postMessage
+    const sharedView = reader.read()!;
+    expect(sharedView.entityCount).toBe(2);
+    expect(sharedView.tickCount).toBe(42);
+    expect(sharedView.transforms[12]).toBe(7);
+    expect(sharedView.transforms[16 + 12]).toBe(11);
+    expect(Array.from(sharedView.entityIds)).toEqual([901, 902]);
+    expect(sharedView.listenerX).toBe(3);
+
+    // Simulate Render Worker posting recycle directly back to ECS Worker via renderPort
+    const firstTransformsBuf = renderPosted[0].msg.renderState.transforms as ArrayBuffer;
+    renderPort.onmessage?.({ data: { type: 'recycle', buffers: [firstTransformsBuf] } });
+
+    // Trigger another full frame via entity count change or forced full? Instead modify entityIds or keep test clean
+    // Verify buffer was returned into pool by resetting runtime? Wait: simulate empty->2 entities full frame to check reuse!
+    (glue as { engine_gpu_entity_count: () => number }).engine_gpu_entity_count = () => 0;
+    await runtime.onMessage({ type: 'tick', dt: 1 / 60, seq: 2, head: 0 });
+    expect(reader.read()!.entityCount).toBe(0);
+    (glue as { engine_gpu_entity_count: () => number }).engine_gpu_entity_count = () => count;
+    await runtime.onMessage({ type: 'tick', dt: 1 / 60, seq: 3, head: 0 });
+    expect(renderPosted[2].msg.renderState.transforms).toBe(firstTransformsBuf);
   });
 });

@@ -211,5 +211,48 @@
     { "name": "engine_physics_debug_ptr", "arity": 0, "params": [], "returnType": "number", "group": "physicsDebug" },
     { "name": "engine_physics_debug_f32_len", "arity": 0, "params": [], "returnType": "number", "group": "physicsDebug" },
     { "name": "engine_state_hash", "arity": 0, "params": [], "returnType": "bigint", "group": "devTools" }
-  ]
+  ],
+  "renderWorkerProtocol": {
+    "commands": [
+      "prepare",
+      "attach-canvas",
+      "resize",
+      "camera-update",
+      "lighting-quality",
+      "post-processing",
+      "set-bloom",
+      "set-outlines",
+      "set-selection",
+      "load-texture",
+      "unload-texture",
+      "load-tiled-texture",
+      "unload-tiled-texture",
+      "compact-textures",
+      "particle-create",
+      "particle-destroy",
+      "particle-forget-entity",
+      "immediate-patch",
+      "recompile-shader",
+      "gpu-profiling",
+      "debug-probe-pixels",
+      "debug-probe-transforms",
+      "debug-probe-sort",
+      "set-debug-overlay"
+    ],
+    "events": [
+      "prepared",
+      "ready",
+      "gpu-stats",
+      "texture-state",
+      "texture-result",
+      "tiled-texture-result",
+      "gpu-timings",
+      "debug-probe-pixels-result",
+      "debug-probe-transforms-result",
+      "debug-probe-sort-result",
+      "gpu-uncaptured-error",
+      "device-lost",
+      "error"
+    ]
+  }
 }

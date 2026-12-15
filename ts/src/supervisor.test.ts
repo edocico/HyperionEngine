@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { WorkerSupervisor } from './supervisor';
-import { HEARTBEAT_W1_OFFSET, OVERFLOW_COUNTER_OFFSET } from './ring-buffer';
+import { HEARTBEAT_W1_OFFSET, HEARTBEAT_W2_OFFSET, OVERFLOW_COUNTER_OFFSET } from './ring-buffer';
 
 function createMockSAB(): SharedArrayBuffer {
   return new SharedArrayBuffer(1024);
@@ -76,5 +76,33 @@ describe('WorkerSupervisor', () => {
     supervisor.check(); // miss 2
     supervisor.check(); // miss 3 → timeout fires again
     expect(onTimeout).toHaveBeenCalledTimes(2);
+  });
+
+  it('monitors Render Worker (W2) heartbeat only after enableRenderWorkerMonitoring()', () => {
+    const sab = createMockSAB();
+    const header = new Int32Array(sab);
+    const onTimeout = vi.fn();
+    const supervisor = new WorkerSupervisor(sab, { onTimeout, maxMissedBeats: 2 });
+
+    // Before render worker is ready, slow GPU startup must NOT time out W2
+    Atomics.add(header, HEARTBEAT_W1_OFFSET, 1);
+    supervisor.check();
+    Atomics.add(header, HEARTBEAT_W1_OFFSET, 1);
+    supervisor.check();
+    expect(onTimeout).not.toHaveBeenCalled();
+
+    // Once enabled, advancing W2 avoids timeout; stalling fires onTimeout(2)
+    supervisor.enableRenderWorkerMonitoring();
+    Atomics.add(header, HEARTBEAT_W1_OFFSET, 1);
+    Atomics.add(header, HEARTBEAT_W2_OFFSET, 1);
+    supervisor.check();
+    expect(onTimeout).not.toHaveBeenCalled();
+
+    Atomics.add(header, HEARTBEAT_W1_OFFSET, 1);
+    supervisor.check(); // W2 miss 1
+    Atomics.add(header, HEARTBEAT_W1_OFFSET, 1);
+    supervisor.check(); // W2 miss 2 -> timeout(2)
+    expect(onTimeout).toHaveBeenCalledTimes(1);
+    expect(onTimeout).toHaveBeenCalledWith(2);
   });
 });

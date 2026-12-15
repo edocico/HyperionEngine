@@ -1024,4 +1024,40 @@ describe("TextureManager 2.0 (P7): nearest, generational freeList, unload/compac
     st.destroy();
     expect(destroyed.length).toBeGreaterThanOrEqual(1);
   });
+
+  it("loads a texture directly from a pre-decoded ImageBitmap (P8b worker fallback)", async () => {
+    const dev = createMockDevice();
+    const tm = new TextureManager(dev);
+    const closeSpy = vi.fn();
+    const bitmap = { width: 120, height: 60, close: closeSpy } as unknown as ImageBitmap;
+    vi.stubGlobal("createImageBitmap", vi.fn(async (src: any, opts?: any) => ({
+      width: opts?.resizeWidth ?? src.width,
+      height: opts?.resizeHeight ?? src.height,
+      close: vi.fn(),
+    })));
+
+    const handle = await (tm as any).loadTextureFromBitmap("hero.png", bitmap, {
+      preserveAspect: true,
+      filter: "nearest",
+    });
+    const info = tm.getTextureInfo(handle)!;
+    expect(info.width).toBe(120);
+    expect(info.height).toBe(60);
+    expect(info.tier).toBe(1);
+    expect(info.nearest).toBe(true);
+    expect(info.uvRect).toEqual([0, 0, 120 / 128, 60 / 128]);
+    expect(closeSpy).toHaveBeenCalled();
+
+    const bitmap2 = { width: 120, height: 60, close: vi.fn() } as unknown as ImageBitmap;
+    const h2 = await (tm as any).loadTextureFromBitmap("hero.png", bitmap2, {
+      preserveAspect: true,
+      filter: "nearest",
+    });
+    expect(h2).toBe(handle);
+    expect((bitmap2 as any).close).toHaveBeenCalled();
+    expect(tm.unloadTexture(handle)).toBe(true);
+    expect(tm.getTextureInfo(handle)).not.toBeNull();
+    expect(tm.unloadTexture(handle)).toBe(true);
+    expect(tm.getTextureInfo(handle)).toBeNull();
+  });
 });

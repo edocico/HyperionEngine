@@ -227,6 +227,12 @@ export class Camera {
   ]);
   private _viewProjection: Float32Array = new Float32Array(16);
   private dirty = true;
+  private _version = 0;
+
+  /** Monotonic version incremented whenever camera projection or position changes. */
+  get version(): number {
+    return this._version;
+  }
 
   /** Set orthographic projection. width and height are world units visible. */
   setOrthographic(
@@ -239,6 +245,7 @@ export class Camera {
     const hh = height / 2;
     this.projection = orthographic(-hw, hw, -hh, hh, near, far);
     this.dirty = true;
+    this._version++;
   }
 
   /** Set camera world position (view translates inversely). */
@@ -247,6 +254,7 @@ export class Camera {
       1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -x, -y, -z, 1,
     ]);
     this.dirty = true;
+    this._version++;
   }
 
   /** Get the combined view-projection matrix (column-major Float32Array). */
