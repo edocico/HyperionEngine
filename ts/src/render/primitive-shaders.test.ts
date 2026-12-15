@@ -861,3 +861,36 @@ describe('msdf_shade', () => {
     }
   });
 });
+
+function evalWgslQuadTint(src: string, tintSlots: [number, number, number, number]): [number, number, number, number] {
+  const shadeBody = stripComments(functionBody(src, 'quad_shade')!);
+  const start = shadeBody.indexOf('let tintR');
+  const end = shadeBody.indexOf('return ', start);
+  expect(start).toBeGreaterThanOrEqual(0);
+  expect(end).toBeGreaterThan(start);
+  const tintSnippet = shadeBody
+    .slice(start, end)
+    .replace(/\blet\s+/g, 'const ')
+    .replace(/\b(\d+)u\b/g, '$1');
+  const primParams = [0, 0, 1, 1, ...tintSlots];
+  const vec4f = (r: number, g = r, b = r, a = r): [number, number, number, number] => [r, g, b, a];
+  const select = <T>(falseVal: T, trueVal: T, cond: boolean): T => (cond ? trueVal : falseVal);
+  const fn = new Function('base', 'primParams', 'vec4f', 'select', 'max', `${tintSnippet}\nreturn tint;`) as (
+    b: number, pp: number[], v4: typeof vec4f, sel: typeof select, mx: typeof Math.max,
+  ) => [number, number, number, number];
+  return fn(0, primParams, vec4f, select, Math.max);
+}
+
+describe('quad_shade', () => {
+  const quadLib = pieces.libraries[RenderPrimitiveType.Quad];
+
+  it('clamps tintA with max(tintA, 0.0) so (0, 0, 0, -1) decodes to (0, 0, 0, 0) while uninitialized [0, 0, 0, 0] stays (1, 1, 1, 1)', () => {
+    const body = stripComments(functionBody(quadLib, 'quad_shade')!);
+    expect(body).toMatch(/vec4f\s*\(\s*tintR\s*,\s*tintG\s*,\s*tintB\s*,\s*max\s*\(\s*tintA\s*,\s*0\.0\s*\)\s*\)/);
+
+    expect(evalWgslQuadTint(quadLib, [0, 0, 0, 0])).toEqual([1, 1, 1, 1]);
+    expect(evalWgslQuadTint(quadLib, [0, 0, 0, -1])).toEqual([0, 0, 0, 0]);
+    expect(evalWgslQuadTint(quadLib, [0.5, 0.25, 1, 0.4])).toEqual([0.5, 0.25, 1, 0.4]);
+    expect(evalWgslQuadTint(quadLib, [1, 0, 0, 0])).toEqual([1, 0, 0, 0]);
+  });
+});

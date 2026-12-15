@@ -62,7 +62,8 @@ fn quad_shade(in: VertexOutput) -> vec4f {
     let tintB = primParams[base + 6u];
     let tintA = primParams[base + 7u];
     let hasTint = (tintR != 0.0) || (tintG != 0.0) || (tintB != 0.0) || (tintA != 0.0);
-    let tint = select(vec4f(1.0), vec4f(tintR, tintG, tintB, tintA), hasTint);
+    // Sentinel (0, 0, 0, -1) encodes explicit (0, 0, 0, 0) distinct from uninitialized zeros.
+    let tint = select(vec4f(1.0), vec4f(tintR, tintG, tintB, max(tintA, 0.0)), hasTint);
 
     return sampleTierOrWhiteLod(mapped, lod) * tint;
 }

@@ -371,6 +371,31 @@ describe('EntityHandle', () => {
       expect(p.setPrimParams0).toHaveBeenLastCalledWith(3, 0.25, 0.5, 0.5, 0.75);
     });
 
+    it('tint(0, 0, 0, 0) and tint(0, 0, 0).alpha(0) encode sentinel a = -1 instead of [0, 0, 0, 0]', () => {
+      const p = mockProducer();
+
+      const h1 = new EntityHandle(3, p);
+      h1.tint(0, 0, 0, 0);
+      expect(p.setPrimParams1).toHaveBeenLastCalledWith(3, 0, 0, 0, -1);
+
+      // Subsequent tint(r, g, b) without alpha preserves alpha = 0 without keeping the -1 sentinel
+      h1.tint(0.5, 0.5, 0.5);
+      expect(p.setPrimParams1).toHaveBeenLastCalledWith(3, 0.5, 0.5, 0.5, 0);
+
+      const h2 = new EntityHandle(4, p);
+      h2.tint(0, 0, 0).alpha(0);
+      expect(p.setPrimParams1).toHaveBeenLastCalledWith(4, 0, 0, 0, -1);
+
+      const h3 = new EntityHandle(5, p);
+      h3.alpha(0).tint(0, 0, 0);
+      expect(p.setPrimParams1).toHaveBeenLastCalledWith(5, 0, 0, 0, -1);
+
+      // Non-zero RGB with alpha 0 does not need the sentinel
+      const h4 = new EntityHandle(6, p);
+      h4.tint(1, 0, 0, 0);
+      expect(p.setPrimParams1).toHaveBeenLastCalledWith(6, 1, 0, 0, 0);
+    });
+
     it('boxShadow() sets render primitive and params', () => {
       const p = mockProducer();
       const h = new EntityHandle(1, p);

@@ -531,7 +531,7 @@ export class EntityHandle implements Disposable {
     this._tintG = g;
     this._tintB = b;
     if (a !== undefined) this._tintA = a;
-    this._producer!.setPrimParams1(this._id, this._tintR, this._tintG, this._tintB, this._tintA);
+    this.flushTint();
     return this;
   }
 
@@ -539,8 +539,17 @@ export class EntityHandle implements Disposable {
   alpha(a: number): this {
     this.check();
     this._tintA = a;
-    this._producer!.setPrimParams1(this._id, this._tintR, this._tintG, this._tintB, this._tintA);
+    this.flushTint();
     return this;
+  }
+
+  private flushTint(): void {
+    // [0, 0, 0, 0] in primParams means uninitialized (neutral white in quad.wgsl),
+    // so encode explicit (0, 0, 0, 0) with sentinel a = -1 while keeping _tintA = 0.
+    const a = (this._tintR === 0 && this._tintG === 0 && this._tintB === 0 && this._tintA === 0)
+      ? -1
+      : this._tintA;
+    this._producer!.setPrimParams1(this._id, this._tintR, this._tintG, this._tintB, a);
   }
 
   /** Set entity mesh handle. Returns `this` for chaining. */
