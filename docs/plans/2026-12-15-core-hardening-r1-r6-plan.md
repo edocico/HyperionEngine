@@ -1,6 +1,6 @@
 # Piano Esecutivo Hardening Core & Performance Batch (`R1`–`R6`)
 
-**Stato:** In corso (branch `feat/core-hardening-r1-r6`, base `master` @ `2e8cdcb`)  
+**Stato:** Completato (mergiato su `master` `--no-ff`, branch `feat/core-hardening-r1-r6` @ `1e9644c`, evidenza in `docs/plans/assets/2026-12-15-core-hardening-r1-r6/README.md`)  
 **Riferimento:** Backlog tecnico verificato su codice reale in [`round-pending-decisions.md`](file:///home/edoardo/Code/HyperionEngine/docs/handoff/claude-memory/round-pending-decisions.md)  
 **Autorità:** `hyperion-masterplan.md` — **0 deviazioni** (nessuna nuova deviazione introdotta).
 
