@@ -50,7 +50,7 @@ export { SelectionManager } from './selection';
 export type { OutlineOptions } from './renderer';
 export { RenderPrimitiveType } from './entity-handle';
 export { InputManager } from './input-manager';
-export type { KeyCallback, ClickCallback, PointerMoveCallback, ScrollCallback, Unsubscribe } from './input-manager';
+export type { AttachOptions, KeyCallback, ClickCallback, PointerMoveCallback, ScrollCallback, Unsubscribe } from './input-manager';
 export { hitTestRay } from './hit-tester';
 export type { Ray } from './hit-tester';
 export { ImmediateState } from './immediate-state';

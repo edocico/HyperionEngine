@@ -684,6 +684,7 @@ describe('Hyperion picking', () => {
     engine.input.onClick((_button, x, y) => {
       clickedHit = engine.picking.hitTest(x, y);
     });
+    engine.input.handlePointerDown(0, 200, 150);
     engine.input.handlePointerUp(0, 200, 150);
     expect(clickedHit).toBe(42);
 

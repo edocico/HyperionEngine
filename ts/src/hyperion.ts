@@ -342,7 +342,7 @@ export class Hyperion implements Disposable {
     }
 
     const instance = new Hyperion(config, bridge, renderer);
-    instance.inputManager.attach(config.canvas);
+    instance.inputManager.attach(config.canvas, { autoFocus: false });
     return instance;
   }
 
