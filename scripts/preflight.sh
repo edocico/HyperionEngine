@@ -15,10 +15,9 @@
 #     tutto il codice di test resta non lintato. Per questo il passo di lint
 #     usa `--all-targets` — a `cargo test` non serve, i file in `tests/` li
 #     compila comunque.
-#   - Rust e TypeScript mantengono DUE tabelle di comandi separate, senza
-#     codegen fra loro. Se divergono i comandi vengono inquadrati male e lo
-#     stream si desincronizza da quel byte in poi, in silenzio. L'ultimo passo
-#     confronta almeno `MAX_COMMAND_TYPE` fra i due lati.
+#   - Rust e TypeScript condividono la SSOT in `protocol/protocol.json`:
+#     `scripts/gen-protocol.mjs --check` verifica che file generati, blocchi WGSL
+#     ed export `lib.rs` restino allineati senza drift silenzioso.
 
 set -euo pipefail
 
@@ -48,6 +47,12 @@ run() {
 }
 
 cd "$(dirname "$0")/.."
+NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
+if [ "$NODE_MAJOR" != "24" ]; then
+  printf '%sERRORE: Node.js %s rilevato, richiesto Node 24 (.nvmrc / .node-version).%s\n' "$RED" "$NODE_MAJOR" "$OFF" >&2
+  printf 'Esegui con: fnm exec --using=24 bash scripts/preflight.sh%s\n' "$( [ "$FULL" = 1 ] && echo ' --full' )" >&2
+  exit 1
+fi
 printf '%sPreflight — branch %s%s%s\n' \
   "$BOLD" "$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo '?')" \
   "$( [ "$FULL" = 1 ] && echo ' (--full)' )" "$OFF"
