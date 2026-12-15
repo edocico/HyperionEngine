@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { LightGroupsPass } from './light-groups-pass';
+import { SDF_FORMAT, SDF_SEED_FORMAT } from '../formats';
 import { LightAccumStage } from './light-accum-stage';
 import { SdfChainStage } from './sdf-chain-stage';
 import { ResourcePool } from '../resource-pool';
@@ -66,8 +67,8 @@ function setUp() {
   pass.setup(device, pool);
 
   /** Render one frame. Returns the events: one per render pass (its target) or stage name. */
-  const frame = (lightGroups: LightGroups | undefined, w = 128, h = 64, withStage = false, sdfOversize = 1) => {
-    const f = { canvasWidth: w, canvasHeight: h, cameraViewProjection: new Float32Array(16), lightGroups, sdfOversize } as unknown as FrameState;
+  const frame = (lightGroups: LightGroups | undefined, w = 128, h = 64, withStage = false, sdfOversize = 1, bufferScale?: number) => {
+    const f = { canvasWidth: w, canvasHeight: h, cameraViewProjection: new Float32Array(16), lightGroups, sdfOversize, ...(bufferScale !== undefined ? { bufferScale } : {}) } as unknown as FrameState;
     const events: Array<{ kind: 'pass'; target: View; sdf?: View; tiers?: GPUBindGroupEntry[]; indexed: number[][]; indirect: number[] } | { kind: 'stage'; name: string }> = [];
     const encoder = {
       beginRenderPass: (desc: GPURenderPassDescriptor) => {
@@ -315,5 +316,33 @@ describe('LightGroupsPass', () => {
     expect(seedPadded.destroyed).toBe(true);
     expect(lbInitial.destroyed).toBe(false);
     expect(textures.filter((t) => t.desc.label === 'light-seed').at(-1)!.desc.size).toMatchObject({ width: 960, height: 540 });
+  });
+
+  it('scales light-buffer and SDF targets according to FrameState.bufferScale (1.0 and 0.25) (R4)', () => {
+    const { frame, textures } = setUp();
+    const lg = groups([[1, 0]], [1], [0], [1]);
+
+    frame(lg, 1280, 720, false, 1.0, 1.0);
+    const lbFull = textures.filter((t) => t.desc.label === 'light-buffer').at(-1)!;
+    const seedFull = textures.filter((t) => t.desc.label === 'light-seed').at(-1)!;
+    expect(lbFull.desc.size).toMatchObject({ width: 1280, height: 720 });
+    expect(seedFull.desc.size).toMatchObject({ width: 1280, height: 720 });
+
+    frame(lg, 1280, 720, false, 1.0, 0.25);
+    expect(lbFull.destroyed).toBe(true);
+    expect(seedFull.destroyed).toBe(true);
+    const lbQuarter = textures.filter((t) => t.desc.label === 'light-buffer').at(-1)!;
+    const seedQuarter = textures.filter((t) => t.desc.label === 'light-seed').at(-1)!;
+    expect(lbQuarter.desc.size).toMatchObject({ width: 320, height: 180 });
+    expect(seedQuarter.desc.size).toMatchObject({ width: 320, height: 180 });
+  });
+
+  it('allocates light-seed in SDF_SEED_FORMAT (r8unorm) and SDF/no-occluder targets in SDF_FORMAT (r32uint) (R1)', () => {
+    const { frame, textures } = setUp();
+    frame(groups([[1, 0]], [1], [0], [1]), 128, 64);
+    expect(textures.find((t) => t.desc.label === 'light-seed')!.desc.format).toBe(SDF_SEED_FORMAT);
+    expect(textures.find((t) => t.desc.label === 'light-sdf-a')!.desc.format).toBe(SDF_FORMAT);
+    expect(textures.find((t) => t.desc.label === 'light-sdf-b')!.desc.format).toBe(SDF_FORMAT);
+    expect(textures.find((t) => t.desc.label === 'light-no-occluder')!.desc.format).toBe(SDF_FORMAT);
   });
 });

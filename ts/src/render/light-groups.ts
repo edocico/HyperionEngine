@@ -159,6 +159,8 @@ export interface LightGroupsInput {
   textureLayersUsed?: ArrayLike<number>;
   /** SDF padding factor (>= 1.0). Values > 1 widen caster culling to cover the padded SDF rect. */
   sdfOversize?: number;
+  /** Light-buffer resolution scale in `(0, 1]` (`LightingQuality.bufferScale`, default 0.5). */
+  bufferScale?: number;
   /** Canvas pixel dimensions + device texture limit for exact quantized SDF frustum scaling. */
   canvasWidth?: number;
   canvasHeight?: number;
@@ -235,6 +237,54 @@ export function receiverLayer(mask: number): number {
  * integer and the slots are unique, so the comparator is a total order: one
  * sorted permutation, whatever the sort algorithm.
  */
+const INSERTION_SORT_THRESHOLD = 64;
+
+let orderScratchCap = 0;
+let orderSlotsScratch = new Uint32Array(0);
+let orderClsScratch = new Uint8Array(0);
+let orderZKeyScratch = new Uint32Array(0);
+let orderIdScratch = new Uint32Array(0);
+let orderIdxAScratch = new Uint32Array(0);
+let orderIdxBScratch = new Uint32Array(0);
+const radixCounts = new Uint32Array(256);
+
+function ensureOrderScratch(k: number): void {
+  if (k <= orderScratchCap) return;
+  let cap = Math.max(64, orderScratchCap);
+  while (cap < k) cap *= 2;
+  orderScratchCap = cap;
+  orderSlotsScratch = new Uint32Array(cap);
+  orderClsScratch = new Uint8Array(cap);
+  orderZKeyScratch = new Uint32Array(cap);
+  orderIdScratch = new Uint32Array(cap);
+  orderIdxAScratch = new Uint32Array(cap);
+  orderIdxBScratch = new Uint32Array(cap);
+}
+
+function radixPass32(
+  src: Uint32Array,
+  dst: Uint32Array,
+  k: number,
+  keys: Uint32Array,
+  shift: number,
+): void {
+  radixCounts.fill(0);
+  for (let j = 0; j < k; j++) {
+    radixCounts[(keys[src[j]] >>> shift) & 0xff]++;
+  }
+  let pos = 0;
+  for (let b = 0; b < 256; b++) {
+    const c = radixCounts[b];
+    radixCounts[b] = pos;
+    pos += c;
+  }
+  for (let j = 0; j < k; j++) {
+    const idx = src[j];
+    const bucket = (keys[idx] >>> shift) & 0xff;
+    dst[radixCounts[bucket]++] = idx;
+  }
+}
+
 function orderLights(
   slots: readonly number[],
   renderMeta: Uint32Array,
@@ -245,21 +295,98 @@ function orderLights(
   const lightOrder = new Uint32Array(k);
   const lightIds = new Uint32Array(k);
   if (k === 0) return { lightOrder, lightIds };
+
+  ensureOrderScratch(k);
   const zBits = new Uint32Array(bounds.buffer, bounds.byteOffset, bounds.length);
-  const cls = new Uint8Array(k);
-  const zKey = new Uint32Array(k);
-  const id = new Uint32Array(k);
+  const sBuf = orderSlotsScratch;
+  const cls = orderClsScratch;
+  const zKey = orderZKeyScratch;
+  const id = orderIdScratch;
+  let src = orderIdxAScratch;
+  let dst = orderIdxBScratch;
+
+  let sOr = 0;
+  let sAnd = 0xffff_ffff;
+  let zOr = 0;
+  let zAnd = 0xffff_ffff;
+  let iOr = 0;
+  let iAnd = 0xffff_ffff;
+  let ones = 0;
+
   for (let j = 0; j < k; j++) {
-    const s = slots[j];
-    cls[j] = ((renderMeta[s * 2 + 1] >>> LIGHT_BLEND_SHIFT) & LIGHT_BLEND_MASK) === BLEND_MIX ? 1 : 0;
-    zKey[j] = sortableZBits(zBits[s * 4 + 2]);
-    id[j] = ids === null ? s : ids[s];
+    const s = slots[j] >>> 0;
+    const c = ((renderMeta[s * 2 + 1] >>> LIGHT_BLEND_SHIFT) & LIGHT_BLEND_MASK) === BLEND_MIX ? 1 : 0;
+    const z = sortableZBits(zBits[s * 4 + 2]);
+    const ext = (ids === null ? s : ids[s]) >>> 0;
+    sBuf[j] = s;
+    cls[j] = c;
+    zKey[j] = z;
+    id[j] = ext;
+    src[j] = j;
+    ones += c;
+    sOr |= s;
+    sAnd &= s;
+    zOr |= z;
+    zAnd &= z;
+    iOr |= ext;
+    iAnd &= ext;
   }
-  const idx = Array.from({ length: k }, (_, j) => j);
-  idx.sort((a, b) => (cls[a] - cls[b]) || (zKey[a] - zKey[b]) || (id[a] - id[b]) || (slots[a] - slots[b]));
+
+  if (k <= INSERTION_SORT_THRESHOLD) {
+    for (let j = 1; j < k; j++) {
+      const cur = src[j];
+      const cCur = cls[cur];
+      const zCur = zKey[cur];
+      const iCur = id[cur];
+      const sCur = sBuf[cur];
+      let p = j - 1;
+      while (p >= 0) {
+        const prev = src[p];
+        const cmp = (cls[prev] - cCur) || (zKey[prev] - zCur) || (id[prev] - iCur) || (sBuf[prev] - sCur);
+        if (cmp <= 0) break;
+        src[p + 1] = prev;
+        p--;
+      }
+      src[p + 1] = cur;
+    }
+  } else {
+    const sDiff = sOr ^ sAnd;
+    for (let shift = 0; shift < 32; shift += 8) {
+      if (((sDiff >>> shift) & 0xff) !== 0) {
+        radixPass32(src, dst, k, sBuf, shift);
+        const tmp = src; src = dst; dst = tmp;
+      }
+    }
+    const iDiff = iOr ^ iAnd;
+    for (let shift = 0; shift < 32; shift += 8) {
+      if (((iDiff >>> shift) & 0xff) !== 0) {
+        radixPass32(src, dst, k, id, shift);
+        const tmp = src; src = dst; dst = tmp;
+      }
+    }
+    const zDiff = zOr ^ zAnd;
+    for (let shift = 0; shift < 32; shift += 8) {
+      if (((zDiff >>> shift) & 0xff) !== 0) {
+        radixPass32(src, dst, k, zKey, shift);
+        const tmp = src; src = dst; dst = tmp;
+      }
+    }
+    if (ones > 0 && ones < k) {
+      let p0 = 0;
+      let p1 = k - ones;
+      for (let j = 0; j < k; j++) {
+        const idx = src[j];
+        if (cls[idx] === 0) dst[p0++] = idx;
+        else dst[p1++] = idx;
+      }
+      const tmp = src; src = dst; dst = tmp;
+    }
+  }
+
   for (let j = 0; j < k; j++) {
-    lightOrder[j] = slots[idx[j]];
-    lightIds[j] = id[idx[j]];
+    const idx = src[j];
+    lightOrder[j] = sBuf[idx];
+    lightIds[j] = id[idx];
   }
   return { lightOrder, lightIds };
 }
@@ -273,7 +400,7 @@ export function deriveLightGroups(input: LightGroupsInput): LightGroups {
     let scaleX = 2 * oversize - 1;
     let scaleY = scaleX;
     if (input.canvasWidth && input.canvasHeight && input.canvasWidth > 0 && input.canvasHeight > 0) {
-      const rect = computeSdfRect(input.canvasWidth, input.canvasHeight, oversize, input.maxTextureDimension2D);
+      const rect = computeSdfRect(input.canvasWidth, input.canvasHeight, oversize, input.maxTextureDimension2D, input.bufferScale);
       scaleX = rect.scaleX;
       scaleY = rect.scaleY;
     }

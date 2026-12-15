@@ -77,10 +77,11 @@ export const CommandType = {
   SetLightingBackend: 56,
   SetGravity: 57,
   SetVisible: 58,
+  CreateSegmentCollider: 59,
 } as const;
 export type CommandType = (typeof CommandType)[keyof typeof CommandType];
 
-export const MAX_COMMAND_TYPE = 59;
+export const MAX_COMMAND_TYPE = 60;
 
 export const PAYLOAD_SIZES: Record<CommandType, number> = {
   [CommandType.Noop]: 0,
@@ -142,6 +143,7 @@ export const PAYLOAD_SIZES: Record<CommandType, number> = {
   [CommandType.SetLightingBackend]: 1,
   [CommandType.SetGravity]: 8,
   [CommandType.SetVisible]: 1,
+  [CommandType.CreateSegmentCollider]: 16,
 };
 
 export const ENGINE_LEVEL_COMMANDS: ReadonlySet<number> = new Set<number>([
@@ -188,6 +190,7 @@ export const PHYSICS_ONLY_COMMANDS: ReadonlySet<number> = new Set<number>([
   CommandType.DestroyCharacterController,
   CommandType.SetCharacterUp,
   CommandType.SetGravity,
+  CommandType.CreateSegmentCollider,
 ]);
 
 export const NON_COALESCABLE_COMMANDS: ReadonlySet<number> = new Set<number>([
@@ -214,6 +217,7 @@ export const NON_COALESCABLE_COMMANDS: ReadonlySet<number> = new Set<number>([
   CommandType.CreateCharacterController,
   CommandType.TeleportBody,
   CommandType.DestroyCharacterController,
+  CommandType.CreateSegmentCollider,
 ]);
 
 export const PARTIAL_UPDATE_COMMANDS: ReadonlySet<number> = new Set<number>([

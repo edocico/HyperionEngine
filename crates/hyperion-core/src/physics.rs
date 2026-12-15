@@ -72,6 +72,23 @@ pub mod types {
             }
         }
 
+        /// Construct a Segment collider from a 16-byte ring buffer payload.
+        /// Layout: `[ax: f32 LE][ay: f32 LE][bx: f32 LE][by: f32 LE]`
+        pub fn from_segment_payload(payload: &[u8; 16]) -> Self {
+            let mut shape_params = [0.0f32; 4];
+            for (i, param) in shape_params.iter_mut().enumerate() {
+                let offset = i * 4;
+                *param = f32::from_le_bytes(
+                    payload[offset..offset + 4].try_into().unwrap(),
+                );
+            }
+            Self {
+                shape_type: 3,
+                shape_params,
+                ..Default::default()
+            }
+        }
+
         /// Construct from a 16-byte ring buffer payload.
         /// Layout: `[shape_type: u8][param0: f32 LE][param1: f32 LE][param2: f32 LE]`
         pub fn from_payload(payload: &[u8; 16]) -> Self {
@@ -1046,6 +1063,13 @@ fn build_collider_shape(pending: &PendingCollider) -> Option<rapier2d::prelude::
             }
             ColliderBuilder::capsule_y(p[0], p[1])
         }
+        3 => {
+            // params are (ax, ay, bx, by) — matches `collider('segment', { ax, ay, bx, by })`.
+            if !(p.iter().all(|v| v.is_finite()) && (p[2] - p[0]).hypot(p[3] - p[1]) > 0.0) {
+                return None;
+            }
+            ColliderBuilder::segment(Vector::new(p[0], p[1]), Vector::new(p[2], p[3]))
+        }
         _ => return None,
     };
     if !(pending.density.is_finite()
@@ -1287,19 +1311,22 @@ pub mod snapshot {
         for (&ext_id, &handle) in &physics.collider_handles {
             let collider = &physics.collider_set[handle];
             push_u32(buf, ext_id);
-            let (shape_type, params): (u8, [f32; 3]) = match collider.shape().as_typed_shape() {
-                TypedShape::Ball(b) => (0, [b.radius, 0.0, 0.0]),
-                TypedShape::Cuboid(c) => (1, [c.half_extents.x, c.half_extents.y, 0.0]),
-                TypedShape::Capsule(c) => (2, [c.half_height(), c.radius, 0.0]),
-                // Unreachable today: build_collider_shape only creates the
-                // three shapes above. Serialize as a zero-size ball rather
-                // than corrupting the stream.
-                _ => (0, [0.0, 0.0, 0.0]),
+            let (shape_type, params, extra_p3): (u8, [f32; 3], Option<f32>) = match collider.shape().as_typed_shape() {
+                TypedShape::Ball(b) => (0, [b.radius, 0.0, 0.0], None),
+                TypedShape::Cuboid(c) => (1, [c.half_extents.x, c.half_extents.y, 0.0], None),
+                TypedShape::Capsule(c) => (2, [c.half_height(), c.radius, 0.0], None),
+                TypedShape::Segment(s) => (3, [s.a.x, s.a.y, s.b.x], Some(s.b.y)),
+                // Fallback for unexpected shapes: serialize as a zero-size ball
+                // rather than corrupting the stream.
+                _ => (0, [0.0, 0.0, 0.0], None),
             };
             buf.push(shape_type);
             buf.push(u8::from(collider.is_sensor()));
             for p in params {
                 push_f32(buf, p);
+            }
+            if let Some(p3) = extra_p3 {
+                push_f32(buf, p3);
             }
             push_f32(buf, collider.density());
             push_f32(buf, collider.friction());
@@ -1507,7 +1534,8 @@ pub mod snapshot {
             let is_sensor = read!(u8);
             let p0 = read!(f32);
             let p1 = read!(f32);
-            let _p2 = read!(f32);
+            let p2 = read!(f32);
+            let p3 = if shape_type == 3 { read!(f32) } else { 0.0 };
             let density = read!(f32);
             let friction = read!(f32);
             let restitution = read!(f32);
@@ -1526,6 +1554,12 @@ pub mod snapshot {
                 0 => ColliderBuilder::ball(p0),
                 1 => ColliderBuilder::cuboid(p0, p1),
                 2 => ColliderBuilder::capsule_y(p0, p1),
+                3 => {
+                    if !([p0, p1, p2, p3].iter().all(|v| v.is_finite()) && (p2 - p0).hypot(p3 - p1) > 0.0) {
+                        return false;
+                    }
+                    ColliderBuilder::segment(Vector::new(p0, p1), Vector::new(p2, p3))
+                }
                 _ => return false,
             };
             let collider = builder
@@ -2601,5 +2635,119 @@ mod tests {
         let h = physics.body_handles[&0];
         let angle = physics.rigid_body_set[h].rotation().angle();
         assert!((angle - 1.25).abs() < 1e-4, "Pass 3 next_kinematic_rotation mismatch: {angle}");
+    }
+
+    fn seg_payload(ax: f32, ay: f32, bx: f32, by: f32) -> [u8; 16] {
+        let mut p = [0u8; 16];
+        p[0..4].copy_from_slice(&ax.to_le_bytes());
+        p[4..8].copy_from_slice(&ay.to_le_bytes());
+        p[8..12].copy_from_slice(&bx.to_le_bytes());
+        p[12..16].copy_from_slice(&by.to_le_bytes());
+        p
+    }
+
+    #[test]
+    fn segment_collider_stops_falling_ball_and_answers_raycast() {
+        use crate::ring_buffer::{Command, CommandType};
+        use rapier2d::prelude::TypedShape;
+
+        let mut store = crate::store::HyperionStore::new();
+        let mut physics = HyperionPhysicsWorld::new();
+        store.spawn(1, true);
+        store.spawn(2, true);
+        let slot2 = store.slot_of(2).unwrap();
+        store.pos[slot2][1] = 5.0;
+
+        let cmds = [
+            Command { cmd_type: CommandType::CreateRigidBody, entity_id: 1, payload: { let mut p = [0u8; 16]; p[0] = 1; p } },
+            Command { cmd_type: CommandType::CreateSegmentCollider, entity_id: 1, payload: seg_payload(-10.0, 0.0, 10.0, 0.0) },
+            Command { cmd_type: CommandType::CreateRigidBody, entity_id: 2, payload: [0u8; 16] },
+            Command { cmd_type: CommandType::CreateCollider, entity_id: 2, payload: { let mut p = [0u8; 16]; p[0] = 0; p[1..5].copy_from_slice(&0.5f32.to_le_bytes()); p } },
+        ];
+        crate::physics_commands::process_commands_with_physics(&cmds, &mut store, &mut physics);
+
+        for _ in 0..90 {
+            super::physics_sync_pre(&mut store, &mut physics, 1.0 / 60.0);
+            physics.step();
+            super::physics_sync_post(&mut store, &physics);
+        }
+
+        let seg_h = *physics.collider_handles.get(&1).expect("segment collider should be created");
+        match physics.collider_set[seg_h].shape().as_typed_shape() {
+            TypedShape::Segment(s) => {
+                assert!((s.a.x + 10.0).abs() < 1e-5 && s.a.y.abs() < 1e-5);
+                assert!((s.b.x - 10.0).abs() < 1e-5 && s.b.y.abs() < 1e-5);
+            }
+            _ => panic!("expected TypedShape::Segment"),
+        }
+
+        let ball_y = store.pos[store.slot_of(2).unwrap()][1];
+        assert!((0.45..1.5).contains(&ball_y), "ball should rest on segment floor, got y={ball_y}");
+
+        let hit = physics.raycast(0.0, 5.0, 0.0, -1.0, 20.0);
+        assert!(hit == 1 || hit == 2, "raycast hits ball or segment floor, got {hit}");
+    }
+
+    #[test]
+    fn degenerate_or_nan_segment_collider_is_rejected() {
+        use crate::ring_buffer::{Command, CommandType};
+        let mut store = crate::store::HyperionStore::new();
+        let mut physics = HyperionPhysicsWorld::new();
+        store.spawn(1, true);
+        store.spawn(2, true);
+        let cmds = [
+            Command { cmd_type: CommandType::CreateRigidBody, entity_id: 1, payload: { let mut p = [0u8; 16]; p[0] = 1; p } },
+            Command { cmd_type: CommandType::CreateSegmentCollider, entity_id: 1, payload: seg_payload(2.0, 3.0, 2.0, 3.0) },
+            Command { cmd_type: CommandType::CreateRigidBody, entity_id: 2, payload: { let mut p = [0u8; 16]; p[0] = 1; p } },
+            Command { cmd_type: CommandType::CreateSegmentCollider, entity_id: 2, payload: seg_payload(0.0, f32::NAN, 4.0, 0.0) },
+        ];
+        crate::physics_commands::process_commands_with_physics(&cmds, &mut store, &mut physics);
+        super::physics_sync_pre(&mut store, &mut physics, 1.0 / 60.0);
+
+        assert!(!physics.collider_handles.contains_key(&1));
+        assert!(!physics.collider_handles.contains_key(&2));
+    }
+
+    #[cfg(feature = "dev-tools")]
+    #[test]
+    fn snapshot_round_trip_preserves_segment_and_existing_shapes() {
+        use crate::ring_buffer::{Command, CommandType};
+        use rapier2d::prelude::TypedShape;
+
+        let mut store = crate::store::HyperionStore::new();
+        let mut physics = HyperionPhysicsWorld::new();
+        for id in 1..=4 {
+            store.spawn(id, true);
+        }
+        let cmds = [
+            // 1: ball, 2: box, 3: capsule, 4: segment
+            Command { cmd_type: CommandType::CreateRigidBody, entity_id: 1, payload: [0u8; 16] },
+            Command { cmd_type: CommandType::CreateCollider, entity_id: 1, payload: { let mut p = [0u8; 16]; p[0] = 0; p[1..5].copy_from_slice(&1.5f32.to_le_bytes()); p } },
+            Command { cmd_type: CommandType::CreateRigidBody, entity_id: 2, payload: [0u8; 16] },
+            Command { cmd_type: CommandType::CreateCollider, entity_id: 2, payload: { let mut p = [0u8; 16]; p[0] = 1; p[1..5].copy_from_slice(&4.0f32.to_le_bytes()); p[5..9].copy_from_slice(&6.0f32.to_le_bytes()); p } },
+            Command { cmd_type: CommandType::CreateRigidBody, entity_id: 3, payload: [0u8; 16] },
+            Command { cmd_type: CommandType::CreateCollider, entity_id: 3, payload: { let mut p = [0u8; 16]; p[0] = 2; p[1..5].copy_from_slice(&3.0f32.to_le_bytes()); p[5..9].copy_from_slice(&0.5f32.to_le_bytes()); p } },
+            Command { cmd_type: CommandType::CreateRigidBody, entity_id: 4, payload: { let mut p = [0u8; 16]; p[0] = 1; p } },
+            Command { cmd_type: CommandType::CreateSegmentCollider, entity_id: 4, payload: seg_payload(-3.5, 1.25, 7.5, -2.75) },
+        ];
+        crate::physics_commands::process_commands_with_physics(&cmds, &mut store, &mut physics);
+        super::physics_sync_pre(&mut store, &mut physics, 1.0 / 60.0);
+
+        let mut buf = Vec::new();
+        super::snapshot::serialize_physics(&mut buf, &physics);
+
+        let mut restored = HyperionPhysicsWorld::new();
+        assert!(super::snapshot::restore_physics(&buf, &mut store, &mut restored, 4));
+
+        assert!(matches!(restored.collider_set[restored.collider_handles[&1]].shape().as_typed_shape(), TypedShape::Ball(_)));
+        assert!(matches!(restored.collider_set[restored.collider_handles[&2]].shape().as_typed_shape(), TypedShape::Cuboid(_)));
+        assert!(matches!(restored.collider_set[restored.collider_handles[&3]].shape().as_typed_shape(), TypedShape::Capsule(_)));
+        match restored.collider_set[restored.collider_handles[&4]].shape().as_typed_shape() {
+            TypedShape::Segment(s) => {
+                assert!((s.a.x + 3.5).abs() < 1e-5 && (s.a.y - 1.25).abs() < 1e-5);
+                assert!((s.b.x - 7.5).abs() < 1e-5 && (s.b.y + 2.75).abs() < 1e-5);
+            }
+            _ => panic!("expected restored Segment shape"),
+        }
     }
 }

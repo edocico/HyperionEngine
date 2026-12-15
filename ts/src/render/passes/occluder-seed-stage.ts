@@ -1,6 +1,6 @@
 import type { FrameState } from '../render-pass';
 import type { ResourcePool } from '../resource-pool';
-import { JFA_FORMAT } from '../formats';
+import { SDF_SEED_FORMAT } from '../formats';
 import {
   TextureTierBinding, primitiveGroup0LayoutEntries, textureTierLayoutEntries,
 } from '../primitive-bindings';
@@ -56,6 +56,9 @@ export class OccluderSeedStage {
   private orderCapacity = 0;
   private ranges: ReadonlyArray<readonly [number, number]> = EMPTY_RANGES;
   private cameraBuffer: GPUBuffer | null = null;
+  private cameraData: ArrayBuffer | null = null;
+  private cameraFloatView: Float32Array | null = null;
+  private cameraUintView: Uint32Array | null = null;
   private slices = 0;
   private readonly bindGroups = new Map<number, GPUBindGroup>();
   private vertexBuffer: GPUBuffer | null = null;
@@ -106,7 +109,7 @@ export class OccluderSeedStage {
           constants: { OCCLUDER_PASS: 1 },
           buffers: [{ arrayStride: 12, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }] }],
         },
-        fragment: { module, entryPoint: OCCLUDER_ENTRY, targets: [{ format: JFA_FORMAT }] },
+        fragment: { module, entryPoint: OCCLUDER_ENTRY, targets: [{ format: SDF_SEED_FORMAT }] },
         primitive: { topology: 'triangle-list', cullMode: 'none' },
       }));
     }
@@ -128,24 +131,32 @@ export class OccluderSeedStage {
       frame.canvasHeight,
       frame.sdfOversize ?? 1,
       frame.maxTextureDimension2D,
+      frame.bufferScale,
     );
     const count = Math.max(1, sets.length);
-    if (!this.cameraBuffer || count > this.slices) {
+    if (!this.cameraBuffer || !this.cameraData || !this.cameraFloatView || !this.cameraUintView || count > this.slices) {
       this.cameraBuffer?.destroy();
       this.cameraBuffer = device.createBuffer({ size: count * SLICE, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      this.cameraData = new ArrayBuffer(count * SLICE);
+      this.cameraFloatView = new Float32Array(this.cameraData);
+      this.cameraUintView = new Uint32Array(this.cameraData);
       this.slices = count;
       this.bindGroups.clear();
     }
     const sdfVP = widenViewProjection(frame.cameraViewProjection, rect.scaleX, rect.scaleY);
     const scaledW = frame.canvasWidth * rect.scaleX;
     const scaledH = frame.canvasHeight * rect.scaleY;
-    const data = new ArrayBuffer(count * SLICE);
+    const floats = this.cameraFloatView;
+    const uints = this.cameraUintView;
+    const stride = SLICE / 4;
     for (let s = 0; s < count; s++) {
-      new Float32Array(data, s * SLICE, 16).set(sdfVP);
-      new Uint32Array(data, s * SLICE + 64, 1)[0] = sets[s]?.occluderLayers ?? 0;
-      new Float32Array(data, s * SLICE + 68, 2).set([scaledW, scaledH]);
+      const base = s * stride;
+      floats.set(sdfVP, base);
+      uints[base + 16] = sets[s]?.occluderLayers ?? 0;
+      floats[base + 17] = scaledW;
+      floats[base + 18] = scaledH;
     }
-    device.queue.writeBuffer(this.cameraBuffer, 0, data);
+    device.queue.writeBuffer(this.cameraBuffer, 0, this.cameraData, 0, count * SLICE);
 
     this.ranges = occluderRanges;
     if (!this.orderBuffer || occluderOrder.length > this.orderCapacity) {
@@ -214,6 +225,9 @@ export class OccluderSeedStage {
     this.vertexBuffer = null;
     this.indexBuffer = null;
     this.cameraBuffer = null;
+    this.cameraData = null;
+    this.cameraFloatView = null;
+    this.cameraUintView = null;
     this.orderBuffer = null;
     this.orderCapacity = 0;
     this.ranges = EMPTY_RANGES;

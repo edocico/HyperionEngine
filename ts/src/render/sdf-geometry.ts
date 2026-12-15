@@ -21,8 +21,31 @@ export interface SdfRect {
   readonly clamped: boolean;
 }
 
+/** Default resolution scale of `light-buffer` relative to the canvas (`LightingQuality.bufferScale`). */
+export const DEFAULT_BUFFER_SCALE = 0.5;
+
 /**
- * Half-resolution target size (`light-buffer`, and SDF when `sdfOversize === 1.0`):
+ * Scaled target size (`light-buffer`, and SDF when `sdfOversize === 1.0`):
+ * `floor(canvas * bufferScale)`, clamped to `[1, maxTextureDimension2D]`.
+ */
+export function scaledResolution(
+  canvasWidth: number,
+  canvasHeight: number,
+  bufferScale = DEFAULT_BUFFER_SCALE,
+  maxTextureDimension2D = DEFAULT_MAX_TEXTURE_DIM,
+): [number, number] {
+  const scale = Number.isFinite(bufferScale) && bufferScale > 0 ? Math.min(bufferScale, 1) : DEFAULT_BUFFER_SCALE;
+  const limit = Number.isFinite(maxTextureDimension2D) && maxTextureDimension2D > 0
+    ? Math.floor(maxTextureDimension2D)
+    : DEFAULT_MAX_TEXTURE_DIM;
+  return [
+    Math.min(limit, Math.max(1, Math.floor(canvasWidth * scale))),
+    Math.min(limit, Math.max(1, Math.floor(canvasHeight * scale))),
+  ];
+}
+
+/**
+ * Half-resolution target size (`light-buffer` at default `bufferScale = 0.5`):
  * half the canvas, rounded down, at least 1×1.
  */
 export function halfResolution(canvasWidth: number, canvasHeight: number): [number, number] {
@@ -39,8 +62,9 @@ export function computeSdfRect(
   canvasHeight: number,
   sdfOversize: number,
   maxTextureDimension2D = DEFAULT_MAX_TEXTURE_DIM,
+  bufferScale = DEFAULT_BUFFER_SCALE,
 ): SdfRect {
-  const [bufWidth, bufHeight] = halfResolution(canvasWidth, canvasHeight);
+  const [bufWidth, bufHeight] = scaledResolution(canvasWidth, canvasHeight, bufferScale, maxTextureDimension2D);
   if (!Number.isFinite(sdfOversize) || sdfOversize <= 1) {
     return {
       bufWidth,

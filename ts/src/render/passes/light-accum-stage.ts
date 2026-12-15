@@ -91,6 +91,9 @@ export class LightAccumStage {
   private pipeline: GPURenderPipeline | null = null;
   private bindGroupLayout: GPUBindGroupLayout | null = null;
   private uniformBuffer: GPUBuffer | null = null;
+  private uniformData: ArrayBuffer | null = null;
+  private uniformFloatView: Float32Array | null = null;
+  private uniformUintView: Uint32Array | null = null;
   private slices = 0;
   /** Per group: the bind group, and the SDF view it was made with. */
   private readonly bindGroups = new Map<number, { group: GPUBindGroup; sdf: GPUTextureView }>();
@@ -144,7 +147,7 @@ export class LightAccumStage {
         { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage', minBindingSize: 4 } },
         { binding: 3, visibility: vsFs, buffer: { type: 'read-only-storage' } },  // primParams
         { binding: 4, visibility: vsFs, buffer: { type: 'read-only-storage' } },  // renderMeta
-        { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } }, // signed SDF
+        { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'uint' } }, // packed signed SDF
         // The packed texture index of every slot, read by vs_main only (a
         // sprite light's cookie, round step 8). 4 bytes: one u32.
         { binding: 6, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage', minBindingSize: 4 } },
@@ -186,28 +189,37 @@ export class LightAccumStage {
       frame.canvasHeight,
       frame.sdfOversize ?? 1,
       frame.maxTextureDimension2D,
+      frame.bufferScale,
     );
     const count = Math.max(1, groups.length);
-    if (!this.uniformBuffer || count > this.slices) {
+    if (!this.uniformBuffer || !this.uniformData || !this.uniformFloatView || !this.uniformUintView || count > this.slices) {
       this.uniformBuffer?.destroy();
       this.uniformBuffer = device.createBuffer({ size: count * SLICE, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      this.uniformData = new ArrayBuffer(count * SLICE);
+      this.uniformFloatView = new Float32Array(this.uniformData);
+      this.uniformUintView = new Uint32Array(this.uniformData);
       this.slices = count;
       this.bindGroups.clear();
     }
     // LightingQuality.shadowSteps is finite and >= 1 (setQuality): written as
     // a whole number, capped so that the sun's 4x cannot wrap.
     const steps = Math.min(Math.trunc(frame.shadowSteps ?? DEFAULT_LIGHTING_QUALITY.shadowSteps), MAX_SHADOW_STEPS);
-    const data = new ArrayBuffer(count * SLICE);
+    const floats = this.uniformFloatView;
+    const uints = this.uniformUintView;
+    const stride = SLICE / 4;
     for (let g = 0; g < count; g++) {
-      const base = g * SLICE;
-      new Float32Array(data, base, 16).set(frame.cameraViewProjection);
-      new Uint32Array(data, base + 64, 1)[0] = steps;
-      new Float32Array(data, base + 68, 1)[0] = SHADOW_HARDNESS;
-      new Float32Array(data, base + 72, 1)[0] = LIGHT_SOURCE_FRACTION;
-      new Uint32Array(data, base + 76, 1)[0] = groups[g]?.layers ?? 0;
-      new Float32Array(data, base + 80, 4).set([rect.bufWidth, rect.bufHeight, rect.padX, rect.padY]);
+      const base = g * stride;
+      floats.set(frame.cameraViewProjection, base);
+      uints[base + 16] = steps;
+      floats[base + 17] = SHADOW_HARDNESS;
+      floats[base + 18] = LIGHT_SOURCE_FRACTION;
+      uints[base + 19] = groups[g]?.layers ?? 0;
+      floats[base + 20] = rect.bufWidth;
+      floats[base + 21] = rect.bufHeight;
+      floats[base + 22] = rect.padX;
+      floats[base + 23] = rect.padY;
     }
-    device.queue.writeBuffer(this.uniformBuffer, 0, data);
+    device.queue.writeBuffer(this.uniformBuffer, 0, this.uniformData, 0, count * SLICE);
 
     this.lightCount = lightOrder.length;
     if (!this.orderBuffer || lightOrder.length > this.orderCapacity) {
@@ -282,6 +294,9 @@ export class LightAccumStage {
     this.indexBuffer?.destroy();
     this.orderBuffer?.destroy();
     this.uniformBuffer = null;
+    this.uniformData = null;
+    this.uniformFloatView = null;
+    this.uniformUintView = null;
     this.vertexBuffer = null;
     this.indexBuffer = null;
     this.orderBuffer = null;

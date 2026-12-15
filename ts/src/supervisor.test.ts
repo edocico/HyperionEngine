@@ -105,4 +105,29 @@ describe('WorkerSupervisor', () => {
     expect(onTimeout).toHaveBeenCalledTimes(1);
     expect(onTimeout).toHaveBeenCalledWith(2);
   });
+
+  it('skips timeout and resets misses when w1Expected or w2Expected is false (R2)', () => {
+    const sab = createMockSAB();
+    const header = new Int32Array(sab);
+    const onTimeout = vi.fn();
+    const supervisor = new WorkerSupervisor(sab, { onTimeout, maxMissedBeats: 2 });
+    supervisor.enableRenderWorkerMonitoring();
+
+    // 1 miss on both, then both marked unexpected (idle / hidden tab) -> counters reset
+    supervisor.check();
+    supervisor.check({ w1Expected: false, w2Expected: false });
+    supervisor.check({ w1Expected: false, w2Expected: false });
+    expect(onTimeout).not.toHaveBeenCalled();
+
+    // Re-enabling expectations requires full maxMissedBeats (2), not 1
+    supervisor.check({ w1Expected: true, w2Expected: false });
+    expect(onTimeout).not.toHaveBeenCalled();
+    Atomics.add(header, HEARTBEAT_W1_OFFSET, 1);
+    supervisor.check({ w1Expected: true, w2Expected: true }); // miss 1 for W2 only
+    expect(onTimeout).not.toHaveBeenCalled();
+    Atomics.add(header, HEARTBEAT_W1_OFFSET, 1);
+    supervisor.check({ w1Expected: true, w2Expected: true }); // miss 2 for W2
+    expect(onTimeout).toHaveBeenCalledTimes(1);
+    expect(onTimeout).toHaveBeenCalledWith(2);
+  });
 });

@@ -1,4 +1,4 @@
-import { DEFAULT_LIGHTING_QUALITY, type LightingQuality } from '../lighting-api';
+import type { LightingQuality } from '../lighting-api';
 
 /** `engine_lighting_backend()` ids: see `BACKEND_IDS` in lighting-api.ts. */
 const BACKEND_LIT = 1;
@@ -35,11 +35,9 @@ export function followLightingBackend(
 
 /**
  * The quality settings the lit backend ignores when they differ from the
- * default: the light buffer stays at `halfResolution` (whereas `sdfOversize`
- * pads the SDF target and `shadowSteps` is honoured); `cascades` and
- * `deterministic` belong to `gi`.
+ * default (`bufferScale`, `sdfOversize` and `shadowSteps` are all honoured;
+ * `cascades` and `deterministic` belong to `gi`).
  */
-export function unsupportedLightingQuality(quality: LightingQuality): Array<keyof LightingQuality> {
-  const fixed: Array<keyof LightingQuality> = ['bufferScale'];
-  return fixed.filter((key) => quality[key] !== DEFAULT_LIGHTING_QUALITY[key]);
+export function unsupportedLightingQuality(_quality: LightingQuality): Array<keyof LightingQuality> {
+  return [];
 }

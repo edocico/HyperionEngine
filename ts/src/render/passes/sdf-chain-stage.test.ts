@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { SdfChainStage } from './sdf-chain-stage';
 import { jfaIterationsForDimension } from './outline-pass';
-import { JFA_FORMAT } from '../formats';
+import { SDF_FORMAT } from '../formats';
 import type { ResourcePool } from '../resource-pool';
 import sdfShaderSource from '../../shaders/sdf-jfa.wgsl?raw';
 
@@ -17,18 +17,22 @@ function setUp() {
   g.GPUShaderStage ??= { VERTEX: 0x1, FRAGMENT: 0x2, COMPUTE: 0x4 };
   const pipelines: Array<{ desc: GPURenderPipelineDescriptor }> = [];
   const buffers: Array<{ size: number; destroyed: boolean }> = [];
+  const bindGroupLayouts: GPUBindGroupLayoutDescriptor[] = [];
   const bindGroups: GPUBindGroupDescriptor[] = [];
-  const writes: Array<{ buffer: unknown; data: ArrayBuffer }> = [];
+  const writes: Array<{ buffer: unknown; data: ArrayBuffer; rawData: ArrayBuffer | ArrayBufferView }> = [];
   const device = {
     createBuffer: (d: GPUBufferDescriptor) => { const b = { size: d.size, destroyed: false, destroy() { b.destroyed = true; } }; buffers.push(b); return b; },
     createShaderModule: () => ({}),
-    createBindGroupLayout: () => ({}),
+    createBindGroupLayout: (d: GPUBindGroupLayoutDescriptor) => { bindGroupLayouts.push(d); return { d }; },
     createPipelineLayout: () => ({}),
     createRenderPipeline: (desc: GPURenderPipelineDescriptor) => { const p = { desc }; pipelines.push(p); return p; },
     createBindGroup: (d: GPUBindGroupDescriptor) => { bindGroups.push(d); return { entries: [...d.entries] }; },
     queue: {
-      writeBuffer: (buffer: unknown, _o: number, data: ArrayBuffer | ArrayBufferView) => {
-        writes.push({ buffer, data: data instanceof ArrayBuffer ? data : (data.buffer as ArrayBuffer).slice(data.byteOffset, data.byteOffset + data.byteLength) });
+      writeBuffer: (buffer: unknown, _o: number, data: ArrayBuffer | ArrayBufferView, dataOffset = 0, size?: number) => {
+        const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+        const unit = data instanceof ArrayBuffer ? 1 : ((data as unknown as { BYTES_PER_ELEMENT?: number }).BYTES_PER_ELEMENT ?? 1);
+        const start = dataOffset * unit;
+        writes.push({ buffer, data: bytes.slice(start, size === undefined ? bytes.length : start + size * unit).buffer, rawData: data });
       },
     },
   } as unknown as GPUDevice;
@@ -42,7 +46,7 @@ function setUp() {
         passes.push(rec);
         return {
           setPipeline: (p: unknown) => { rec.pipeline = p; },
-          setBindGroup: (_i: number, bg: { entries: GPUBindGroupEntry[] }) => { rec.input = bg.entries.find((e) => e.binding === 0)!.resource; },
+          setBindGroup: (_i: number, bg: { entries: GPUBindGroupEntry[] }) => { rec.input = bg.entries.find((e) => e.binding === 0 || e.binding === 1)!.resource; },
           draw() {}, end() {},
         };
       },
@@ -50,7 +54,7 @@ function setUp() {
     const final = stage.encode(encoder, seed, a, b);
     return { passes, final };
   };
-  return { stage, device, pipelines, buffers, bindGroups, writes, encode };
+  return { stage, device, pipelines, buffers, bindGroupLayouts, bindGroups, writes, encode };
 }
 
 const view = (name: string) => ({ name }) as unknown as GPUTextureView;
@@ -70,10 +74,13 @@ describe('SdfChainStage', () => {
     }
   });
 
-  it('builds two pipelines into JFA_FORMAT: LOAD_PASS on for the first step, off for the rest', () => {
-    const { pipelines } = setUp();
-    expect(pipelines.map((p) => p.desc.fragment?.constants?.LOAD_PASS).sort()).toEqual([0, 1]);
-    for (const p of pipelines) expect([...(p.desc.fragment?.targets ?? [])][0]?.format).toBe(JFA_FORMAT);
+  it('builds two pipelines into SDF_FORMAT (r32uint): fs_load on unfilterable-float seed, fs_step on uint SDF (R1)', () => {
+    const { pipelines, bindGroupLayouts } = setUp();
+    expect(pipelines.map((p) => p.desc.fragment?.entryPoint).sort()).toEqual(['fs_load', 'fs_step']);
+    for (const p of pipelines) expect([...(p.desc.fragment?.targets ?? [])][0]?.format).toBe(SDF_FORMAT);
+    expect(bindGroupLayouts).toHaveLength(2);
+    expect([...bindGroupLayouts[0].entries].find((e) => e.binding === 0)?.texture?.sampleType).toBe('unfilterable-float');
+    expect([...bindGroupLayouts[1].entries].find((e) => e.binding === 1)?.texture?.sampleType).toBe('uint');
   });
 
   it('writes one 256-byte slice per step, once: stepSize and the texel size of the target', () => {
@@ -101,7 +108,7 @@ describe('SdfChainStage', () => {
     expect(passes.map((p) => p.target)).toEqual([a, b, a, b, a, b, a]);
     expect(passes.map((p) => p.input)).toEqual([seed, a, b, a, b, a, b]);
     expect(final).toBe(a);
-    const load = pipelines.find((p) => p.desc.fragment?.constants?.LOAD_PASS === 1);
+    const load = pipelines.find((p) => p.desc.fragment?.entryPoint === 'fs_load');
     expect(passes[0].pipeline).toBe(load);
     expect(passes.slice(1).every((p) => p.pipeline !== load)).toBe(true);
   });
@@ -123,6 +130,16 @@ describe('SdfChainStage', () => {
     encode(seed, a, b);
     expect(bindGroups.length).toBe(made);
   });
+
+  it('reuses its grow-only CPU param scratch buffer across steady-state prepare() calls (R1)', () => {
+    const { stage, device, writes, buffers } = setUp();
+    stage.prepare(device, 64, 32);
+    stage.prepare(device, 32, 32);
+    const params = buffers.filter((b) => !b.destroyed).at(-1)!;
+    const paramWrites = writes.filter((w) => w.buffer === params);
+    expect(paramWrites).toHaveLength(2);
+    expect(paramWrites[1].rawData).toBe(paramWrites[0].rawData);
+  });
 });
 
 describe('sdf-jfa.wgsl', () => {
@@ -131,7 +148,10 @@ describe('sdf-jfa.wgsl', () => {
     expect(sdfShaderSource).not.toMatch(/textureSample/);
   });
 
-  it('declares the LOAD_PASS override, off by default', () => {
-    expect(sdfShaderSource).toMatch(/override LOAD_PASS\s*:\s*bool\s*=\s*false;/);
+  it('declares separate fs_load and fs_step entry points packing into @location(0) u32 (R1)', () => {
+    expect(sdfShaderSource).toMatch(/@group\(0\)\s*@binding\(0\)\s*var seedTex:\s*texture_2d<f32>/);
+    expect(sdfShaderSource).toMatch(/@group\(0\)\s*@binding\(1\)\s*var sdfTex:\s*texture_2d<u32>/);
+    expect(sdfShaderSource).toMatch(/fn fs_load\(in: VertexOutput\) -> @location\(0\) u32/);
+    expect(sdfShaderSource).toMatch(/fn fs_step\(in: VertexOutput\) -> @location\(0\) u32/);
   });
 });

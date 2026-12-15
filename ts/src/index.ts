@@ -59,7 +59,7 @@ export { loadFontAtlas } from './text/font-atlas';
 export { layoutText } from './text/text-layout';
 export type { LayoutGlyph } from './text/text-layout';
 export { AudioManager } from './audio-manager';
-export type { AudioManagerOptions } from './audio-manager';
+export type { AudioState, AudioManagerOptions } from './audio-manager';
 export type { SoundHandle, PlaybackId, PlaybackOptions, SpatialConfig } from './audio-types';
 export { DEFAULT_PLAYBACK_OPTIONS, DEFAULT_SPATIAL_CONFIG } from './audio-types';
 
@@ -78,7 +78,7 @@ export type { RenderPass, FrameState } from './render/render-pass';
 export type { ResourcePool } from './render/resource-pool';
 export type { BloomConfig } from './render/passes/bloom-pass';
 export type { PassTiming, GpuFrameTiming } from './render/gpu-profiler';
-export { SCENE_HDR_FORMAT, JFA_FORMAT } from './render/formats';
+export { SCENE_HDR_FORMAT, JFA_FORMAT, SDF_SEED_FORMAT, SDF_FORMAT } from './render/formats';
 
 // GPU Particle System
 export type { ParticleEmitterConfig, ParticleHandle } from './particle-types';

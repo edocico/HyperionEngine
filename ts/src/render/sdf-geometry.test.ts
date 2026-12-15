@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { Camera, extractFrustumPlanes, isSphereInFrustum } from '../camera';
-import { computeSdfRect, DEFAULT_MAX_TEXTURE_DIM, halfResolution, widenViewProjection } from './sdf-geometry';
+import { computeSdfRect, DEFAULT_MAX_TEXTURE_DIM, halfResolution, scaledResolution, widenViewProjection } from './sdf-geometry';
 
 // ---------------------------------------------------------------------------
 // Pure f64 CPU reference model of light-accum.wgsl Step 8c maths:
@@ -311,5 +311,31 @@ describe('CPU reference model for toSdfTexel, pointShadow SDF exit, and sunShado
         expect(lit).toBe(0);
       }
     }
+  });
+});
+
+describe('scaledResolution & computeSdfRect bufferScale (R4)', () => {
+  it('scales canvas dimensions across valid bufferScale values and clamps to [1, maxTextureDimension2D]', () => {
+    expect(scaledResolution(1920, 1080, 0.5)).toEqual([960, 540]);
+    expect(scaledResolution(1920, 1080, 1.0)).toEqual([1920, 1080]);
+    expect(scaledResolution(1920, 1080, 0.25)).toEqual([480, 270]);
+    expect(scaledResolution(1, 1, 0.25)).toEqual([1, 1]);
+    expect(scaledResolution(8192, 4096, 1.0, 4096)).toEqual([4096, 4096]);
+  });
+
+  it('computeSdfRect honours bufferScale as 5th parameter for buf and sdf dimensions', () => {
+    const full = computeSdfRect(1920, 1080, 1.0, DEFAULT_MAX_TEXTURE_DIM, 1.0);
+    expect(full.bufWidth).toBe(1920);
+    expect(full.bufHeight).toBe(1080);
+    expect(full.sdfWidth).toBe(1920);
+    expect(full.sdfHeight).toBe(1080);
+
+    const quarter = computeSdfRect(1920, 1080, 1.2, DEFAULT_MAX_TEXTURE_DIM, 0.25);
+    expect(quarter.bufWidth).toBe(480);
+    expect(quarter.bufHeight).toBe(270);
+    // padded = round(480 * 1.4) = 672, padX = 96 -> total 672
+    expect(quarter.sdfWidth).toBe(672);
+    expect(quarter.sdfHeight).toBe(378);
+    expect(quarter.clamped).toBe(false);
   });
 });

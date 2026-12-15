@@ -3,12 +3,18 @@ import { DEFAULT_SPATIAL_CONFIG } from './audio-types';
 import { SoundRegistry } from './sound-registry';
 import { PlaybackEngine } from './playback-engine';
 
+export type AudioState = AudioContextState | 'uninitialized';
+
 export interface AudioManagerOptions {
   /** Factory for creating AudioContext. Overridable for testing. */
   contextFactory?: () => AudioContext;
   /** Spatial audio configuration. */
   spatial?: Partial<SpatialConfig>;
+  /** Event target for automatic first-gesture unlock when initialized in `'suspended'` state. */
+  unlockTarget?: EventTarget | null;
 }
+
+const UNLOCK_EVENTS = ['pointerdown', 'keydown', 'touchstart'] as const;
 
 export class AudioManager {
   private ctx: AudioContext | null = null;
@@ -16,14 +22,64 @@ export class AudioManager {
   private engine: PlaybackEngine | null = null;
   private readonly contextFactory: () => AudioContext;
   private readonly spatialConfig: SpatialConfig;
+  private readonly unlockTarget: EventTarget | null;
+  private userSuspended = false;
+  private detachUnlock: (() => void) | null = null;
 
   constructor(opts?: AudioManagerOptions) {
     this.contextFactory = opts?.contextFactory ?? (() => new AudioContext());
     this.spatialConfig = { ...DEFAULT_SPATIAL_CONFIG, ...opts?.spatial };
+    this.unlockTarget =
+      opts?.unlockTarget !== undefined
+        ? opts.unlockTarget
+        : typeof window !== 'undefined'
+          ? window
+          : null;
   }
 
   get isInitialized(): boolean {
     return this.ctx !== null;
+  }
+
+  /** Current WebAudio context state, or `'uninitialized'` before `init()`. */
+  get state(): AudioState {
+    return this.ctx ? this.ctx.state : 'uninitialized';
+  }
+
+  private clearUnlockListeners(): void {
+    this.detachUnlock?.();
+    this.detachUnlock = null;
+  }
+
+  private armFirstGestureUnlock(): void {
+    if (this.detachUnlock || !this.unlockTarget || typeof this.unlockTarget.addEventListener !== 'function') {
+      return;
+    }
+    const target = this.unlockTarget;
+    const onGesture = (): void => {
+      if (!this.ctx || this.userSuspended) return;
+      if (this.ctx.state !== 'suspended') {
+        this.clearUnlockListeners();
+        return;
+      }
+      void this.ctx
+        .resume()
+        .then(() => {
+          if (this.ctx?.state === 'running') {
+            this.clearUnlockListeners();
+          }
+        })
+        .catch(() => {});
+    };
+    const listenerOpts: AddEventListenerOptions = { capture: true, passive: true };
+    for (const ev of UNLOCK_EVENTS) {
+      target.addEventListener(ev, onGesture, listenerOpts);
+    }
+    this.detachUnlock = () => {
+      for (const ev of UNLOCK_EVENTS) {
+        target.removeEventListener(ev, onGesture, listenerOpts);
+      }
+    };
   }
 
   init(): void {
@@ -37,6 +93,9 @@ export class AudioManager {
       },
     );
     this.engine = new PlaybackEngine(this.ctx, this.spatialConfig);
+    if (this.ctx.state === 'suspended') {
+      this.armFirstGestureUnlock();
+    }
   }
 
   async load(url: string): Promise<SoundHandle> {
@@ -84,16 +143,23 @@ export class AudioManager {
   }
 
   async suspend(): Promise<void> {
-    if (!this.ctx) return;
+    this.userSuspended = true;
+    if (!this.ctx || this.ctx.state !== 'running') return;
     await this.ctx.suspend();
   }
 
   async resume(): Promise<void> {
-    if (!this.ctx) return;
+    this.userSuspended = false;
+    if (!this.ctx || this.ctx.state === 'closed') return;
     await this.ctx.resume();
+    if (this.ctx.state === 'running') {
+      this.clearUnlockListeners();
+    }
   }
 
   async destroy(): Promise<void> {
+    this.clearUnlockListeners();
+    this.userSuspended = false;
     if (!this.ctx) return;
     const ctx = this.ctx;
     this.ctx = null;

@@ -53,11 +53,9 @@ describe('unsupportedLightingQuality', () => {
     expect(unsupportedLightingQuality(DEFAULT_LIGHTING_QUALITY)).toEqual([]);
   });
 
-  it('names the settings the lit backend does not honour yet', () => {
-    // The light buffer is fixed at half resolution (`halfResolution` in
-    // sdf-geometry.ts); `sdfOversize` and `shadowSteps` are both honoured.
+  it('reports no unsupported settings now that bufferScale, sdfOversize and shadowSteps are all honoured', () => {
     expect(unsupportedLightingQuality({ ...DEFAULT_LIGHTING_QUALITY, bufferScale: 0.25, shadowSteps: 8 }))
-      .toEqual(['bufferScale']);
+      .toEqual([]);
     expect(unsupportedLightingQuality({ ...DEFAULT_LIGHTING_QUALITY, sdfOversize: 1.2 }))
       .toEqual([]);
   });

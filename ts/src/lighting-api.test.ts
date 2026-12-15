@@ -158,6 +158,7 @@ describe('LightingAPI — quality', () => {
   it('rejects values that would produce a zero-sized or inverted texture', () => {
     expect(() => t.api.setQuality({ bufferScale: 0 })).toThrow(/bufferScale/);
     expect(() => t.api.setQuality({ bufferScale: -1 })).toThrow(/bufferScale/);
+    expect(() => t.api.setQuality({ bufferScale: 1.5 })).toThrow(/bufferScale/);
     expect(() => t.api.setQuality({ sdfOversize: 0.5 })).toThrow(/sdfOversize/);
     expect(() => t.api.setQuality({ shadowSteps: 0 })).toThrow(/shadowSteps/);
     expect(() => t.api.setQuality({ bufferScale: NaN })).toThrow(/must be finite/);
@@ -299,8 +300,40 @@ describe('LightingAPI — groups (light layers)', () => {
     api._init(producer, bridge, () => view, undefined, () => [1920, 1080]);
 
     expect(api.groups!.sdfSets).toEqual([]);
+    // Switching back works cleanly
     api.setQuality({ sdfOversize: 1.2 });
     expect(api.groups!.sdfSets).toEqual([{ occluderLayers: 1 }]);
     expect([...api.groups!.occluderOrder]).toEqual([2]);
+  });
+
+  it('forwards quality.bufferScale into groups() so SDF clamping at 1.0 takes effect (R4)', () => {
+    const CAST = 1 << 9;
+    const renderMeta = new Uint32Array([
+      0, (LIGHT | (0xffff << 16)) >>> 0,
+      0, RECV,
+      0, CAST,
+    ]);
+    // Caster at x = -12.5, r = 0.5: visible when sdfWidth expands > 4096 (8192*0.5*1.4 = 5734),
+    // clamped out when bufferScale = 1.0 already saturates maxTextureDimension2D (8192).
+    const bounds = new Float32Array([
+      0, 0, 0, 100,
+      0, 0, 0, 1,
+      -12.5, 0, 0, 0.5,
+    ]);
+    const primParams = new Float32Array(24);
+    primParams[3] = 100;
+    primParams[7] = 1;
+    const sab = new SharedArrayBuffer(HEADER + 4096);
+    const producer = new BackpressuredProducer(new RingBufferProducer(sab));
+    const rs = emptyRenderState({ entityCount: 3, renderMeta, bounds, primParams });
+    const bridge = { get latestRenderState() { return rs; } } as unknown as EngineBridge;
+    const api = new LightingAPI();
+    api._init(producer, bridge, () => view, undefined, () => [8192, 8192]);
+
+    api.setQuality({ sdfOversize: 1.2, bufferScale: 0.5 });
+    expect(api.groups!.sdfSets).toEqual([{ occluderLayers: 1 }]);
+
+    api.setQuality({ sdfOversize: 1.2, bufferScale: 1.0 });
+    expect(api.groups!.sdfSets).toEqual([]);
   });
 });

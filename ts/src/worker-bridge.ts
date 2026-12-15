@@ -79,6 +79,8 @@ export interface BridgeOptions {
   commandBufferSize?: number;
   backpressure?: BackpressureMode;
   onOverflow?: (count: number) => void;
+  onWorkerTimeout?: (workerId: 1 | 2) => void;
+  powerPreference?: GPUPowerPreference;
   scatterThreshold?: number;
   maxEntities?: number;
   /** Mode A RPC timeout in ms (textures/probes). Default 30000. */
@@ -303,13 +305,20 @@ export function createWorkerBridge(
     onOverflow: options.onOverflow,
   });
 
+  let w1TicksSinceCheckB = 0;
+  const ticks = new TickSequencer();
   const supervisor = new WorkerSupervisor(sab, {
-    // TODO(Phase 5): escalate to worker restart or user-visible error state
     onTimeout: (workerId) => {
-      console.warn(`[Hyperion] Worker ${workerId} heartbeat timeout`);
+      if (options.onWorkerTimeout) options.onWorkerTimeout(workerId);
+      else console.warn(`[Hyperion] Worker ${workerId} heartbeat timeout`);
     },
   });
-  const supervisorInterval = setInterval(() => supervisor.check(), 1000);
+  const supervisorInterval = setInterval(() => {
+    const hasInFlightW1 = (ticks.nextSeq - 1) > ticks.processed.seq;
+    const w1Expected = w1TicksSinceCheckB > 0 || hasInFlightW1;
+    w1TicksSinceCheckB = 0;
+    supervisor.check({ w1Expected });
+  }, 1000);
 
   const worker = new Worker(
     new URL("./engine-worker.ts", import.meta.url),
@@ -334,7 +343,6 @@ export function createWorkerBridge(
   let latestRenderState: GPURenderState | null = null;
   let wasmHeapBytesB = 0;
 
-  const ticks = new TickSequencer();
   const shadowB = new RenderStateShadow();
 
   function failWorker(err: Error) {
@@ -416,6 +424,7 @@ export function createWorkerBridge(
       return wasmFeatures;
     },
     tick(dt: number) {
+      w1TicksSinceCheckB++;
       queryBatcher.flush();
       commandBuffer.flush();
       const head = producer.writeHead;
@@ -481,13 +490,21 @@ export function createFullIsolationBridge(
     onOverflow: options.onOverflow,
   });
 
+  let w1TicksSinceCheckA = 0;
+  const ticksA = new TickSequencer();
   const supervisor = new WorkerSupervisor(sab, {
-    // TODO(Phase 5): escalate to worker restart or user-visible error state
     onTimeout: (workerId) => {
-      console.warn(`[Hyperion] Worker ${workerId} heartbeat timeout`);
+      if (options.onWorkerTimeout) options.onWorkerTimeout(workerId);
+      else console.warn(`[Hyperion] Worker ${workerId} heartbeat timeout`);
     },
   });
-  const supervisorInterval = setInterval(() => supervisor.check(), 1000);
+  const supervisorInterval = setInterval(() => {
+    const hasInFlightW1 = (ticksA.nextSeq - 1) > ticksA.processed.seq;
+    const w1Expected = w1TicksSinceCheckA > 0 || hasInFlightW1;
+    w1TicksSinceCheckA = 0;
+    const pageHidden = typeof document !== "undefined" && document.visibilityState === "hidden";
+    supervisor.check({ w1Expected, w2Expected: !pageHidden });
+  }, 1000);
 
   const ecsWorker = new Worker(
     new URL("./engine-worker.ts", import.meta.url),
@@ -624,7 +641,6 @@ export function createFullIsolationBridge(
 
   let wasmHeapBytesA = 0;
   let gpuBufferBytesA = 0;
-  const ticksA = new TickSequencer();
 
   ecsWorker.onerror = (event) => {
     if (destroyedA) return;
@@ -864,7 +880,10 @@ export function createFullIsolationBridge(
   }
 
   // Phase 1: acquire WebGPU adapter/device and load WASM before touching the DOM canvas.
-  renderWorker.postMessage({ type: "prepare" });
+  renderWorker.postMessage({
+    type: "prepare",
+    ...(options.powerPreference ? { powerPreference: options.powerPreference } : {}),
+  });
 
   ecsWorker.postMessage(
     {
@@ -889,6 +908,7 @@ export function createFullIsolationBridge(
       return wasmFeaturesA;
     },
     tick(dt: number) {
+      w1TicksSinceCheckA++;
       queryBatcherA.flush();
       commandBuffer.flush();
       const head = producer.writeHead;

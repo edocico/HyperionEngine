@@ -122,6 +122,14 @@ const SUPERSEDES: Partial<Record<number, readonly number[]>> = {
     CommandType.SetCollisionGroups,
     CommandType.SetColliderEvents,
   ],
+  [CommandType.CreateSegmentCollider]: [
+    CommandType.SetColliderSensor,
+    CommandType.SetColliderDensity,
+    CommandType.SetColliderRestitution,
+    CommandType.SetColliderFriction,
+    CommandType.SetCollisionGroups,
+    CommandType.SetColliderEvents,
+  ],
   [CommandType.DestroyCollider]: [
     CommandType.SetColliderSensor,
     CommandType.SetColliderDensity,
@@ -576,6 +584,10 @@ export class BackpressuredProducer {
       dv.setFloat32(1 + i * 4, params[i], true);
     }
     return this.writeCommand(CommandType.CreateCollider, entityId, u8);
+  }
+
+  createSegmentCollider(entityId: number, ax: number, ay: number, bx: number, by: number): boolean {
+    return this.writeCommand(CommandType.CreateSegmentCollider, entityId, new Float32Array([ax, ay, bx, by]));
   }
 
   destroyCollider(entityId: number): boolean {

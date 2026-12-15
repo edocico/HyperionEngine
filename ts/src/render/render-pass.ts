@@ -39,9 +39,11 @@ export interface FrameState {
   shadowSteps?: number;
   /**
    * SDF oversize multiplier (`LightingQuality.sdfOversize`, default 1.0).
-   * Pads `light-seed` / `light-sdf-{a,b}` while keeping `light-buffer` at `halfResolution`.
+   * Pads `light-seed` / `light-sdf-{a,b}` around the scaled `light-buffer`.
    */
   sdfOversize?: number;
+  /** Light-buffer resolution scale in `(0, 1]` (`LightingQuality.bufferScale`, default 0.5). */
+  bufferScale?: number;
   /** Device `maxTextureDimension2D` used to clamp padded SDF textures. */
   maxTextureDimension2D?: number;
   /** Compact slot indices from `HyperionStore` (P6c) for O(L+O+R) lighting grouping. */

@@ -71,9 +71,9 @@ struct LightUniform {
 @group(0) @binding(2) var<storage, read> lightOrder: array<u32>;
 @group(0) @binding(3) var<storage, read> primParams: array<f32>;
 @group(0) @binding(4) var<storage, read> renderMeta: array<u32>;
-// The signed SDF: (nearest-opposite u, v, valid, inside), see sdf-jfa.wgsl.
+// The packed signed SDF: (inside: 1b | valid: 1b | x: 15b | y: 15b), see sdf-jfa.wgsl.
 // Fragment-only since round step 8c (directionalRay uses bufWidth/bufHeight).
-@group(0) @binding(5) var sdf: texture_2d<f32>;
+@group(0) @binding(5) var sdf: texture_2d<u32>;
 // The packed texture index of every slot (the pool's tex-indices column):
 // overflow bit 31, tier bits 16-18, layer bits 0-15. vs_main reads it for a
 // sprite light's cookie; LightAccumStage's layout makes it vertex-only.
@@ -217,6 +217,10 @@ fn vs_main(
     }
     out.entityIdx = e;
     let kind = lightType(e);
+    if (kind > SPRITE) {
+        out.position = vec4f(0.0, 0.0, 0.0, 1.0);
+        return out;
+    }
     if (kind == GLOBAL || kind == DIRECTIONAL) {
         out.position = vec4f(position.xy * 2.0, 0.0, 1.0);
         if (kind == DIRECTIONAL) {
@@ -276,13 +280,13 @@ fn toSdfTexel(uv: vec2f) -> vec2f {
 // step 8c) must keep it.
 fn sdfDistance(texel: vec2i, size: vec2i) -> f32 {
     let q = clamp(texel, vec2i(0), size - vec2i(1));
-    let s = textureLoad(sdf, q, 0);
-    if (s.b < 0.5) {
+    let packed = textureLoad(sdf, q, 0).r;
+    if ((packed & 2u) == 0u) {
         return 1e6;
     }
-    let here = (vec2f(q) + 0.5) / vec2f(size);
-    let d = length((s.rg - here) * vec2f(size));
-    return select(d, -d, s.a > 0.5);
+    let seed = vec2i(i32((packed >> 2u) & 0x7fffu), i32((packed >> 17u) & 0x7fffu));
+    let d = length(vec2f(seed - q));
+    return select(d, -d, (packed & 1u) != 0u);
 }
 
 // A caster t texels from the pixel casts at this strength. `reach` <= 0: full

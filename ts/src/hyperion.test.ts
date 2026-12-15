@@ -2365,4 +2365,49 @@ describe('P8b Mode A facade parity over RenderWorker Command Channel', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('forwards powerPreference and onWorkerTimeout from Hyperion.create to Mode A & B bridges and adapter pre-check (R2, R3)', async () => {
+    const requestAdapter = vi.fn(async () => ({ features: new Set(), info: {} }));
+    vi.stubGlobal('crossOriginIsolated', true);
+    vi.stubGlobal('SharedArrayBuffer', SharedArrayBuffer);
+    vi.stubGlobal('OffscreenCanvas', class OffscreenCanvas {});
+    vi.stubGlobal('Worker', class Worker {});
+    vi.stubGlobal('navigator', {
+      userAgent: 'Mozilla/5.0 Chrome/130.0.0.0',
+      gpu: { requestAdapter },
+    });
+    const onWorkerTimeout = vi.fn();
+    const aOk = makeFullModeABridge();
+    vi.mocked(createFullIsolationBridge).mockReset();
+    vi.mocked(createFullIsolationBridge).mockReturnValueOnce(aOk);
+    const canvas = {
+      width: 800,
+      height: 600,
+      clientWidth: 800,
+      clientHeight: 600,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    } as unknown as HTMLCanvasElement;
+
+    const eA = await Hyperion.create({
+      canvas,
+      preferredMode: 'A',
+      powerPreference: 'high-performance',
+      onWorkerTimeout,
+    });
+    try {
+      expect(requestAdapter).toHaveBeenCalledWith({ powerPreference: 'high-performance' });
+      expect(createFullIsolationBridge).toHaveBeenCalledWith(
+        canvas,
+        expect.objectContaining({
+          powerPreference: 'high-performance',
+          onWorkerTimeout,
+        }),
+      );
+    } finally {
+      vi.mocked(createFullIsolationBridge).mockReset();
+      eA.destroy();
+      vi.unstubAllGlobals();
+    }
+  });
 });

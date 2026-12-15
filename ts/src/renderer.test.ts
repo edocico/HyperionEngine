@@ -156,4 +156,36 @@ describe('resolveGpuUploadPlan (Phase 6a static skip & scatter branching)', () =
     // Empty world always skips upload ('none')
     expect(fn!(state, 0, 0.3, true, true, true).mode).toBe('none');
   });
+
+  it('forwards powerPreference to navigator.gpu.requestAdapter() in acquireWebGpuDevice and createRenderer (R3)', async () => {
+    const { device } = makeStubDevice();
+    const fakeAdapter = {
+      info: { vendor: 'amd', architecture: 'rdna-3', device: '', subgroupMinSize: 32, subgroupMaxSize: 64 },
+      features: new Set<string>(),
+      limits: { maxTextureDimension2D: 8192 },
+      requestDevice: vi.fn(async () => device),
+    };
+    const requestAdapter = vi.fn(async () => fakeAdapter);
+    vi.stubGlobal('navigator', {
+      gpu: { requestAdapter, getPreferredCanvasFormat: () => 'bgra8unorm' },
+    });
+    const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
+    try {
+      const { acquireWebGpuDevice } = await import('./renderer');
+      await acquireWebGpuDevice('low-power');
+      expect(requestAdapter).toHaveBeenLastCalledWith({ powerPreference: 'low-power' });
+
+      await acquireWebGpuDevice();
+      expect(requestAdapter).toHaveBeenLastCalledWith(undefined);
+
+      const canvas = { getContext: vi.fn(() => null) } as unknown as OffscreenCanvas;
+      await expect(
+        createRenderer(canvas, undefined, undefined, undefined, undefined, 'high-performance'),
+      ).rejects.toThrow('Failed to acquire WebGPU canvas context');
+      expect(requestAdapter).toHaveBeenLastCalledWith({ powerPreference: 'high-performance' });
+    } finally {
+      infoSpy.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
 });

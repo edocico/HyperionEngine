@@ -259,8 +259,10 @@ pub fn apply_core_command(cmd: &Command, store: &mut HyperionStore) {
             let mut lf = crate::components::LightFlags(old & LIGHT_FLAGS_MASK);
             let light_type = if cmd.payload[0] & 0x80 != 0 {
                 lf.light_type_raw()
-            } else {
+            } else if cmd.payload[0] <= 4 {
                 cmd.payload[0]
+            } else {
+                lf.light_type_raw()
             };
             let blend = if cmd.payload[1] & 0x80 != 0 {
                 lf.blend_mode_raw()
@@ -303,6 +305,7 @@ pub fn apply_core_command(cmd: &Command, store: &mut HyperionStore) {
         CommandType::CreateRigidBody
         | CommandType::DestroyRigidBody
         | CommandType::CreateCollider
+        | CommandType::CreateSegmentCollider
         | CommandType::DestroyCollider
         | CommandType::SetLinearDamping
         | CommandType::SetAngularDamping
@@ -453,6 +456,31 @@ mod tests {
         assert_eq!(flags.light_type_raw(), LightType::Spot as u8);
         assert_eq!(flags.blend_mode_raw(), LightBlendMode::Mix as u8);
         assert_eq!(flags.light_mask(), 0x1234);
+    }
+
+    #[test]
+    fn set_light_flags_ignores_invalid_light_type_and_preserves_prior() {
+        let mut s = HyperionStore::new();
+        process_commands(&[spawn(0, true)], &mut s);
+
+        let mut lf1 = [0u8; 16];
+        lf1[0] = LightType::Directional as u8;
+        lf1[1] = LightBlendMode::Add as u8;
+        lf1[2..4].copy_from_slice(&0x0001u16.to_le_bytes());
+        process_commands(&[cmd(CommandType::SetLightFlags, 0, lf1)], &mut s);
+
+        for invalid in 5u8..=7 {
+            let mut bad = [0u8; 16];
+            bad[0] = invalid;
+            bad[1] = LightBlendMode::Sub as u8;
+            bad[2..4].copy_from_slice(&0x0003u16.to_le_bytes());
+            process_commands(&[cmd(CommandType::SetLightFlags, 0, bad)], &mut s);
+
+            let flags = LightFlags(s.gpu_render_meta()[1] & LIGHT_FLAGS_MASK);
+            assert_eq!(flags.light_type_raw(), LightType::Directional as u8);
+            assert_eq!(flags.blend_mode_raw(), LightBlendMode::Sub as u8);
+            assert_eq!(flags.light_mask(), 0x0003);
+        }
     }
 
     #[test]
