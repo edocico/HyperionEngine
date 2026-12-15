@@ -649,6 +649,71 @@ describe('Hyperion picking', () => {
     expect(engine.picking.hitTest(400, 300)).toBe(7);
     engine.destroy();
   });
+
+  it('hitTest operates in CSS pixel space matching InputManager on HiDPI (dpr = 2) canvases', () => {
+    vi.stubGlobal('window', { devicePixelRatio: 2 });
+    const bridge = mockBridge();
+    const state = {
+      entityCount: 1,
+      transforms: new Float32Array(16),
+      bounds: new Float32Array([0, 0, 0, 0.5]), // centered at world (0, 0)
+      renderMeta: new Uint32Array([0, 0]),     // primType 0 = Quad
+      texIndices: new Uint32Array(1),
+      primParams: new Float32Array(8),
+      entityIds: new Uint32Array([42]),
+      listenerX: 0, listenerY: 0, listenerZ: 0, tickCount: 1,
+    };
+    Object.defineProperty(bridge, 'latestRenderState', { get: () => state });
+    const canvas = {
+      clientWidth: 400,
+      clientHeight: 300,
+      width: 800,
+      height: 600,
+    } as unknown as HTMLCanvasElement;
+    const engine = Hyperion.fromParts({ ...defaultConfig(), canvas }, bridge, mockRenderer());
+    // Set orthographic camera matching 400x300 / 800x600 aspect ratio (4:3)
+    engine.resize(800, 600);
+
+    // CSS center (200, 150) — exact coordinates emitted by InputManager pointerX/Y and onClick
+    expect(engine.picking.hitTest(200, 150)).toBe(42);
+    // Backing-store center (400, 300) is bottom-right edge in CSS space on DPR 2 -> miss
+    expect(engine.picking.hitTest(400, 300)).toBeNull();
+
+    // Verify end-to-end with InputManager CSS pointer events
+    let clickedHit: number | null = null;
+    engine.input.onClick((_button, x, y) => {
+      clickedHit = engine.picking.hitTest(x, y);
+    });
+    engine.input.handlePointerUp(0, 200, 150);
+    expect(clickedHit).toBe(42);
+
+    engine.destroy();
+    vi.unstubAllGlobals();
+  });
+
+  it('hitTest falls back to backing-store viewportSize when canvas clientWidth/clientHeight are 0', () => {
+    const bridge = mockBridge();
+    const state = {
+      entityCount: 1,
+      transforms: new Float32Array(16),
+      bounds: new Float32Array([0, 0, 0, 0.5]),
+      renderMeta: new Uint32Array([0, 0]),
+      texIndices: new Uint32Array(1),
+      primParams: new Float32Array(8),
+      entityIds: new Uint32Array([9]),
+      listenerX: 0, listenerY: 0, listenerZ: 0, tickCount: 1,
+    };
+    Object.defineProperty(bridge, 'latestRenderState', { get: () => state });
+    const canvas = {
+      clientWidth: 0,
+      clientHeight: 0,
+      width: 800,
+      height: 600,
+    } as unknown as HTMLCanvasElement;
+    const engine = Hyperion.fromParts({ ...defaultConfig(), canvas }, bridge, mockRenderer());
+    expect(engine.picking.hitTest(400, 300)).toBe(9);
+    engine.destroy();
+  });
 });
 
 describe('Hyperion empty world', () => {
@@ -2296,14 +2361,14 @@ describe('P8b Mode A facade parity over RenderWorker Command Channel', () => {
       expect(engine.viewportSize).toEqual([1024, 512]);
       expect(bridge.resize).toHaveBeenCalledWith(1024, 512);
 
-      // Picking uses viewportSize and latestRenderState, and lighting.groups reads bridge.textureLayerCounts
+      // Picking uses CSS canvas dimensions (clientWidth/clientHeight) and latestRenderState, and lighting.groups reads bridge.textureLayerCounts
       (bridge as { latestRenderState: typeof bridge.latestRenderState }).latestRenderState = makeRenderState({
         entityCount: 1,
         bounds: new Float32Array([0, 0, 0, 2]),
         renderMeta: new Uint32Array([0, 0]),
         entityIds: new Uint32Array([12]),
       });
-      expect(engine.picking.hitTest(512, 256)).toBe(12);
+      expect(engine.picking.hitTest(200, 150)).toBe(12);
       expect(engine.lighting.groups?.untexturedSpriteLight).toBe(false);
 
       // Remote selection + forgetId cleans selection & remote particle tracking

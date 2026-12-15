@@ -616,7 +616,7 @@ export function createFullIsolationBridge(
       return;
     }
     canvasTransferred = true;
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1;
     try {
       renderWorker.postMessage(
         {

@@ -547,20 +547,25 @@ export class Hyperion implements Disposable {
   }
 
   /**
-   * Picking API for hit-testing screen coordinates against entity bounding spheres.
+   * Picking API for hit-testing CSS pixel coordinates (matching `InputManager`
+   * pointer events) against entity bounding spheres.
    * Uses Camera.screenToRay() and CPU-side ray-sphere intersection.
    */
-  get picking(): { hitTest: (pixelX: number, pixelY: number) => number | null } {
+  get picking(): { hitTest: (cssX: number, cssY: number) => number | null } {
     return {
-      hitTest: (pixelX: number, pixelY: number): number | null => {
+      hitTest: (cssX: number, cssY: number): number | null => {
         this.checkDestroyed();
         const state = this.bridge.latestRenderState;
         if (!state || state.entityCount === 0 || !state.entityIds) return null;
 
         const [vw, vh] = this.viewportSize;
+        const canvas = this.config.canvas;
+        const hasCssSize = Boolean(canvas && canvas.clientWidth > 0 && canvas.clientHeight > 0);
+        const cssW = hasCssSize ? canvas.clientWidth : vw;
+        const cssH = hasCssSize ? canvas.clientHeight : vh;
         const ray = this.camera.screenToRay(
-          pixelX, pixelY,
-          vw, vh,
+          cssX, cssY,
+          cssW, cssH,
         );
 
         return hitTestRay(ray, state.bounds, state.entityIds, undefined, state.renderMeta);

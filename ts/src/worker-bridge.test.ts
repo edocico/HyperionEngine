@@ -1669,4 +1669,37 @@ describe('P8b Mode A RenderWorker Command Channel, SAB growth, RPC lifecycle, an
       vi.useRealTimers();
     }
   });
+
+  it('guards window.devicePixelRatio when window is undefined during Mode A attach-canvas', async () => {
+    vi.stubGlobal('Worker', FakeWorker);
+    vi.stubGlobal('MessageChannel', FakeChannel);
+    vi.stubGlobal('crossOriginIsolated', true);
+    vi.stubGlobal('location', { href: 'http://localhost:5173/app/' });
+    // Ensure window is undefined (SSR / non-DOM test environment)
+    vi.stubGlobal('window', undefined);
+
+    const canvas = {
+      clientWidth: 640,
+      clientHeight: 360,
+      transferControlToOffscreen: () => ({}),
+    } as unknown as HTMLCanvasElement;
+    const bridge = createFullIsolationBridge(canvas);
+    const ecs = FakeWorker.all.find((w) => w.url.href.includes('engine-worker'))!;
+    const render = FakeWorker.all.find((w) => w.url.href.includes('render-worker'))!;
+
+    ecs.deliver({ type: 'ready', features: { physics2d: false, devTools: false, physicsDebug: false } });
+    render.deliver({ type: 'prepared' });
+    render.deliver({ type: 'ready' });
+    await bridge.ready();
+
+    const attachCall = render.postMessage.mock.calls.find(
+      (c) => (c[0] as { type: string }).type === 'attach-canvas',
+    );
+    expect(attachCall?.[0]).toMatchObject({
+      type: 'attach-canvas',
+      width: 640,
+      height: 360,
+    });
+    bridge.destroy();
+  });
 });
