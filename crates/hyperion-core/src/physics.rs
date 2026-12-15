@@ -2669,7 +2669,7 @@ mod tests {
         for _ in 0..90 {
             super::physics_sync_pre(&mut store, &mut physics, 1.0 / 60.0);
             physics.step();
-            super::physics_sync_post(&mut store, &mut physics);
+            super::physics_sync_post(&mut store, &physics);
         }
 
         let seg_h = *physics.collider_handles.get(&1).expect("segment collider should be created");
@@ -2682,7 +2682,7 @@ mod tests {
         }
 
         let ball_y = store.pos[store.slot_of(2).unwrap()][1];
-        assert!(ball_y >= 0.45 && ball_y < 1.5, "ball should rest on segment floor, got y={ball_y}");
+        assert!((0.45..1.5).contains(&ball_y), "ball should rest on segment floor, got y={ball_y}");
 
         let hit = physics.raycast(0.0, 5.0, 0.0, -1.0, 20.0);
         assert!(hit == 1 || hit == 2, "raycast hits ball or segment floor, got {hit}");
