@@ -149,15 +149,18 @@ function createBankViews(sab: SharedArrayBuffer, capacity: number, bankIndex: Ba
   };
 }
 
+function normalizeOptionalU32(raw: number | undefined): number {
+  return raw !== undefined && Number.isFinite(raw) ? raw >>> 0 : NaN;
+}
+
 /**
  * Encode an optional unsigned 32-bit integer into a SharedArrayBuffer slot,
- * reserving `MISSING_U32_SENTINEL` (`0xFFFFFFFF`) for `undefined`/`NaN`/negative.
+ * reserving `MISSING_U32_SENTINEL` (`0xFFFFFFFF`) for `undefined`/`NaN`/non-finite.
+ * Normalizes signed i32 WASM C-ABI returns via `>>> 0`.
  */
 export function encodeOptionalU32(value: number | undefined): number {
-  if (value === undefined || !Number.isFinite(value) || value < 0) {
-    return MISSING_U32_SENTINEL;
-  }
-  return value >>> 0;
+  const u = normalizeOptionalU32(value);
+  return Number.isNaN(u) ? MISSING_U32_SENTINEL : u;
 }
 
 /**
@@ -279,10 +282,10 @@ export class SharedRenderStateWriter {
     const back = this.pickNextBank();
     const dst = this.banks[back];
 
-    const transparentCount = wasm.engine_gpu_transparent_count?.() ?? NaN;
-    const idsGen = wasm.engine_gpu_entity_ids_generation?.() ?? NaN;
+    const transparentCount = normalizeOptionalU32(wasm.engine_gpu_transparent_count?.());
+    const idsGen = normalizeOptionalU32(wasm.engine_gpu_entity_ids_generation?.());
     const hasLighting = typeof wasm.engine_gpu_light_slots_len === 'function';
-    const lightingGen = wasm.engine_lighting_index_generation?.() ?? NaN;
+    const lightingGen = normalizeOptionalU32(wasm.engine_lighting_index_generation?.());
 
     const metaI32 = dst.metaI32;
     const metaU32 = dst.metaU32;

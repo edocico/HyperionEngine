@@ -312,10 +312,13 @@ describe('SharedRenderState triple-buffered SAB (P8b / C0.3)', () => {
     expect(s3.physicsDebugLines).toBeNull();
   });
 
-  it('preserves unsigned optional u32 values >= 0x80000000 (e.g. 0x80000001) and decodes MISSING_U32_SENTINEL as NaN', () => {
+  it('preserves unsigned optional u32 values >= 0x80000000 (e.g. 0x80000001 and signed i32 WASM returns like -2147483647) and decodes MISSING_U32_SENTINEL as NaN', () => {
     expect(MISSING_U32_SENTINEL).toBe(0xffffffff);
     expect(encodeOptionalU32(0x80000001)).toBe(0x80000001);
+    expect(encodeOptionalU32(-2147483647)).toBe(0x80000001);
+    expect(encodeOptionalU32(-1)).toBe(MISSING_U32_SENTINEL);
     expect(decodeOptionalU32(encodeOptionalU32(0x80000001))).toBe(0x80000001);
+    expect(decodeOptionalU32(encodeOptionalU32(-2147483647))).toBe(0x80000001);
     expect(decodeOptionalU32(-2147483647)).toBe(0x80000001);
     expect(decodeOptionalU32(encodeOptionalU32(0))).toBe(0);
     expect(decodeOptionalU32(encodeOptionalU32(0xfffffffe))).toBe(0xfffffffe);
@@ -326,9 +329,10 @@ describe('SharedRenderState triple-buffered SAB (P8b / C0.3)', () => {
 
     const m = createMockWasm();
     m.entityCount = 1;
-    m.idsGen = 0x80000001;
-    m.lightingGen = 0x80000002;
-    m.transparentCount = 0x80000003;
+    // Simulate real C-ABI WASM i32 returns for u32 values >= 0x80000000 (arrive negative in JS).
+    m.idsGen = 0x80000001 | 0; // -2147483647
+    m.lightingGen = 0x80000002 | 0; // -2147483646
+    m.transparentCount = 0x80000003 | 0; // -2147483645
     setSlot(m, 0, 10, 1, 2);
 
     const sab = new SharedArrayBuffer(computeSharedRenderStateByteLength(8));
@@ -341,10 +345,17 @@ describe('SharedRenderState triple-buffered SAB (P8b / C0.3)', () => {
     expect(s1.lightingIndexGeneration).toBe(0x80000002);
     expect(s1.transparentCount).toBe(0x80000003);
 
+    // Consecutive frame keeping same signed i32 generation also stays unsigned & avoids redundant copies
+    setSlot(m, 0, 99, 1, 2);
+    writer.writeFromWasm(m.wasm, 'unchanged', 2);
+    const s2b = reader.read()!;
+    expect(s2b.entityIdsGeneration).toBe(0x80000001);
+    expect(s2b.lightingIndexGeneration).toBe(0x80000002);
+
     m.idsGen = NaN;
     m.lightingGen = NaN;
     m.transparentCount = NaN;
-    writer.writeFromWasm(m.wasm, 'full', 2);
+    writer.writeFromWasm(m.wasm, 'full', 3);
     const s2 = reader.read()!;
     expect(s2.entityIdsGeneration).toBeNaN();
     expect(s2.lightingIndexGeneration).toBeNaN();
@@ -669,9 +680,10 @@ describe('SharedRenderState triple-buffered SAB (P8b / C0.3)', () => {
       Atomics.notify(control, 0);
 
       for (let tick = 1; tick <= totalTicks; tick++) {
-        curIdsGen = (0x80000000 + tick) >>> 0;
-        curLightGen = (0x80000000 + tick * 2) >>> 0;
-        curTransCount = (0x80000000 + (tick % 100)) >>> 0;
+        // Real WASM C-ABI returns signed i32 for u32 >= 0x80000000 (negative in JS).
+        curIdsGen = (0x80000000 + tick) | 0;
+        curLightGen = (0x80000000 + tick * 2) | 0;
+        curTransCount = (0x80000000 + (tick % 100)) | 0;
         const mode = tick === 1 || tick % 17 === 0 ? 'full' : 'scatter';
         if (mode === 'full') {
           for (let s = 0; s < entityCount; s++) {
