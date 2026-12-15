@@ -25,13 +25,19 @@ function makeCaps(overrides: Partial<Capabilities> = {}): Capabilities {
 }
 
 describe("selectExecutionMode", () => {
-  it("selects Mode B by default when SharedArrayBuffer and WebGPU are available (P8a)", () => {
-    expect(selectExecutionMode(makeCaps())).toBe(ExecutionMode.PartialIsolation);
+  it("selects Mode A (FullIsolation) when all capabilities are available", () => {
+    expect(selectExecutionMode(makeCaps())).toBe(ExecutionMode.FullIsolation);
   });
 
   it("selects Mode B when WebGPU in Worker is unavailable", () => {
     expect(
       selectExecutionMode(makeCaps({ webgpuInWorker: false }))
+    ).toBe(ExecutionMode.PartialIsolation);
+  });
+
+  it("selects Mode B when OffscreenCanvas is unavailable", () => {
+    expect(
+      selectExecutionMode(makeCaps({ offscreenCanvas: false }))
     ).toBe(ExecutionMode.PartialIsolation);
   });
 

@@ -2,7 +2,10 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { createDirectBridge, createWorkerBridge, createFullIsolationBridge } from './worker-bridge';
 import { WasmBuildError, WorkerStartError, type InitializedWasm } from './wasm-loader';
 import { EMPTY_PHYSICS_FRAME } from './physics-wire';
-import { extractUnread } from './ring-buffer';
+import { extractUnread, HEARTBEAT_W2_OFFSET } from './ring-buffer';
+import { SharedRenderStateWriter } from './shared-render-state';
+import { packTextureIndex } from './texture-manager';
+import type { WasmEngine } from './protocol.generated';
 
 // Phase 5b §4.2: `transparentCount` and `entityIdsGeneration` must reach
 // `latestRenderState` in every mode. The worker messages are untyped, so these
@@ -20,7 +23,9 @@ class FakeWorker {
       : [];
     if (abTransfer.length > 0) {
       structuredClone(msg, { transfer: abTransfer });
-    } else if (typeof msg === 'object' && msg !== null && !('ecsPort' in msg)) {
+    } else if (typeof msg === 'object' && msg !== null && 'bitmap' in msg) {
+      structuredClone({ ...(msg as Record<string, unknown>), bitmap: null });
+    } else if (typeof msg === 'object' && msg !== null && !('ecsPort' in msg) && !('renderPort' in msg)) {
       structuredClone(msg);
     }
   });
@@ -173,6 +178,7 @@ describe('Mode A bridge carries the transparent sort inputs to both threads', ()
     vi.stubGlobal('Worker', FakeWorker);
     vi.stubGlobal('MessageChannel', FakeChannel);
     vi.stubGlobal('window', { devicePixelRatio: 1 });
+    vi.stubGlobal('location', { href: 'http://localhost:5173/app/' });
     const canvas = {
       clientWidth: 800,
       clientHeight: 600,
@@ -180,27 +186,39 @@ describe('Mode A bridge carries the transparent sort inputs to both threads', ()
     } as unknown as HTMLCanvasElement;
     const bridge = createFullIsolationBridge(canvas);
     const ecs = FakeWorker.all.find((w) => w.url.href.includes('engine-worker'))!;
-    return { bridge, ecs };
+    const initCall = ecs.postMessage.mock.calls[0] as [
+      { renderPort: unknown; sharedStateSab: SharedArrayBuffer; sharedStateCapacity: number },
+      unknown[],
+    ];
+    const writer = new SharedRenderStateWriter(
+      initCall[0].sharedStateSab,
+      initCall[0].sharedStateCapacity,
+      initCall[0].sharedStateCapacity,
+    );
+    return { bridge, ecs, initCall, writer };
   }
 
-  it('copies them for the main thread and forwards them to the render worker', () => {
-    const { bridge, ecs } = setUpModeA();
-    ecs.deliver({
-      type: 'tick-done', seq: 1, tickCount: 1,
-      renderState: wireState({ transparentCount: 5, entityIdsGeneration: 11 }),
-    });
+  it('reads them from SharedRenderState on the main thread and transfers renderPort directly to the ECS worker', () => {
+    const { bridge, ecs, initCall, writer } = setUpModeA();
+    expect(initCall[0].renderPort).toBe(FakeChannel.last!.port1);
+    expect(initCall[1]).toContain(FakeChannel.last!.port1);
+
+    const wasm = fakeWasmModule(1, { transparent: 5, generation: 11 }) as unknown as WasmEngine;
+    writer.writeFromWasm(wasm, 'full', 1);
+    ecs.deliver({ type: 'tick-done', seq: 1, tickCount: 1 });
+
     expect(bridge.latestRenderState?.transparentCount).toBe(5);
     expect(bridge.latestRenderState?.entityIdsGeneration).toBe(11);
-    // The render worker rebuilds its state from this object (toGPURenderState).
-    const [message] = FakeChannel.last!.port1.postMessage.mock.calls[0] as [{ renderState: Record<string, unknown> }];
-    expect(message.renderState.transparentCount).toBe(5);
-    expect(message.renderState.entityIdsGeneration).toBe(11);
+    // Main Thread no longer relays renderState via MessageChannel.
+    expect(FakeChannel.last!.port1.postMessage).not.toHaveBeenCalled();
     bridge.destroy();
   });
 
   it('turns missing fields into NaN on the main thread', () => {
-    const { bridge, ecs } = setUpModeA();
-    ecs.deliver({ type: 'tick-done', seq: 1, tickCount: 1, renderState: wireState({}) });
+    const { bridge, ecs, writer } = setUpModeA();
+    const wasm = fakeWasmModule(1) as unknown as WasmEngine;
+    writer.writeFromWasm(wasm, 'full', 1);
+    ecs.deliver({ type: 'tick-done', seq: 1, tickCount: 1 });
     expect(bridge.latestRenderState?.transparentCount).toBeNaN();
     expect(bridge.latestRenderState?.entityIdsGeneration).toBeNaN();
     bridge.destroy();
@@ -243,6 +261,7 @@ describe('Task 7 build options, ready features, error classes, and physicsConfig
     vi.stubGlobal('Worker', FakeWorker);
     vi.stubGlobal('MessageChannel', FakeChannel);
     vi.stubGlobal('window', { devicePixelRatio: 1 });
+    vi.stubGlobal('location', { href: 'http://localhost:5173/app/' });
     const canvas = {
       clientWidth: 800, clientHeight: 600,
       transferControlToOffscreen: () => ({}),
@@ -450,6 +469,7 @@ describe('Task 7 build options, ready features, error classes, and physicsConfig
     // Mode A also stamps post-flush head on tick messages.
     const canvas = { clientWidth: 100, clientHeight: 100, transferControlToOffscreen: () => ({}) } as unknown as HTMLCanvasElement;
     vi.stubGlobal('window', { devicePixelRatio: 1 });
+    vi.stubGlobal('location', { href: 'http://localhost:5173/app/' });
     const bridgeA = createFullIsolationBridge(canvas);
     const ecsWorker = FakeWorker.all[FakeWorker.all.length - 2];
     const renderWorker = FakeWorker.all[FakeWorker.all.length - 1];
@@ -561,73 +581,75 @@ describe('Task 10 Mode B & A worker protocol', () => {
     bridge.destroy();
   });
 
-  it('Mode A (P17): empty-world physics frames reach takePhysicsFrames, empty renderState forwards with empty transfer list, and render-worker forwards never carry physics or frame buffers', async () => {
+  it('Mode A (P17): empty-world physics frames reach takePhysicsFrames via scalar tick-done, SharedRenderState updates entityCount to 0, and renderWorker never receives physics buffers', async () => {
     vi.stubGlobal('Worker', FakeWorker);
     vi.stubGlobal('MessageChannel', FakeChannel);
     vi.stubGlobal('crossOriginIsolated', true);
     vi.stubGlobal('window', { devicePixelRatio: 1 });
+    vi.stubGlobal('location', { href: 'http://localhost:5173/app/' });
 
     const canvas = { clientWidth: 100, clientHeight: 100, transferControlToOffscreen: () => ({}) } as unknown as HTMLCanvasElement;
     const bridge = createFullIsolationBridge(canvas, { build: 'physics' });
     const ecsWorker = FakeWorker.all[FakeWorker.all.length - 2];
     const renderWorker = FakeWorker.all[FakeWorker.all.length - 1];
+    const initArgs = ecsWorker.postMessage.mock.calls[0][0] as {
+      sharedStateSab: SharedArrayBuffer;
+      sharedStateCapacity: number;
+    };
+    const writer = new SharedRenderStateWriter(
+      initArgs.sharedStateSab,
+      initArgs.sharedStateCapacity,
+      initArgs.sharedStateCapacity,
+    );
+
     ecsWorker.deliver({ type: 'ready', features: physicsFeatures });
     renderWorker.deliver({ type: 'prepared' });
     renderWorker.deliver({ type: 'ready' });
     await bridge.ready();
 
-    // Non-empty tick with physics frame: forwarded to render worker WITHOUT physics field or buffers.
+    // Non-empty tick with physics frame: scalar tick-done + SharedRenderState SAB write.
     const colNonEmpty = makeCollisionArrayBuffer(1, 2, 0);
     const charNonEmpty = new Uint32Array([7, 1]).buffer;
-    const rsNonEmpty = wireState({});
+    writer.writeFromWasm(fakeWasmModule(1) as unknown as WasmEngine, 'full', 1);
     ecsWorker.deliver(
       {
         type: 'tick-done',
         dt: 1 / 60,
         seq: 1,
         tickCount: 1,
-        renderState: rsNonEmpty,
         physics: { collisions: colNonEmpty, contactForces: new ArrayBuffer(0), characters: charNonEmpty },
       },
       [colNonEmpty, charNonEmpty],
     );
 
-    const fwdCalls = FakeChannel.last!.port1.postMessage.mock.calls;
-    expect(fwdCalls).toHaveLength(1);
-    const [fwdMsg, fwdTransfer] = fwdCalls[0] as [Record<string, unknown>, Transferable[]];
-    expect('physics' in fwdMsg).toBe(false);
-    expect('physics' in (fwdMsg.renderState as Record<string, unknown>)).toBe(false);
+    expect(FakeChannel.last!.port1.postMessage).not.toHaveBeenCalled();
+    expect(bridge.latestRenderState?.entityCount).toBe(1);
 
-    // Empty-world tick (entityCount: 0) with physics frame: MUST now forward renderState (with empty transfer list)
-    // AND STILL reach takePhysicsFrames, never carrying physics or PhysicsFrame buffers to render worker!
+    // Empty-world tick (entityCount: 0) with physics frame: resets SharedRenderState and delivers physics frame.
     const colEmpty = makeCollisionArrayBuffer(5, 6, 1);
+    writer.writeFromWasm(fakeWasmModule(0) as unknown as WasmEngine, 'full', 2);
     ecsWorker.deliver(
       {
         type: 'tick-done',
         dt: 1 / 60,
         seq: 2,
         tickCount: 2,
-        renderState: { entityCount: 0, listenerX: 0, listenerY: 0, listenerZ: 0, ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0, transparentCount: NaN, entityIdsGeneration: NaN },
         physics: { collisions: colEmpty, contactForces: new ArrayBuffer(0), characters: new ArrayBuffer(0) },
       },
       [colEmpty],
     );
 
-    expect(FakeChannel.last!.port1.postMessage).toHaveBeenCalledTimes(2);
-    const [emptyFwdMsg, emptyFwdTransfer] = fwdCalls[1] as [{ renderState: { entityCount: number } }, unknown[]];
-    expect(emptyFwdMsg.renderState.entityCount).toBe(0);
-    expect('physics' in emptyFwdMsg).toBe(false);
-    expect('physics' in (emptyFwdMsg.renderState as unknown as Record<string, unknown>)).toBe(false);
-    expect(emptyFwdTransfer).toEqual([]);
+    expect(FakeChannel.last!.port1.postMessage).not.toHaveBeenCalled();
     expect(bridge.latestRenderState?.entityCount).toBe(0);
 
     const frames = bridge.takePhysicsFrames!();
     expect(frames).toHaveLength(2);
     expect(new DataView(frames[0].collisions).getUint32(0, true)).toBe(1);
     expect(new Uint32Array(frames[0].characters)).toEqual(new Uint32Array([7, 1]));
-    expect(fwdTransfer).not.toContain(frames[0].collisions);
-    expect(fwdTransfer).not.toContain(frames[0].characters);
     expect(new DataView(frames[1].collisions).getUint32(0, true)).toBe(5);
+    for (const [msg] of renderWorker.postMessage.mock.calls as [Record<string, unknown>][]) {
+      expect('physics' in msg).toBe(false);
+    }
 
     bridge.destroy();
   });
@@ -680,6 +702,7 @@ describe('Task 10 Mode B & A worker protocol', () => {
     vi.stubGlobal('MessageChannel', FakeChannel);
     vi.stubGlobal('crossOriginIsolated', true);
     vi.stubGlobal('window', { devicePixelRatio: 1 });
+    vi.stubGlobal('location', { href: 'http://localhost:5173/app/' });
 
     // Destroy policy on Mode B
     const b1 = createWorkerBridge({ build: 'physics' });
@@ -717,6 +740,7 @@ describe('Task 10 Mode B & A worker protocol', () => {
     vi.stubGlobal('MessageChannel', FakeChannel);
     vi.stubGlobal('crossOriginIsolated', false);
     vi.stubGlobal('window', { devicePixelRatio: 1 });
+    vi.stubGlobal('location', { href: 'http://localhost:5173/app/' });
 
     const { glue } = (() => {
       const mem = new WebAssembly.Memory({ initial: 1 });
@@ -831,7 +855,7 @@ describe('Mode A Step 10: empty world, device-lost forwarding, and P16 two-phase
     return { canvas, transferControlToOffscreen };
   }
 
-  it('forwards empty-world renderState after non-empty frames and resets main-thread latestRenderState', async () => {
+  it('updates SharedRenderState for empty-world ticks after non-empty frames and resets main-thread latestRenderState', async () => {
     vi.stubGlobal('Worker', FakeWorker);
     vi.stubGlobal('MessageChannel', FakeChannel);
     vi.stubGlobal('crossOriginIsolated', true);
@@ -841,42 +865,60 @@ describe('Mode A Step 10: empty world, device-lost forwarding, and P16 two-phase
     const bridge = createFullIsolationBridge(canvas);
     const ecs = FakeWorker.all.find((w) => w.url.href.includes('engine-worker'))!;
     const render = FakeWorker.all.find((w) => w.url.href.includes('render-worker'))!;
+    const initArgs = ecs.postMessage.mock.calls[0][0] as {
+      sharedStateSab: SharedArrayBuffer;
+      sharedStateCapacity: number;
+    };
+    const writer = new SharedRenderStateWriter(
+      initArgs.sharedStateSab,
+      initArgs.sharedStateCapacity,
+      initArgs.sharedStateCapacity,
+    );
 
     ecs.deliver({ type: 'ready', features: { physics2d: false, devTools: false, physicsDebug: false } });
     render.deliver({ type: 'prepared' });
     render.deliver({ type: 'ready' });
     await bridge.ready();
 
-    const rs1 = wireState({ entityCount: 3, lightingBackend: 1, ambientIntensity: 0.7, transparentCount: 1, entityIdsGeneration: 4 });
-    rs1.physicsDebugLines = new Float32Array([1, 2, 3, 4]).buffer;
-    ecs.deliver({
-      type: 'tick-done',
-      seq: 1,
-      tickCount: 1,
-      renderState: rs1,
-    });
-    expect(bridge.latestRenderState?.entityCount).toBe(3);
-    expect(bridge.latestRenderState?.transforms).toHaveLength(16);
-    expect(bridge.latestRenderState?.bounds).toHaveLength(4);
-    expect(bridge.latestRenderState?.renderMeta).toHaveLength(2);
-    expect(bridge.latestRenderState?.texIndices).toHaveLength(1);
-    expect(bridge.latestRenderState?.primParams).toHaveLength(8);
-    expect(bridge.latestRenderState?.entityIds).toHaveLength(1);
-    expect(bridge.latestRenderState?.physicsDebugLines).toHaveLength(4);
-    const [, firstTransfer] = FakeChannel.last!.port1.postMessage.mock.calls[0] as [unknown, Transferable[]];
-    expect(firstTransfer).toHaveLength(7);
-
-    ecs.deliver({
-      type: 'tick-done',
-      seq: 2,
-      tickCount: 2,
-      renderState: {
-        entityCount: 0,
-        listenerX: 9, listenerY: 8, listenerZ: 7,
-        ambientR: 0.2, ambientG: 0.3, ambientB: 0.4, ambientIntensity: 0.5, lightingBackend: 0,
-        transparentCount: 0, entityIdsGeneration: 5,
+    const wasmNonEmpty = fakeWasmModule(3, { transparent: 1, generation: 4 });
+    wasmNonEmpty.engine_lighting_backend = () => 1;
+    wasmNonEmpty.engine_ambient_intensity = () => 0.7;
+    writer.writeFromWasm(wasmNonEmpty as unknown as WasmEngine, 'full', 1);
+    const dbg = new Float32Array([1, 2, 3, 4]).buffer;
+    ecs.deliver(
+      {
+        type: 'tick-done',
+        seq: 1,
+        tickCount: 1,
+        physicsDebugLines: dbg,
+        physicsDebugLinesLen: 4,
       },
-    });
+      [dbg],
+    );
+    expect(bridge.latestRenderState?.entityCount).toBe(3);
+    expect(bridge.latestRenderState?.lightingBackend).toBe(1);
+    expect(bridge.latestRenderState?.ambientIntensity).toBeCloseTo(0.7);
+    expect(bridge.latestRenderState?.transparentCount).toBe(1);
+    expect(bridge.latestRenderState?.entityIdsGeneration).toBe(4);
+    expect(bridge.latestRenderState?.transforms).toHaveLength(48);
+    expect(bridge.latestRenderState?.bounds).toHaveLength(12);
+    expect(bridge.latestRenderState?.renderMeta).toHaveLength(6);
+    expect(bridge.latestRenderState?.texIndices).toHaveLength(3);
+    expect(bridge.latestRenderState?.primParams).toHaveLength(24);
+    expect(bridge.latestRenderState?.entityIds).toHaveLength(3);
+    expect(bridge.latestRenderState?.physicsDebugLines).toHaveLength(4);
+
+    const wasmEmpty = fakeWasmModule(0, { transparent: 0, generation: 5 });
+    wasmEmpty.engine_listener_x = () => 9;
+    wasmEmpty.engine_listener_y = () => 8;
+    wasmEmpty.engine_listener_z = () => 7;
+    wasmEmpty.engine_ambient_r = () => 0.2;
+    wasmEmpty.engine_ambient_g = () => 0.3;
+    wasmEmpty.engine_ambient_b = () => 0.4;
+    wasmEmpty.engine_ambient_intensity = () => 0.5;
+    wasmEmpty.engine_lighting_backend = () => 0;
+    writer.writeFromWasm(wasmEmpty as unknown as WasmEngine, 'full', 2);
+    ecs.deliver({ type: 'tick-done', seq: 2, tickCount: 2 });
 
     expect(bridge.latestRenderState).toMatchObject({
       entityCount: 0,
@@ -895,13 +937,6 @@ describe('Mode A Step 10: empty world, device-lost forwarding, and P16 two-phase
     expect(bridge.latestRenderState?.primParams).toHaveLength(0);
     expect(bridge.latestRenderState?.entityIds).toHaveLength(0);
     expect(bridge.latestRenderState?.physicsDebugLines).toBeNull();
-    expect(FakeChannel.last!.port1.postMessage).toHaveBeenCalledTimes(2);
-    const [emptyMsg, emptyTransfer] = FakeChannel.last!.port1.postMessage.mock.calls[1] as [
-      { renderState: { entityCount: number } },
-      Transferable[],
-    ];
-    expect(emptyMsg.renderState.entityCount).toBe(0);
-    expect(emptyTransfer).toEqual([]);
 
     // resize & setLightingQuality forward to renderWorker cleanly
     bridge.resize?.(1024, 576);
@@ -926,6 +961,7 @@ describe('Mode A Step 10: empty world, device-lost forwarding, and P16 two-phase
     vi.stubGlobal('MessageChannel', FakeChannel);
     vi.stubGlobal('crossOriginIsolated', true);
     vi.stubGlobal('window', { devicePixelRatio: 1 });
+    vi.stubGlobal('location', { href: 'http://localhost:5173/app/' });
 
     const { canvas } = createMockCanvas();
     const onDeviceLost = vi.fn();
@@ -953,6 +989,7 @@ describe('Mode A Step 10: empty world, device-lost forwarding, and P16 two-phase
     vi.stubGlobal('MessageChannel', FakeChannel);
     vi.stubGlobal('crossOriginIsolated', true);
     vi.stubGlobal('window', { devicePixelRatio: 1 });
+    vi.stubGlobal('location', { href: 'http://localhost:5173/app/' });
 
     const c1 = createMockCanvas();
     const b1 = createFullIsolationBridge(c1.canvas, { build: 'physics' });
@@ -1031,6 +1068,7 @@ describe('Mode A Step 10: empty world, device-lost forwarding, and P16 two-phase
     vi.stubGlobal('MessageChannel', FakeChannel);
     vi.stubGlobal('crossOriginIsolated', true);
     vi.stubGlobal('window', { devicePixelRatio: 1 });
+    vi.stubGlobal('location', { href: 'http://localhost:5173/app/' });
 
     // Case 1: first worker fails in Phase 1 -> second worker becoming ready afterwards must NOT transfer canvas.
     const c1 = createMockCanvas();
@@ -1146,6 +1184,7 @@ describe('Mode A Step 10: empty world, device-lost forwarding, and P16 two-phase
     vi.stubGlobal('Worker', FakeWorker);
     vi.stubGlobal('MessageChannel', FakeChannel);
     vi.stubGlobal('window', { devicePixelRatio: 1 });
+    vi.stubGlobal('location', { href: 'http://localhost:5173/app/' });
     FakeWorker.all = [];
     const onOverflowB = vi.fn();
     const bB = createWorkerBridge({
@@ -1187,6 +1226,7 @@ describe('Mode A Step 10: empty world, device-lost forwarding, and P16 two-phase
     vi.stubGlobal('MessageChannel', FakeChannel);
     vi.stubGlobal('crossOriginIsolated', true);
     vi.stubGlobal('window', { devicePixelRatio: 1 });
+    vi.stubGlobal('location', { href: 'http://localhost:5173/app/' });
 
     // --- Mode B: full -> scatter -> unchanged + recycle ---
     FakeWorker.all = [];
@@ -1237,40 +1277,57 @@ describe('Mode A Step 10: empty world, device-lost forwarding, and P16 two-phase
     expect(bB.latestRenderState?.consumeGpuUpload?.(0.35).mode).toBe('scatter');
     bB.destroy();
 
-    // --- Mode A: main shadow + forwards delta + relays recycle from port1 to ecsWorker ---
+    // --- Mode A: SharedRenderStateReader reads scatter updates written by ECS worker + direct renderPort transferred ---
     FakeWorker.all = [];
     const { canvas } = createMockCanvas();
     const bA = createFullIsolationBridge(canvas, { scatterThreshold: 0.4 });
     const ecsA = FakeWorker.all.find((w) => w.url.href.includes('engine-worker'))!;
-    expect(ecsA.postMessage.mock.calls[0][0]).toMatchObject({ type: 'init', scatterThreshold: 0.4 });
-
-    const stA = new Uint32Array(32).buffer;
-    const diA = new Uint32Array([0]).buffer;
-    // Deliver baseline full then scatter delta
-    ecsA.deliver({
-      type: 'tick-done', seq: 1, tickCount: 1,
-      renderState: wireState({ kind: 'full' }),
+    const initArgsA = ecsA.postMessage.mock.calls[0][0] as {
+      scatterThreshold: number;
+      renderPort: unknown;
+      sharedStateSab: SharedArrayBuffer;
+      sharedStateCapacity: number;
+    };
+    expect(initArgsA).toMatchObject({
+      type: 'init',
+      scatterThreshold: 0.4,
+      renderPort: FakeChannel.last!.port1,
     });
-    ecsA.deliver({
-      type: 'tick-done', seq: 2, tickCount: 2,
-      renderState: {
-        kind: 'scatter', entityCount: 1, dirtyCount: 1, dirtyRatio: 0.1,
-        stagingData: stA, dirtyIndices: diA,
-        listenerX: 0, listenerY: 0, listenerZ: 0,
-        ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0,
-        transparentCount: 0, entityIdsGeneration: 1,
-      },
-    }, [stA, diA]);
 
-    const fwdScatter = FakeChannel.last!.port1.postMessage.mock.calls[1] as [{ renderState: { kind: string } }, Transferable[]];
-    expect(fwdScatter[0].renderState.kind).toBe('scatter');
-    expect(fwdScatter[1]).toHaveLength(2);
+    const wasmA = fakeWasmModule(2, { transparent: 0, generation: 1 });
+    const memA = wasmA.memory as WebAssembly.Memory;
+    const BASE_A = 4096;
+    const tPtrA = BASE_A;
+    const stPtrA = BASE_A + 2 * 64 + 128;
+    const diPtrA = stPtrA + 32 * 4;
+    let dirtyCountA = 0;
+    let dirtyRatioA = 0;
+    wasmA.engine_gpu_transforms_ptr = () => tPtrA;
+    wasmA.engine_gpu_transforms_f32_len = () => 2 * 16;
+    wasmA.engine_dirty_count = () => dirtyCountA;
+    wasmA.engine_dirty_ratio = () => dirtyRatioA;
+    wasmA.engine_staging_ptr = () => (dirtyCountA > 0 ? stPtrA : 0);
+    wasmA.engine_staging_u32_len = () => dirtyCountA * 32;
+    wasmA.engine_staging_indices_ptr = () => (dirtyCountA > 0 ? diPtrA : 0);
+    wasmA.engine_staging_indices_len = () => dirtyCountA;
 
-    const recBuf = new ArrayBuffer(256);
-    FakeChannel.last!.port1.onmessage?.({ data: { type: 'recycle', buffers: [recBuf] } });
-    const relayCall = ecsA.postMessage.mock.calls.find((c) => (c[0] as { type: string }).type === 'recycle');
-    expect(relayCall).toBeDefined();
-    expect(relayCall![1]).toHaveLength(1);
+    const writerA = new SharedRenderStateWriter(
+      initArgsA.sharedStateSab,
+      initArgsA.sharedStateCapacity,
+      initArgsA.sharedStateCapacity,
+    );
+    writerA.writeFromWasm(wasmA as unknown as WasmEngine, 'full', 1);
+    ecsA.deliver({ type: 'tick-done', seq: 1, tickCount: 1 });
+
+    dirtyCountA = 1;
+    dirtyRatioA = 0.1;
+    new Float32Array(memA.buffer, tPtrA, 32)[1 * 16 + 12] = 77;
+    new Uint32Array(memA.buffer, diPtrA, 1).set([1]);
+    writerA.writeFromWasm(wasmA as unknown as WasmEngine, 'scatter', 2);
+    ecsA.deliver({ type: 'tick-done', seq: 2, tickCount: 2 });
+
+    expect(bA.latestRenderState?.transforms[1 * 16 + 12]).toBe(77);
+    expect(FakeChannel.last!.port1.postMessage).not.toHaveBeenCalled();
     bA.destroy();
 
     // --- Mode C: direct WASM skips SoA pointer reads on scatter & unchanged ---
@@ -1340,5 +1397,233 @@ describe('Mode A Step 10: empty world, device-lost forwarding, and P16 two-phase
     expect(transformsPtrCalls).toBe(1);
     expect(bC.latestRenderState?.consumeGpuUpload?.(0.3).mode).toBe('none');
     bC.destroy();
+  });
+});
+
+describe('P8b Mode A RenderWorker Command Channel, SAB growth, RPC lifecycle, and W2 supervisor', () => {
+  function bootModeABridge(extraOpts: Record<string, unknown> = {}) {
+    vi.stubGlobal('Worker', FakeWorker);
+    vi.stubGlobal('MessageChannel', FakeChannel);
+    vi.stubGlobal('crossOriginIsolated', true);
+    vi.stubGlobal('window', { devicePixelRatio: 1, location: { href: 'http://localhost:5173/app/' } });
+    vi.stubGlobal('location', { href: 'http://localhost:5173/app/' });
+    const canvas = {
+      clientWidth: 800,
+      clientHeight: 600,
+      transferControlToOffscreen: () => ({}),
+    } as unknown as HTMLCanvasElement;
+    const bridge = createFullIsolationBridge(canvas, extraOpts);
+    const ecs = FakeWorker.all.find((w) => w.url.href.includes('engine-worker'))!;
+    const render = FakeWorker.all.find((w) => w.url.href.includes('render-worker'))!;
+    const initArgs = ecs.postMessage.mock.calls[0][0] as {
+      commandBuffer: SharedArrayBuffer;
+      sharedStateSab: SharedArrayBuffer;
+      sharedStateCapacity: number;
+    };
+    return { bridge, ecs, render, initArgs };
+  }
+
+  it('re-attaches SharedRenderStateReader when tick-done delivers a resized SAB', async () => {
+    const { bridge, ecs, render, initArgs } = bootModeABridge();
+    ecs.deliver({ type: 'ready', features: { physics2d: false, devTools: false, physicsDebug: false } });
+    render.deliver({ type: 'prepared' });
+    render.deliver({ type: 'ready' });
+    await bridge.ready();
+
+    const writer = new SharedRenderStateWriter(
+      initArgs.sharedStateSab,
+      initArgs.sharedStateCapacity,
+      512,
+    );
+    const grownWasm = fakeWasmModule(300) as unknown as WasmEngine;
+    const resize = writer.writeFromWasm(grownWasm, 'full', 3);
+    expect(resize).not.toBeNull();
+
+    ecs.deliver({
+      type: 'tick-done',
+      seq: 1,
+      tickCount: 3,
+      sharedStateSab: resize!.resizedSab,
+      sharedStateCapacity: resize!.capacity,
+    });
+    expect(bridge.latestRenderState?.entityCount).toBe(300);
+    expect(bridge.latestRenderState?.transforms).toHaveLength(300 * 16);
+    bridge.destroy();
+  });
+
+  it('handles loadTexture RPC, RemoteTextureMirror state updates, and 1x main-thread ImageBitmap retry fallback', async () => {
+    const mockBitmap = { close: vi.fn() };
+    const fetchMock = vi.fn(async () => ({ ok: true, blob: async () => new Blob(['png']) }));
+    const createBitmapMock = vi.fn(async () => mockBitmap);
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('createImageBitmap', createBitmapMock);
+
+    const makeTiersSnapshot = (tier0Layers: number) => ({
+      compressedFormat: 'bc7-rgba-unorm' as GPUTextureFormat,
+      textureTiers: {
+        compressedFormat: 'bc7-rgba-unorm' as GPUTextureFormat,
+        tiers: [64, 128, 256, 512].map((size, i) => ({
+          size,
+          layers: i === 0 ? tier0Layers : 0,
+          allocated: i === 0 ? 16 : 0,
+          overflowLayers: 0,
+          overflowAllocated: 0,
+        })),
+      },
+      tierUtilization: [tier0Layers > 1 ? 1 / 16 : 0, 0, 0, 0],
+    });
+
+    const { bridge, ecs, render } = bootModeABridge();
+    ecs.deliver({ type: 'ready', features: { physics2d: false, devTools: false, physicsDebug: false } });
+    render.deliver({ type: 'prepared' });
+    render.deliver({
+      type: 'ready',
+      gpuBufferBytes: 4096,
+      gpuProfilingSupported: true,
+      ...makeTiersSnapshot(1),
+    });
+    await bridge.ready();
+
+    expect(bridge.gpuBufferBytes).toBe(4096);
+    expect(bridge.gpuProfilingSupported).toBe(true);
+    expect(bridge.compressionFormat).toBe('bc7-rgba-unorm');
+
+    // Start loadTexture: worker requests main-thread bitmap fallback once.
+    const loadPromise = bridge.loadTexture!('assets/hero.png', { tier: 0 });
+    const reqCall = render.postMessage.mock.calls.find(
+      (c) => (c[0] as { type: string }).type === 'load-texture',
+    )!;
+    const reqMsg = reqCall[0] as { requestId: number; url: string };
+    expect(reqMsg.url).toBe('http://localhost:5173/app/assets/hero.png');
+
+    render.deliver({
+      type: 'texture-result',
+      requestId: reqMsg.requestId,
+      ok: false,
+      error: 'createImageBitmap missing in worker',
+      retryWithMainThreadBitmap: true,
+    });
+
+    await vi.waitFor(() => {
+      expect(
+        render.postMessage.mock.calls.filter((c) => (c[0] as { type: string }).type === 'load-texture'),
+      ).toHaveLength(2);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(createBitmapMock).toHaveBeenCalledTimes(1);
+
+    const packedHandle = packTextureIndex(0, 2);
+    const info = {
+      width: 64,
+      height: 64,
+      tier: 0,
+      layer: 2,
+      overflow: false,
+      nearest: false,
+      generation: 0,
+      uvRect: [0, 0, 1, 1] as [number, number, number, number],
+      mipCount: 7,
+    };
+    render.deliver({
+      type: 'texture-result',
+      requestId: reqMsg.requestId,
+      ok: true,
+      handle: packedHandle,
+      info,
+      ...makeTiersSnapshot(3),
+    });
+
+    const handle = await loadPromise;
+    expect(handle).toBe(packedHandle);
+    expect(bridge.getTextureInfo?.(packedHandle)).toEqual(info);
+    expect(bridge.textureLayerCounts?.[0]).toBe(3);
+    expect(bridge.unloadTexture?.(packedHandle)).toBe(true);
+    expect(bridge.getTextureInfo?.(packedHandle)).toBeNull();
+    bridge.destroy();
+  });
+
+  it('rejects pending RPCs on timeout, device-lost, and destroy(), and forwards gpu-uncaptured-error + gpu-timings', async () => {
+    vi.useFakeTimers();
+    try {
+      const { bridge, ecs, render } = bootModeABridge({ rpcTimeoutMs: 500 });
+      ecs.deliver({ type: 'ready', features: { physics2d: false, devTools: false, physicsDebug: false } });
+      render.deliver({ type: 'prepared' });
+      render.deliver({ type: 'ready', gpuProfilingSupported: true });
+      await bridge.ready();
+
+      // 1. Timeout rejects pending RPC
+      const timedOut = bridge.debugProbeTransforms!();
+      vi.advanceTimersByTime(501);
+      await expect(timedOut).rejects.toThrow(/RPC timeout \(500ms\)/);
+
+      // 2. gpu-uncaptured-error notifies subscribers cleanly until unsubscribed
+      const errors: string[] = [];
+      const unsub = bridge.onGpuUncapturedError!((m) => errors.push(m));
+      render.deliver({ type: 'gpu-uncaptured-error', message: 'validation error #1' });
+      unsub();
+      render.deliver({ type: 'gpu-uncaptured-error', message: 'validation error #2' });
+      expect(errors).toEqual(['validation error #1']);
+
+      // 3. GPU profiling forwards gpu-profiling and records gpu-timings while active
+      expect(bridge.enableGpuProfiling?.()).toBe(true);
+      render.deliver({
+        type: 'gpu-timings',
+        timings: [{ pass: 'sprite', gpuTimeMs: 0.42 }],
+        frameTiming: { totalGpuMs: 0.42, passCount: 1 },
+      });
+      expect(bridge.getGpuTimings?.()).toEqual([{ pass: 'sprite', gpuTimeMs: 0.42 }]);
+      expect(bridge.getGpuFrameTiming?.()).toEqual({ totalGpuMs: 0.42, passCount: 1 });
+      bridge.disableGpuProfiling?.();
+      expect(bridge.getGpuTimings?.()).toEqual([]);
+
+      // 4. device-lost rejects in-flight RPCs
+      const lostRpc = bridge.debugProbeSort!();
+      render.deliver({ type: 'device-lost', reason: 'destroyed' });
+      await expect(lostRpc).rejects.toThrow(/GPU device lost: destroyed/);
+
+      // 5. destroy() aborts any remaining RPCs
+      const abortRpc = bridge.debugProbePixels!({ target: 'swapchain', world: [[0, 0]] });
+      bridge.destroy();
+      await expect(abortRpc).rejects.toThrow(/Engine destroyed/);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('enables W2 RenderWorker supervisor monitoring only after renderReady', async () => {
+    vi.useFakeTimers();
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const { bridge, ecs, render, initArgs } = bootModeABridge();
+      ecs.deliver({ type: 'ready', features: { physics2d: false, devTools: false, physicsDebug: false } });
+      render.deliver({ type: 'prepared' });
+
+      // Before renderReady, W2 timeout must not fire even across 4 supervisor intervals.
+      const header = new Int32Array(initArgs.commandBuffer, 0, 8);
+      for (let i = 0; i < 4; i++) {
+        Atomics.add(header, 4, 1); // keep W1 alive via HEARTBEAT_W1_OFFSET (=4)
+        vi.advanceTimersByTime(1000);
+      }
+      expect(warnSpy).not.toHaveBeenCalledWith(expect.stringContaining('Worker 2'));
+
+      // After renderReady, 3 missed W2 heartbeats trigger Worker 2 timeout warning; bumping W2 keeps it alive.
+      render.deliver({ type: 'ready' });
+      await bridge.ready();
+
+      Atomics.add(header, HEARTBEAT_W2_OFFSET, 1);
+      Atomics.add(header, 4, 1);
+      vi.advanceTimersByTime(1000);
+      expect(warnSpy).not.toHaveBeenCalledWith(expect.stringContaining('Worker 2'));
+
+      for (let i = 0; i < 3; i++) {
+        Atomics.add(header, 4, 1);
+        vi.advanceTimersByTime(1000);
+      }
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('Worker 2'));
+      bridge.destroy();
+    } finally {
+      warnSpy.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });

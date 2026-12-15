@@ -1,9 +1,31 @@
 import { ExecutionMode } from "./capabilities";
 import type { LightingQuality } from "./lighting-api";
-import type { ResolvedPhysicsConfig } from "./types";
-import { RING_DEFAULT_CAPACITY, STAGING_STRIDE, type DirectWasmEngine } from "./protocol.generated";
-import { collectUniqueTransferables } from "./buffer-pool";
+import type { ParticleEmitterConfig, ParticleHandle } from "./particle-types";
+import type {
+  KTX2Variants,
+  LoadTextureOptions,
+  PostProcessingOptions,
+  ResolvedPhysicsConfig,
+  TextureHandle,
+  TextureInfo,
+  TiledTexture,
+} from "./types";
+import { MAX_GPU_ENTITIES, RING_DEFAULT_CAPACITY, STAGING_STRIDE, type DirectWasmEngine } from "./protocol.generated";
 import { RenderStateShadow } from "./render-state-shadow";
+import { RemoteTextureMirror } from "./remote-texture-mirror";
+import {
+  resolveWorkerAssetUrl,
+  type RemoteDebugOverlayKind,
+  type RemoteSelectionOp,
+  type RenderOutlineOptions,
+  type RenderWorkerOutMessage,
+  type TextureTiersState,
+} from "./render-worker-protocol";
+import type { PixelProbeRequest, PixelProbeResult, TransformsProbeResult } from "./render/debug-probe";
+import type { GpuFrameTiming, PassTiming } from "./render/gpu-profiler";
+import type { BloomConfig } from "./render/passes/bloom-pass";
+import type { TransparentSortReadback } from "./render/transparent-sort-probe";
+import { SharedRenderStateReader, computeSharedRenderStateByteLength } from "./shared-render-state";
 import { collectRecyclableWorkerBuffers, type WorkerRenderState } from "./worker-render-state";
 import {
   BUILD_META,
@@ -59,6 +81,8 @@ export interface BridgeOptions {
   onOverflow?: (count: number) => void;
   scatterThreshold?: number;
   maxEntities?: number;
+  /** Mode A RPC timeout in ms (textures/probes). Default 30000. */
+  rpcTimeoutMs?: number;
 }
 
 export interface GpuUploadPlan {
@@ -149,7 +173,39 @@ export interface EngineBridge {
    */
   setLightingQuality?(quality: LightingQuality): void;
   /** Post-processing options for a renderer running in Mode A's worker. */
-  setPostProcessing?(options: import('./types').PostProcessingOptions): void;
+  setPostProcessing?(options: PostProcessingOptions): void;
+  /** Mode A RenderWorker Command Channel methods (absent in Modes B & C). */
+  readonly hasRemoteRenderer?: boolean;
+  setCameraViewProjection?(vp: Float32Array): void;
+  setBloom?(enabled: boolean, config?: BloomConfig): void;
+  setOutlines?(enabled: boolean, options?: RenderOutlineOptions): void;
+  setSelection?(op: RemoteSelectionOp, entityId?: number): void;
+  setImmediateOverrides?(entries: ReadonlyArray<readonly [number, number, number, number | null]>): void;
+  loadTexture?(url: string, tierOrOpts?: number | LoadTextureOptions): Promise<TextureHandle>;
+  unloadTexture?(handle: TextureHandle): boolean;
+  getTextureInfo?(handle: TextureHandle): TextureInfo | null;
+  loadTiledTexture?(url: string, opts?: { filter?: 'linear' | 'nearest'; mipmaps?: boolean }): Promise<TiledTexture>;
+  unloadTiledTexture?(tiled: TiledTexture): boolean;
+  compactTextures?(): void;
+  selectKTX2Variant?(variants: KTX2Variants): string | null;
+  readonly compressionFormat?: GPUTextureFormat | null;
+  readonly textureTiers?: TextureTiersState | null;
+  readonly tierUtilization?: number[];
+  readonly textureLayerCounts?: Uint16Array;
+  createParticleEmitter?(config: ParticleEmitterConfig, entityId?: number): ParticleHandle;
+  destroyParticleEmitter?(handle: ParticleHandle): void;
+  forgetParticleEntity?(entityId: number): void;
+  recompileShader?(passName: string, shaderCode: string): void;
+  readonly gpuProfilingSupported?: boolean;
+  enableGpuProfiling?(): boolean;
+  disableGpuProfiling?(): void;
+  getGpuTimings?(): PassTiming[];
+  getGpuFrameTiming?(): GpuFrameTiming | null;
+  debugProbePixels?(request: PixelProbeRequest): Promise<PixelProbeResult>;
+  debugProbeTransforms?(): Promise<TransformsProbeResult>;
+  debugProbeSort?(): Promise<TransparentSortReadback>;
+  onGpuUncapturedError?(cb: (message: string) => void): () => void;
+  setDebugOverlay?(overlay: RemoteDebugOverlayKind, enabled: boolean, maxItems?: number): void;
   /**
    * Determinism harness (Phase 16): canonical FNV-1a 64 state hash.
    * Resolves null on non-dev-tools WASM builds. Optional: present on all
@@ -446,20 +502,13 @@ export function createFullIsolationBridge(
   const queryBatcherA = createQueryBatcher(ecsWorker, pendingA);
   const physicsFramesA: PhysicsFrame[] = [];
 
-  // MessageChannel: ECS Worker tick-done -> Render Worker.
+  // MessageChannel: ECS Worker -> Render Worker (direct state + buffer recycling).
   const channel = new MessageChannel();
-  const shadowA = new RenderStateShadow();
-
-  channel.port1.onmessage = (event: MessageEvent) => {
-    if (destroyedA) return;
-    const data = event.data as { type?: string; buffers?: ArrayBuffer[] } | undefined;
-    if (data?.type === "recycle" && Array.isArray(data.buffers)) {
-      const recyclable = collectUniqueTransferables(data.buffers);
-      if (recyclable.length > 0) {
-        ecsWorker.postMessage({ type: "recycle", buffers: recyclable }, recyclable);
-      }
-    }
-  };
+  const initialSharedCap = Math.min(options.maxEntities ?? MAX_GPU_ENTITIES, 256);
+  const initialSharedSab = new SharedArrayBuffer(computeSharedRenderStateByteLength(initialSharedCap));
+  const sharedReader = new SharedRenderStateReader(initialSharedSab, initialSharedCap);
+  let sharedDebugLines: Float32Array | null = null;
+  const textureMirror = new RemoteTextureMirror();
 
   let readyResolve: () => void;
   let readyReject: (err: Error) => void;
@@ -477,6 +526,50 @@ export function createFullIsolationBridge(
   let ecsReady = false;
   let renderPrepared = false;
   let renderReady = false;
+  let gpuProfilingSupportedA = false;
+  let gpuProfilingActiveA = false;
+  let latestTimingsA: PassTiming[] = [];
+  let latestFrameTimingA: GpuFrameTiming | null = null;
+  let nextParticleHandleA = 1;
+  let nextRpcId = 1;
+  const rpcTimeoutMs = options.rpcTimeoutMs ?? 30_000;
+  const gpuErrorListeners = new Set<(message: string) => void>();
+
+  interface PendingRpcEntry {
+    readonly op: string;
+    readonly resolve: (val: any) => void;
+    readonly reject: (err: Error) => void;
+    readonly timer: ReturnType<typeof setTimeout> | undefined;
+    url?: string;
+    tierOrOpts?: number | LoadTextureOptions;
+    bitmapAttempted?: boolean;
+  }
+  const pendingRpcs = new Map<number, PendingRpcEntry>();
+
+  function settleAllRpcs(err: Error): void {
+    for (const entry of pendingRpcs.values()) {
+      if (entry.timer !== undefined) clearTimeout(entry.timer);
+      entry.reject(err);
+    }
+    pendingRpcs.clear();
+  }
+
+  function resolveRpc(id: number, value: unknown): void {
+    const entry = pendingRpcs.get(id);
+    if (!entry) return;
+    if (entry.timer !== undefined) clearTimeout(entry.timer);
+    pendingRpcs.delete(id);
+    entry.resolve(value);
+  }
+
+  function rejectRpc(id: number, message: string): void {
+    const entry = pendingRpcs.get(id);
+    if (!entry) return;
+    if (entry.timer !== undefined) clearTimeout(entry.timer);
+    pendingRpcs.delete(id);
+    entry.reject(new Error(message));
+  }
+
   function checkBothReady() {
     if (ecsReady && renderReady && !settledA) {
       settledA = true;
@@ -486,6 +579,7 @@ export function createFullIsolationBridge(
   function failWorkerA(err: Error) {
     pendingA.fail(err.message);
     queryBatcherA.clear();
+    settleAllRpcs(err);
     if (!settledA) {
       settledA = true;
       readyReject(err);
@@ -514,6 +608,7 @@ export function createFullIsolationBridge(
           width: Math.max(1, Math.floor(canvas.clientWidth * dpr)),
           height: Math.max(1, Math.floor(canvas.clientHeight * dpr)),
           ecsPort: channel.port2,
+          commandBuffer: sab,
           ...(options.scatterThreshold !== undefined ? { scatterThreshold: options.scatterThreshold } : {}),
           ...(options.maxEntities !== undefined ? { maxEntities: options.maxEntities } : {}),
         },
@@ -527,7 +622,6 @@ export function createFullIsolationBridge(
     }
   }
 
-  let latestRenderState: GPURenderState | null = null;
   let wasmHeapBytesA = 0;
   let gpuBufferBytesA = 0;
   const ticksA = new TickSequencer();
@@ -559,6 +653,14 @@ export function createFullIsolationBridge(
     if (msg.type === "tick-done") {
       ticksA.ack(msg.seq, msg.tickCount);
       if (typeof msg.wasmHeapBytes === "number") wasmHeapBytesA = msg.wasmHeapBytes;
+      if (msg.sharedStateSab instanceof SharedArrayBuffer && typeof msg.sharedStateCapacity === "number") {
+        sharedReader.attach(msg.sharedStateSab, msg.sharedStateCapacity);
+      }
+      if (msg.physicsDebugLines instanceof ArrayBuffer && typeof msg.physicsDebugLinesLen === "number" && msg.physicsDebugLinesLen > 0) {
+        sharedDebugLines = new Float32Array(msg.physicsDebugLines, 0, msg.physicsDebugLinesLen);
+      } else {
+        sharedDebugLines = null;
+      }
       if (wasmFeaturesA.physics2d) {
         physicsFramesA.push((msg.physics as PhysicsFrame | undefined) ?? EMPTY_PHYSICS_FRAME);
       }
@@ -594,57 +696,194 @@ export function createFullIsolationBridge(
         msg.requestId as number,
         msg.hash === null || msg.hash === undefined ? null : BigInt(msg.hash),
       );
-    } else if (msg.type === "tick-done" && msg.renderState) {
-      const rs = msg.renderState as WorkerRenderState;
-
-      // Update main-thread shadow BEFORE transferring ArrayBuffers to Render Worker.
-      shadowA.applyWorkerState(rs, msg.tickCount ?? 0);
-      latestRenderState = shadowA.toGPURenderState();
-
-      // Forward state (full, scatter, unchanged, or empty world) to Render Worker.
-      const transferables = collectRecyclableWorkerBuffers(rs);
-      channel.port1.postMessage(
-        { renderState: rs },
-        transferables,
-      );
     }
   };
 
-  renderWorker.onmessage = (event) => {
+  const makeTiledFacade = (
+    data: Extract<RenderWorkerOutMessage, { type: 'tiled-texture-result'; ok: true }>,
+  ): TiledTexture => {
+    const tiled: TiledTexture = {
+      width: data.width,
+      height: data.height,
+      cols: data.cols,
+      rows: data.rows,
+      tileSize: data.tileSize,
+      tiles: data.tiles,
+      unload() {
+        bridge.unloadTiledTexture?.(tiled);
+      },
+    };
+    return tiled;
+  };
+
+  renderWorker.onmessage = (event: MessageEvent<RenderWorkerOutMessage>) => {
     if (destroyedA) return;
     const msg = event.data;
-    if (msg.type === "prepared") {
-      renderPrepared = true;
-      tryAttachCanvas();
-    } else if (msg.type === "ready") {
-      renderReady = true;
-      if (typeof msg.gpuBufferBytes === "number") gpuBufferBytesA = msg.gpuBufferBytes;
-      checkBothReady();
-    } else if (msg.type === "gpu-stats") {
-      if (typeof msg.gpuBufferBytes === "number") gpuBufferBytesA = msg.gpuBufferBytes;
-    } else if (msg.type === "device-lost") {
-      if (!destroyedA) {
-        options.onDeviceLost?.(String(msg.reason ?? "unknown"));
+    switch (msg.type) {
+      case "prepared":
+        renderPrepared = true;
+        tryAttachCanvas();
+        break;
+      case "ready":
+        renderReady = true;
+        if (typeof msg.gpuBufferBytes === "number") gpuBufferBytesA = msg.gpuBufferBytes;
+        if (typeof msg.gpuProfilingSupported === "boolean") gpuProfilingSupportedA = msg.gpuProfilingSupported;
+        if (msg.textureTiers && msg.tierUtilization) {
+          textureMirror.applyWorkerSnapshot({
+            compressedFormat: msg.compressedFormat ?? null,
+            textureTiers: msg.textureTiers,
+            tierUtilization: msg.tierUtilization,
+          });
+        }
+        supervisor.enableRenderWorkerMonitoring();
+        checkBothReady();
+        break;
+      case "gpu-stats":
+        if (typeof msg.gpuBufferBytes === "number") gpuBufferBytesA = msg.gpuBufferBytes;
+        break;
+      case "texture-state":
+        textureMirror.applyWorkerSnapshot({
+          compressedFormat: msg.compressedFormat,
+          textureTiers: msg.textureTiers,
+          tierUtilization: msg.tierUtilization,
+        });
+        break;
+      case "texture-result": {
+        const entry = pendingRpcs.get(msg.requestId);
+        if (!entry) break;
+        if (msg.ok) {
+          textureMirror.recordLoad(msg.handle, msg.info, {
+            compressedFormat: msg.compressedFormat,
+            textureTiers: msg.textureTiers,
+            tierUtilization: msg.tierUtilization,
+          });
+          resolveRpc(msg.requestId, msg.handle);
+        } else if (
+          msg.retryWithMainThreadBitmap
+          && !entry.bitmapAttempted
+          && entry.url
+          && typeof createImageBitmap === "function"
+        ) {
+          entry.bitmapAttempted = true;
+          const reqUrl = entry.url;
+          const tierOrOpts = entry.tierOrOpts;
+          fetch(reqUrl)
+            .then((r) => {
+              if (!r.ok) throw new Error(`Failed to fetch ${reqUrl}: ${r.status}`);
+              return r.blob();
+            })
+            .then((blob) => createImageBitmap(blob))
+            .then((bitmap) => {
+              if (destroyedA || !pendingRpcs.has(msg.requestId)) {
+                try { bitmap.close(); } catch {}
+                return;
+              }
+              renderWorker.postMessage(
+                { type: "load-texture", requestId: msg.requestId, url: reqUrl, tierOrOpts, bitmap },
+                [bitmap],
+              );
+            })
+            .catch((err) => {
+              rejectRpc(msg.requestId, err instanceof Error ? err.message : String(err));
+            });
+        } else {
+          rejectRpc(msg.requestId, msg.error);
+        }
+        break;
       }
-    } else if (msg.type === "error") {
-      console.error("Render Worker error:", msg.error);
-      failWorkerA(new WorkerStartError(`Render Worker failed: ${msg.error}`, { canvasTransferred }));
+      case "tiled-texture-result":
+        if (msg.ok) {
+          textureMirror.applyWorkerSnapshot({
+            compressedFormat: msg.compressedFormat,
+            textureTiers: msg.textureTiers,
+            tierUtilization: msg.tierUtilization,
+          });
+          msg.tiles.forEach((tile, i) => {
+            textureMirror.recordLoad(tile.handle, msg.tileInfos[i] ?? null);
+          });
+          resolveRpc(msg.requestId, makeTiledFacade(msg));
+        } else {
+          rejectRpc(msg.requestId, msg.error);
+        }
+        break;
+      case "gpu-timings":
+        if (gpuProfilingActiveA) {
+          latestTimingsA = msg.timings;
+          latestFrameTimingA = msg.frameTiming;
+        }
+        break;
+      case "debug-probe-pixels-result":
+      case "debug-probe-transforms-result":
+      case "debug-probe-sort-result":
+        if (msg.ok) resolveRpc(msg.requestId, msg.result);
+        else rejectRpc(msg.requestId, msg.error);
+        break;
+      case "gpu-uncaptured-error":
+        for (const cb of gpuErrorListeners) {
+          try { cb(msg.message); } catch {}
+        }
+        break;
+      case "device-lost":
+        settleAllRpcs(new Error(`GPU device lost: ${String(msg.reason ?? "unknown")}`));
+        options.onDeviceLost?.(String(msg.reason ?? "unknown"));
+        break;
+      case "error":
+        console.error("Render Worker error:", msg.error);
+        failWorkerA(new WorkerStartError(`Render Worker failed: ${msg.error}`, { canvasTransferred }));
+        break;
     }
   };
+
+  function startRpc<T>(op: string, send: (requestId: number) => void, meta?: { url?: string; tierOrOpts?: number | LoadTextureOptions }): Promise<T> {
+    if (destroyedA) {
+      return Promise.reject(new DOMException("Engine destroyed", "AbortError"));
+    }
+    const id = nextRpcId++;
+    return new Promise<T>((resolve, reject) => {
+      const timer = rpcTimeoutMs > 0
+        ? setTimeout(() => {
+            if (pendingRpcs.delete(id)) {
+              reject(new Error(`RenderWorker RPC timeout (${rpcTimeoutMs}ms) during ${op}`));
+            }
+          }, rpcTimeoutMs)
+        : undefined;
+      if (timer && typeof (timer as { unref?: () => void }).unref === "function") {
+        (timer as { unref: () => void }).unref();
+      }
+      pendingRpcs.set(id, {
+        op,
+        resolve,
+        reject,
+        timer,
+        url: meta?.url,
+        tierOrOpts: meta?.tierOrOpts,
+        bitmapAttempted: false,
+      });
+      send(id);
+    });
+  }
 
   // Phase 1: acquire WebGPU adapter/device and load WASM before touching the DOM canvas.
   renderWorker.postMessage({ type: "prepare" });
 
-  ecsWorker.postMessage({
-    type: "init",
-    commandBuffer: sab,
-    build,
-    physicsConfig: options.physicsConfig,
-    ...(options.scatterThreshold !== undefined ? { scatterThreshold: options.scatterThreshold } : {}),
-  });
+  ecsWorker.postMessage(
+    {
+      type: "init",
+      commandBuffer: sab,
+      build,
+      physicsConfig: options.physicsConfig,
+      renderPort: channel.port1,
+      sharedStateSab: initialSharedSab,
+      sharedStateCapacity: initialSharedCap,
+      ...(options.maxEntities !== undefined ? { maxEntities: options.maxEntities } : {}),
+      ...(options.scatterThreshold !== undefined ? { scatterThreshold: options.scatterThreshold } : {}),
+    },
+    [channel.port1],
+  );
 
-  return {
+  const bridge: EngineBridge = {
     mode: ExecutionMode.FullIsolation,
+    hasRemoteRenderer: true,
     commandBuffer,
     get wasmFeatures() {
       return wasmFeaturesA;
@@ -679,8 +918,10 @@ export function createFullIsolationBridge(
     },
     destroy() {
       destroyedA = true;
-      shadowA.reset();
-      channel.port1.onmessage = null;
+      sharedReader.reset();
+      sharedDebugLines = null;
+      gpuErrorListeners.clear();
+      settleAllRpcs(new DOMException("Engine destroyed", "AbortError"));
       queryBatcherA.clear();
       physicsFramesA.length = 0;
       pendingA.destroy();
@@ -695,7 +936,8 @@ export function createFullIsolationBridge(
       }
     },
     get latestRenderState() {
-      return latestRenderState;
+      if (destroyedA) return null;
+      return sharedReader.read(sharedDebugLines);
     },
     get wasmHeapBytes() {
       return wasmHeapBytesA;
@@ -706,13 +948,165 @@ export function createFullIsolationBridge(
     resize(width: number, height: number) {
       renderWorker.postMessage({ type: "resize", width, height });
     },
+    setCameraViewProjection(vp: Float32Array) {
+      const copy = new Float32Array(vp);
+      renderWorker.postMessage({ type: "camera-update", viewProjection: copy }, [copy.buffer]);
+    },
     setLightingQuality(quality: LightingQuality) {
       renderWorker.postMessage({ type: "lighting-quality", quality });
     },
-    setPostProcessing(options) {
-      renderWorker.postMessage({ type: "post-processing", options });
+    setPostProcessing(opts: PostProcessingOptions) {
+      renderWorker.postMessage({ type: "post-processing", options: opts });
+    },
+    setBloom(enabled: boolean, config?: BloomConfig) {
+      renderWorker.postMessage({ type: "set-bloom", enabled, ...(config !== undefined ? { config } : {}) });
+    },
+    setOutlines(enabled: boolean, opts?: RenderOutlineOptions) {
+      renderWorker.postMessage({ type: "set-outlines", enabled, ...(opts !== undefined ? { options: opts } : {}) });
+    },
+    setSelection(op: RemoteSelectionOp, entityId?: number) {
+      renderWorker.postMessage({ type: "set-selection", op, ...(entityId !== undefined ? { entityId } : {}) });
+    },
+    setImmediateOverrides(entries: ReadonlyArray<readonly [number, number, number, number | null]>) {
+      renderWorker.postMessage({ type: "immediate-patch", entries: [...entries] });
+    },
+    loadTexture(url: string, tierOrOpts?: number | LoadTextureOptions) {
+      const resolvedUrl = resolveWorkerAssetUrl(url);
+      return startRpc<TextureHandle>("loadTexture", (requestId) => {
+        renderWorker.postMessage({
+          type: "load-texture",
+          requestId,
+          url: resolvedUrl,
+          ...(tierOrOpts !== undefined ? { tierOrOpts } : {}),
+        });
+      }, { url: resolvedUrl, tierOrOpts });
+    },
+    unloadTexture(handle: TextureHandle) {
+      const ok = textureMirror.unload(handle);
+      if (ok) {
+        renderWorker.postMessage({ type: "unload-texture", handle });
+      }
+      return ok;
+    },
+    getTextureInfo(handle: TextureHandle) {
+      return textureMirror.getInfo(handle);
+    },
+    loadTiledTexture(url: string, opts?: { filter?: 'linear' | 'nearest'; mipmaps?: boolean }) {
+      const resolvedUrl = resolveWorkerAssetUrl(url);
+      return startRpc<TiledTexture>("loadTiledTexture", (requestId) => {
+        renderWorker.postMessage({
+          type: "load-tiled-texture",
+          requestId,
+          url: resolvedUrl,
+          ...(opts !== undefined ? { opts } : {}),
+        });
+      });
+    },
+    unloadTiledTexture(tiled: TiledTexture) {
+      let all = true;
+      const handles: TextureHandle[] = [];
+      for (const t of tiled.tiles) {
+        handles.push(t.handle);
+        if (!textureMirror.unload(t.handle)) all = false;
+      }
+      if (handles.length > 0) {
+        renderWorker.postMessage({ type: "unload-tiled-texture", handles });
+      }
+      return all;
+    },
+    compactTextures() {
+      textureMirror.compact();
+      renderWorker.postMessage({ type: "compact-textures" });
+    },
+    selectKTX2Variant(variants: KTX2Variants) {
+      return textureMirror.selectKTX2Variant(variants);
+    },
+    get compressionFormat() {
+      return textureMirror.getCompressedFormat();
+    },
+    get textureTiers() {
+      return textureMirror.getTextureTiers();
+    },
+    get tierUtilization() {
+      return textureMirror.getTierUtilization();
+    },
+    get textureLayerCounts() {
+      return textureMirror.getLayerCounts();
+    },
+    createParticleEmitter(config: ParticleEmitterConfig, entityId?: number) {
+      const remoteHandle = nextParticleHandleA++ as ParticleHandle;
+      renderWorker.postMessage({
+        type: "particle-create",
+        remoteHandle,
+        config,
+        ...(entityId !== undefined ? { entityId } : {}),
+      });
+      return remoteHandle;
+    },
+    destroyParticleEmitter(handle: ParticleHandle) {
+      renderWorker.postMessage({ type: "particle-destroy", remoteHandle: handle });
+    },
+    forgetParticleEntity(entityId: number) {
+      renderWorker.postMessage({ type: "particle-forget-entity", entityId });
+    },
+    recompileShader(passName: string, shaderCode: string) {
+      renderWorker.postMessage({ type: "recompile-shader", passName, shaderCode });
+    },
+    get gpuProfilingSupported() {
+      return gpuProfilingSupportedA;
+    },
+    enableGpuProfiling() {
+      if (!gpuProfilingSupportedA || destroyedA) return false;
+      gpuProfilingActiveA = true;
+      latestTimingsA = [];
+      latestFrameTimingA = null;
+      renderWorker.postMessage({ type: "gpu-profiling", enabled: true });
+      return true;
+    },
+    disableGpuProfiling() {
+      gpuProfilingActiveA = false;
+      latestTimingsA = [];
+      latestFrameTimingA = null;
+      if (!destroyedA) {
+        renderWorker.postMessage({ type: "gpu-profiling", enabled: false });
+      }
+    },
+    getGpuTimings() {
+      return latestTimingsA;
+    },
+    getGpuFrameTiming() {
+      return latestFrameTimingA;
+    },
+    debugProbePixels(request: PixelProbeRequest) {
+      return startRpc<PixelProbeResult>("debugProbePixels", (requestId) => {
+        renderWorker.postMessage({ type: "debug-probe-pixels", requestId, request });
+      });
+    },
+    debugProbeTransforms() {
+      return startRpc<TransformsProbeResult>("debugProbeTransforms", (requestId) => {
+        renderWorker.postMessage({ type: "debug-probe-transforms", requestId });
+      });
+    },
+    debugProbeSort() {
+      return startRpc<TransparentSortReadback>("debugProbeSort", (requestId) => {
+        renderWorker.postMessage({ type: "debug-probe-sort", requestId });
+      });
+    },
+    onGpuUncapturedError(cb: (message: string) => void) {
+      gpuErrorListeners.add(cb);
+      return () => { gpuErrorListeners.delete(cb); };
+    },
+    setDebugOverlay(overlay: RemoteDebugOverlayKind, enabled: boolean, maxItems?: number) {
+      renderWorker.postMessage({
+        type: "set-debug-overlay",
+        overlay,
+        enabled,
+        ...(maxItems !== undefined ? { maxItems } : {}),
+      });
     },
   };
+
+  return bridge;
 }
 
 /**

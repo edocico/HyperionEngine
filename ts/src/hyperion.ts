@@ -18,12 +18,14 @@ import {
   type WasmFeatures,
 } from './wasm-loader';
 import type { Renderer, OutlineOptions } from './renderer';
+import type { TextureTiersState } from './render-worker-protocol';
+export type { TextureTiersState };
 import type { GpuFrameTiming, PassTiming } from './render/gpu-profiler';
 import type { PixelProbeRequest, PixelProbeResult, TransformsProbeResult } from './render/debug-probe';
 import type { TransparentSortReadback } from './render/transparent-sort-probe';
 import type { BloomConfig } from './render/passes/bloom-pass';
 import { createRenderer } from './renderer';
-import type { SelectionManager } from './selection';
+import { SelectionManager } from './selection';
 import type {
   ResolvedConfig, HyperionConfig, TextureHandle, HyperionStats, MemoryStats,
   CompactOptions, SpawnOptions, LoadTextureOptions, TextureInfo,
@@ -58,16 +60,8 @@ import { LightingAPI } from './lighting-api';
 import { TIER_SIZES } from './texture-manager';
 import { textureLayerCounts } from './render/frame-inputs';
 
-const NO_DEBUG_PROBE = 'The debug probe needs the main-thread renderer of a dev build (Mode B or C, not Mode A or headless)';
+const NO_DEBUG_PROBE = 'The debug probe needs the main-thread renderer of a dev build (not headless)';
 const PROBE_PAUSED = 'The engine is paused: the debug probe reads the next rendered frame';
-
-/** `engine.debug.textureTiers()`: the texture tiers' layer counts (round step 8). */
-export interface TextureTiersState {
-  /** The primary tiers' format, null for rgba8unorm (then PNG and JPEG go to the primary tiers too). */
-  compressedFormat: GPUTextureFormat | null;
-  /** Per tier (TIER_SIZES): layers used (the reserved layer 0 included) and allocated, primary and overflow. */
-  tiers: Array<{ size: number; layers: number; allocated: number; overflowLayers: number; overflowAllocated: number }>;
-}
 
 /**
  * Top-level engine facade. Owns the bridge, renderer, camera, game loop,
@@ -96,6 +90,7 @@ export class Hyperion implements Disposable {
   private readonly physicsApi: PhysicsAPI;
   private readonly lightingApi: LightingAPI;
   private readonly prefabRegistry: PrefabRegistry;
+  private readonly remoteSelection: SelectionManager | null;
 
   /** External entity ids, reused under quarantine (not readonly: tests shrink it). */
   private ids = new EntityIdAllocator();
@@ -109,6 +104,8 @@ export class Hyperion implements Disposable {
   private recorder: CommandTapeRecorder | null = null;
   private viewportWidth = 0;
   private viewportHeight = 0;
+  private lastCameraVersion = -1;
+  private lastImmediateVersion = -1;
 
   private constructor(
     config: ResolvedConfig,
@@ -118,10 +115,22 @@ export class Hyperion implements Disposable {
     this.config = config;
     this.bridge = bridge;
     this.renderer = renderer;
-    const cw = config.canvas?.width ?? 0;
-    const ch = config.canvas?.height ?? 0;
-    this.viewportWidth = cw > 0 ? cw : 0;
-    this.viewportHeight = ch > 0 ? ch : 0;
+    if (
+      !renderer
+      && bridge.hasRemoteRenderer
+      && config.canvas
+      && config.canvas.clientWidth > 0
+      && config.canvas.clientHeight > 0
+    ) {
+      const dpr = typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1;
+      this.viewportWidth = Math.max(1, Math.floor(config.canvas.clientWidth * dpr));
+      this.viewportHeight = Math.max(1, Math.floor(config.canvas.clientHeight * dpr));
+    } else {
+      const cw = config.canvas?.width ?? 0;
+      const ch = config.canvas?.height ?? 0;
+      this.viewportWidth = cw > 0 ? cw : 0;
+      this.viewportHeight = ch > 0 ? ch : 0;
+    }
     this.camera = new Camera();
     this.cameraApi = new CameraAPI(this.camera);
     this.leakDetector = new LeakDetector();
@@ -163,19 +172,23 @@ export class Hyperion implements Disposable {
     }
     this.lightingApi = new LightingAPI();
     this.lightingApi._init(bridge.commandBuffer, bridge, () => this.camera.viewProjection,
-      () => (this.renderer ? textureLayerCounts(this.renderer.textureManager) : undefined),
+      () => (this.renderer ? textureLayerCounts(this.renderer.textureManager) : this.bridge.textureLayerCounts),
       () => {
-        if (this.renderer) {
-          const w = this.config.canvas?.width ?? 0;
-          const h = this.config.canvas?.height ?? 0;
-          return w > 0 && h > 0 ? [w, h] : undefined;
-        }
-        return this.viewportWidth > 0 && this.viewportHeight > 0
-          ? [this.viewportWidth, this.viewportHeight]
-          : undefined;
+        const [w, h] = this.viewportSize;
+        return w > 0 && h > 0 ? [w, h] : undefined;
       });
+    this.remoteSelection = !renderer && bridge.setSelection
+      ? new SelectionManager(config.maxEntities, (op, id) => bridge.setSelection!(op, id))
+      : null;
     this.prefabRegistry = new PrefabRegistry(this);
     this.loop = new GameLoop((dt) => this.tick(dt));
+  }
+
+  /** Logical canvas pixel dimensions `[width, height]` preserved across Mode A OffscreenCanvas transfer. */
+  get viewportSize(): readonly [number, number] {
+    const w = this.viewportWidth > 0 ? this.viewportWidth : (this.config.canvas?.width ?? 0);
+    const h = this.viewportHeight > 0 ? this.viewportHeight : (this.config.canvas?.height ?? 0);
+    return [w, h];
   }
 
   /**
@@ -427,15 +440,20 @@ export class Hyperion implements Disposable {
       /**
        * Reads pixels of the NEXT rendered frame: `scene-hdr` and `light-buffer`
        * in linear HDR, the `swapchain` as displayed (0-1). Points in world
-       * units (placed with that frame's camera) or UV. Needs the main-thread
-       * renderer of a dev build: Mode B/C; rejects in Mode A and headless, and
-       * while paused. An empty world renders too (its frame is the clear).
+       * units (placed with that frame's camera) or UV. Works across Mode A/B/C
+       * via either the main-thread renderer or Render Worker Command Channel;
+       * rejects in headless builds and while paused. An empty world renders too
+       * (its frame is the clear).
        */
       probe(request: PixelProbeRequest): Promise<PixelProbeResult> {
-        const probe = self.renderer?.debugProbe;
-        if (!probe) return Promise.reject(new Error(NO_DEBUG_PROBE));
         if (self.loop.paused) return Promise.reject(new Error(PROBE_PAUSED));
-        return probe.pixels(request);
+        const probe = self.renderer?.debugProbe;
+        if (probe) return probe.pixels(request);
+        if (self.bridge.debugProbePixels) {
+          self.syncRenderWorkerState();
+          return self.bridge.debugProbePixels(request);
+        }
+        return Promise.reject(new Error(NO_DEBUG_PROBE));
       },
       /**
        * Reads the `entity-transforms` rows back at the next rendered frame,
@@ -443,44 +461,68 @@ export class Hyperion implements Disposable {
        * upload. Same availability as `probe`.
        */
       readEntityTransforms(): Promise<TransformsProbeResult> {
-        const probe = self.renderer?.debugProbe;
-        if (!probe) return Promise.reject(new Error(NO_DEBUG_PROBE));
         if (self.loop.paused) return Promise.reject(new Error(PROBE_PAUSED));
-        return probe.transforms();
+        const probe = self.renderer?.debugProbe;
+        if (probe) return probe.transforms();
+        if (self.bridge.debugProbeTransforms) {
+          self.syncRenderWorkerState();
+          return self.bridge.debugProbeTransforms();
+        }
+        return Promise.reject(new Error(NO_DEBUG_PROBE));
       },
       /**
        * Reads the transparent sort of the NEXT rendered frame (design
        * 2026-09-27 §6.5): the gathered keys and slots, `digitBase`, the header
        * counts and the sorted order, next to a copy of that frame's CPU rows.
        * Rejects when that frame's sort did not run (no transparent entity), on
-       * a GPU error in the frame, and, like `probe`, without the main-thread
-       * renderer of a dev build or while paused. N calls read N consecutive
-       * frames.
+       * a GPU error in the frame, and, like `probe`, without a renderer
+       * of a dev build or while paused. N calls read N consecutive frames.
        */
       readTransparentSort(): Promise<TransparentSortReadback> {
-        const probe = self.renderer?.sortProbe;
-        if (!probe) return Promise.reject(new Error(NO_DEBUG_PROBE));
         if (self.loop.paused) return Promise.reject(new Error(PROBE_PAUSED));
-        return probe.request();
+        const probe = self.renderer?.sortProbe;
+        if (probe) return probe.request();
+        if (self.bridge.debugProbeSort) {
+          self.syncRenderWorkerState();
+          return self.bridge.debugProbeSort();
+        }
+        return Promise.reject(new Error(NO_DEBUG_PROBE));
       },
       /**
        * The texture tiers' layer counts now (round step 8): per tier, used
        * (the reserved layer 0 included) and allocated, primary and rgba8
-       * overflow. `null` without a main-thread renderer (Mode A, headless).
+       * overflow. `null` when headless.
        */
       textureTiers(): TextureTiersState | null {
         const tm = self.renderer?.textureManager;
-        if (!tm) return null;
-        return {
-          compressedFormat: tm.compressedFormat,
-          tiers: TIER_SIZES.map((size, tier) => ({
-            size,
-            layers: tm.getLayerCount(tier),
-            allocated: tm.getAllocatedLayers(tier),
-            overflowLayers: tm.getOverflowLayerCount(tier),
-            overflowAllocated: tm.getOverflowAllocatedLayers(tier),
-          })),
-        };
+        if (tm) {
+          return {
+            compressedFormat: tm.compressedFormat,
+            tiers: TIER_SIZES.map((size, tier) => ({
+              size,
+              layers: tm.getLayerCount(tier),
+              allocated: tm.getAllocatedLayers(tier),
+              overflowLayers: tm.getOverflowLayerCount(tier),
+              overflowAllocated: tm.getOverflowAllocatedLayers(tier),
+            })),
+          };
+        }
+        return self.bridge.textureTiers ?? null;
+      },
+      /** Subscribe to uncaptured GPU errors (main-thread device or Mode A Render Worker). */
+      onGpuUncapturedError(cb: (message: string) => void): (() => void) | null {
+        const device = self.renderer?.device;
+        if (device && typeof device.addEventListener === 'function') {
+          const handler = (event: Event) => {
+            cb((event as GPUUncapturedErrorEvent).error?.message ?? event.type);
+          };
+          device.addEventListener('uncapturederror', handler);
+          return () => device.removeEventListener('uncapturederror', handler);
+        }
+        if (self.bridge.onGpuUncapturedError) {
+          return self.bridge.onGpuUncapturedError(cb);
+        }
+        return null;
       },
       /**
        * Toggle physics debug rendering (Phase 16). Sends CommandType 47;
@@ -510,9 +552,10 @@ export class Hyperion implements Disposable {
         const state = this.bridge.latestRenderState;
         if (!state || state.entityCount === 0 || !state.entityIds) return null;
 
+        const [vw, vh] = this.viewportSize;
         const ray = this.camera.screenToRay(
           pixelX, pixelY,
-          this.config.canvas.width, this.config.canvas.height,
+          vw, vh,
         );
 
         return hitTestRay(ray, state.bounds, state.entityIds, undefined, state.renderMeta);
@@ -532,6 +575,9 @@ export class Hyperion implements Disposable {
       loop: this.loop,
       eventBus: this.eventBus,
       renderer: this.renderer,
+      ...(this.bridge.setDebugOverlay
+        ? { setDebugOverlay: (overlay, enabled, maxItems) => this.bridge.setDebugOverlay!(overlay, enabled, maxItems) }
+        : {}),
     });
     this.pluginRegistry.install(plugin, ctx);
   }
@@ -575,7 +621,7 @@ export class Hyperion implements Disposable {
       wasmHeapBytes: this.bridge.wasmHeapBytes ?? 0,
       gpuBufferBytes: this.renderer?.gpuBufferBytes ?? this.bridge.gpuBufferBytes ?? 0,
       entityMapUtilization: this.entityCount / this.config.maxEntities,
-      tierUtilization: this.renderer?.textureManager?.getTierUtilization?.() ?? [],
+      tierUtilization: this.renderer?.textureManager?.getTierUtilization?.() ?? this.bridge.tierUtilization ?? [],
     };
   }
 
@@ -655,8 +701,9 @@ export class Hyperion implements Disposable {
    */
   private forgetId(id: number): void {
     this.immediateState.clear(id);
-    this.renderer?.selectionManager.deselect(id);
+    this.selection?.deselect(id);
     this.renderer?.particleSystem.forgetEntity(id);
+    this.bridge.forgetParticleEntity?.(id);
   }
 
   /**
@@ -680,30 +727,30 @@ export class Hyperion implements Disposable {
    * of its own. So await one load, before the spawn chain that uses it, and
    * reuse its handle (`const cookie = await engine.loadTexture(url)` before
    * the spawns: see `LightType`'s `sprite`).
-   * Throws if no renderer is available: in Mode A (the render worker loads no
-   * textures) and without WebGPU, where a sprite light therefore lights
-   * nothing. Throws too when the target array of that tier (primary, or the
-   * rgba8 overflow array on a device with a compressed format) already holds
-   * 255 textures (256 layers, layer 0 reserved).
+   * Throws if headless (no renderer and no Mode A Render Worker Command Channel)
+   * or when the target array of that tier (primary, or the rgba8 overflow array
+   * on a device with a compressed format) already holds 255 textures (256
+   * layers, layer 0 reserved).
    */
   async loadTexture(url: string, tierOrOpts?: number | LoadTextureOptions): Promise<TextureHandle> {
     this.checkDestroyed();
-    if (!this.renderer) throw new Error('Cannot load textures: no renderer available');
-    return this.renderer.textureManager.loadTexture(url, tierOrOpts);
+    if (this.renderer) return this.renderer.textureManager.loadTexture(url, tierOrOpts);
+    if (this.bridge.loadTexture) return this.bridge.loadTexture(url, tierOrOpts);
+    throw new Error('Cannot load textures: no renderer available');
   }
 
   /** Decrement refcount and free a loaded texture layer when unused. Returns `false` if stale or without a renderer. */
   unloadTexture(handle: TextureHandle): boolean {
     this.checkDestroyed();
-    if (!this.renderer) return false;
-    return this.renderer.textureManager.unloadTexture(handle);
+    if (this.renderer) return this.renderer.textureManager.unloadTexture(handle);
+    return this.bridge.unloadTexture?.(handle) ?? false;
   }
 
   /** Return dimensions, normalized UV sub-rect, and mip/filter metadata for a live {@link TextureHandle}. */
   getTextureInfo(handle: TextureHandle): TextureInfo | null {
     this.checkDestroyed();
-    if (!this.renderer) return null;
-    return this.renderer.textureManager.getTextureInfo(handle);
+    if (this.renderer) return this.renderer.textureManager.getTextureInfo(handle);
+    return this.bridge.getTextureInfo?.(handle) ?? null;
   }
 
   /** Load a large image (`>512 px`) split across Tier 3 tiles with exact edge UV sub-rects. */
@@ -712,21 +759,29 @@ export class Hyperion implements Disposable {
     opts?: { filter?: 'linear' | 'nearest'; mipmaps?: boolean },
   ): Promise<TiledTexture> {
     this.checkDestroyed();
-    if (!this.renderer) throw new Error('Cannot load textures: no renderer available');
-    return this.renderer.textureManager.loadTiledTexture(url, opts);
+    if (this.renderer) return this.renderer.textureManager.loadTiledTexture(url, opts);
+    if (this.bridge.loadTiledTexture) return this.bridge.loadTiledTexture(url, opts);
+    throw new Error('Cannot load textures: no renderer available');
   }
 
   /** Free all tiles allocated by {@link loadTiledTexture}. */
   unloadTiledTexture(tiled: TiledTexture): boolean {
     this.checkDestroyed();
-    if (!this.renderer) return false;
-    return this.renderer.textureManager.unloadTiledTexture(tiled);
+    if (this.renderer) return this.renderer.textureManager.unloadTiledTexture(tiled);
+    return this.bridge.unloadTiledTexture?.(tiled) ?? false;
   }
 
   /** Load an image into a standalone native-resolution 2D GPU texture. */
   async loadStandaloneTexture(url: string, opts?: { mipmaps?: boolean }): Promise<StandaloneTexture> {
     this.checkDestroyed();
-    if (!this.renderer) throw new Error('Cannot load textures: no renderer available');
+    if (!this.renderer) {
+      if (this.bridge.hasRemoteRenderer) {
+        throw new Error(
+          'Cannot load standalone GPUTexture in Mode A: GPUDevice lives in the Render Worker (use loadTexture or loadTiledTexture)',
+        );
+      }
+      throw new Error('Cannot load textures: no renderer available');
+    }
     return this.renderer.textureManager.loadStandaloneTexture(url, opts);
   }
 
@@ -740,8 +795,9 @@ export class Hyperion implements Disposable {
   /** Select the best pre-compressed KTX2 variant URL for the active WebGPU device. */
   selectKTX2Variant(variants: KTX2Variants): string | null {
     this.checkDestroyed();
-    if (!this.renderer) return variants.rgba8 ?? variants.fallback ?? null;
-    return this.renderer.textureManager.selectKTX2Variant(variants);
+    if (this.renderer) return this.renderer.textureManager.selectKTX2Variant(variants);
+    if (this.bridge.selectKTX2Variant) return this.bridge.selectKTX2Variant(variants);
+    return variants.rgba8 ?? variants.fallback ?? null;
   }
 
   /**
@@ -754,12 +810,14 @@ export class Hyperion implements Disposable {
     opts?: { onProgress?: (loaded: number, total: number) => void; concurrency?: number },
   ): Promise<TextureHandle[]> {
     this.checkDestroyed();
-    if (!this.renderer) throw new Error('Cannot load textures: no renderer available');
+    if (!this.renderer && !this.bridge.loadTexture) {
+      throw new Error('Cannot load textures: no renderer available');
+    }
 
     const results: TextureHandle[] = [];
     let loaded = 0;
     for (const url of urls) {
-      const handle = await this.renderer.textureManager.loadTexture(url);
+      const handle = await this.loadTexture(url);
       results.push(handle);
       loaded++;
       opts?.onProgress?.(loaded, urls.length);
@@ -807,6 +865,7 @@ export class Hyperion implements Disposable {
       this.config.canvas.width = width;
       this.config.canvas.height = height;
     }
+    this.syncRenderWorkerState();
   }
 
   /**
@@ -828,6 +887,7 @@ export class Hyperion implements Disposable {
     this.eventBus.destroy();
     void this.audioManager.destroy();
     this.physicsApi.destroy();
+    this.remoteSelection?.destroy();
     this.bridge.destroy();
     this.renderer?.destroy();
   }
@@ -859,7 +919,11 @@ export class Hyperion implements Disposable {
   compact(opts?: CompactOptions): void {
     this.checkDestroyed();
     if (opts?.textures !== false) {
-      this.renderer?.textureManager?.shrinkUnusedTiers?.();
+      if (this.renderer?.textureManager?.shrinkUnusedTiers) {
+        this.renderer.textureManager.shrinkUnusedTiers();
+      } else {
+        this.bridge.compactTextures?.();
+      }
     }
   }
 
@@ -892,20 +956,20 @@ export class Hyperion implements Disposable {
   }
 
   /**
-   * Whether per-pass GPU timing is available — needs a local renderer on a
-   * device that exposes the `timestamp-query` feature.
+   * Whether per-pass GPU timing is available — requires a WebGPU device
+   * (main-thread or Mode A Render Worker) that exposes the `timestamp-query`
+   * feature.
    *
    * Not the same thing as {@link enableProfiler}, which is a DOM overlay of CPU
    * frame stats. This one measures where the frame actually goes on the GPU.
    */
   get gpuProfilingSupported(): boolean {
-    return this.renderer?.gpuProfilingSupported ?? false;
+    return this.renderer?.gpuProfilingSupported ?? this.bridge.gpuProfilingSupported ?? false;
   }
 
   /**
    * Start measuring per-pass GPU time. Returns false when the feature is
-   * missing, and in any context without a local renderer — headless, or the
-   * main thread in Mode A, where rendering happens in the Render Worker.
+   * missing or in headless mode without any renderer.
    *
    * Read the numbers back with {@link getGpuTimings}, and quote `averageMs`
    * rather than `lastMs`: Chrome rounds GPU timestamps to 65 536 ns (65.5 us)
@@ -915,12 +979,14 @@ export class Hyperion implements Disposable {
    */
   enableGpuProfiling(): boolean {
     this.checkDestroyed();
-    return this.renderer?.enableGpuProfiling() ?? false;
+    if (this.renderer) return this.renderer.enableGpuProfiling();
+    return this.bridge.enableGpuProfiling?.() ?? false;
   }
 
   /** Stop measuring per-pass GPU time. */
   disableGpuProfiling(): void {
-    this.renderer?.disableGpuProfiling();
+    if (this.renderer) this.renderer.disableGpuProfiling();
+    else this.bridge.disableGpuProfiling?.();
   }
 
   /**
@@ -935,7 +1001,7 @@ export class Hyperion implements Disposable {
    * is {@link getGpuFrameTiming}.
    */
   getGpuTimings(): PassTiming[] {
-    return this.renderer?.getGpuTimings() ?? [];
+    return this.renderer?.getGpuTimings() ?? this.bridge.getGpuTimings?.() ?? [];
   }
 
   /**
@@ -944,23 +1010,24 @@ export class Hyperion implements Disposable {
    * the GPU, even along a dependency chain, so the span can be much less than
    * the sum of the getGpuTimings() entries. Quote `averageMs`, not `lastMs`
    * (see {@link enableGpuProfiling}). Null when profiling is off,
-   * unsupported, without a local renderer, or before the first valid frame.
+   * unsupported, headless without a renderer, or before the first valid frame.
    */
   getGpuFrameTiming(): GpuFrameTiming | null {
-    return this.renderer?.getGpuFrameTiming() ?? null;
+    return this.renderer?.getGpuFrameTiming() ?? this.bridge.getGpuFrameTiming?.() ?? null;
   }
 
   /**
-   * Access the selection manager for selecting/deselecting entities.
-   * Returns null if no renderer is available (e.g. headless mode).
+   * Access the selection manager for selecting/deselecting entities (backed by
+   * the main-thread renderer or synced to the Mode A Render Worker).
+   * Returns null in headless mode without a renderer.
    */
   get selection(): SelectionManager | null {
-    return this.renderer?.selectionManager ?? null;
+    return this.renderer?.selectionManager ?? this.remoteSelection;
   }
 
   /** GPU-compressed texture format in use, or null if unsupported. */
   get compressionFormat(): GPUTextureFormat | null {
-    return this.renderer?.textureManager.compressedFormat ?? null;
+    return this.renderer?.textureManager.compressedFormat ?? this.bridge.compressionFormat ?? null;
   }
 
   /**
@@ -972,14 +1039,16 @@ export class Hyperion implements Disposable {
    */
   enableOutlines(options: OutlineOptions): void {
     this.checkDestroyed();
-    if (!this.renderer) throw new Error('Cannot enable outlines: no renderer available');
-    this.renderer.enableOutlines(options);
+    if (this.renderer) this.renderer.enableOutlines(options);
+    else if (this.bridge.setOutlines) this.bridge.setOutlines(true, options);
+    else throw new Error('Cannot enable outlines: no renderer available');
   }
 
   /** Disable selection outlines while keeping any active bloom intact. */
   disableOutlines(): void {
     this.checkDestroyed();
-    this.renderer?.disableOutlines();
+    if (this.renderer) this.renderer.disableOutlines();
+    else this.bridge.setOutlines?.(false);
   }
 
   /**
@@ -990,14 +1059,16 @@ export class Hyperion implements Disposable {
    */
   enableBloom(config?: BloomConfig): void {
     this.checkDestroyed();
-    if (!this.renderer) throw new Error('Cannot enable bloom: no renderer available');
-    this.renderer.enableBloom(config);
+    if (this.renderer) this.renderer.enableBloom(config);
+    else if (this.bridge.setBloom) this.bridge.setBloom(true, config);
+    else throw new Error('Cannot enable bloom: no renderer available');
   }
 
   /** Disable bloom post-processing while keeping outlines and FinalCompositePass intact. */
   disableBloom(): void {
     this.checkDestroyed();
-    this.renderer?.disableBloom();
+    if (this.renderer) this.renderer.disableBloom();
+    else this.bridge.setBloom?.(false);
   }
 
   /**
@@ -1008,7 +1079,8 @@ export class Hyperion implements Disposable {
    */
   recompileShader(passName: string, shaderCode: string): void {
     this.checkDestroyed();
-    this.renderer?.recompileShader(passName, shaderCode);
+    if (this.renderer) this.renderer.recompileShader(passName, shaderCode);
+    else this.bridge.recompileShader?.(passName, shaderCode);
   }
 
   /**
@@ -1018,13 +1090,14 @@ export class Hyperion implements Disposable {
    *
    * @param config - Partial config merged with DEFAULT_PARTICLE_CONFIG
    * @param entityId - Optional external entity ID to track position from
-   * @returns ParticleHandle for later destruction, or null if no renderer (Mode A)
+   * @returns ParticleHandle for later destruction, or null if headless
    */
   createParticleEmitter(config: Partial<ParticleEmitterConfig>, entityId?: number): ParticleHandle | null {
     this.checkDestroyed();
-    if (!this.renderer) return null;
     const merged = { ...DEFAULT_PARTICLE_CONFIG, ...config };
-    return this.renderer.particleSystem.createEmitter(merged, entityId);
+    if (this.renderer) return this.renderer.particleSystem.createEmitter(merged, entityId);
+    if (this.bridge.createParticleEmitter) return this.bridge.createParticleEmitter(merged, entityId);
+    return null;
   }
 
   /**
@@ -1033,7 +1106,27 @@ export class Hyperion implements Disposable {
    */
   destroyParticleEmitter(handle: ParticleHandle | null): void {
     this.checkDestroyed();
-    if (handle !== null) this.renderer?.particleSystem.destroyEmitter(handle);
+    if (handle === null) return;
+    if (this.renderer) this.renderer.particleSystem.destroyEmitter(handle);
+    else this.bridge.destroyParticleEmitter?.(handle);
+  }
+
+  /** Flush camera, immediate overrides, and lighting quality updates to Render Worker / local renderer. */
+  private syncRenderWorkerState(): void {
+    if (this.bridge.setCameraViewProjection && this.camera.version !== this.lastCameraVersion) {
+      this.lastCameraVersion = this.camera.version;
+      this.bridge.setCameraViewProjection(this.camera.viewProjection);
+    }
+    if (this.bridge.setImmediateOverrides && this.immediateState.version !== this.lastImmediateVersion) {
+      this.lastImmediateVersion = this.immediateState.version;
+      this.bridge.setImmediateOverrides(this.immediateState.entries());
+    }
+    if (this.lightingApi._needsRebuild) {
+      const quality = this.lightingApi.quality;
+      if (this.renderer) this.renderer.setLightingQuality(quality);
+      else this.bridge.setLightingQuality?.(quality);
+      this.lightingApi._clearRebuildFlag();
+    }
   }
 
   /** Per-frame tick: advance the ECS then render if state is available. */
@@ -1081,14 +1174,8 @@ export class Hyperion implements Disposable {
       });
     }
 
-    // Quality is renderer-side only: nothing crosses the ring buffer for it.
-    // In Mode A the renderer is in the render worker, reached via the bridge.
-    if (this.lightingApi._needsRebuild) {
-      const quality = this.lightingApi.quality;
-      if (this.renderer) this.renderer.setLightingQuality(quality);
-      else this.bridge.setLightingQuality?.(quality);
-      this.lightingApi._clearRebuildFlag();
-    }
+    // Flush camera, immediate overrides, and lighting quality before rendering / worker sync.
+    this.syncRenderWorkerState();
     // An empty world renders too: the frame is the clear. Skipping it left the
     // last image on screen after the last entity was destroyed.
     if (this.renderer && state) {

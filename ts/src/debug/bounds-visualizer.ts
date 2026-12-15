@@ -89,14 +89,30 @@ export function boundsVisualizerPlugin(options?: BoundsVisualizerOptions): Hyper
     version: '0.1.0',
 
     install(ctx: PluginContext): PluginCleanup | void {
-      // Graceful degrade if no renderer
-      if (!ctx.rendering || !ctx.gpu) return;
+      const engine = ctx.engine as { input?: { onKey(key: string, fn: (code: string) => void): () => void } };
+
+      // Mode A worker-side overlay path (Render Worker holds the GPUDevice).
+      if (!ctx.rendering || !ctx.gpu) {
+        if (!ctx.setDebugOverlay) return;
+        let enabled = true;
+        let unsubKey: (() => void) | undefined;
+        if (engine.input?.onKey) {
+          unsubKey = engine.input.onKey(opts.toggleKey, () => {
+            enabled = !enabled;
+            ctx.setDebugOverlay?.('bounds-visualizer', enabled, opts.maxEntities);
+          });
+        }
+        ctx.setDebugOverlay('bounds-visualizer', true, opts.maxEntities);
+        return () => {
+          ctx.setDebugOverlay?.('bounds-visualizer', false);
+          unsubKey?.();
+        };
+      }
 
       const pass = new BoundsVisualizerPass(opts.maxEntities);
       let enabled = true;
 
       // Toggle via keyboard
-      const engine = ctx.engine as { input?: { onKey(key: string, fn: (code: string) => void): () => void } };
       let unsubKey: (() => void) | undefined;
       if (engine.input?.onKey) {
         unsubKey = engine.input.onKey(opts.toggleKey, () => {

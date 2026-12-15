@@ -3,7 +3,7 @@ import type { EntityHandle } from '../entity-handle';
 import type { TextureHandle } from '../types';
 import type { TestReporter } from './types';
 import { encodePng, fillerUrl, pngDataUrl } from './lighting-sprite';
-import { fmt, fitView, frames, gpuErrorWitness, near, pixelCheck, reportTextureLoadFailure, type Rgba } from './probe-checks';
+import { canvasExtent, fmt, fitView, frames, gpuErrorWitness, near, pixelCheck, reportTextureLoadFailure, type Rgba } from './probe-checks';
 
 const SPRITE_SUB_CENTER: [number, number] = [0, 120];
 const BACKGROUND = 0.067;
@@ -212,8 +212,9 @@ export async function runSpriteChecks(
     await frames(4);
     await pixelCheck(reporter, 'Entity visibility (hide/show + picking)', engine, async (probe) => {
       const canvas = document.querySelector('canvas');
-      const px = (canvas?.width ?? 2) * 0.5;
-      const py = (canvas?.height ?? 2) * 0.5;
+      const [cw, ch] = canvasExtent(engine, canvas, 2);
+      const px = cw * 0.5;
+      const py = ch * 0.5;
 
       const [shown1] = await probe('scene-hdr', [[cx, cy]]);
       const pick1 = engine.picking.hitTest(px, py);

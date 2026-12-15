@@ -283,14 +283,13 @@ describe('untexturedSpriteMessage', () => {
       expect(message).toContain('no texture load in flight');
       expect(message).toContain('const cookie = await engine.loadTexture(url)');
       expect(message).toMatch(/rejected/);
-      expect(message).toMatch(/Mode A/);
     }
   });
 
   it('says what counts as no texture since the used layers count (sub-decision 4 (c)): an index this renderer did not load', () => {
     for (const ids of [[], [42]]) {
       const message = untexturedSpriteMessage(ids);
-      expect(message).toContain('no texture this renderer loaded (index 0, the reserved layer 0, or a handle from another session, a tape, a snapshot or Mode A)');
+      expect(message).toContain('no texture this renderer loaded (index 0, the reserved layer 0, or a handle from another session, a tape, or a snapshot)');
       expect(message).toContain('a handle is valid only in the session that loaded it');
     }
   });

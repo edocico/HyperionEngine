@@ -134,14 +134,43 @@ export function gpuErrorWitness(engine: Hyperion, name = 'harness-gpu-error-witn
     },
   });
   if (!installed.device) {
-    engine.unuse(name);
-    return null;
+    const unsubWorker = engine.debug?.onGpuUncapturedError?.((msg) => {
+      count++;
+      if (messages.length < 10) messages.push(msg);
+    });
+    if (!unsubWorker) {
+      engine.unuse(name);
+      return null;
+    }
+    return {
+      get count() { return count; },
+      get messages() { return messages; },
+      stop: () => {
+        unsubWorker();
+        engine.unuse(name);
+      },
+    };
   }
   return {
     get count() { return count; },
     get messages() { return messages; },
     stop: () => engine.unuse(name),
   };
+}
+
+/**
+ * Logical canvas pixel size `[width, height]`. Reads `engine.viewportSize` first
+ * because DOM `canvas.width/height` freeze at their pre-transfer dimensions after
+ * `transferControlToOffscreen()` in Mode A.
+ */
+export function canvasExtent(
+  engine: { readonly viewportSize?: readonly [number, number] },
+  canvas?: { readonly width?: number; readonly height?: number } | null,
+  fallback = 0,
+): readonly [number, number] {
+  const vp = engine.viewportSize;
+  if (vp && vp[0] > 0 && vp[1] > 0) return vp;
+  return [canvas?.width ?? fallback, canvas?.height ?? fallback];
 }
 
 export function near(value: number, want: number, tolerance: number): boolean {

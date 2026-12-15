@@ -45,10 +45,9 @@ export function detectCapabilities(): Capabilities {
 }
 
 export function selectExecutionMode(caps: Capabilities): ExecutionMode {
-  // P8a temporary deviation from hyperion-masterplan.md (lines 45, 114-116):
-  // default 'auto' to Mode B (PartialIsolation) until P8b finishes Mode A
-  // worker lifecycle and ring-buffer hardening. Mode A remains opt-in via
-  // preferredMode: 'A'.
+  if (caps.sharedArrayBuffer && caps.offscreenCanvas && caps.webgpuInWorker) {
+    return ExecutionMode.FullIsolation;
+  }
   if (caps.sharedArrayBuffer && caps.webgpu) {
     return ExecutionMode.PartialIsolation;
   }

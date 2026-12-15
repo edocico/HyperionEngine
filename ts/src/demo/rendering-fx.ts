@@ -2,7 +2,7 @@
 import type { Hyperion } from '../hyperion';
 import type { DemoSection, TestReporter } from './types';
 import type { EntityHandle } from '../entity-handle';
-import { pixelCheck, near, fmt, frames } from './probe-checks';
+import { pixelCheck, near, fmt, frames, canvasExtent } from './probe-checks';
 
 const entities: EntityHandle[] = [];
 
@@ -30,7 +30,10 @@ const section: DemoSection = {
     await frames(4);
 
     const canvas = document.getElementById('canvas') as HTMLCanvasElement | null;
-    const worldPerPx = () => 2 / engine.cam.viewProjection[5] / Math.max(1, canvas?.height ?? 1);
+    const worldPerPx = () => {
+      const [, ch] = canvasExtent(engine, canvas, 1);
+      return 2 / engine.cam.viewProjection[5] / Math.max(1, ch);
+    };
     const [qx, qy] = at(0, 0);
     const [x1, y1] = at(0, 1);
     const outside = (px: number): [number, number] => [qx + 0.5 + px * worldPerPx(), qy];
@@ -209,8 +212,8 @@ const section: DemoSection = {
     }
 
     // ── 6. Resize (with Outline + Bloom active) ──────────────────────────────
-    const origW = canvas?.width ?? 1280;
-    const origH = canvas?.height ?? 720;
+    const [origW, origH] = canvasExtent(engine, canvas, 1280);
+    const restoreH = origH || 720;
     try {
       engine.selection?.select(entities[0].id);
       engine.enableBloom({ threshold: 0.8, intensity: 0.4 });
@@ -231,19 +234,19 @@ const section: DemoSection = {
           const pxSmall = 1.5 * worldPerPx();
           [smallRing] = await probe('swapchain', [[qx + 0.5 + pxSmall, qy]]);
         } finally {
-          engine.resize(origW, origH);
+          engine.resize(origW, restoreH);
         }
         await frames(4);
         const restored = await sizeOf();
         const ok = small[0] === 800 && small[1] === 600 && isOrangeRing(smallRing) &&
-          restored[0] === origW && restored[1] === origH;
+          restored[0] === origW && restored[1] === restoreH;
         return {
           ok,
           detail: `scene-hdr ${small.join('x')} (ring ${fmt(smallRing.slice(0, 3))}), restored ${restored.join('x')}`,
         };
       });
     } catch (err) {
-      engine.resize(origW, origH);
+      engine.resize(origW, restoreH);
       recordError('Resize (with Outline + Bloom active)', err);
     } finally {
       try { engine.disableBloom(); } catch { /* ignore */ }

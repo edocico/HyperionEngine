@@ -23,7 +23,7 @@ import type { TextureHandle } from '../types';
 import type { TransparentSortReadback } from '../render/transparent-sort-probe';
 import { worldToUv } from '../render/debug-probe';
 import { nextFrameStamp } from '../render/frame-inputs';
-import { pixelCheck, fmt, frames, fitView, reportTextureLoadFailure, PROBE_TIMEOUT_MS, type Rgba } from './probe-checks';
+import { pixelCheck, fmt, frames, fitView, reportTextureLoadFailure, canvasExtent, PROBE_TIMEOUT_MS, type Rgba } from './probe-checks';
 import { verifySortReadback, sameIdOrder, readSortFrame } from './transparent-sort-checks';
 import { straight, composite, measuredLayer, backToFront, expectedOverlap, maxChannelDiff, type Layer, type Rgb } from './blend-expect';
 
@@ -192,8 +192,7 @@ export async function checkTransparentDepth(engine: Hyperion, reporter: TestRepo
 
   fitView(engine, ORDER_X, ORDER_Y, 9);
   const canvas = document.getElementById('canvas') as HTMLCanvasElement | null;
-  const width = canvas?.width ?? 1;
-  const height = canvas?.height ?? 1;
+  const [width, height] = canvasExtent(engine, canvas, 1);
   const vp = engine.cam.viewProjection;
   // Cells a whole number of pixels apart: the textured quads of cells 1, 2 and
   // 3 then sample the same texel at their probe points.
@@ -596,8 +595,7 @@ const section: DemoSection = {
   async setup(engine: Hyperion, reporter: TestReporter) {
     fitView(engine, BLOCK_X + GAP / 2, 0, GAP / 2 + CELL * 1.5 + 1.5);
     const canvas = document.getElementById('canvas') as HTMLCanvasElement | null;
-    const width = canvas?.width ?? 1;
-    const height = canvas?.height ?? 1;
+    const [width, height] = canvasExtent(engine, canvas, 1);
     const vp = engine.cam.viewProjection;
     // The twin offset, rounded to whole pixels: sampled at matching texel
     // centres, the two blocks must then agree texel for texel.
@@ -718,9 +716,8 @@ const section: DemoSection = {
           }
         }
       }
-      // Both Mode B and Mode C upload deltas through the scatter pass; Mode A
-      // runs the scatter inside its render worker where readTransforms is unavailable.
-      const needScatter = engine.mode === 'B' || engine.mode === 'C';
+      // Mode A/B/C all upload deltas through the scatter pass (P6 + P8b).
+      const needScatter = engine.mode === 'A' || engine.mode === 'B' || engine.mode === 'C';
       return {
         ok: worst < 1e-5 && (!needScatter || scatterFrames > 0),
         detail: `${frameCount} frames, ${scatterFrames} via scatter (Mode ${engine.mode}); worst GPU/CPU difference ${worst.toExponential(1)}`,
