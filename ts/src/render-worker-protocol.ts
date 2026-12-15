@@ -46,7 +46,7 @@ export type RemoteDebugOverlayKind = 'physics-debug' | 'bounds-visualizer';
 
 /** Inbound command channel messages (Main Thread -> Render Worker). */
 export type RenderWorkerInMessage =
-  | { readonly type: 'prepare' }
+  | { readonly type: 'prepare'; readonly powerPreference?: GPUPowerPreference }
   | {
       readonly type: 'attach-canvas';
       readonly canvas: OffscreenCanvas;

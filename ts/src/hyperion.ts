@@ -237,6 +237,8 @@ export class Hyperion implements Disposable {
       commandBufferSize: config.commandBufferSize,
       backpressure: config.backpressure,
       onOverflow: config.onOverflow,
+      onWorkerTimeout: config.onWorkerTimeout,
+      powerPreference: config.powerPreference,
       maxEntities: config.maxEntities,
     };
 
@@ -254,7 +256,9 @@ export class Hyperion implements Disposable {
           }
           // Quick adapter check — transferControlToOffscreen is irreversible,
           // so verify WebGPU works before committing the canvas to a worker.
-          const adapter = await navigator.gpu?.requestAdapter();
+          const adapter = await navigator.gpu?.requestAdapter(
+            config.powerPreference ? { powerPreference: config.powerPreference } : undefined,
+          );
           if (!adapter) {
             degradeReasons.push('No WebGPU adapter on main thread');
             console.warn('[Hyperion] No WebGPU adapter on main thread, skipping Mode A');
@@ -330,6 +334,7 @@ export class Hyperion implements Disposable {
           config.scatterThreshold,
           undefined,
           config.maxEntities,
+          config.powerPreference,
         );
       } catch {
         renderer = null;

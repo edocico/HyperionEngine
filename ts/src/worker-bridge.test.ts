@@ -1626,4 +1626,47 @@ describe('P8b Mode A RenderWorker Command Channel, SAB growth, RPC lifecycle, an
       vi.useRealTimers();
     }
   });
+
+  it('suppresses W1 timeout when idle or acked, fires onWorkerTimeout(1) on stalled ticks, suppresses W2 while hidden, and forwards powerPreference (R2, R3)', async () => {
+    vi.useFakeTimers();
+    try {
+      const onWorkerTimeout = vi.fn();
+      const { bridge, ecs, render } = bootModeABridge({
+        onWorkerTimeout,
+        powerPreference: 'low-power',
+      });
+      const prepareCall = render.postMessage.mock.calls.find(
+        (c) => (c[0] as { type: string }).type === 'prepare',
+      );
+      expect(prepareCall?.[0]).toEqual({ type: 'prepare', powerPreference: 'low-power' });
+
+      ecs.deliver({ type: 'ready', features: { physics2d: false, devTools: false, physicsDebug: false } });
+      render.deliver({ type: 'prepared' });
+      render.deliver({ type: 'ready' });
+      await bridge.ready();
+
+      // Hide document so W2 RAF throttling does not fire timeout while checking W1
+      vi.stubGlobal('document', { visibilityState: 'hidden' });
+
+      // 5 seconds idle (no tick() called) -> W1 timeout must NEVER fire
+      vi.advanceTimersByTime(5000);
+      expect(onWorkerTimeout).not.toHaveBeenCalled();
+
+      // Send ticks that get acked -> W1 timeout still must not fire
+      bridge.tick(1 / 60);
+      ecs.deliver({ type: 'tick-done', seq: 1, tickCount: 1 });
+      vi.advanceTimersByTime(4000);
+      expect(onWorkerTimeout).not.toHaveBeenCalled();
+
+      // Send a tick that never gets acked (W1 heartbeat never advances) -> fires onWorkerTimeout(1) after 3s
+      bridge.tick(1 / 60);
+      vi.advanceTimersByTime(3000);
+      expect(onWorkerTimeout).toHaveBeenCalledTimes(1);
+      expect(onWorkerTimeout).toHaveBeenCalledWith(1);
+
+      bridge.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

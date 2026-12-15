@@ -154,3 +154,19 @@ describe('physics build option (step 8b, Task 7)', () => {
     }
   });
 });
+
+describe('powerPreference and onWorkerTimeout config options (R2, R3)', () => {
+  const canvas = {} as HTMLCanvasElement;
+
+  it('accepts undefined, low-power, and high-performance powerPreference and rejects invalid strings', () => {
+    expect(validateConfig({ canvas }).powerPreference).toBeUndefined();
+    expect(validateConfig({ canvas, powerPreference: 'low-power' }).powerPreference).toBe('low-power');
+    expect(validateConfig({ canvas, powerPreference: 'high-performance' }).powerPreference).toBe('high-performance');
+    expect(() => validateConfig({ canvas, powerPreference: 'invalid' as never })).toThrow(/powerPreference/);
+  });
+
+  it('forwards onWorkerTimeout callback onto ResolvedConfig', () => {
+    const onWorkerTimeout = () => {};
+    expect(validateConfig({ canvas, onWorkerTimeout }).onWorkerTimeout).toBe(onWorkerTimeout);
+  });
+});

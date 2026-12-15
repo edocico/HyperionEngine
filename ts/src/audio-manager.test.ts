@@ -236,4 +236,50 @@ describe('AudioManager lifecycle', () => {
     const h = await am.load('test.mp3');
     expect(() => am.unload(h)).not.toThrow();
   });
+
+  it('exposes audio.state, skips pre-gesture suspend(), and auto-unlocks on first gesture (R5)', async () => {
+    const listeners = new Map<string, Set<EventListener>>();
+    const unlockTarget = {
+      addEventListener: vi.fn((type: string, fn: EventListener) => {
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type)!.add(fn);
+      }),
+      removeEventListener: vi.fn((type: string, fn: EventListener) => {
+        listeners.get(type)?.delete(fn);
+      }),
+    } as unknown as EventTarget;
+
+    const ctx = mockAudioContext();
+    ctx.state = 'suspended';
+    ctx.resume = vi.fn(async () => { ctx.state = 'running'; });
+    const am = new AudioManager({ contextFactory: () => ctx as any, unlockTarget });
+
+    expect(am.state).toBe('uninitialized');
+    am.init();
+    expect(am.state).toBe('suspended');
+
+    // Pre-gesture suspend() resolves immediately WITHOUT calling ctx.suspend()
+    await am.suspend();
+    expect(ctx.suspend).not.toHaveBeenCalled();
+
+    // Gesture does NOT auto-resume while user explicitly requested suspend()
+    for (const fn of listeners.get('pointerdown') ?? []) fn({} as Event);
+    await Promise.resolve();
+    expect(ctx.resume).not.toHaveBeenCalled();
+
+    // After resume() clears userSuspended, first gesture resumes suspended context & detaches listeners
+    await am.resume();
+    expect(am.state).toBe('running');
+    expect(listeners.get('pointerdown')?.size ?? 0).toBe(0);
+
+    // Destroy detaches any armed listeners cleanly
+    const ctx2 = mockAudioContext();
+    ctx2.state = 'suspended';
+    const am2 = new AudioManager({ contextFactory: () => ctx2 as any, unlockTarget });
+    am2.init();
+    expect((listeners.get('keydown')?.size ?? 0)).toBeGreaterThan(0);
+    await am2.destroy();
+    expect(listeners.get('keydown')?.size ?? 0).toBe(0);
+    expect(am2.state).toBe('uninitialized');
+  });
 });

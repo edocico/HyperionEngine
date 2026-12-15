@@ -5,12 +5,19 @@ import {
 } from './ring-buffer';
 
 export interface SupervisorConfig {
-  onTimeout?: (workerId: number) => void;
+  onTimeout?: (workerId: 1 | 2) => void;
   onModeChange?: (from: string, to: string, reason: string) => void;
   checkIntervalMs?: number;
   maxMissedBeats?: number;
   /** Monitor worker 2 (Render Worker) heartbeat in addition to worker 1 (ECS). */
   monitorRenderWorker?: boolean;
+}
+
+export interface SupervisorCheckOptions {
+  /** Whether Worker 1 (ECS) had expected work since the last check (ticks sent or in flight). Default true. */
+  readonly w1Expected?: boolean;
+  /** Whether Worker 2 (Render) had expected RAF heartbeats (page visible). Default true. */
+  readonly w2Expected?: boolean;
 }
 
 /**
@@ -27,7 +34,7 @@ export class WorkerSupervisor {
   private missedBeatsW2: number = 0;
   private timedOutW2 = false;
   private maxMissed: number;
-  private onTimeout?: (workerId: number) => void;
+  private onTimeout?: (workerId: 1 | 2) => void;
 
   constructor(sab: SharedArrayBuffer, config: SupervisorConfig) {
     this.header = new Int32Array(sab, 0, 8); // 32-byte header = 8 i32 slots
@@ -47,10 +54,16 @@ export class WorkerSupervisor {
     this.lastHeartbeatW2 = Atomics.load(this.header, HEARTBEAT_W2_OFFSET);
   }
 
-  check(): void {
+  check(opts?: SupervisorCheckOptions): void {
+    const w1Expected = opts?.w1Expected ?? true;
+    const w2Expected = opts?.w2Expected ?? true;
+
     if (!this.timedOut) {
       const current = Atomics.load(this.header, HEARTBEAT_W1_OFFSET);
-      if (current === this.lastHeartbeat) {
+      if (!w1Expected) {
+        this.missedBeats = 0;
+        this.lastHeartbeat = current;
+      } else if (current === this.lastHeartbeat) {
         this.missedBeats++;
         if (this.missedBeats >= this.maxMissed) {
           this.timedOut = true;
@@ -63,7 +76,10 @@ export class WorkerSupervisor {
     }
     if (this.monitorW2 && !this.timedOutW2) {
       const currentW2 = Atomics.load(this.header, HEARTBEAT_W2_OFFSET);
-      if (currentW2 === this.lastHeartbeatW2) {
+      if (!w2Expected) {
+        this.missedBeatsW2 = 0;
+        this.lastHeartbeatW2 = currentW2;
+      } else if (currentW2 === this.lastHeartbeatW2) {
         this.missedBeatsW2++;
         if (this.missedBeatsW2 >= this.maxMissed) {
           this.timedOutW2 = true;

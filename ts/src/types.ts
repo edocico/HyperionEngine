@@ -117,6 +117,10 @@ export interface HyperionConfig {
   /** Called on any flush that overflows the ring buffer, with `droppedCount + pendingCount`. */
   onOverflow?: (count: number) => void;
   onDeviceLost?: (reason: string) => void;
+  /** Called if Worker 1 (ECS) or Worker 2 (Render) misses `maxMissedBeats` expected heartbeats. */
+  onWorkerTimeout?: (workerId: 1 | 2) => void;
+  /** WebGPU adapter power preference (`'low-power'` or `'high-performance'`). */
+  powerPreference?: GPUPowerPreference;
   /** Dirty ratio threshold for scatter upload vs full upload. Default 0.3 */
   scatterThreshold?: number;
   /**
@@ -161,6 +165,8 @@ export interface ResolvedConfig {
   onModeChange?: (from: string, to: string, reason: string) => void;
   onOverflow?: (count: number) => void;
   onDeviceLost?: (reason: string) => void;
+  onWorkerTimeout?: (workerId: 1 | 2) => void;
+  powerPreference?: GPUPowerPreference;
   scatterThreshold: number;
   physicsConfig: ResolvedPhysicsConfig;
   physics: false | '2d';
@@ -255,6 +261,16 @@ export function validateConfig(config: HyperionConfig): ResolvedConfig {
   if (physics !== false && physics !== '2d') {
     throw new Error(`Invalid physics option '${String(physics)}': expected false or '2d'`);
   }
+  const powerPreference = config.powerPreference;
+  if (
+    powerPreference !== undefined
+    && powerPreference !== 'low-power'
+    && powerPreference !== 'high-performance'
+  ) {
+    throw new Error(
+      `Invalid powerPreference '${String(powerPreference)}': expected 'low-power' or 'high-performance'`,
+    );
+  }
   return {
     canvas: config.canvas,
     maxEntities,
@@ -264,6 +280,8 @@ export function validateConfig(config: HyperionConfig): ResolvedConfig {
     onModeChange: config.onModeChange,
     onOverflow: config.onOverflow,
     onDeviceLost: config.onDeviceLost,
+    onWorkerTimeout: config.onWorkerTimeout,
+    powerPreference,
     scatterThreshold,
     physicsConfig: resolvePhysicsConfig(config.physicsConfig),
     physics,

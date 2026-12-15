@@ -22,7 +22,7 @@ export type { RenderWorkerInMessage, RenderWorkerOutMessage };
 
 export interface RenderWorkerRuntimeDeps {
   readonly post: (msg: RenderWorkerOutMessage, transfer?: Transferable[]) => void;
-  readonly acquireDevice: () => Promise<AcquiredWebGpuDevice>;
+  readonly acquireDevice: (powerPreference?: GPUPowerPreference) => Promise<AcquiredWebGpuDevice>;
   readonly createRenderer: (
     canvas: OffscreenCanvas,
     onDeviceLost?: (reason: string) => void,
@@ -355,7 +355,7 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
     switch (msg.type) {
       case 'prepare': {
         try {
-          preAcquired = await deps.acquireDevice();
+          preAcquired = await deps.acquireDevice(msg.powerPreference);
           deps.post({ type: 'prepared' });
         } catch (e) {
           preAcquired = undefined;

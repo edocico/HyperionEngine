@@ -297,8 +297,12 @@ export interface AcquiredWebGpuDevice {
  * Acquire a WebGPU adapter and device cleanly without touching any canvas.
  * Mode A calls this in Phase 1 (`prepare`) before `transferControlToOffscreen()`.
  */
-export async function acquireWebGpuDevice(): Promise<AcquiredWebGpuDevice> {
-  const adapter = await navigator.gpu?.requestAdapter();
+export async function acquireWebGpuDevice(
+  powerPreference?: GPUPowerPreference,
+): Promise<AcquiredWebGpuDevice> {
+  const adapter = await navigator.gpu?.requestAdapter(
+    powerPreference ? { powerPreference } : undefined,
+  );
   if (!adapter) throw new Error("No WebGPU adapter");
   const adapterDescription = describeAdapter(adapter.info);
   if (adapterDescription.fallback) console.warn(adapterDescription.message);
@@ -374,11 +378,12 @@ export async function createRenderer(
   scatterThreshold?: number,
   preAcquired?: AcquiredWebGpuDevice,
   maxEntities: number = MAX_GPU_ENTITIES,
+  powerPreference?: GPUPowerPreference,
 ): Promise<Renderer> {
   const gpuCap = normalizeMaxEntities(maxEntities);
   // --- 1. Initialize WebGPU ---
   const { device, compressedFormat, useSubgroups, hasSubgroupId, timestampSupported } =
-    preAcquired ?? (await acquireWebGpuDevice());
+    preAcquired ?? (await acquireWebGpuDevice(powerPreference));
 
   let destroyed = false;
   wireDeviceLostHandler(device, onDeviceLost, () => destroyed);
