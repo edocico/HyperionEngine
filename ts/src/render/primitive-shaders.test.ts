@@ -732,3 +732,132 @@ describe('boxshadow_box2d', () => {
     expect(softOuter).toBeLessThan(0.5);
   });
 });
+
+// Evaluate msdf_shade's actual WGSL math (with mocked sampleTier / dpdx / dpdy)
+// so tests catch NaN division on degenerate quads or missing unitRange clamps.
+function evalWgslMsdfShade(
+  src: string,
+  opts: {
+    prim4: number;
+    msdf: [number, number, number];
+    dpdxUv: [number, number];
+    dpdyUv: [number, number];
+    color?: [number, number, number];
+  },
+): [number, number, number, number] | 'discard' {
+  const code = stripComments(src);
+  const medianBody = functionBody(code, 'msdf_median3')!;
+  const shadeBody = functionBody(code, 'msdf_shade')!;
+  const color = opts.color ?? [1, 1, 1];
+  const primParams = [0, 0, 1, 1, opts.prim4, color[0], color[1], color[2]];
+
+  const evalMedian = (r: number, g: number, b: number): number => {
+    const fn = new Function('r', 'g', 'b', 'min', 'max', medianBody.replace(/\breturn\b/, 'return ')) as (
+      r: number, g: number, b: number, min: typeof Math.min, max: typeof Math.max,
+    ) => number;
+    return fn(r, g, b, Math.min, Math.max);
+  };
+
+  // Transpile the small WGSL subset of msdf_shade into JS while preserving
+  // exact arithmetic (including 0 / 0 -> NaN) and control flow.
+  const jsBody = shadeBody
+    .replace(/\blet\s+/g, 'const ')
+    .replace(/\b(\d+)u\b/g, '$1')
+    .replace(/\bin\b/g, 'vIn')
+    .replace(/\bdiscard\s*;/g, "return 'discard';")
+    .replace(/dpdx\(vIn\.uv\.x\)/g, String(opts.dpdxUv[0]))
+    .replace(/dpdy\(vIn\.uv\.x\)/g, String(opts.dpdyUv[0]))
+    .replace(/dpdx\(vIn\.uv\.y\)/g, String(opts.dpdxUv[1]))
+    .replace(/dpdy\(vIn\.uv\.y\)/g, String(opts.dpdyUv[1]));
+
+  const vec2f = (x: number, y = x): { x: number; y: number } => ({ x, y });
+  const vec4f = (r: number, g: number, b: number, a: number): [number, number, number, number] => [r, g, b, a];
+  const length = (v: { x: number; y: number }) => Math.hypot(v.x, v.y);
+  const clamp = (x: number, lo: number, hi: number) => Math.min(Math.max(x, lo), hi);
+  const sampleTier = () => ({ r: opts.msdf[0], g: opts.msdf[1], b: opts.msdf[2] });
+  const msdf_median3 = evalMedian;
+  const inVertex = {
+    entityIdx: 0,
+    uv: { x: opts.dpdxUv[0], y: opts.dpdxUv[1] },
+  };
+
+  const fn = new Function(
+    'vIn',
+    'primParams',
+    'sampleTier',
+    'msdf_median3',
+    'vec2f',
+    'vec4f',
+    'length',
+    'max',
+    'min',
+    'clamp',
+    jsBody,
+  ) as (
+    inV: typeof inVertex,
+    pp: number[],
+    st: typeof sampleTier,
+    m3: typeof msdf_median3,
+    v2: typeof vec2f,
+    v4: typeof vec4f,
+    len: typeof length,
+    mx: typeof Math.max,
+    mn: typeof Math.min,
+    cl: typeof clamp,
+  ) => [number, number, number, number] | 'discard';
+
+  return fn(
+    inVertex,
+    primParams,
+    sampleTier,
+    msdf_median3,
+    vec2f,
+    vec4f,
+    length,
+    Math.max,
+    Math.min,
+    clamp,
+  );
+}
+
+describe('msdf_shade', () => {
+  const msdfLib = pieces.libraries[RenderPrimitiveType.SDFGlyph];
+
+  it('documents primParams[4] as unitRange = distanceRange / atlasSize', () => {
+    expect(msdfLib).toMatch(/\[4\]\s*=\s*unitRange\b[^\n]*unitRange\s*=\s*distanceRange\s*\/\s*atlasSize/);
+  });
+
+  it('clamps unitRange with max(primParams[...], 1e-4) and avgScreenTexSize with max(..., 1e-6)', () => {
+    const body = stripComments(functionBody(msdfLib, 'msdf_shade')!);
+    expect(body).toMatch(/\blet\s+unitRange\s*=\s*max\s*\(\s*primParams\s*\[\s*base\s*\+\s*4u\s*\]\s*,\s*1e-4\s*\)\s*;/);
+    expect(body).toMatch(/\blet\s+avgScreenTexSize\s*=\s*max\s*\(\s*0\.5\s*\*\s*\(\s*screenTexSize\.x\s*\+\s*screenTexSize\.y\s*\)\s*,\s*1e-6\s*\)\s*;/);
+  });
+
+  it('produces finite non-NaN opacity on degenerate quads (dpdx == 0, dpdy == 0) and clamps zero unitRange', () => {
+    // At sd == 0.5 with zero screen-space derivatives, 0.0 / 0.0 would yield NaN without max(..., 1e-6).
+    const atEdge = evalWgslMsdfShade(msdfLib, {
+      prim4: 4 / 512,
+      msdf: [0.5, 0.5, 0.5],
+      dpdxUv: [0, 0],
+      dpdyUv: [0, 0],
+    });
+    expect(atEdge).not.toBe('discard');
+    if (atEdge !== 'discard') {
+      expect(Number.isFinite(atEdge[3])).toBe(true);
+      expect(atEdge[3]).toBeCloseTo(0.5, 5);
+    }
+
+    // With primParams[4] == 0 and sd > 0.5 on a degenerate quad, max(primParams[4], 1e-4) drives opacity to 1.0.
+    const zeroRange = evalWgslMsdfShade(msdfLib, {
+      prim4: 0,
+      msdf: [0.8, 0.8, 0.8],
+      dpdxUv: [0, 0],
+      dpdyUv: [0, 0],
+    });
+    expect(zeroRange).not.toBe('discard');
+    if (zeroRange !== 'discard') {
+      expect(Number.isFinite(zeroRange[3])).toBe(true);
+      expect(zeroRange[3]).toBeCloseTo(1.0, 5);
+    }
+  });
+});

@@ -1,7 +1,7 @@
 // MSDF text (type 2, prefix msdf_): median(r,g,b) SDF with screen-pixel-range AA.
 // PrimParams layout for SDFGlyph (type 2):
 //   [0]=atlasU0, [1]=atlasV0, [2]=atlasU1, [3]=atlasV1  — atlas UV rect
-//   [4]=screenPxRange  — SDF range in screen pixels
+//   [4]=unitRange      — SDF range in atlas UV units (unitRange = distanceRange / atlasSize)
 //   [5]=colorR, [6]=colorG, [7]=colorB  — text color
 // A library of the primitive modules: see prelude.wgsl.
 
@@ -30,7 +30,7 @@ fn msdf_vs(position: vec3f, entityIdx: u32) -> VertexOutput {
 // the shadow of exactly the outline it draws.
 fn msdf_shade(in: VertexOutput) -> vec4f {
     let base = in.entityIdx * 8u;
-    let screenPxRange = primParams[base + 4u];
+    let unitRange = max(primParams[base + 4u], 1e-4);
     let colorR = primParams[base + 5u];
     let colorG = primParams[base + 6u];
     let colorB = primParams[base + 7u];
@@ -47,8 +47,8 @@ fn msdf_shade(in: VertexOutput) -> vec4f {
         length(vec2f(dpdx(in.uv.x), dpdy(in.uv.x))),
         length(vec2f(dpdx(in.uv.y), dpdy(in.uv.y)))
     );
-    let avgScreenTexSize = 0.5 * (screenTexSize.x + screenTexSize.y);
-    let screenPxDistance = screenPxRange * (sd - 0.5);
+    let avgScreenTexSize = max(0.5 * (screenTexSize.x + screenTexSize.y), 1e-6);
+    let screenPxDistance = unitRange * (sd - 0.5);
     let opacity = clamp(screenPxDistance / avgScreenTexSize + 0.5, 0.0, 1.0);
 
     if (opacity < 0.01) {
