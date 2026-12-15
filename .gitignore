@@ -5,6 +5,8 @@ ts/wasm-physics/
 ts/loro-spike-wasm/
 ts/rapier-spike-wasm/
 ts/dist/
+ts/dist-lib/
+ts/*.tgz
 *.swp
 .DS_Store
 firebase-debug.log

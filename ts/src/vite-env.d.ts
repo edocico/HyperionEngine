@@ -13,6 +13,8 @@ declare module "*.wgsl?raw" {
 // Relative module declarations resolve from the importing file's directory.
 // This declaration must be co-located with the importer or use a wildcard.
 declare module "*/vendor/basis_transcoder.js" {
-  const createModule: () => Promise<unknown>;
+  const createModule: (moduleArg?: {
+    locateFile?: (path: string, scriptDirectory: string) => string;
+  }) => Promise<unknown>;
   export default createModule;
 }

@@ -1,3 +1,5 @@
+> **[ARCHIVIATO — 2026-12-15, P9]** Questo audit storico (risalente a Phase 5–7) è stato superato dalla semplificazione di `PROJECT_ARCHITECTURE.md`, dal database SSOT `protocol/protocol.json` + `scripts/gen-protocol.mjs` e dalla baseline operativa in [`CLAUDE.md`](../../CLAUDE.md). Mantenuto in archivio per sola tracciabilità storica.
+
 # PLAN_DOC_SYNC.md — Disallineamenti PROJECT_ARCHITECTURE.md vs Codice Sorgente
 
 > **Data audit**: 2026-02-21 | **Copertura**: Fasi 0-7 complete, doc ferma a ~Phase 5/parziale 5.5
