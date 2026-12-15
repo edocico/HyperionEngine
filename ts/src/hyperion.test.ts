@@ -2164,3 +2164,205 @@ describe('Hyperion.create Mode A onDeviceLost & P16 fallback rules (step 10)', (
     eng.destroy();
   });
 });
+
+describe('P8b Mode A facade parity over RenderWorker Command Channel', () => {
+  function makeFullModeABridge(): EngineBridge {
+    const texInfo = {
+      width: 128,
+      height: 128,
+      tier: 1,
+      layer: 2,
+      overflow: false,
+      nearest: false,
+      generation: 0,
+      uvRect: [0, 0, 1, 1] as [number, number, number, number],
+      mipCount: 8,
+    };
+    const tiersState = {
+      compressedFormat: 'bc7-rgba-unorm' as GPUTextureFormat,
+      tiers: [64, 128, 256, 512].map((size, i) => ({
+        size,
+        layers: i === 1 ? 2 : 0,
+        allocated: i === 1 ? 16 : 0,
+        overflowLayers: 0,
+        overflowAllocated: 0,
+      })),
+    };
+    return {
+      ...mockBridge(),
+      mode: ExecutionMode.FullIsolation,
+      hasRemoteRenderer: true,
+      resize: vi.fn(),
+      setCameraViewProjection: vi.fn(),
+      setLightingQuality: vi.fn(),
+      setPostProcessing: vi.fn(),
+      setBloom: vi.fn(),
+      setOutlines: vi.fn(),
+      setSelection: vi.fn(),
+      setImmediateOverrides: vi.fn(),
+      loadTexture: vi.fn(async () => 42 as never),
+      unloadTexture: vi.fn(() => true),
+      getTextureInfo: vi.fn(() => texInfo),
+      loadTiledTexture: vi.fn(async () => ({
+        width: 1024,
+        height: 512,
+        cols: 2,
+        rows: 1,
+        tileSize: 512,
+        tiles: [{ handle: 99 as never, col: 0, row: 0, width: 512, height: 512, uvRect: [0, 0, 1, 1] as [number, number, number, number] }],
+        unload: vi.fn(),
+      })),
+      unloadTiledTexture: vi.fn(() => true),
+      compactTextures: vi.fn(),
+      selectKTX2Variant: vi.fn((v) => v.bc7 ?? null),
+      compressionFormat: 'bc7-rgba-unorm',
+      textureTiers: tiersState,
+      tierUtilization: [0, 1 / 16, 0, 0],
+      textureLayerCounts: new Uint16Array([0, 2, 0, 0, 0, 0, 0, 0]),
+      createParticleEmitter: vi.fn(() => 7 as never),
+      destroyParticleEmitter: vi.fn(),
+      forgetParticleEntity: vi.fn(),
+      recompileShader: vi.fn(),
+      gpuProfilingSupported: true,
+      enableGpuProfiling: vi.fn(() => true),
+      disableGpuProfiling: vi.fn(),
+      getGpuTimings: vi.fn(() => [{ pass: 'sprite', gpuTimeMs: 0.25 } as never]),
+      getGpuFrameTiming: vi.fn(() => ({ averageMs: 0.25, lastMs: 0.25, sampleCount: 60 })),
+      debugProbePixels: vi.fn(async () => ({ values: [[1, 0, 0, 1]], viewProjection: new Float32Array(16) } as never)),
+      debugProbeTransforms: vi.fn(async () => ({ entityCount: 0, scatter: false, gpuRows: new Float32Array(0), cpuRows: new Float32Array(0), entityIds: new Uint32Array(0) } as never)),
+      debugProbeSort: vi.fn(async () => ({ frame: {}, diag: new Uint32Array(0), gathered: { lo: new Uint32Array(0), hi: new Uint32Array(0), vals: new Uint32Array(0) }, digitBase: new Uint32Array(0), order: new Uint32Array(0) } as never)),
+      onGpuUncapturedError: vi.fn(() => () => {}),
+    };
+  }
+
+  it('initializes viewportSize from clientWidth*dpr, supports picking, selection, forgetId, lighting.groups, textures, FX, particles, profiling, and debug RPCs', async () => {
+    vi.stubGlobal('window', { devicePixelRatio: 2 });
+    const bridge = makeFullModeABridge();
+    const canvas = {
+      width: 300,
+      height: 150,
+      clientWidth: 400,
+      clientHeight: 300,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    } as unknown as HTMLCanvasElement;
+    const engine = Hyperion.fromParts({ ...defaultConfig(), canvas }, bridge, null);
+    try {
+      expect(engine.viewportSize).toEqual([800, 600]);
+      engine.resize(1024, 512);
+      expect(engine.viewportSize).toEqual([1024, 512]);
+      expect(bridge.resize).toHaveBeenCalledWith(1024, 512);
+
+      // Picking uses viewportSize and latestRenderState, and lighting.groups reads bridge.textureLayerCounts
+      (bridge as { latestRenderState: typeof bridge.latestRenderState }).latestRenderState = makeRenderState({
+        entityCount: 1,
+        bounds: new Float32Array([0, 0, 0, 2]),
+        renderMeta: new Uint32Array([0, 0]),
+        entityIds: new Uint32Array([12]),
+      });
+      expect(engine.picking.hitTest(512, 256)).toBe(12);
+      expect(engine.lighting.groups?.untexturedSpriteLight).toBe(false);
+
+      // Remote selection + forgetId cleans selection & remote particle tracking
+      engine.selection?.select(12);
+      engine.selection?.toggle(12);
+      engine.selection?.select(12);
+      engine.selection?.clear();
+      expect(bridge.setSelection).toHaveBeenCalledWith('select', 12);
+      expect(bridge.setSelection).toHaveBeenCalledWith('deselect', 12);
+      expect(bridge.setSelection).toHaveBeenCalledWith('clear', undefined);
+
+      const handle = engine.spawn();
+      const id = handle.id;
+      engine.selection?.select(id);
+      handle.destroy();
+      expect(bridge.forgetParticleEntity).toHaveBeenCalledWith(id);
+
+      // Textures, tiling, compact, KTX2, stats, and loadStandaloneTexture error
+      expect(await engine.loadTexture('/a.png')).toBe(42);
+      expect(engine.getTextureInfo(42 as never)?.layer).toBe(2);
+      expect(engine.unloadTexture(42 as never)).toBe(true);
+      const tiled = await engine.loadTiledTexture('/big.png');
+      expect(tiled.cols).toBe(2);
+      expect(engine.unloadTiledTexture(tiled)).toBe(true);
+      engine.compact({ textures: true });
+      expect(bridge.compactTextures).toHaveBeenCalledTimes(1);
+      expect(engine.selectKTX2Variant({ bc7: '/a.bc7.ktx2', rgba8: '/a.png' })).toBe('/a.bc7.ktx2');
+      expect(engine.compressionFormat).toBe('bc7-rgba-unorm');
+      expect(engine.memoryStats.tierUtilization).toEqual([0, 1 / 16, 0, 0]);
+      await expect(engine.loadStandaloneTexture('/raw.png')).rejects.toThrow(/Cannot load standalone GPUTexture in Mode A/);
+
+      // FX, shader, particles, GPU profiling
+      engine.enableBloom({ threshold: 0.7, intensity: 0.5 });
+      engine.disableBloom();
+      engine.enableOutlines({ color: [1, 0, 0, 1], width: 2 });
+      engine.disableOutlines();
+      engine.enablePostProcessing({ tonemapping: 'aces', fxaa: true } as never);
+      engine.recompileShader('sprite', '// wgsl');
+      expect(bridge.setBloom).toHaveBeenNthCalledWith(1, true, { threshold: 0.7, intensity: 0.5 });
+      expect(bridge.setBloom).toHaveBeenNthCalledWith(2, false);
+      expect(bridge.setOutlines).toHaveBeenNthCalledWith(1, true, { color: [1, 0, 0, 1], width: 2 });
+      expect(bridge.setOutlines).toHaveBeenNthCalledWith(2, false);
+      expect(bridge.setPostProcessing).toHaveBeenCalledWith({ tonemapping: 'aces', fxaa: true });
+      expect(bridge.recompileShader).toHaveBeenCalledWith('sprite', '// wgsl');
+
+      const pHandle = engine.createParticleEmitter({ maxParticles: 10 }, 12);
+      expect(pHandle).toBe(7);
+      engine.destroyParticleEmitter(pHandle);
+      expect(bridge.destroyParticleEmitter).toHaveBeenCalledWith(7);
+
+      expect(engine.gpuProfilingSupported).toBe(true);
+      expect(engine.enableGpuProfiling()).toBe(true);
+      expect(engine.getGpuTimings()).toHaveLength(1);
+      expect(engine.getGpuFrameTiming()?.averageMs).toBe(0.25);
+      engine.disableGpuProfiling();
+      expect(bridge.disableGpuProfiling).toHaveBeenCalledTimes(1);
+
+      // Debug RPCs flush camera/immediate/lighting state first
+      engine.cam.position(3, 4, 0);
+      await engine.debug!.probe({ target: 'swapchain', world: [[0, 0]] });
+      expect(bridge.setCameraViewProjection).toHaveBeenCalled();
+      await engine.debug!.readEntityTransforms();
+      await engine.debug!.readTransparentSort();
+      expect(engine.debug!.textureTiers()?.tiers[1].layers).toBe(2);
+      const unsub = engine.debug!.onGpuUncapturedError(() => {});
+      expect(typeof unsub).toBe('function');
+      unsub?.();
+    } finally {
+      engine.destroy();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('Hyperion.create({ preferredMode: "auto" }) selects Mode A when full capabilities are available', async () => {
+    vi.stubGlobal('crossOriginIsolated', true);
+    vi.stubGlobal('SharedArrayBuffer', SharedArrayBuffer);
+    vi.stubGlobal('OffscreenCanvas', class OffscreenCanvas {});
+    vi.stubGlobal('Worker', class Worker {});
+    vi.stubGlobal('navigator', {
+      userAgent: 'Mozilla/5.0 Chrome/130.0.0.0',
+      gpu: { requestAdapter: vi.fn(async () => ({ features: new Set(), info: {} })) },
+    });
+    const aOk = makeFullModeABridge();
+    vi.mocked(createFullIsolationBridge).mockReset();
+    vi.mocked(createFullIsolationBridge).mockReturnValueOnce(aOk);
+    const canvas = {
+      width: 800,
+      height: 600,
+      clientWidth: 800,
+      clientHeight: 600,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    } as unknown as HTMLCanvasElement;
+
+    const engine = await Hyperion.create({ canvas, preferredMode: 'auto' });
+    try {
+      expect(engine.mode).toBe(ExecutionMode.FullIsolation);
+      expect(createFullIsolationBridge).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.mocked(createFullIsolationBridge).mockReset();
+      engine.destroy();
+      vi.unstubAllGlobals();
+    }
+  });
+});

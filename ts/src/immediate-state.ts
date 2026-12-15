@@ -19,9 +19,22 @@ export class ImmediateState {
     bz: number;
   }> = [];
   private savedCount = 0;
+  private _version = 0;
+
+  /** Monotonic version incremented whenever immediate overrides mutate. */
+  get version(): number { return this._version; }
 
   /** Number of active position overrides. */
   get count(): number { return this.overrides.size; }
+
+  /** Snapshot current overrides as `[entityId, x, y, z]` tuples for Mode A worker sync. */
+  entries(): Array<readonly [number, number, number, number | null]> {
+    const out: Array<readonly [number, number, number, number | null]> = [];
+    for (const [id, [x, y, z]] of this.overrides) {
+      out.push([id, x, y, z]);
+    }
+    return out;
+  }
 
   /** Whether the given entity has a shadow position override. */
   has(entityId: number): boolean { return this.overrides.has(entityId); }
@@ -38,13 +51,21 @@ export class ImmediateState {
    */
   set(entityId: number, x: number, y: number, z: number | null): void {
     this.overrides.set(entityId, [x, y, z]);
+    this._version++;
   }
 
   /** Remove the shadow position override for a single entity. */
-  clear(entityId: number): void { this.overrides.delete(entityId); }
+  clear(entityId: number): void {
+    if (this.overrides.delete(entityId)) this._version++;
+  }
 
   /** Remove all shadow position overrides. */
-  clearAll(): void { this.overrides.clear(); }
+  clearAll(): void {
+    if (this.overrides.size > 0) {
+      this.overrides.clear();
+      this._version++;
+    }
+  }
 
   /**
    * Patch the SoA transforms buffer with immediate-mode overrides.

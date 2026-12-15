@@ -1,5 +1,7 @@
 import { ArrayBufferPool } from './buffer-pool';
 import { extractUnread, HEARTBEAT_W1_OFFSET } from './ring-buffer';
+import { MAX_GPU_ENTITIES } from './protocol.generated';
+import { SharedRenderStateWriter } from './shared-render-state';
 import type { ResolvedPhysicsConfig } from './types';
 import {
   BUILD_META,
@@ -39,6 +41,11 @@ export type EngineWorkerInMessage =
       readonly build?: WasmBuild;
       readonly physicsConfig?: ResolvedPhysicsConfig;
       readonly scatterThreshold?: number;
+      /** Mode A (P8b): direct ECS -> Render Worker port bypassing Main Thread. */
+      readonly renderPort?: MessagePort;
+      readonly sharedStateSab?: SharedArrayBuffer;
+      readonly sharedStateCapacity?: number;
+      readonly maxEntities?: number;
     }
   | {
       readonly type: 'recycle';
@@ -80,7 +87,14 @@ export type EngineWorkerOutMessage =
       readonly seq?: number;
       readonly tickCount: number;
       readonly wasmHeapBytes?: number;
-      readonly renderState: WorkerRenderState;
+      /** Omitted in Mode A (P8b) when renderState flows directly over `renderPort`. */
+      readonly renderState?: WorkerRenderState;
+      /** Emitted when SharedRenderState SAB grew for a larger entityCount (Mode A). */
+      readonly sharedStateSab?: SharedArrayBuffer;
+      readonly sharedStateCapacity?: number;
+      /** Debug-only Rapier wireframes for main-thread inspection if requested in Mode A. */
+      readonly physicsDebugLines?: ArrayBuffer;
+      readonly physicsDebugLinesLen?: number;
       /**
        * Main-thread-only physics frame shipped BESIDE `renderState` (never inside
        * it, so Mode A's render-worker forward never touches frame buffers).
@@ -117,6 +131,8 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
   let scatterThreshold = 0.3;
   const bufferPool = new ArrayBufferPool();
   const deltaTracker = createWorkerRenderStateDeltaTracker();
+  let renderPort: MessagePort | null = null;
+  let sharedWriter: SharedRenderStateWriter | null = null;
   let queue: Promise<void> = Promise.resolve();
 
   const handleMessage = async (msg: EngineWorkerInMessage): Promise<void> => {
@@ -152,11 +168,32 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
             scatterThreshold = msg.scatterThreshold ?? 0.3;
             deltaTracker.reset();
             bufferPool.clear();
+            if (renderPort) {
+              try { renderPort.onmessage = null; } catch {}
+            }
+            renderPort = msg.renderPort ?? null;
+            if (renderPort) {
+              renderPort.onmessage = (e: MessageEvent) => {
+                const data = e.data as { type?: string; buffers?: ArrayBuffer[] } | undefined;
+                if (data?.type === 'recycle' && Array.isArray(data.buffers)) {
+                  bufferPool.releaseAll(data.buffers);
+                }
+              };
+            }
+            sharedWriter = msg.sharedStateSab
+              ? new SharedRenderStateWriter(
+                  msg.sharedStateSab,
+                  msg.sharedStateCapacity ?? 256,
+                  msg.maxEntities ?? MAX_GPU_ENTITIES,
+                )
+              : null;
             deps.post({ type: 'ready', features });
           } catch (e) {
             wasm = null;
             features = EMPTY_WASM_FEATURES;
             commandBuffer = null;
+            renderPort = null;
+            sharedWriter = null;
             if (e instanceof WasmBuildError) {
               deps.post({
                 type: 'error',
@@ -236,22 +273,61 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
               deltaTracker,
               scatterThreshold,
             );
-            const allTransfer: Transferable[] = [...transfer];
+
             let physics: PhysicsFrame | undefined;
+            const mainTransfer: Transferable[] = [];
             if (features.physics2d) {
               const captured = capturePhysicsFrame(wasm as unknown as PhysicsWireWasm);
               if (!isPhysicsFrameEmpty(captured)) {
                 physics = captured;
-                allTransfer.push(...physicsFrameTransferables(captured));
+                mainTransfer.push(...physicsFrameTransferables(captured));
               }
             }
 
-            deps.post(
-              physics
-                ? { type: 'tick-done', dt: msg.dt, seq: msg.seq, tickCount, wasmHeapBytes: wasm.memory.buffer.byteLength, renderState, physics }
-                : { type: 'tick-done', dt: msg.dt, seq: msg.seq, tickCount, wasmHeapBytes: wasm.memory.buffer.byteLength, renderState },
-              allTransfer,
-            );
+            if (renderPort) {
+              // Mode A direct transport (P8b): ship WorkerRenderState directly to
+              // Render Worker over MessageChannel and publish Main Thread's view
+              // via double-buffered SharedRenderState SAB (zero Main Thread copy).
+              let dbgCopy: ArrayBuffer | undefined;
+              let dbgLen = 0;
+              if (renderState.physicsDebugLines && renderState.physicsDebugLinesLen) {
+                dbgLen = renderState.physicsDebugLinesLen;
+                const copy = new Float32Array(dbgLen);
+                copy.set(new Float32Array(renderState.physicsDebugLines, 0, dbgLen));
+                dbgCopy = copy.buffer;
+                mainTransfer.push(dbgCopy);
+              }
+              const resized = sharedWriter?.writeFromWasm(
+                wasm,
+                renderState.kind ?? 'full',
+                tickCount,
+              ) ?? null;
+
+              renderState.tickCount = tickCount;
+              renderPort.postMessage({ renderState }, transfer);
+
+              deps.post(
+                {
+                  type: 'tick-done',
+                  dt: msg.dt,
+                  seq: msg.seq,
+                  tickCount,
+                  wasmHeapBytes: wasm.memory.buffer.byteLength,
+                  ...(physics ? { physics } : {}),
+                  ...(resized ? { sharedStateSab: resized.resizedSab, sharedStateCapacity: resized.capacity } : {}),
+                  ...(dbgCopy ? { physicsDebugLines: dbgCopy, physicsDebugLinesLen: dbgLen } : {}),
+                },
+                mainTransfer,
+              );
+            } else {
+              const allTransfer: Transferable[] = [...transfer, ...mainTransfer];
+              deps.post(
+                physics
+                  ? { type: 'tick-done', dt: msg.dt, seq: msg.seq, tickCount, wasmHeapBytes: wasm.memory.buffer.byteLength, renderState, physics }
+                  : { type: 'tick-done', dt: msg.dt, seq: msg.seq, tickCount, wasmHeapBytes: wasm.memory.buffer.byteLength, renderState },
+                allTransfer,
+              );
+            }
           } catch (e) {
             deps.post({ type: 'error', error: e instanceof Error ? e.message : String(e) });
           }

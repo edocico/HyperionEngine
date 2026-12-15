@@ -206,11 +206,10 @@ export function untexturedSpriteMessage(keys: readonly number[]): string {
   const who = ids.length === 0 ? 'A sprite light has'
     : ids.length === 1 ? `Sprite light ${ids[0]} has`
     : `Sprite lights ${ids.slice(0, 3).join(', ')}${ids.length > 3 ? ` and ${ids.length - 3} more` : ''} have`;
-  return `[Hyperion] ${who} no texture this renderer loaded (index 0, the reserved layer 0, or a handle from another session, a tape, a snapshot or Mode A) `
+  return `[Hyperion] ${who} no texture this renderer loaded (index 0, the reserved layer 0, or a handle from another session, a tape, or a snapshot) `
     + "after a second of lit frames with no texture load in flight: a sprite light's cookie is its shape, so it lights nothing until it has one. "
     + 'Load the texture first (const cookie = await engine.loadTexture(url)) and set .texture(cookie) with .light(); '
-    + 'a loadTexture that rejected leaves it without one, a handle is valid only in the session that loaded it, '
-    + 'and in Mode A textures do not load (no main-thread renderer).';
+    + 'a loadTexture that rejected leaves it without one, and a handle is valid only in the session that loaded it.';
 }
 
 /**

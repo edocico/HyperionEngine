@@ -255,9 +255,18 @@ function createLoopbackGlobals(
       const abTransfer = Array.isArray(transfer)
         ? transfer.filter((t): t is ArrayBuffer => t instanceof ArrayBuffer)
         : [];
-      const cloned = (abTransfer.length > 0
-        ? structuredClone(msg, { transfer: abTransfer })
-        : structuredClone(msg)) as EngineWorkerInMessage;
+      let cloned: EngineWorkerInMessage;
+      if (typeof msg === 'object' && msg !== null && 'renderPort' in msg) {
+        const { renderPort, ...rest } = msg as Record<string, unknown> & { renderPort: unknown };
+        const clonedRest = abTransfer.length > 0
+          ? structuredClone(rest, { transfer: abTransfer })
+          : structuredClone(rest);
+        cloned = { ...clonedRest, renderPort } as EngineWorkerInMessage;
+      } else {
+        cloned = (abTransfer.length > 0
+          ? structuredClone(msg, { transfer: abTransfer })
+          : structuredClone(msg)) as EngineWorkerInMessage;
+      }
 
       this.activeInbound++;
       this.inChain = this.inChain

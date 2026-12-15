@@ -4,6 +4,7 @@ import type { GameLoop, HookFn } from './game-loop';
 import type { EventBus } from './event-bus';
 import type { Renderer } from './renderer';
 import type { RenderPass } from './render/render-pass';
+import type { RemoteDebugOverlayKind } from './render-worker-protocol';
 
 export interface PluginSystemsAPI {
   addPreTick(fn: HookFn): void;
@@ -84,6 +85,7 @@ export interface PluginContextDeps {
   loop: GameLoop;
   eventBus: EventBus;
   renderer: Renderer | null;
+  setDebugOverlay?: (overlay: RemoteDebugOverlayKind, enabled: boolean, maxItems?: number) => void;
 }
 
 export class PluginContext {
@@ -93,9 +95,11 @@ export class PluginContext {
   readonly rendering: PluginRenderingAPI | null;
   readonly gpu: PluginGpuAPI | null;
   readonly storage: PluginStorageAPI;
+  readonly setDebugOverlay?: (overlay: RemoteDebugOverlayKind, enabled: boolean, maxItems?: number) => void;
 
   constructor(deps: PluginContextDeps) {
     this.engine = deps.engine;
+    this.setDebugOverlay = deps.setDebugOverlay;
     this.systems = {
       addPreTick: (fn) => deps.loop.addHook('preTick', fn),
       removePreTick: (fn) => deps.loop.removeHook('preTick', fn),

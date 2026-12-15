@@ -49,10 +49,34 @@ export function physicsDebugPlugin(options?: PhysicsDebugOptions): HyperionPlugi
     version: '0.1.0',
 
     install(ctx: PluginContext): PluginCleanup | void {
-      // Graceful degrade if no renderer
-      if (!ctx.rendering || !ctx.gpu) return;
-
       const engine = ctx.engine as EngineLike;
+
+      // Mode A worker-side overlay path (Render Worker holds the GPUDevice).
+      if (!ctx.rendering || !ctx.gpu) {
+        if (!ctx.setDebugOverlay) return;
+        let enabled = opts.startEnabled;
+        const apply = () => {
+          engine.debug?.setPhysicsDebugRender?.(enabled);
+          ctx.setDebugOverlay?.('physics-debug', enabled, opts.maxLines);
+        };
+        let unsubKey: (() => void) | undefined;
+        if (engine.input?.onKey) {
+          unsubKey = engine.input.onKey(opts.toggleKey, () => {
+            enabled = !enabled;
+            apply();
+          });
+        }
+        apply();
+        return () => {
+          if (enabled) {
+            enabled = false;
+            engine.debug?.setPhysicsDebugRender?.(false);
+          }
+          ctx.setDebugOverlay?.('physics-debug', false);
+          unsubKey?.();
+        };
+      }
+
       const pass = new DebugLinePass(opts.maxLines);
       let enabled = opts.startEnabled;
 

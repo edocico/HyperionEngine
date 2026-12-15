@@ -60,7 +60,7 @@ function bitRangeSet(start, count, label, seen) {
 
 export function validateSchema(schema) {
   if (!schema || typeof schema !== 'object') throw new Error('Schema must be an object');
-  const { simulation, ringBuffer, limits, commands, primitives, renderMeta, textureHandle, wasmExports } = schema;
+  const { simulation, ringBuffer, limits, commands, primitives, renderMeta, textureHandle, wasmExports, renderWorkerProtocol } = schema;
 
   if (!simulation || !Number.isFinite(simulation.fixedTimestepHz) || simulation.fixedTimestepHz <= 0) {
     throw new Error('Invalid simulation.fixedTimestepHz');
@@ -157,6 +157,27 @@ export function validateSchema(schema) {
     seenExports.add(ex.name);
     if (!Number.isInteger(ex.arity) || ex.arity < 0 || !Array.isArray(ex.params) || ex.params.length !== ex.arity) {
       throw new Error(`wasmExport '${ex.name}' params length (${ex.params?.length}) does not match arity (${ex.arity})`);
+    }
+  }
+
+  // renderWorkerProtocol validation (P8b)
+  if (!renderWorkerProtocol || typeof renderWorkerProtocol !== 'object') {
+    throw new Error('renderWorkerProtocol must be an object');
+  }
+  for (const field of ['commands', 'events']) {
+    const list = renderWorkerProtocol[field];
+    if (!Array.isArray(list) || list.length === 0) {
+      throw new Error(`renderWorkerProtocol.${field} must be a non-empty array`);
+    }
+    const seen = new Set();
+    for (const item of list) {
+      if (typeof item !== 'string' || item.trim() === '') {
+        throw new Error(`renderWorkerProtocol.${field} contains invalid entry '${String(item)}'`);
+      }
+      if (seen.has(item)) {
+        throw new Error(`Duplicate entry '${item}' in renderWorkerProtocol.${field}`);
+      }
+      seen.add(item);
     }
   }
 }
@@ -324,7 +345,7 @@ function formatTsMethod(ex, optional = false) {
 
 export function renderTsProtocol(schema) {
   validateSchema(schema);
-  const { simulation, ringBuffer, limits, commands, primitives, renderMeta, textureHandle, wasmExports } = schema;
+  const { simulation, ringBuffer, limits, commands, primitives, renderMeta, textureHandle, wasmExports, renderWorkerProtocol } = schema;
   const numPrimTypes = primitives.types.length;
   const drawablePrimTypes = primitives.drawablePrimTypes ?? numPrimTypes;
   const bucketsPerType = primitives.bucketsPerType;
@@ -515,6 +536,16 @@ export function renderTsProtocol(schema) {
     '    PhysicsOptionalWasmExports,',
     '    DevToolsWasmExports,',
     '    PhysicsDebugWasmExports {}',
+    '',
+    'export const RENDER_WORKER_COMMANDS = [',
+    ...renderWorkerProtocol.commands.map((cmd) => `  '${cmd}',`),
+    '] as const;',
+    'export type RenderWorkerCommandType = (typeof RENDER_WORKER_COMMANDS)[number];',
+    '',
+    'export const RENDER_WORKER_EVENTS = [',
+    ...renderWorkerProtocol.events.map((evt) => `  '${evt}',`),
+    '] as const;',
+    'export type RenderWorkerEventType = (typeof RENDER_WORKER_EVENTS)[number];',
     '',
   ];
   return lines.join('\n');

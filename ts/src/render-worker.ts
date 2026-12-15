@@ -9,7 +9,7 @@ import { acquireWebGpuDevice, createRenderer } from "./renderer";
 import { createRenderWorkerRuntime, type RenderWorkerInMessage } from "./render-worker-runtime";
 
 const runtime = createRenderWorkerRuntime({
-  post: (msg) => self.postMessage(msg),
+  post: (msg, transfer) => self.postMessage(msg, transfer ?? []),
   acquireDevice: acquireWebGpuDevice,
   createRenderer,
 });

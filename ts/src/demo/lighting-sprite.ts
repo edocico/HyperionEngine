@@ -26,7 +26,7 @@ import { lightTexelsPerUnit } from './lighting-mix';
 import { halfResolution } from '../render/passes/occluder-seed-stage';
 import { MAX_LAYERS_PER_TIER, unpackTextureIndex } from '../texture-manager';
 import {
-  pixelCheck, fmt, fitView, frames, viewBounds, reportTextureLoadFailure, gpuErrorWitness, type Rgba,
+  pixelCheck, fmt, fitView, frames, viewBounds, reportTextureLoadFailure, gpuErrorWitness, canvasExtent, type Rgba,
 } from './probe-checks';
 
 /** A point in world units, from SPRITE_SCENE. */
@@ -593,7 +593,10 @@ export async function checkSprite(
     });
     await frames(4);
     const canvas = document.getElementById('canvas') as HTMLCanvasElement | null;
-    const density = (): string => `${lightTexelsPerUnit(engine.cam.viewProjection, halfResolution(canvas?.width ?? 0, canvas?.height ?? 0)).toFixed(3)} light texels per unit`;
+    const density = (): string => {
+      const [cw, ch] = canvasExtent(engine, canvas, 0);
+      return `${lightTexelsPerUnit(engine.cam.viewProjection, halfResolution(cw, ch)).toFixed(3)} light texels per unit`;
+    };
     const index = `cookie ${overflow ? 'overflow' : 'primary'} tier ${cookieTier} layer ${cookieLayer}`;
     const readCookie = async (probe: (world: [number, number][]) => Promise<Rgba[]>, ...thetas: number[]): Promise<CookieRead[]> => {
       const values = await probe([...thetas.flatMap((theta) => blockCentres(at(K_AT), theta, K_RANGE).map((b) => b.at)), at(FLOOR_AT)]);

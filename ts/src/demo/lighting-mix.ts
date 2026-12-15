@@ -39,7 +39,7 @@ import type { EntityHandle, LightOptions } from '../entity-handle';
 import type { TestReporter } from './types';
 import { composite, maxChannelDiff, straight, type Rgb } from './blend-expect';
 import { halfResolution } from '../render/passes/occluder-seed-stage';
-import { pixelCheck, fmt, fitView, frames, viewBounds, type Rgba } from './probe-checks';
+import { pixelCheck, fmt, fitView, frames, viewBounds, canvasExtent, type Rgba } from './probe-checks';
 
 /** A point in world units: from MIX_SCENE in the constants below. */
 type Xy = readonly [number, number];
@@ -620,7 +620,8 @@ export async function checkMix(
         await frames(4);
         const mAt = at(M_AT);
         const canvas = document.getElementById('canvas') as HTMLCanvasElement | null;
-        const size = halfResolution(canvas?.width ?? 0, canvas?.height ?? 0);
+        const [cw, ch] = canvasExtent(engine, canvas, 0);
+        const size = halfResolution(cw, ch);
         const vp = engine.cam.viewProjection;
         const points = PARTIAL_OFFSETS.map((dx) => lightTexelCentre([mAt[0] + dx, mAt[1]], vp, size));
         const partialRead = await probe('light-buffer', [...points, at(POINTS.floor)], floorGroup());

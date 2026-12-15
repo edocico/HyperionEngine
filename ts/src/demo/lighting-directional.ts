@@ -39,7 +39,7 @@ import type { EntityHandle, LightOptions } from '../entity-handle';
 import type { TestReporter } from './types';
 import type { Rgb } from './blend-expect';
 import { halfResolution } from '../render/passes/occluder-seed-stage';
-import { pixelCheck, fmt, fitView, frames, luminance, viewBounds, type Rgba } from './probe-checks';
+import { pixelCheck, fmt, fitView, frames, luminance, viewBounds, canvasExtent, type Rgba } from './probe-checks';
 
 /**
  * The sub-scene's centre. The spheres of the tab's point and spot lights stay
@@ -230,7 +230,8 @@ export function shadowLengthVerdict(profile: readonly Rgba[], lit: readonly numb
  */
 function lightBufferTexelsPerUnit(engine: Hyperion): number {
   const canvas = document.getElementById('canvas') as HTMLCanvasElement | null;
-  const [, rows] = halfResolution(canvas?.width ?? 0, canvas?.height ?? 0);
+  const [cw, ch] = canvasExtent(engine, canvas, 0);
+  const [, rows] = halfResolution(cw, ch);
   const [, , yMin, yMax] = viewBounds(engine.cam.viewProjection);
   return rows / (yMax - yMin);
 }
@@ -383,11 +384,12 @@ export async function checkDirectional(
       const read = await probe('light-buffer', [...row(3), ...row(8), ...row(5.5), [xL + 1, cy + 6.6]], floorGroup());
       const n = ds.length;
       const canvas = document.getElementById('canvas') as HTMLCanvasElement | null;
+      const [cw, ch] = canvasExtent(engine, canvas, 0);
       return edgePopVerdict(
         { out: read.slice(0, n), inn: read.slice(n, 2 * n), ref: read.slice(2 * n, 3 * n), e: read[3 * n] },
         ds,
         SUN_COLOR,
-        { viewWidth, zoom: engine.cam.zoomLevel, canvas: [canvas?.width ?? 0, canvas?.height ?? 0] },
+        { viewWidth, zoom: engine.cam.zoomLevel, canvas: [cw, ch] },
       );
     });
   } finally {

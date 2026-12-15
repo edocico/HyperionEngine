@@ -39,6 +39,28 @@ describe('protocol SSOT generator & schema contracts (P5)', () => {
     const overlapTex = structuredClone(base);
     overlapTex.textureHandle.nearestBit = 29; // collides with generation [19..29]
     expect(() => validateSchema(overlapTex)).toThrow(/textureHandle/i);
+
+    const dupRenderCmd = structuredClone(base);
+    dupRenderCmd.renderWorkerProtocol.commands.push(dupRenderCmd.renderWorkerProtocol.commands[0]);
+    expect(() => validateSchema(dupRenderCmd)).toThrow(/renderWorkerProtocol\.commands/i);
+
+    const dupRenderEvt = structuredClone(base);
+    dupRenderEvt.renderWorkerProtocol.events.push(dupRenderEvt.renderWorkerProtocol.events[0]);
+    expect(() => validateSchema(dupRenderEvt)).toThrow(/renderWorkerProtocol\.events/i);
+  });
+
+  it('emits RenderWorker Command Channel enums/constants from renderWorkerProtocol (P8b)', () => {
+    const schema = loadSchema(REPO_ROOT);
+    expect(schema.renderWorkerProtocol.commands).toContain('camera-update');
+    expect(schema.renderWorkerProtocol.commands).toContain('load-texture');
+    expect(schema.renderWorkerProtocol.commands).toContain('debug-probe-pixels');
+    expect(schema.renderWorkerProtocol.events).toContain('texture-result');
+    expect(schema.renderWorkerProtocol.events).toContain('gpu-uncaptured-error');
+    const tsOut = renderTsProtocol(schema);
+    expect(tsOut).toContain('export const RENDER_WORKER_COMMANDS = [');
+    expect(tsOut).toContain('export type RenderWorkerCommandType =');
+    expect(tsOut).toContain('export const RENDER_WORKER_EVENTS = [');
+    expect(tsOut).toContain('export type RenderWorkerEventType =');
   });
 
   it('keeps ts/src/physics-exports.ts import-free and enum-free for Node type-stripping', () => {
