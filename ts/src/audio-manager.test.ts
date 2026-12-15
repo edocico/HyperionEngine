@@ -182,6 +182,27 @@ describe('AudioManager spatial', () => {
     const am = new AudioManager({ contextFactory: () => mockAudioContext() as any });
     expect(() => am.setSoundPosition(0 as PlaybackId, 5, 10)).not.toThrow();
   });
+
+  it('autoFollowCamera defaults to true and is disabled by setListenerPosition or setAutoListenerFollow(false)', () => {
+    const am = new AudioManager({ contextFactory: () => mockAudioContext() as any });
+    expect(am.autoFollowCamera).toBe(true);
+
+    am.setAutoListenerFollow(false);
+    expect(am.autoFollowCamera).toBe(false);
+
+    am.setAutoListenerFollow(true);
+    expect(am.autoFollowCamera).toBe(true);
+
+    am.setListenerPosition(42, 7);
+    expect(am.autoFollowCamera).toBe(false);
+  });
+
+  it('_syncListenerPosition respects autoFollowCamera and does not disable it', () => {
+    const am = new AudioManager({ contextFactory: () => mockAudioContext() as any });
+    am.init();
+    am._syncListenerPosition(10, 20);
+    expect(am.autoFollowCamera).toBe(true);
+  });
 });
 
 describe('AudioManager lifecycle', () => {

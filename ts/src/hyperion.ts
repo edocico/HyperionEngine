@@ -1218,7 +1218,9 @@ export class Hyperion implements Disposable {
   /** Per-frame tick: advance the ECS then render if state is available. */
   private tick(dt: number): void {
     // Send camera position to WASM before tick so it can extrapolate during simulation
-    this.bridge.commandBuffer.setListenerPosition(this.cameraApi.x, this.cameraApi.y, 0);
+    if (this.audioManager.autoFollowCamera) {
+      this.bridge.commandBuffer.setListenerPosition(this.cameraApi.x, this.cameraApi.y, 0);
+    }
 
     const preFrames = this.bridge.takePhysicsFrames?.();
     if (preFrames && preFrames.length > 0) {
@@ -1270,8 +1272,8 @@ export class Hyperion implements Disposable {
     this.inputManager.resetFrame();
 
     // Read WASM-extrapolated listener position from render state
-    if (state && this.audioManager.isInitialized) {
-      this.audioManager.setListenerPosition(state.listenerX, state.listenerY);
+    if (state && this.audioManager.isInitialized && this.audioManager.autoFollowCamera) {
+      this.audioManager._syncListenerPosition(state.listenerX, state.listenerY);
     }
   }
 

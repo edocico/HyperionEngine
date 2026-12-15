@@ -827,6 +827,120 @@ describe('Hyperion audio listener auto-update', () => {
     expect(typeof engine.audio.setListenerPosition).toBe('function');
     engine.destroy();
   });
+
+  function stubAudioContextGlobal() {
+    const mockParam = (v: number) => ({
+      value: v,
+      setValueAtTime: vi.fn(),
+      setTargetAtTime: vi.fn(function (this: { value: number }, target: number) {
+        this.value = target;
+      }),
+    });
+    const fakeCtx = () => ({
+      state: 'running' as AudioContextState,
+      currentTime: 0,
+      destination: {} as AudioDestinationNode,
+      createBufferSource: vi.fn(() => ({
+        buffer: null,
+        loop: false,
+        playbackRate: mockParam(1),
+        connect: vi.fn().mockReturnThis(),
+        disconnect: vi.fn(),
+        start: vi.fn(),
+        stop: vi.fn(),
+        onended: null,
+      })),
+      createGain: vi.fn(() => ({
+        gain: mockParam(1),
+        connect: vi.fn().mockReturnThis(),
+        disconnect: vi.fn(),
+      })),
+      createStereoPanner: vi.fn(() => ({
+        pan: mockParam(0),
+        connect: vi.fn().mockReturnThis(),
+        disconnect: vi.fn(),
+      })),
+      decodeAudioData: vi.fn(async () => ({
+        duration: 1,
+        numberOfChannels: 2,
+        sampleRate: 44100,
+        length: 44100,
+      })),
+      resume: vi.fn(async () => {}),
+      suspend: vi.fn(async () => {}),
+      close: vi.fn(async () => {}),
+    });
+    vi.stubGlobal('AudioContext', vi.fn(function () {
+      return fakeCtx();
+    }));
+  }
+
+  it('tick() does not overwrite manual setListenerPosition(42, 7)', async () => {
+    stubAudioContextGlobal();
+    try {
+      const bridge = mockBridge();
+      const state = makeRenderState({ listenerX: 150, listenerY: 250 });
+      (bridge as { latestRenderState: unknown }).latestRenderState = state;
+      const engine = Hyperion.fromParts(defaultConfig(), bridge, mockRenderer());
+      engine.cam.position(150, 250);
+      engine.audio.init();
+      const syncSpy = vi.spyOn(
+        (engine.audio as unknown as { engine: { setListenerPosition: (x: number, y: number) => void } }).engine,
+        'setListenerPosition',
+      );
+
+      engine.audio.setListenerPosition(42, 7);
+      expect(engine.audio.autoFollowCamera).toBe(false);
+      expect(syncSpy).toHaveBeenLastCalledWith(42, 7);
+
+      syncSpy.mockClear();
+      (bridge.commandBuffer.setListenerPosition as ReturnType<typeof vi.fn>).mockClear();
+      (engine as unknown as { tick(dt: number): void }).tick(1 / 60);
+
+      expect(syncSpy).not.toHaveBeenCalled();
+      expect(bridge.commandBuffer.setListenerPosition).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('setAutoListenerFollow(false) stops camera overwrite in tick() until re-enabled', () => {
+    stubAudioContextGlobal();
+    try {
+      const bridge = mockBridge();
+      const state = makeRenderState({ listenerX: 100, listenerY: 200 });
+      (bridge as { latestRenderState: unknown }).latestRenderState = state;
+      const engine = Hyperion.fromParts(defaultConfig(), bridge, mockRenderer());
+      engine.cam.position(100, 200);
+      engine.audio.init();
+      const syncSpy = vi.spyOn(
+        (engine.audio as unknown as { engine: { setListenerPosition: (x: number, y: number) => void } }).engine,
+        'setListenerPosition',
+      );
+
+      expect(engine.audio.autoFollowCamera).toBe(true);
+      (engine as unknown as { tick(dt: number): void }).tick(1 / 60);
+      expect(syncSpy).toHaveBeenLastCalledWith(100, 200);
+      expect(engine.audio.autoFollowCamera).toBe(true);
+
+      syncSpy.mockClear();
+      (bridge.commandBuffer.setListenerPosition as ReturnType<typeof vi.fn>).mockClear();
+      engine.audio.setAutoListenerFollow(false);
+      expect(engine.audio.autoFollowCamera).toBe(false);
+      (engine as unknown as { tick(dt: number): void }).tick(1 / 60);
+
+      expect(syncSpy).not.toHaveBeenCalled();
+      expect(bridge.commandBuffer.setListenerPosition).not.toHaveBeenCalled();
+
+      engine.audio.setAutoListenerFollow(true);
+      expect(engine.audio.autoFollowCamera).toBe(true);
+      (engine as unknown as { tick(dt: number): void }).tick(1 / 60);
+      expect(syncSpy).toHaveBeenLastCalledWith(100, 200);
+      expect(bridge.commandBuffer.setListenerPosition).toHaveBeenCalledWith(100, 200, 0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe('Hyperion memoryStats', () => {

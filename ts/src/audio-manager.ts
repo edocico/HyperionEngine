@@ -25,6 +25,8 @@ export class AudioManager {
   private readonly unlockTarget: EventTarget | null;
   private userSuspended = false;
   private detachUnlock: (() => void) | null = null;
+  private _autoFollowCamera = true;
+  private pendingListenerPos: [number, number] | null = null;
 
   constructor(opts?: AudioManagerOptions) {
     this.contextFactory = opts?.contextFactory ?? (() => new AudioContext());
@@ -39,6 +41,16 @@ export class AudioManager {
 
   get isInitialized(): boolean {
     return this.ctx !== null;
+  }
+
+  /** Whether `Hyperion.tick()` automatically syncs the listener position to the camera. */
+  get autoFollowCamera(): boolean {
+    return this._autoFollowCamera;
+  }
+
+  /** Enable or disable automatic synchronization of the audio listener to the camera in `Hyperion.tick()`. */
+  setAutoListenerFollow(enabled: boolean): void {
+    this._autoFollowCamera = enabled;
   }
 
   /** Current WebAudio context state, or `'uninitialized'` before `init()`. */
@@ -93,6 +105,10 @@ export class AudioManager {
       },
     );
     this.engine = new PlaybackEngine(this.ctx, this.spatialConfig);
+    if (this.pendingListenerPos) {
+      this.engine.setListenerPosition(this.pendingListenerPos[0], this.pendingListenerPos[1]);
+      this.pendingListenerPos = null;
+    }
     if (this.ctx.state === 'suspended') {
       this.armFirstGestureUnlock();
     }
@@ -139,6 +155,17 @@ export class AudioManager {
   }
 
   setListenerPosition(x: number, y: number): void {
+    this._autoFollowCamera = false;
+    if (this.engine) {
+      this.engine.setListenerPosition(x, y);
+    } else {
+      this.pendingListenerPos = [x, y];
+    }
+  }
+
+  /** @internal Update listener position from camera auto-follow without disabling `autoFollowCamera`. */
+  _syncListenerPosition(x: number, y: number): void {
+    if (!this._autoFollowCamera) return;
     this.engine?.setListenerPosition(x, y);
   }
 
@@ -160,6 +187,7 @@ export class AudioManager {
   async destroy(): Promise<void> {
     this.clearUnlockListeners();
     this.userSuspended = false;
+    this.pendingListenerPos = null;
     if (!this.ctx) return;
     const ctx = this.ctx;
     this.ctx = null;

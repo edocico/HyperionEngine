@@ -686,6 +686,8 @@ impl Engine {
         self.listener_pos = listener_pos;
         self.listener_prev_pos = listener_prev_pos;
         self.listener_vel = listener_vel;
+        self.listener_updated_this_frame = false;
+        self.last_update_dt = crate::engine::FIXED_DT;
         self.ambient_light = ambient_light;
         self.lighting_backend = lighting_backend;
         true

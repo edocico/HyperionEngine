@@ -38,6 +38,8 @@ pub struct Engine {
     pub(crate) listener_pos: [f32; 3],
     pub(crate) listener_prev_pos: [f32; 3],
     pub(crate) listener_vel: [f32; 3],
+    pub(crate) listener_updated_this_frame: bool,
+    pub(crate) last_update_dt: f32,
     pub(crate) ambient_light: [f32; 4],
     pub(crate) lighting_backend: u8,
     pub(crate) ids_generation: u32,
@@ -68,6 +70,8 @@ impl Engine {
             listener_pos: [0.0; 3],
             listener_prev_pos: [0.0; 3],
             listener_vel: [0.0; 3],
+            listener_updated_this_frame: false,
+            last_update_dt: FIXED_DT,
             ambient_light: [0.0, 0.0, 0.0, 1.0],
             lighting_backend: 0,
             ids_generation: 0,
@@ -94,7 +98,7 @@ impl Engine {
                         continue;
                     }
                     let new_pos = [x, y, z];
-                    let dt = FIXED_DT;
+                    let dt = self.last_update_dt.max(1e-4);
                     for ((vel, &np), &prev) in self
                         .listener_vel
                         .iter_mut()
@@ -105,6 +109,7 @@ impl Engine {
                     }
                     self.listener_pos = new_pos;
                     self.listener_prev_pos = new_pos;
+                    self.listener_updated_this_frame = true;
                 }
                 CommandType::SetAmbientLight => {
                     let mut v = [0.0f32; 4];
@@ -181,6 +186,10 @@ impl Engine {
             self.physics.frame_contact_force_events.clear();
         }
 
+        if !self.listener_updated_this_frame {
+            self.listener_vel = [0.0; 3];
+        }
+
         if dt.is_finite() && dt > 0.0 {
             self.accumulator += dt;
             if self.accumulator > FIXED_DT * 10.0 {
@@ -220,6 +229,11 @@ impl Engine {
             let mut lines = std::mem::take(&mut self.debug_lines);
             self.physics.debug_render(&mut lines);
             self.debug_lines = lines;
+        }
+
+        self.listener_updated_this_frame = false;
+        if dt.is_finite() && dt > 0.0 {
+            self.last_update_dt = dt;
         }
     }
 
@@ -392,6 +406,8 @@ impl Engine {
         self.listener_pos = [0.0; 3];
         self.listener_prev_pos = [0.0; 3];
         self.listener_vel = [0.0; 3];
+        self.listener_updated_this_frame = false;
+        self.last_update_dt = FIXED_DT;
         self.ambient_light = [0.0, 0.0, 0.0, 1.0];
         self.lighting_backend = 0;
         self.ids_generation = self.ids_generation.wrapping_add(1);
@@ -519,6 +535,63 @@ mod tests {
         assert_eq!(engine.ambient_light(), [0.5, 0.0, 0.0, 0.8]);
         assert_eq!(engine.lighting_backend(), 1);
         assert_eq!(count_active(&engine.store), 0);
+    }
+
+    fn set_listener_cmd(x: f32, y: f32, z: f32) -> Command {
+        let mut p = [0u8; 16];
+        p[0..4].copy_from_slice(&x.to_le_bytes());
+        p[4..8].copy_from_slice(&y.to_le_bytes());
+        p[8..12].copy_from_slice(&z.to_le_bytes());
+        cmd(CommandType::SetListenerPosition, 0, p)
+    }
+
+    #[test]
+    fn listener_stops_drifting_when_updates_stop() {
+        let mut engine = Engine::new();
+        engine.process_commands(&[set_listener_cmd(10.0, 0.0, 0.0)]);
+        engine.update(FIXED_DT);
+        let after_first = engine.listener_x();
+        assert!(
+            (after_first - 20.0).abs() < 1e-4,
+            "expected initial 1-tick extrapolation to 20.0, got {after_first}"
+        );
+
+        for _ in 0..10 {
+            engine.update(FIXED_DT);
+        }
+        assert!(
+            (engine.listener_x() - after_first).abs() < 1e-4,
+            "listener_x must not drift after SetListenerPosition stops arriving, got {}",
+            engine.listener_x()
+        );
+    }
+
+    #[test]
+    fn listener_velocity_derivation_uses_last_update_dt() {
+        let mut engine_60 = Engine::new();
+        engine_60.process_commands(&[set_listener_cmd(10.0, 0.0, 0.0)]);
+        engine_60.update(1.0 / 60.0);
+        engine_60.process_commands(&[set_listener_cmd(11.0, 0.0, 0.0)]);
+        engine_60.update(1.0 / 60.0);
+
+        let mut engine_120 = Engine::new();
+        engine_120.process_commands(&[set_listener_cmd(10.0, 0.0, 0.0)]);
+        engine_120.update(1.0 / 120.0);
+        engine_120.process_commands(&[set_listener_cmd(11.0, 0.0, 0.0)]);
+        engine_120.update(1.0 / 120.0);
+
+        // Moving 1 unit in 1/60s => 60 u/s => 11 + 60 * FIXED_DT = 12.0
+        assert!(
+            (engine_60.listener_x() - 12.0).abs() < 1e-3,
+            "60Hz listener_x={}",
+            engine_60.listener_x()
+        );
+        // Moving 1 unit in 1/120s => 120 u/s => 11 + 120 * FIXED_DT = 13.0
+        assert!(
+            (engine_120.listener_x() - 13.0).abs() < 1e-3,
+            "120Hz listener_x={}",
+            engine_120.listener_x()
+        );
     }
 
     #[test]
