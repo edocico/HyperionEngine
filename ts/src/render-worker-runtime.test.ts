@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import type { LightingQuality } from './lighting-api';
 import type { AcquiredWebGpuDevice, Renderer } from './renderer';
+import { BoundsVisualizerPass } from './debug/bounds-visualizer';
+import { DebugLinePass } from './render/passes/debug-line-pass';
+import { RenderPrimitiveType } from './protocol.generated';
 import {
   createRenderWorkerRuntime,
 } from './render-worker-runtime';
@@ -803,5 +806,153 @@ describe('createRenderWorkerRuntime (Step 10)', () => {
       fn({ error: { message: 'Validation error in worker' }, type: 'uncapturederror' });
     }
     expect(posted.some((m) => m.type === 'gpu-uncaptured-error' && m.message === 'Validation error in worker')).toBe(true);
+  });
+
+  it('forwards state.renderMeta to BoundsVisualizerPass.generateFromBounds in Mode A render loop', async () => {
+    const addedPasses: Array<BoundsVisualizerPass | DebugLinePass> = [];
+    const h = makeHarness({
+      createRenderer: async () => ({
+        render: vi.fn(),
+        setLightingQuality: vi.fn(),
+        setPostProcessing: vi.fn(),
+        addPass: vi.fn((pass: any) => addedPasses.push(pass)),
+        removePass: vi.fn(),
+        destroy: vi.fn(),
+      } as unknown as Renderer),
+    });
+
+    await h.runtime.onMessage({ type: 'prepare' });
+    await h.runtime.onMessage({
+      type: 'attach-canvas',
+      canvas: { width: 800, height: 600 } as unknown as OffscreenCanvas,
+      width: 800,
+      height: 600,
+      ecsPort: h.ecsPort as unknown as MessagePort,
+    });
+
+    await h.runtime.onMessage({
+      type: 'set-debug-overlay',
+      overlay: 'bounds-visualizer',
+      enabled: true,
+      maxItems: 16,
+    });
+    const bvPass = addedPasses[0] as BoundsVisualizerPass;
+
+    // Frame contains a Light2D (primType 6, r = f32::MAX) + a visible Quad (primType 0, r = 1)
+    h.ecsPort.onmessage?.({
+      data: {
+        renderState: {
+          kind: 'full',
+          entityCount: 2,
+          transforms: new Float32Array(2 * 16).buffer,
+          bounds: new Float32Array([0, 0, 0, 3.4028235e38, 2, 3, 0, 1]).buffer,
+          renderMeta: new Uint32Array([0, RenderPrimitiveType.Light2D, 0, RenderPrimitiveType.Quad]).buffer,
+          texIndices: new Uint32Array(2).buffer,
+          primParams: new Float32Array(2 * 8).buffer,
+          entityIds: new Uint32Array([1, 2]).buffer,
+          listenerX: 0, listenerY: 0, listenerZ: 0,
+          ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0,
+          transparentCount: 0, entityIdsGeneration: 1,
+        },
+      },
+    });
+    h.flushFrame();
+    expect(bvPass.stagedVertexCount).toBe(32);
+  });
+
+  it('removes and destroys bounds-visualizer and physics-debug passes on disable and recreates with new maxItems', async () => {
+    const addedPasses: Array<BoundsVisualizerPass | DebugLinePass> = [];
+    const addPass = vi.fn((pass: any) => {
+      addedPasses.push(pass);
+    });
+    const removePass = vi.fn();
+
+    const h = makeHarness({
+      createRenderer: async () => ({
+        render: vi.fn(),
+        setLightingQuality: vi.fn(),
+        setPostProcessing: vi.fn(),
+        addPass,
+        removePass,
+        destroy: vi.fn(),
+      } as unknown as Renderer),
+    });
+
+    await h.runtime.onMessage({ type: 'prepare' });
+    await h.runtime.onMessage({
+      type: 'attach-canvas',
+      canvas: { width: 800, height: 600 } as unknown as OffscreenCanvas,
+      width: 800,
+      height: 600,
+      ecsPort: h.ecsPort as unknown as MessagePort,
+    });
+
+    // Enable bounds-visualizer with maxItems = 16
+    await h.runtime.onMessage({
+      type: 'set-debug-overlay',
+      overlay: 'bounds-visualizer',
+      enabled: true,
+      maxItems: 16,
+    });
+    expect(addPass).toHaveBeenCalledTimes(1);
+    const bvPass1 = addedPasses[0] as BoundsVisualizerPass;
+    expect(bvPass1).toBeInstanceOf(BoundsVisualizerPass);
+    expect((bvPass1 as any).maxVerts).toBe(16 * 32);
+    const bvDestroy1 = vi.spyOn(bvPass1, 'destroy');
+
+    // Disable bounds-visualizer -> must removePass('bounds-visualizer') + destroy()
+    await h.runtime.onMessage({
+      type: 'set-debug-overlay',
+      overlay: 'bounds-visualizer',
+      enabled: false,
+    });
+    expect(removePass).toHaveBeenCalledWith('bounds-visualizer');
+    expect(bvDestroy1).toHaveBeenCalledTimes(1);
+
+    // Re-enable with new maxItems = 64 -> must create a fresh BoundsVisualizerPass with new capacity
+    await h.runtime.onMessage({
+      type: 'set-debug-overlay',
+      overlay: 'bounds-visualizer',
+      enabled: true,
+      maxItems: 64,
+    });
+    expect(addPass).toHaveBeenCalledTimes(2);
+    const bvPass2 = addedPasses[1] as BoundsVisualizerPass;
+    expect(bvPass2).not.toBe(bvPass1);
+    expect((bvPass2 as any).maxVerts).toBe(64 * 32);
+
+    // Enable physics-debug with maxItems = 100
+    await h.runtime.onMessage({
+      type: 'set-debug-overlay',
+      overlay: 'physics-debug',
+      enabled: true,
+      maxItems: 100,
+    });
+    expect(addPass).toHaveBeenCalledTimes(3);
+    const pdPass1 = addedPasses[2] as DebugLinePass;
+    expect(pdPass1).toBeInstanceOf(DebugLinePass);
+    expect((pdPass1 as any).maxVerts).toBe(100 * 2);
+    const pdDestroy1 = vi.spyOn(pdPass1, 'destroy');
+
+    // Disable physics-debug -> must removePass('physics-debug') + destroy()
+    await h.runtime.onMessage({
+      type: 'set-debug-overlay',
+      overlay: 'physics-debug',
+      enabled: false,
+    });
+    expect(removePass).toHaveBeenCalledWith('physics-debug');
+    expect(pdDestroy1).toHaveBeenCalledTimes(1);
+
+    // Re-enable physics-debug with new maxItems = 250 -> must recreate with new capacity
+    await h.runtime.onMessage({
+      type: 'set-debug-overlay',
+      overlay: 'physics-debug',
+      enabled: true,
+      maxItems: 250,
+    });
+    expect(addPass).toHaveBeenCalledTimes(4);
+    const pdPass2 = addedPasses[3] as DebugLinePass;
+    expect(pdPass2).not.toBe(pdPass1);
+    expect((pdPass2 as any).maxVerts).toBe(250 * 2);
   });
 });

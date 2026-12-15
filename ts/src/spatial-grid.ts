@@ -9,6 +9,49 @@
  * Designed for the engine's SoA bounds format: Float32Array stride 4 (x, y, z, radius).
  */
 
+import {
+  RenderPrimitiveType,
+  RENDER_META_HIDDEN_BIT,
+  RENDER_META_PRIM_TYPE_MASK,
+} from './protocol.generated';
+
+/**
+ * Upper bound on finite bounding radii handled by CPU spatial indexing and
+ * debug bounds visualization. Directional/global Light2D entities carry
+ * `f32::MAX` (~3.4e38) so GPU frustum culling never drops them; inserting them
+ * into SpatialGrid or generating wireframes overflows cell/vertex math.
+ */
+export const MAX_FINITE_BOUND_RADIUS = 1e15;
+
+/**
+ * Returns `true` when entity `index` should be skipped by bounding-sphere
+ * consumers (`SpatialGrid`, `BoundsVisualizerPass`): non-positive, non-finite,
+ * or oversized (`> MAX_FINITE_BOUND_RADIUS`) radius, non-finite center, or
+ * (when `renderMeta` is provided) `Hidden` / `Light2D` entities.
+ */
+export function shouldSkipBoundEntity(
+  bounds: Float32Array,
+  index: number,
+  renderMeta?: Uint32Array,
+): boolean {
+  const base = index * 4;
+  const cx = bounds[base];
+  const cy = bounds[base + 1];
+  const r = bounds[base + 3];
+  if (!Number.isFinite(r) || r <= 0 || r > MAX_FINITE_BOUND_RADIUS) return true;
+  if (!Number.isFinite(cx) || !Number.isFinite(cy)) return true;
+
+  if (renderMeta !== undefined) {
+    const metaOffset = index * 2 + 1;
+    if (metaOffset < renderMeta.length) {
+      const meta1 = renderMeta[metaOffset];
+      if ((meta1 & RENDER_META_HIDDEN_BIT) !== 0) return true;
+      if ((meta1 & RENDER_META_PRIM_TYPE_MASK) === RenderPrimitiveType.Light2D) return true;
+    }
+  }
+  return false;
+}
+
 export interface QueryResult {
   readonly indices: Int32Array;
   readonly count: number;
@@ -70,8 +113,9 @@ export class SpatialGrid {
    * Rebuild the grid from SoA bounds data.
    * @param bounds Float32Array with stride 4: [x, y, z, radius] per entity
    * @param entityCount Number of entities in the bounds array
+   * @param renderMeta Optional SoA render metadata (2 u32/entity); when given, Hidden and Light2D entities are skipped
    */
-  rebuild(bounds: Float32Array, entityCount: number): void {
+  rebuild(bounds: Float32Array, entityCount: number, renderMeta?: Uint32Array): void {
     this.entityCount = entityCount;
 
     if (entityCount === 0) {
@@ -87,11 +131,12 @@ export class SpatialGrid {
     let validCount = 0;
 
     for (let i = 0; i < entityCount; i++) {
-      const r = bounds[i * 4 + 3];
-      if (r <= 0) continue;
+      if (shouldSkipBoundEntity(bounds, i, renderMeta)) continue;
       validCount++;
-      const cx = bounds[i * 4];
-      const cy = bounds[i * 4 + 1];
+      const base = i * 4;
+      const cx = bounds[base];
+      const cy = bounds[base + 1];
+      const r = bounds[base + 3];
       const lo_x = cx - r;
       const lo_y = cy - r;
       const hi_x = cx + r;
@@ -119,11 +164,12 @@ export class SpatialGrid {
     this.cellCounts.fill(0);
 
     for (let i = 0; i < entityCount; i++) {
-      const r = bounds[i * 4 + 3];
-      if (r <= 0) continue;
+      if (shouldSkipBoundEntity(bounds, i, renderMeta)) continue;
 
-      const cx = bounds[i * 4];
-      const cy = bounds[i * 4 + 1];
+      const base = i * 4;
+      const cx = bounds[base];
+      const cy = bounds[base + 1];
+      const r = bounds[base + 3];
       const cellMinX = Math.floor((cx - r) * this.invCellSize);
       const cellMinY = Math.floor((cy - r) * this.invCellSize);
       const cellMaxX = Math.floor((cx + r) * this.invCellSize);
@@ -155,11 +201,12 @@ export class SpatialGrid {
     this.cellCounts.fill(0);
 
     for (let i = 0; i < entityCount; i++) {
-      const r = bounds[i * 4 + 3];
-      if (r <= 0) continue;
+      if (shouldSkipBoundEntity(bounds, i, renderMeta)) continue;
 
-      const cx = bounds[i * 4];
-      const cy = bounds[i * 4 + 1];
+      const base = i * 4;
+      const cx = bounds[base];
+      const cy = bounds[base + 1];
+      const r = bounds[base + 3];
       const cellMinX = Math.floor((cx - r) * this.invCellSize);
       const cellMinY = Math.floor((cy - r) * this.invCellSize);
       const cellMaxX = Math.floor((cx + r) * this.invCellSize);

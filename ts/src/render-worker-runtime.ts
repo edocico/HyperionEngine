@@ -123,29 +123,53 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
     }
   }
 
+  function retireOverlayPass<T extends DebugLinePass | BoundsVisualizerPass>(
+    pass: T | null,
+    passName: string,
+  ): null {
+    if (pass) {
+      if (typeof renderer?.removePass === 'function') {
+        renderer.removePass(passName);
+      }
+      pass.destroy();
+    }
+    return null;
+  }
+
+  function syncOverlayPass<T extends DebugLinePass | BoundsVisualizerPass>(
+    enabled: boolean,
+    current: T | null,
+    passName: string,
+    create: () => T,
+  ): T | null {
+    if (!renderer) return current;
+    if (enabled) {
+      let pass = current;
+      if (!pass && typeof renderer.addPass === 'function') {
+        pass = create();
+        pass.setEnabled(true);
+        renderer.addPass(pass);
+      }
+      pass?.setEnabled(true);
+      return pass;
+    }
+    return retireOverlayPass(current, passName);
+  }
+
   function syncDebugOverlays(): void {
     if (!renderer) return;
-    if (physicsDebugEnabled) {
-      if (!physicsDebugPass && typeof renderer.addPass === 'function') {
-        physicsDebugPass = new DebugLinePass(physicsDebugMaxLines);
-        physicsDebugPass.setEnabled(true);
-        renderer.addPass(physicsDebugPass);
-      }
-      physicsDebugPass?.setEnabled(true);
-    } else if (physicsDebugPass) {
-      physicsDebugPass.setEnabled(false);
-    }
-
-    if (boundsVisualizerEnabled) {
-      if (!boundsVisualizerPass && typeof renderer.addPass === 'function') {
-        boundsVisualizerPass = new BoundsVisualizerPass(boundsVisualizerMaxEntities);
-        boundsVisualizerPass.setEnabled(true);
-        renderer.addPass(boundsVisualizerPass);
-      }
-      boundsVisualizerPass?.setEnabled(true);
-    } else if (boundsVisualizerPass) {
-      boundsVisualizerPass.setEnabled(false);
-    }
+    physicsDebugPass = syncOverlayPass(
+      physicsDebugEnabled,
+      physicsDebugPass,
+      'physics-debug',
+      () => new DebugLinePass(physicsDebugMaxLines),
+    );
+    boundsVisualizerPass = syncOverlayPass(
+      boundsVisualizerEnabled,
+      boundsVisualizerPass,
+      'bounds-visualizer',
+      () => new BoundsVisualizerPass(boundsVisualizerMaxEntities),
+    );
   }
 
   function renderFrame(now = 0): void {
@@ -160,7 +184,7 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
     if (renderer && shadow.hasReceivedFrame) {
       const state = shadow.toGPURenderState();
       if (boundsVisualizerEnabled && boundsVisualizerPass) {
-        boundsVisualizerPass.generateFromBounds(state.bounds, state.entityCount);
+        boundsVisualizerPass.generateFromBounds(state.bounds, state.entityCount, state.renderMeta);
       }
       let patchedImmediate = false;
       if (state.entityIds && immediateState.count > 0) {
@@ -611,9 +635,15 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
           return handleProbe(msg);
         case 'set-debug-overlay': {
           if (msg.overlay === 'physics-debug') {
+            if (msg.enabled && msg.maxItems !== undefined && msg.maxItems !== physicsDebugMaxLines) {
+              physicsDebugPass = retireOverlayPass(physicsDebugPass, 'physics-debug');
+            }
             physicsDebugEnabled = msg.enabled;
             if (msg.maxItems !== undefined) physicsDebugMaxLines = msg.maxItems;
           } else {
+            if (msg.enabled && msg.maxItems !== undefined && msg.maxItems !== boundsVisualizerMaxEntities) {
+              boundsVisualizerPass = retireOverlayPass(boundsVisualizerPass, 'bounds-visualizer');
+            }
             boundsVisualizerEnabled = msg.enabled;
             if (msg.maxItems !== undefined) boundsVisualizerMaxEntities = msg.maxItems;
           }
