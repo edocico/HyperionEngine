@@ -1,10 +1,15 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import type { LightingQuality } from './lighting-api';
 import type { AcquiredWebGpuDevice, Renderer } from './renderer';
 import {
   createRenderWorkerRuntime,
-  type RenderWorkerOutMessage,
 } from './render-worker-runtime';
+import type { RenderWorkerOutMessage } from './render-worker-protocol';
+import { HEARTBEAT_W2_OFFSET } from './ring-buffer';
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 function makeFakeDevice(label = 'gpu'): AcquiredWebGpuDevice {
   return {
@@ -549,5 +554,254 @@ describe('createRenderWorkerRuntime (Step 10)', () => {
     expect(h.postedPort[1].msg.buffers).toHaveLength(2);
     h.flushFrame();
     expect(received[1]).toEqual({ entityCount: 2, uploadMode: 'scatter', tx12: 77 });
+  });
+
+  it('handles full P8b command channel: camera, textures(+bitmap fallback), selection, bloom/outlines, particles, immediate overrides, probes, profiling, uncapturederror, and W2 heartbeat', async () => {
+    const postedTransfers: Transferable[][] = [];
+    const posted: RenderWorkerOutMessage[] = [];
+    const rafQueue: FrameRequestCallback[] = [];
+    const listeners = new Map<string, Set<(ev: any) => void>>();
+
+    const loadTexture = vi.fn(async (_url: string) => 0x0001_0002 as any);
+    const loadTextureFromBitmap = vi.fn(async (_url: string) => 0x0002_0003 as any);
+    const unloadTexture = vi.fn(() => true);
+    const shrinkUnusedTiers = vi.fn(() => 1);
+    const select = vi.fn();
+    const deselect = vi.fn();
+    const clear = vi.fn();
+    const createEmitter = vi.fn(() => 99 as any);
+    const destroyEmitter = vi.fn();
+    const forgetEntity = vi.fn();
+    const enableBloom = vi.fn();
+    const disableBloom = vi.fn();
+    const enableOutlines = vi.fn();
+    const disableOutlines = vi.fn();
+    const recompileShader = vi.fn();
+    let profilingEnabled = false;
+    let profilingSampleCount = 0;
+
+    const renderLog: Array<{ tx12: number; cam0: number; dt?: number; forceFull?: boolean }> = [];
+
+    const mockDevice = {
+      addEventListener: (type: string, fn: (ev: any) => void) => {
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type)!.add(fn);
+      },
+      removeEventListener: (type: string, fn: (ev: any) => void) => {
+        listeners.get(type)?.delete(fn);
+      },
+      destroy: vi.fn(),
+    } as unknown as GPUDevice;
+
+    const mockRenderer = {
+      device: mockDevice,
+      textureManager: {
+        compressedFormat: null,
+        getLayerCount: () => 2,
+        getAllocatedLayers: () => 16,
+        getOverflowLayerCount: () => 0,
+        getOverflowAllocatedLayers: () => 0,
+        getTierUtilization: () => [0.1, 0, 0, 0],
+        loadTexture,
+        loadTextureFromBitmap,
+        unloadTexture,
+        getTextureInfo: () => ({
+          width: 64, height: 64, tier: 1, layer: 2, overflow: false,
+          nearest: false, generation: 0, uvRect: [0, 0, 1, 1], mipCount: 1,
+        }),
+        loadTiledTexture: vi.fn(async () => ({
+          width: 600, height: 600, cols: 2, rows: 2, tileSize: 512,
+          tiles: [{ handle: 1 as any, col: 0, row: 0, width: 512, height: 512, uvRect: [0, 0, 1, 1] }],
+          unload: vi.fn(),
+        })),
+        shrinkUnusedTiers,
+      },
+      selectionManager: { select, deselect, clear },
+      particleSystem: { createEmitter, destroyEmitter, forgetEntity },
+      gpuProfilingSupported: true,
+      enableGpuProfiling: () => { profilingEnabled = true; return true; },
+      disableGpuProfiling: () => { profilingEnabled = false; },
+      getGpuTimings: () => profilingEnabled
+        ? [{ name: 'forward', passMs: 0.4, stageMs: 0.4, averageMs: 0.4, sampleCount: profilingSampleCount }]
+        : [],
+      getGpuFrameTiming: () => profilingEnabled
+        ? { gpuMs: 0.5, averageMs: 0.5, sampleCount: profilingSampleCount }
+        : null,
+      debugProbe: {
+        pixels: vi.fn(async () => ({
+          values: [[1, 0, 0, 1]],
+          uv: [[0.5, 0.5]],
+          targetSize: [100, 100],
+          canvasSize: [100, 100],
+          viewProjection: new Float32Array(16),
+        })),
+        transforms: vi.fn(async () => ({
+          gpuRows: new Float32Array(16),
+          cpuRows: new Float32Array(16),
+          entityIds: new Uint32Array([1]),
+          entityCount: 1,
+          usedScatter: true,
+        })),
+      },
+      sortProbe: {
+        request: vi.fn(async () => ({
+          frame: {
+            tickCount: 1, stamp: 1, entityCount: 1, transparentCount: 1,
+            idsGeneration: 1, idsUploaded: true, usedScatter: false,
+            viewProjection: new Float32Array(16), bounds: new Float32Array(4),
+            entityIds: new Uint32Array(1), renderMeta: new Uint32Array(2), texIndices: new Uint32Array(1),
+          },
+          n: 1, raw: 1, limit: 1, overflow: false,
+          diag: new Uint32Array(1),
+          gathered: { lo: new Uint32Array(1), hi: new Uint32Array(1), vals: new Uint32Array(1) },
+          digitBase: new Uint32Array(4),
+          order: new Uint32Array(1),
+        })),
+      },
+      render: vi.fn((state: any, cam: any, dt?: number, forceFull?: boolean) => {
+        renderLog.push({
+          tx12: state.transforms[12] ?? NaN,
+          cam0: cam.viewProjection[0],
+          dt,
+          forceFull,
+        });
+      }),
+      setLightingQuality: vi.fn(),
+      setPostProcessing: vi.fn(),
+      enableBloom,
+      disableBloom,
+      enableOutlines,
+      disableOutlines,
+      recompileShader,
+      addPass: vi.fn(),
+      removePass: vi.fn(),
+      gpuBufferBytes: 123_456,
+      destroy: vi.fn(),
+    } as unknown as Renderer;
+
+    const runtime = createRenderWorkerRuntime({
+      post: (msg, transfer = []) => {
+        posted.push(msg);
+        postedTransfers.push(transfer);
+      },
+      acquireDevice: async () => ({
+        adapter: {} as GPUAdapter,
+        device: mockDevice,
+        compressedFormat: null,
+        useSubgroups: false,
+        hasSubgroupId: false,
+        timestampSupported: true,
+      }),
+      createRenderer: async () => mockRenderer,
+      requestFrame: (cb) => {
+        rafQueue.push(cb);
+        return rafQueue.length;
+      },
+    });
+
+    const sab = new SharedArrayBuffer(64);
+    const header = new Int32Array(sab, 0, 8);
+    const ecsPort = { onmessage: null as ((ev: any) => void) | null, postMessage: vi.fn() };
+
+    await runtime.onMessage({ type: 'prepare' });
+    await runtime.onMessage({
+      type: 'attach-canvas',
+      canvas: { width: 800, height: 600 } as unknown as OffscreenCanvas,
+      width: 800,
+      height: 600,
+      ecsPort: ecsPort as unknown as MessagePort,
+      commandBuffer: sab,
+    });
+
+    const readyEvt = posted.find((m) => m.type === 'ready') as Extract<RenderWorkerOutMessage, { type: 'ready' }>;
+    expect(readyEvt.gpuBufferBytes).toBe(123_456);
+    expect(readyEvt.gpuProfilingSupported).toBe(true);
+    expect(readyEvt.textureTiers?.tiers).toHaveLength(4);
+
+    // Camera + Selection + Bloom + Outlines + Particles + Recompile + Immediate + Textures + Profiling
+    await runtime.onMessage({
+      type: 'camera-update',
+      viewProjection: new Float32Array([0.5, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
+    });
+    await runtime.onMessage({ type: 'set-selection', op: 'select', entityId: 7 });
+    await runtime.onMessage({ type: 'set-bloom', enabled: true, config: { threshold: 0.7, intensity: 0.4 } });
+    await runtime.onMessage({ type: 'set-outlines', enabled: true, options: { color: [1, 0.5, 0, 1], width: 2 } });
+    await runtime.onMessage({ type: 'particle-create', remoteHandle: 1, config: { maxParticles: 10 } as any, entityId: 7 });
+    await runtime.onMessage({ type: 'particle-forget-entity', entityId: 7 });
+    await runtime.onMessage({ type: 'particle-destroy', remoteHandle: 1 });
+    await runtime.onMessage({ type: 'recompile-shader', passName: 'quad', shaderCode: '// wgsl' });
+    await runtime.onMessage({ type: 'immediate-patch', entries: [[7, 99, 88, null]] });
+    await runtime.onMessage({ type: 'gpu-profiling', enabled: true });
+
+    expect(select).toHaveBeenCalledWith(7);
+    expect(enableBloom).toHaveBeenCalledWith({ threshold: 0.7, intensity: 0.4 });
+    expect(enableOutlines).toHaveBeenCalledWith({ color: [1, 0.5, 0, 1], width: 2 });
+    expect(createEmitter).toHaveBeenCalledTimes(1);
+    expect(forgetEntity).toHaveBeenCalledWith(7);
+    expect(destroyEmitter).toHaveBeenCalledWith(99);
+    expect(recompileShader).toHaveBeenCalledWith('quad', '// wgsl');
+
+    // Without worker createImageBitmap (e.g. Safari/headless), load-texture asks Main Thread for bitmap fallback
+    await runtime.onMessage({ type: 'load-texture', requestId: 9, url: 'fallback.png' });
+    const fallbackRes = posted.find((m) => m.type === 'texture-result' && m.requestId === 9) as any;
+    expect(fallbackRes.ok).toBe(false);
+    expect(fallbackRes.retryWithMainThreadBitmap).toBe(true);
+
+    // Texture load (normal with createImageBitmap), bitmap fallback, unload, compact
+    vi.stubGlobal('createImageBitmap', vi.fn());
+    await runtime.onMessage({ type: 'load-texture', requestId: 10, url: 'a.png' });
+    expect(loadTexture).toHaveBeenCalledWith('a.png', undefined);
+    const texRes = posted.find((m) => m.type === 'texture-result' && m.requestId === 10) as any;
+    expect(texRes.ok).toBe(true);
+
+    const fakeBmp = { width: 32, height: 32, close: vi.fn() } as unknown as ImageBitmap;
+    await runtime.onMessage({ type: 'load-texture', requestId: 11, url: 'b.png', bitmap: fakeBmp });
+    expect(loadTextureFromBitmap).toHaveBeenCalledWith('b.png', fakeBmp, undefined);
+
+    await runtime.onMessage({ type: 'unload-texture', handle: 0x0001_0002 as any });
+    await runtime.onMessage({ type: 'compact-textures' });
+    expect(unloadTexture).toHaveBeenCalled();
+    expect(shrinkUnusedTiers).toHaveBeenCalled();
+    expect(posted.filter((m) => m.type === 'texture-state').length).toBeGreaterThanOrEqual(2);
+
+    // Deliver render state with entity 7 at x=1 -> immediate overrides to 99 during render() then restores to 1!
+    const tArr = new Float32Array(16);
+    tArr[12] = 1;
+    ecsPort.onmessage?.({
+      data: {
+        renderState: {
+          entityCount: 1,
+          transforms: tArr.buffer,
+          bounds: new Float32Array(4).buffer,
+          renderMeta: new Uint32Array(2).buffer,
+          texIndices: new Uint32Array(1).buffer,
+          primParams: new Float32Array(8).buffer,
+          entityIds: new Uint32Array([7]).buffer,
+          listenerX: 0, listenerY: 0, listenerZ: 0,
+          ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0,
+          transparentCount: 0, entityIdsGeneration: 1,
+        },
+      },
+    });
+
+    profilingSampleCount = 5;
+    rafQueue.shift()?.(16);
+    expect(Atomics.load(header, HEARTBEAT_W2_OFFSET)).toBe(1);
+    expect(renderLog[0]).toMatchObject({ tx12: 99, cam0: 0.5, forceFull: true });
+    expect(posted.some((m) => m.type === 'gpu-timings')).toBe(true);
+
+    // Probes + transferables
+    await runtime.onMessage({ type: 'debug-probe-pixels', requestId: 21, request: { target: 'scene-hdr', uv: [[0.5, 0.5]] } });
+    await runtime.onMessage({ type: 'debug-probe-transforms', requestId: 22 });
+    await runtime.onMessage({ type: 'debug-probe-sort', requestId: 23 });
+    const sortIdx = posted.findIndex((m) => m.type === 'debug-probe-sort-result' && m.requestId === 23);
+    expect(sortIdx).toBeGreaterThanOrEqual(0);
+    expect(postedTransfers[sortIdx].length).toBeGreaterThan(0);
+
+    // Uncaptured GPU error forwarding
+    for (const fn of listeners.get('uncapturederror') ?? []) {
+      fn({ error: { message: 'Validation error in worker' }, type: 'uncapturederror' });
+    }
+    expect(posted.some((m) => m.type === 'gpu-uncaptured-error' && m.message === 'Validation error in worker')).toBe(true);
   });
 });

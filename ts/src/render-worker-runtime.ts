@@ -1,44 +1,27 @@
 import { Camera } from './camera';
+import { BoundsVisualizerPass } from './debug/bounds-visualizer';
+import { ImmediateState } from './immediate-state';
 import type { LightingQuality } from './lighting-api';
-import type { PostProcessingOptions } from './types';
-import type { AcquiredWebGpuDevice, Renderer } from './renderer';
+import { DEFAULT_PARTICLE_CONFIG, type ParticleHandle } from './particle-types';
 import { RenderStateShadow } from './render-state-shadow';
+import { DebugLinePass } from './render/passes/debug-line-pass';
+import type { BloomConfig } from './render/passes/bloom-pass';
+import type { AcquiredWebGpuDevice, Renderer } from './renderer';
+import {
+  collectDebugProbeTransferables,
+  type RenderOutlineOptions,
+  type RenderWorkerInMessage,
+  type RenderWorkerOutMessage,
+} from './render-worker-protocol';
+import { HEARTBEAT_W2_OFFSET } from './ring-buffer';
+import { snapshotTextureState } from './texture-manager';
+import type { PostProcessingOptions, TextureInfo } from './types';
 import { collectRecyclableWorkerBuffers, type WorkerRenderState } from './worker-render-state';
 
-export type RenderWorkerInMessage =
-  | { readonly type: 'prepare' }
-  | {
-      readonly type: 'attach-canvas';
-      readonly canvas: OffscreenCanvas;
-      readonly width: number;
-      readonly height: number;
-      readonly ecsPort: MessagePort;
-      readonly scatterThreshold?: number;
-      readonly maxEntities?: number;
-    }
-  | {
-      readonly type: 'lighting-quality';
-      readonly quality: LightingQuality;
-    }
-  | {
-      readonly type: 'post-processing';
-      readonly options: PostProcessingOptions;
-    }
-  | {
-      readonly type: 'resize';
-      readonly width: number;
-      readonly height: number;
-    };
-
-export type RenderWorkerOutMessage =
-  | { readonly type: 'prepared' }
-  | { readonly type: 'ready'; readonly gpuBufferBytes?: number }
-  | { readonly type: 'gpu-stats'; readonly gpuBufferBytes: number }
-  | { readonly type: 'error'; readonly error: string }
-  | { readonly type: 'device-lost'; readonly reason: string };
+export type { RenderWorkerInMessage, RenderWorkerOutMessage };
 
 export interface RenderWorkerRuntimeDeps {
-  readonly post: (msg: RenderWorkerOutMessage) => void;
+  readonly post: (msg: RenderWorkerOutMessage, transfer?: Transferable[]) => void;
   readonly acquireDevice: () => Promise<AcquiredWebGpuDevice>;
   readonly createRenderer: (
     canvas: OffscreenCanvas,
@@ -59,6 +42,8 @@ function updateOrtho(camera: Camera, width: number, height: number): void {
   camera.setOrthographic(20 * aspect, 20, -1, 1000);
 }
 
+const BITMAP_FALLBACK_RE = /createImageBitmap|ImageBitmap|decode|not defined|not supported/i;
+
 /**
  * Pure message & RAF loop runtime backing `render-worker.ts` and headless tests.
  */
@@ -66,18 +51,57 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
   onMessage(msg: RenderWorkerInMessage): Promise<void>;
 } {
   const scheduleFrame = deps.requestFrame ?? ((cb) => requestAnimationFrame(cb));
-  const camera = new Camera();
+  const fallbackCamera = new Camera();
+  const remoteCamera = { viewProjection: new Float32Array(16) };
+  let hasRemoteCamera = false;
+
   let preAcquired: AcquiredWebGpuDevice | undefined;
   let renderer: Renderer | null = null;
   let offscreenCanvas: OffscreenCanvas | null = null;
+  let heartbeatHeader: Int32Array | null = null;
   const shadow = new RenderStateShadow();
+  const immediateState = new ImmediateState();
+  let hadImmediateOverrides = false;
+
+  // Pending state arriving before `attach-canvas` finishes.
   let pendingQuality: LightingQuality | null = null;
   let pendingPostProcessing: PostProcessingOptions | null = null;
   let pendingResize: { width: number; height: number } | null = null;
+  let pendingBloom: { enabled: boolean; config?: BloomConfig } | null = null;
+  let pendingOutlines: { enabled: boolean; options?: RenderOutlineOptions } | null = null;
+  const pendingSelectionOps: Array<{ op: 'select' | 'deselect' | 'clear'; entityId?: number }> = [];
+  const pendingParticles = new Map<number, { config: typeof DEFAULT_PARTICLE_CONFIG & Record<string, any>; entityId?: number }>();
+  const remoteToLocalParticles = new Map<number, ParticleHandle>();
+  let pendingGpuProfiling: boolean | null = null;
+
+  let physicsDebugPass: DebugLinePass | null = null;
+  let boundsVisualizerPass: BoundsVisualizerPass | null = null;
+  let physicsDebugEnabled = false;
+  let boundsVisualizerEnabled = false;
+  let physicsDebugMaxLines = 8192;
+  let boundsVisualizerMaxEntities = 1000;
+
+  let gpuProfilingActive = false;
+  let lastReportedSampleCount = -1;
+  let lastFrameTimeMs: number | null = null;
   let deviceLost = false;
   let loopStarted = false;
   let lastReportedGpuBytes = -1;
+  let uncapturedHandler: ((ev: Event) => void) | null = null;
+  const inFlightProbes = new Map<string, (reason: string) => void>();
   let queue: Promise<void> = Promise.resolve();
+
+  function activeCamera(): { viewProjection: Float32Array } {
+    return hasRemoteCamera ? remoteCamera : fallbackCamera;
+  }
+
+  function emitTextureState(): void {
+    if (!renderer?.textureManager) return;
+    deps.post({
+      type: 'texture-state',
+      ...snapshotTextureState(renderer.textureManager),
+    });
+  }
 
   function reportGpuBytesIfChanged(): void {
     if (!renderer || typeof renderer.gpuBufferBytes !== 'number') return;
@@ -88,16 +112,246 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
     }
   }
 
-  function renderFrame(): void {
+  function reportGpuTimingsIfUpdated(): void {
+    if (!gpuProfilingActive || !renderer || typeof renderer.getGpuTimings !== 'function') return;
+    const timings = renderer.getGpuTimings();
+    const frameTiming = renderer.getGpuFrameTiming?.() ?? null;
+    const sampleCount = frameTiming?.sampleCount ?? timings[0]?.sampleCount ?? 0;
+    if (sampleCount > 0 && sampleCount !== lastReportedSampleCount) {
+      lastReportedSampleCount = sampleCount;
+      deps.post({ type: 'gpu-timings', timings, frameTiming });
+    }
+  }
+
+  function syncDebugOverlays(): void {
+    if (!renderer) return;
+    if (physicsDebugEnabled) {
+      if (!physicsDebugPass && typeof renderer.addPass === 'function') {
+        physicsDebugPass = new DebugLinePass(physicsDebugMaxLines);
+        physicsDebugPass.setEnabled(true);
+        renderer.addPass(physicsDebugPass);
+      }
+      physicsDebugPass?.setEnabled(true);
+    } else if (physicsDebugPass) {
+      physicsDebugPass.setEnabled(false);
+    }
+
+    if (boundsVisualizerEnabled) {
+      if (!boundsVisualizerPass && typeof renderer.addPass === 'function') {
+        boundsVisualizerPass = new BoundsVisualizerPass(boundsVisualizerMaxEntities);
+        boundsVisualizerPass.setEnabled(true);
+        renderer.addPass(boundsVisualizerPass);
+      }
+      boundsVisualizerPass?.setEnabled(true);
+    } else if (boundsVisualizerPass) {
+      boundsVisualizerPass.setEnabled(false);
+    }
+  }
+
+  function renderFrame(now = 0): void {
     if (deviceLost) return;
+    if (heartbeatHeader) {
+      Atomics.add(heartbeatHeader, HEARTBEAT_W2_OFFSET, 1);
+    }
+    const rawDt = lastFrameTimeMs === null ? 1 / 60 : (now - lastFrameTimeMs) / 1000;
+    lastFrameTimeMs = now;
+    const dt = Number.isFinite(rawDt) ? Math.min(0.1, Math.max(0, rawDt)) : 1 / 60;
+
     if (renderer && shadow.hasReceivedFrame) {
-      renderer.render(shadow.toGPURenderState(), camera);
+      const state = shadow.toGPURenderState();
+      if (boundsVisualizerEnabled && boundsVisualizerPass) {
+        boundsVisualizerPass.generateFromBounds(state.bounds, state.entityCount);
+      }
+      let patchedImmediate = false;
+      if (state.entityIds && immediateState.count > 0) {
+        patchedImmediate = immediateState.patchAndCapture(
+          state.transforms,
+          state.bounds,
+          state.entityIds,
+          state.entityCount,
+        );
+      }
+      const forceFull = patchedImmediate || hadImmediateOverrides;
+      hadImmediateOverrides = patchedImmediate;
+      renderer.render(state, activeCamera(), dt, forceFull);
+      if (patchedImmediate) {
+        immediateState.restore(state.transforms, state.bounds);
+      }
       reportGpuBytesIfChanged();
+      reportGpuTimingsIfUpdated();
     }
     scheduleFrame(renderFrame);
   }
 
-  const handleMessage = async (msg: RenderWorkerInMessage): Promise<void> => {
+  function applySelectionOp(op: 'select' | 'deselect' | 'clear', entityId?: number): void {
+    if (!renderer?.selectionManager) {
+      pendingSelectionOps.push({ op, entityId });
+      return;
+    }
+    if (op === 'select' && entityId !== undefined) renderer.selectionManager.select(entityId);
+    else if (op === 'deselect' && entityId !== undefined) renderer.selectionManager.deselect(entityId);
+    else if (op === 'clear') renderer.selectionManager.clear();
+  }
+
+  async function handleLoadTexture(msg: Extract<RenderWorkerInMessage, { type: 'load-texture' }>): Promise<void> {
+    if (!renderer) await queue.catch(() => {});
+    if (deviceLost || !renderer?.textureManager) {
+      deps.post({
+        type: 'texture-result',
+        requestId: msg.requestId,
+        ok: false,
+        error: deviceLost ? 'Device lost' : 'Renderer unavailable',
+      });
+      return;
+    }
+
+    if (!msg.bitmap && typeof createImageBitmap !== 'function') {
+      deps.post({
+        type: 'texture-result',
+        requestId: msg.requestId,
+        ok: false,
+        error: 'createImageBitmap is unavailable in worker',
+        retryWithMainThreadBitmap: true,
+      });
+      return;
+    }
+
+    try {
+      const tm = renderer.textureManager;
+      const handle = msg.bitmap
+        ? await tm.loadTextureFromBitmap(msg.url, msg.bitmap, msg.tierOrOpts)
+        : await tm.loadTexture(msg.url, msg.tierOrOpts);
+      const info = tm.getTextureInfo(handle);
+      deps.post({
+        type: 'texture-result',
+        requestId: msg.requestId,
+        ok: true,
+        handle,
+        info,
+        ...snapshotTextureState(tm),
+      });
+    } catch (err) {
+      if (msg.bitmap) {
+        try { msg.bitmap.close(); } catch {}
+      }
+      const message = err instanceof Error ? err.message : String(err);
+      deps.post({
+        type: 'texture-result',
+        requestId: msg.requestId,
+        ok: false,
+        error: message,
+        ...(!msg.bitmap && BITMAP_FALLBACK_RE.test(message) ? { retryWithMainThreadBitmap: true } : {}),
+      });
+    }
+  }
+
+  async function handleLoadTiledTexture(msg: Extract<RenderWorkerInMessage, { type: 'load-tiled-texture' }>): Promise<void> {
+    if (!renderer) await queue.catch(() => {});
+    if (deviceLost || !renderer?.textureManager) {
+      deps.post({
+        type: 'tiled-texture-result',
+        requestId: msg.requestId,
+        ok: false,
+        error: deviceLost ? 'Device lost' : 'Renderer unavailable',
+      });
+      return;
+    }
+    try {
+      const tm = renderer.textureManager;
+      const tiled = await tm.loadTiledTexture(msg.url, msg.opts);
+      const tileInfos: TextureInfo[] = [];
+      for (const tile of tiled.tiles) {
+        const info = tm.getTextureInfo(tile.handle);
+        if (info) tileInfos.push(info);
+      }
+      deps.post({
+        type: 'tiled-texture-result',
+        requestId: msg.requestId,
+        ok: true,
+        width: tiled.width,
+        height: tiled.height,
+        cols: tiled.cols,
+        rows: tiled.rows,
+        tileSize: tiled.tileSize,
+        tiles: tiled.tiles,
+        tileInfos,
+        ...snapshotTextureState(tm),
+      });
+    } catch (err) {
+      deps.post({
+        type: 'tiled-texture-result',
+        requestId: msg.requestId,
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  async function handleProbe(
+    msg:
+      | Extract<RenderWorkerInMessage, { type: 'debug-probe-pixels' }>
+      | Extract<RenderWorkerInMessage, { type: 'debug-probe-transforms' }>
+      | Extract<RenderWorkerInMessage, { type: 'debug-probe-sort' }>,
+  ): Promise<void> {
+    if (!renderer) await queue.catch(() => {});
+    const replyError = (error: string) => {
+      if (msg.type === 'debug-probe-pixels') {
+        deps.post({ type: 'debug-probe-pixels-result', requestId: msg.requestId, ok: false, error });
+      } else if (msg.type === 'debug-probe-transforms') {
+        deps.post({ type: 'debug-probe-transforms-result', requestId: msg.requestId, ok: false, error });
+      } else {
+        deps.post({ type: 'debug-probe-sort-result', requestId: msg.requestId, ok: false, error });
+      }
+    };
+
+    if (deviceLost) {
+      replyError('Device lost');
+      return;
+    }
+
+    const probeKey = `${msg.type}:${msg.requestId}`;
+    inFlightProbes.set(probeKey, replyError);
+    try {
+      if (msg.type === 'debug-probe-pixels') {
+        const probe = renderer?.debugProbe;
+        if (!probe) {
+          replyError('The debug probe needs a dev build renderer');
+          return;
+        }
+        const result = await probe.pixels(msg.request);
+        if (!inFlightProbes.has(probeKey)) return;
+        const transfers = collectDebugProbeTransferables({ kind: 'pixels', result });
+        deps.post({ type: 'debug-probe-pixels-result', requestId: msg.requestId, ok: true, result }, transfers);
+      } else if (msg.type === 'debug-probe-transforms') {
+        const probe = renderer?.debugProbe;
+        if (!probe) {
+          replyError('The debug probe needs a dev build renderer');
+          return;
+        }
+        const result = await probe.transforms();
+        if (!inFlightProbes.has(probeKey)) return;
+        const transfers = collectDebugProbeTransferables({ kind: 'transforms', result });
+        deps.post({ type: 'debug-probe-transforms-result', requestId: msg.requestId, ok: true, result }, transfers);
+      } else {
+        const probe = renderer?.sortProbe;
+        if (!probe) {
+          replyError('The debug probe needs a dev build renderer');
+          return;
+        }
+        const result = await probe.request();
+        if (!inFlightProbes.has(probeKey)) return;
+        const transfers = collectDebugProbeTransferables({ kind: 'sort', result });
+        deps.post({ type: 'debug-probe-sort-result', requestId: msg.requestId, ok: true, result }, transfers);
+      }
+    } catch (err) {
+      if (!inFlightProbes.has(probeKey)) return;
+      replyError(err instanceof Error ? err.message : String(err));
+    } finally {
+      inFlightProbes.delete(probeKey);
+    }
+  }
+
+  const handleLifecycleMessage = async (msg: RenderWorkerInMessage): Promise<void> => {
     switch (msg.type) {
       case 'prepare': {
         try {
@@ -119,30 +373,78 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
           const height = clampExtent(pendingResize?.height ?? msg.height);
           offscreenCanvas.width = width;
           offscreenCanvas.height = height;
+          heartbeatHeader = msg.commandBuffer ? new Int32Array(msg.commandBuffer, 0, 8) : null;
 
           const onLost = (reason: string) => {
             if (deviceLost) return;
             deviceLost = true;
+            if (uncapturedHandler) {
+              try { renderer?.device?.removeEventListener?.('uncapturederror', uncapturedHandler); } catch {}
+              uncapturedHandler = null;
+            }
+            for (const [k, rejectProbe] of Array.from(inFlightProbes.entries())) {
+              inFlightProbes.delete(k);
+              rejectProbe(`Device lost: ${reason}`);
+            }
             deps.post({ type: 'device-lost', reason });
           };
           renderer = msg.maxEntities !== undefined
             ? await deps.createRenderer(offscreenCanvas, onLost, msg.scatterThreshold, acquired, msg.maxEntities)
             : await deps.createRenderer(offscreenCanvas, onLost, msg.scatterThreshold, acquired);
+
+          if (renderer.device && typeof renderer.device.addEventListener === 'function') {
+            uncapturedHandler = (event: Event) => {
+              const gpuErr = (event as GPUUncapturedErrorEvent).error;
+              deps.post({
+                type: 'gpu-uncaptured-error',
+                message: gpuErr?.message ?? event.type,
+              });
+            };
+            renderer.device.addEventListener('uncapturederror', uncapturedHandler);
+          }
+
           if (pendingQuality) {
             renderer.setLightingQuality(pendingQuality);
           }
           if (pendingPostProcessing) {
             renderer.setPostProcessing(pendingPostProcessing);
           }
+          if (pendingBloom) {
+            if (pendingBloom.enabled) renderer.enableBloom?.(pendingBloom.config);
+            else renderer.disableBloom?.();
+          }
+          if (pendingOutlines) {
+            if (pendingOutlines.enabled && pendingOutlines.options) renderer.enableOutlines?.(pendingOutlines.options);
+            else renderer.disableOutlines?.();
+          }
+          if (pendingSelectionOps.length > 0 && renderer.selectionManager) {
+            for (const item of pendingSelectionOps.splice(0)) {
+              applySelectionOp(item.op, item.entityId);
+            }
+          }
+          if (pendingParticles.size > 0 && renderer.particleSystem) {
+            for (const [remoteHandle, item] of pendingParticles) {
+              const localHandle = renderer.particleSystem.createEmitter(item.config, item.entityId);
+              remoteToLocalParticles.set(remoteHandle, localHandle);
+            }
+            pendingParticles.clear();
+          }
+          if (pendingGpuProfiling !== null) {
+            gpuProfilingActive = pendingGpuProfiling
+              ? Boolean(renderer.enableGpuProfiling?.())
+              : (renderer.disableGpuProfiling?.(), false);
+            pendingGpuProfiling = null;
+          }
+          syncDebugOverlays();
 
           const finalWidth = pendingResize?.width ?? width;
           const finalHeight = pendingResize?.height ?? height;
-          updateOrtho(camera, finalWidth, finalHeight);
+          updateOrtho(fallbackCamera, finalWidth, finalHeight);
 
           msg.ecsPort.onmessage = (e: MessageEvent) => {
             if (e.data && 'renderState' in e.data && e.data.renderState) {
               const rs = e.data.renderState as WorkerRenderState;
-              shadow.applyWorkerState(rs);
+              shadow.applyWorkerState(rs, rs.tickCount ?? 0);
               const recyclable = collectRecyclableWorkerBuffers(rs);
               if (recyclable.length > 0 && typeof msg.ecsPort.postMessage === 'function') {
                 msg.ecsPort.postMessage({ type: 'recycle', buffers: recyclable }, recyclable);
@@ -154,53 +456,171 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
             loopStarted = true;
             scheduleFrame(renderFrame);
           }
+
+          const readyExtra: Partial<Extract<RenderWorkerOutMessage, { type: 'ready' }>> = {};
           if (typeof renderer.gpuBufferBytes === 'number') {
             lastReportedGpuBytes = renderer.gpuBufferBytes;
-            deps.post({ type: 'ready', gpuBufferBytes: renderer.gpuBufferBytes });
-          } else {
-            deps.post({ type: 'ready' });
+            (readyExtra as { gpuBufferBytes?: number }).gpuBufferBytes = renderer.gpuBufferBytes;
           }
+          if (typeof renderer.gpuProfilingSupported === 'boolean') {
+            (readyExtra as { gpuProfilingSupported?: boolean }).gpuProfilingSupported = renderer.gpuProfilingSupported;
+          }
+          if (renderer.textureManager) {
+            const snap = snapshotTextureState(renderer.textureManager);
+            Object.assign(readyExtra, snap);
+          }
+          deps.post({ type: 'ready', ...readyExtra });
         } catch (e) {
           try { acquired?.device.destroy(); } catch {}
           deps.post({ type: 'error', error: String(e) });
         }
         break;
       }
-
-      case 'lighting-quality': {
-        pendingQuality = msg.quality;
-        renderer?.setLightingQuality(pendingQuality);
+      default:
         break;
-      }
-
-      case 'post-processing': {
-        pendingPostProcessing = msg.options;
-        renderer?.setPostProcessing(pendingPostProcessing);
-        break;
-      }
-
-      case 'resize': {
-        const w = clampExtent(msg.width);
-        const h = clampExtent(msg.height);
-        pendingResize = { width: w, height: h };
-        if (offscreenCanvas) {
-          offscreenCanvas.width = w;
-          offscreenCanvas.height = h;
-        }
-        updateOrtho(camera, msg.width, msg.height);
-        break;
-      }
     }
   };
 
   return {
     onMessage(msg: RenderWorkerInMessage): Promise<void> {
-      if (msg.type === 'lighting-quality' || msg.type === 'post-processing' || msg.type === 'resize') {
-        return handleMessage(msg);
+      switch (msg.type) {
+        case 'prepare':
+        case 'attach-canvas': {
+          const next = queue.then(() => handleLifecycleMessage(msg));
+          queue = next.catch(() => {});
+          return next;
+        }
+        case 'resize': {
+          const w = clampExtent(msg.width);
+          const h = clampExtent(msg.height);
+          pendingResize = { width: w, height: h };
+          if (offscreenCanvas) {
+            offscreenCanvas.width = w;
+            offscreenCanvas.height = h;
+          }
+          updateOrtho(fallbackCamera, msg.width, msg.height);
+          return Promise.resolve();
+        }
+        case 'camera-update': {
+          remoteCamera.viewProjection.set(msg.viewProjection);
+          hasRemoteCamera = true;
+          return Promise.resolve();
+        }
+        case 'lighting-quality': {
+          pendingQuality = msg.quality;
+          renderer?.setLightingQuality(pendingQuality);
+          return Promise.resolve();
+        }
+        case 'post-processing': {
+          pendingPostProcessing = msg.options;
+          renderer?.setPostProcessing(pendingPostProcessing);
+          return Promise.resolve();
+        }
+        case 'set-bloom': {
+          pendingBloom = { enabled: msg.enabled, config: msg.config };
+          if (msg.enabled) renderer?.enableBloom?.(msg.config);
+          else renderer?.disableBloom?.();
+          return Promise.resolve();
+        }
+        case 'set-outlines': {
+          pendingOutlines = { enabled: msg.enabled, options: msg.options };
+          if (msg.enabled && msg.options) renderer?.enableOutlines?.(msg.options);
+          else renderer?.disableOutlines?.();
+          return Promise.resolve();
+        }
+        case 'set-selection': {
+          applySelectionOp(msg.op, msg.entityId);
+          return Promise.resolve();
+        }
+        case 'load-texture':
+          return handleLoadTexture(msg);
+        case 'unload-texture': {
+          if (renderer?.textureManager?.unloadTexture(msg.handle)) {
+            emitTextureState();
+          }
+          return Promise.resolve();
+        }
+        case 'load-tiled-texture':
+          return handleLoadTiledTexture(msg);
+        case 'unload-tiled-texture': {
+          if (renderer?.textureManager) {
+            for (const h of msg.handles) renderer.textureManager.unloadTexture(h);
+            emitTextureState();
+          }
+          return Promise.resolve();
+        }
+        case 'compact-textures': {
+          if (renderer?.textureManager) {
+            renderer.textureManager.shrinkUnusedTiers();
+            emitTextureState();
+          }
+          return Promise.resolve();
+        }
+        case 'particle-create': {
+          if (renderer?.particleSystem) {
+            const localHandle = renderer.particleSystem.createEmitter(msg.config, msg.entityId);
+            remoteToLocalParticles.set(msg.remoteHandle, localHandle);
+          } else {
+            pendingParticles.set(msg.remoteHandle, { config: msg.config, entityId: msg.entityId });
+          }
+          return Promise.resolve();
+        }
+        case 'particle-destroy': {
+          pendingParticles.delete(msg.remoteHandle);
+          const localHandle = remoteToLocalParticles.get(msg.remoteHandle);
+          if (localHandle !== undefined) {
+            remoteToLocalParticles.delete(msg.remoteHandle);
+            renderer?.particleSystem?.destroyEmitter(localHandle);
+          }
+          return Promise.resolve();
+        }
+        case 'particle-forget-entity': {
+          for (const item of pendingParticles.values()) {
+            if (item.entityId === msg.entityId) item.entityId = undefined;
+          }
+          renderer?.particleSystem?.forgetEntity(msg.entityId);
+          return Promise.resolve();
+        }
+        case 'immediate-patch': {
+          immediateState.clearAll();
+          for (const [id, x, y, z] of msg.entries) {
+            immediateState.set(id, x, y, z);
+          }
+          return Promise.resolve();
+        }
+        case 'recompile-shader': {
+          renderer?.recompileShader?.(msg.passName, msg.shaderCode);
+          return Promise.resolve();
+        }
+        case 'gpu-profiling': {
+          if (!renderer) {
+            pendingGpuProfiling = msg.enabled;
+          } else if (msg.enabled) {
+            gpuProfilingActive = Boolean(renderer.enableGpuProfiling?.());
+            lastReportedSampleCount = -1;
+          } else {
+            gpuProfilingActive = false;
+            lastReportedSampleCount = -1;
+            renderer.disableGpuProfiling?.();
+          }
+          return Promise.resolve();
+        }
+        case 'debug-probe-pixels':
+        case 'debug-probe-transforms':
+        case 'debug-probe-sort':
+          return handleProbe(msg);
+        case 'set-debug-overlay': {
+          if (msg.overlay === 'physics-debug') {
+            physicsDebugEnabled = msg.enabled;
+            if (msg.maxItems !== undefined) physicsDebugMaxLines = msg.maxItems;
+          } else {
+            boundsVisualizerEnabled = msg.enabled;
+            if (msg.maxItems !== undefined) boundsVisualizerMaxEntities = msg.maxItems;
+          }
+          syncDebugOverlays();
+          return Promise.resolve();
+        }
       }
-      const next = queue.then(() => handleMessage(msg));
-      queue = next.catch(() => {});
-      return next;
     },
   };
 }

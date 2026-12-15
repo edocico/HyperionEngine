@@ -22,7 +22,7 @@ const DEFAULT_OPTIONS: Required<BoundsVisualizerOptions> = {
  * circle vertices on the TS side. Drawing is inherited from LineBatchPass
  * (Phase 16), which closed the Phase 10b stub with a real line-list pipeline.
  */
-class BoundsVisualizerPass extends LineBatchPass {
+export class BoundsVisualizerPass extends LineBatchPass {
   constructor(maxEntities: number) {
     const VERTS_PER_ENTITY = 32; // 16 segments * 2 endpoints
     super('bounds-visualizer', maxEntities * VERTS_PER_ENTITY);
