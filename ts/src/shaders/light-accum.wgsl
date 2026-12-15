@@ -217,6 +217,10 @@ fn vs_main(
     }
     out.entityIdx = e;
     let kind = lightType(e);
+    if (kind > SPRITE) {
+        out.position = vec4f(0.0, 0.0, 0.0, 1.0);
+        return out;
+    }
     if (kind == GLOBAL || kind == DIRECTIONAL) {
         out.position = vec4f(position.xy * 2.0, 0.0, 1.0);
         if (kind == DIRECTIONAL) {

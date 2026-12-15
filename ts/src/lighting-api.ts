@@ -34,13 +34,12 @@ const BACKEND_NAMES: readonly LightingBackend[] = ['off', 'lit', 'gi'];
  */
 export interface LightingQuality {
   /**
-   * Resolution of the light buffer and the SDF, as a fraction of the canvas.
+   * Resolution of the light buffer and the SDF, as a fraction of the canvas in `(0, 1]`.
    * Default 0.5 — Unity ships the same default and documents it as "good
    * performance with almost no noticeable artifact in most situations".
    *
-   * Not honoured yet: the lit backend fixes the light buffer and the SDF at
-   * half resolution. Another value is stored (and returned by `quality`) but
-   * changes nothing; the renderer warns once per key.
+   * Honoured by the lit backend (`LightGroupsPass`, `LightAccumStage`,
+   * `OccluderSeedStage` and `deriveLightGroups`).
    */
   bufferScale: number;
   /**
@@ -172,6 +171,7 @@ export class LightingAPI {
       cameraViewProjection: this.viewProjection(),
       textureLayersUsed: this.textureLayersUsed?.(),
       sdfOversize: this._quality.sdfOversize,
+      bufferScale: this._quality.bufferScale,
       ...(size ? { canvasWidth: size[0], canvasHeight: size[1] } : {}),
     });
   }
@@ -234,9 +234,8 @@ export class LightingAPI {
    *
    * Nothing is rebuilt: the next `tick()` hands the merged settings to the
    * renderer (in Mode A, by message to the render worker), so a change shows
-   * from the next frame the renderer draws. `shadowSteps` and `sdfOversize`
-   * are honoured by the lit backend; `bufferScale` is stored and warned about
-   * (light buffer stays at half resolution), and `cascades` and
+   * from the next frame the renderer draws. `bufferScale`, `shadowSteps`, and
+   * `sdfOversize` are honoured by the lit backend; `cascades` and
    * `deterministic` belong to the `gi` backend. See {@link LightingQuality}.
    */
   setQuality(quality: Partial<LightingQuality>): void {
@@ -245,8 +244,8 @@ export class LightingAPI {
         throw new Error(`Lighting quality '${key}' must be finite, got ${value}`);
       }
     }
-    if (quality.bufferScale !== undefined && quality.bufferScale <= 0) {
-      throw new Error(`bufferScale must be > 0, got ${quality.bufferScale}`);
+    if (quality.bufferScale !== undefined && (quality.bufferScale <= 0 || quality.bufferScale > 1)) {
+      throw new Error(`bufferScale must be in (0, 1], got ${quality.bufferScale}`);
     }
     if (quality.sdfOversize !== undefined && quality.sdfOversize < 1) {
       throw new Error(`sdfOversize must be >= 1 (1 = no padding), got ${quality.sdfOversize}`);

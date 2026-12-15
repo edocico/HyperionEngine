@@ -105,6 +105,7 @@ export class LightGroupsPass implements RenderPass {
       frame.canvasHeight,
       frame.sdfOversize ?? 1,
       frame.maxTextureDimension2D ?? this.device?.limits?.maxTextureDimension2D ?? DEFAULT_MAX_TEXTURE_DIM,
+      frame.bufferScale,
     );
   }
 

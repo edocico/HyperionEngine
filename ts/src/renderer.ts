@@ -910,9 +910,9 @@ export async function createRenderer(
     },
 
     setLightingQuality(quality: LightingQuality): void {
-      const oversizeChanged = quality.sdfOversize !== lightingQuality.sdfOversize;
+      const resized = quality.sdfOversize !== lightingQuality.sdfOversize || quality.bufferScale !== lightingQuality.bufferScale;
       lightingQuality = { ...quality };
-      if (oversizeChanged && gpuProfilingEnabled) {
+      if (resized && gpuProfilingEnabled) {
         gpuProfiler?.reset();
       }
       const fresh = unsupportedLightingQuality(quality).filter((key) => !reportedQuality.has(key));
@@ -1137,6 +1137,7 @@ export async function createRenderer(
         ambient: [state.ambientR, state.ambientG, state.ambientB, state.ambientIntensity],
         shadowSteps: lightingQuality.shadowSteps,
         sdfOversize: lightingQuality.sdfOversize,
+        bufferScale: lightingQuality.bufferScale,
         maxTextureDimension2D: device.limits?.maxTextureDimension2D,
         transparentCount: normalizedTransparentCount,
         frameStamp,
@@ -1148,7 +1149,7 @@ export async function createRenderer(
       // Light layers: which layers share a light buffer and an SDF, this frame.
       if (host.mode.lighting) {
         if (dev && !warnedClampedOversize && lightingQuality.sdfOversize > 1) {
-          const rect = computeSdfRect(cw, ch, lightingQuality.sdfOversize, frameState.maxTextureDimension2D);
+          const rect = computeSdfRect(cw, ch, lightingQuality.sdfOversize, frameState.maxTextureDimension2D, lightingQuality.bufferScale);
           if (rect.clamped) {
             warnedClampedOversize = true;
             console.warn(

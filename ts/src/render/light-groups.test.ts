@@ -1030,4 +1030,93 @@ describe('deriveLightGroups — SDF oversize and occluderOrder', () => {
     // O(L + O + R): strictly bounded by a tiny multiple of active lighting slots, nowhere near N = 100,000
     expect(indexedReads).toBeLessThan(50);
   });
+
+  it('orders lights identically to reference JS sort across k = 32, 500, 5000 with ties, NaN/-0/+0, mixed blends and arbitrary slot orders (R4)', () => {
+    function mulberry32(seed: number): () => number {
+      let a = seed >>> 0;
+      return () => {
+        a = (a + 0x6d2b79f5) >>> 0;
+        let t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    }
+    const refSortableZ = (bits: number): number => {
+      if ((bits & 0x7fff_ffff) === 0) return 0x8000_0000;
+      return (bits & 0x8000_0000) !== 0 ? (~bits) >>> 0 : (bits | 0x8000_0000) >>> 0;
+    };
+
+    const rng = mulberry32(0x5234_2026);
+    const vp = new Float32Array([0.1, 0, 0, 0, 0, 0.1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+    const zPool = [
+      0x0000_0000, // +0
+      0x8000_0000, // -0
+      0x7fc0_0000, // qNaN
+      0xffc0_0000, // -qNaN
+      0x3f80_0000, // +1.0
+      0xbf80_0000, // -1.0
+      0x3f00_0000, // +0.5
+      0xbf00_0000, // -0.5
+    ];
+
+    for (const k of [32, 500, 5000]) {
+      const entityCount = k + 100;
+      const renderMeta = new Uint32Array(entityCount * 2);
+      const primParams = new Float32Array(entityCount * 8);
+      const bounds = new Float32Array(entityCount * 4);
+      const boundsBits = new Uint32Array(bounds.buffer);
+      const entityIds = new Uint32Array(entityCount);
+
+      // Unique slots permuted deterministically via Fisher-Yates
+      const allSlots = Array.from({ length: entityCount }, (_, i) => i);
+      for (let i = allSlots.length - 1; i > 0; i--) {
+        const j = Math.floor(rng() * (i + 1));
+        [allSlots[i], allSlots[j]] = [allSlots[j], allSlots[i]];
+      }
+      const lightSlots = Uint32Array.from(allSlots.slice(0, k));
+      for (let j = 0; j < k; j++) {
+        const s = lightSlots[j];
+        const blend = rng() < 0.35 ? MIX : rng() < 0.5 ? SUB : ADD;
+        renderMeta[s * 2 + 1] = (LIGHT | (POINT << 11) | (blend << 14) | (0b1 << 16)) >>> 0;
+        primParams[s * 8 + 3] = 50;
+        bounds[s * 4] = 0;
+        bounds[s * 4 + 1] = 0;
+        boundsBits[s * 4 + 2] = rng() < 0.5
+          ? zPool[Math.floor(rng() * zPool.length)]
+          : (() => {
+            const f = new Float32Array(1);
+            f[0] = (rng() - 0.5) * 4;
+            return new Uint32Array(f.buffer)[0];
+          })();
+        bounds[s * 4 + 3] = 2; // spans clip z in [-2, 2]
+        // Frequent id ties!
+        entityIds[s] = (Math.floor(rng() * Math.max(4, k >>> 4)) * 0x0101_0001) >>> 0;
+      }
+
+      const res = deriveLightGroups({
+        entityCount,
+        renderMeta,
+        primParams,
+        bounds,
+        cameraViewProjection: vp,
+        entityIds,
+        lightSlots,
+        occluderSlots: new Uint32Array(0),
+        receiverSlots: new Uint32Array(0),
+      });
+
+      const ref = Array.from(lightSlots).sort((a, b) => {
+        const ca = ((renderMeta[a * 2 + 1] >>> 14) & 3) === BLEND_MIX ? 1 : 0;
+        const cb = ((renderMeta[b * 2 + 1] >>> 14) & 3) === BLEND_MIX ? 1 : 0;
+        if (ca !== cb) return ca - cb;
+        const za = refSortableZ(boundsBits[a * 4 + 2]);
+        const zb = refSortableZ(boundsBits[b * 4 + 2]);
+        if (za !== zb) return za - zb;
+        return (entityIds[a] - entityIds[b]) || (a - b);
+      });
+
+      expect(Array.from(res.lightOrder)).toEqual(ref);
+      expect(Array.from(res.lightIds)).toEqual(ref.map((s) => entityIds[s]));
+    }
+  });
 });

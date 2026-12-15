@@ -128,6 +128,7 @@ export class OccluderSeedStage {
       frame.canvasHeight,
       frame.sdfOversize ?? 1,
       frame.maxTextureDimension2D,
+      frame.bufferScale,
     );
     const count = Math.max(1, sets.length);
     if (!this.cameraBuffer || count > this.slices) {

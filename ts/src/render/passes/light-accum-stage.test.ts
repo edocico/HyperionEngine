@@ -929,4 +929,9 @@ describe('light-accum.wgsl: the sprite light (round step 8)', () => {
     const ids = new Map([...stripComments(lightShaderSource).matchAll(/const\s+([A-Z_]+)\s*:\s*u32\s*=\s*(\d+)u\s*;/g)].map((m) => [m[1], Number(m[2])]));
     for (const [name, id] of types) expect(ids.get(name), name).toBe(id);
   });
+
+  it('vs_main drops out-of-range light types (kind > SPRITE) cleanly', () => {
+    const vs = body('vs_main');
+    expect(vs).toMatch(/let kind = lightType\(e\);\s*if \(kind > SPRITE\) \{\s*out\.position = vec4f\(0\.0, 0\.0, 0\.0, 1\.0\);\s*return out;\s*\}/);
+  });
 });
