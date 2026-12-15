@@ -587,6 +587,23 @@ mod world {
             self.rigid_body_set.len() as u32
         }
 
+        /// Release excess heap capacity across auxiliary physics containers.
+        pub fn shrink_to_fit(&mut self) {
+            self.frame_collision_events.shrink_to_fit();
+            self.frame_contact_force_events.shrink_to_fit();
+            self.frame_character_states.shrink_to_fit();
+            self.collider_to_entity.shrink_to_fit();
+            self.removed_colliders.shrink_to_fit();
+            self.joint_map.shrink_to_fit();
+            self.pending_joints.shrink_to_fit();
+            self.pending_joint_overrides.shrink_to_fit();
+            self.character_map.shrink_to_fit();
+            self.pending_moves.shrink_to_fit();
+            self.pending_teleports.shrink_to_fit();
+            self.overlap_results.clear();
+            self.overlap_results.shrink_to_fit();
+        }
+
         /// Rebuild `frame_character_states` sorted by external entity id:
         /// `[entity_id, grounded | (is_sliding_down_slope << 1), ...]`.
         pub fn refill_character_states(&mut self) {

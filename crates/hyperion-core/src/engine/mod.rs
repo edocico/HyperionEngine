@@ -301,6 +301,22 @@ impl Engine {
     pub fn lighting_generation(&self) -> u32 {
         self.lighting_generation
     }
+
+    /// Release excess heap capacity across the entity store and auxiliary buffers.
+    pub fn shrink_to_fit(&mut self) {
+        self.store.shrink_to_fit();
+        #[cfg(feature = "physics-debug")]
+        {
+            if !self.debug_render_enabled {
+                self.debug_lines.clear();
+            }
+            self.debug_lines.shrink_to_fit();
+        }
+        #[cfg(feature = "physics-2d")]
+        {
+            self.physics.shrink_to_fit();
+        }
+    }
 }
 
 #[cfg(feature = "physics-2d")]

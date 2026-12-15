@@ -218,3 +218,145 @@ fn h8_an_orphaned_child_is_restaged_at_its_new_world_position() {
         }
     }
 }
+
+#[test]
+fn h9_reparenting_deep_chains_past_max_depth_is_rejected() {
+    let mut e = Engine::new();
+    // Chain 1: 0 -> 1 -> ... -> 40 (depth 40)
+    // Chain 2: 100 -> 101 -> ... -> 140 (subtree depth 40)
+    let mut cmds = Vec::new();
+    for id in 0..=40u32 {
+        cmds.push(spawn(id));
+        cmds.push(setpos(id, 1.0, 0.0));
+        if id > 0 {
+            cmds.push(parent(id, id - 1));
+        }
+    }
+    for id in 100..=140u32 {
+        cmds.push(spawn(id));
+        cmds.push(setpos(id, 1.0, 0.0));
+        if id > 100 {
+            cmds.push(parent(id, id - 1));
+        }
+    }
+    e.process_commands(&cmds);
+    e.update(1.0 / 60.0);
+
+    // Combining two chains of depth 40 would produce depth 81 > MAX_HIERARCHY_DEPTH (64).
+    assert!(
+        !e.store.set_parent(100, 40),
+        "reparenting a depth-40 subtree under a depth-40 node must be rejected"
+    );
+    e.process_commands(&[parent(100, 40)]);
+    e.update(1.0 / 60.0);
+    assert_eq!(
+        e.store.parent_ext(e.store.slot_of(100).unwrap()),
+        NO_LINK,
+        "command-path SetParent must also leave root_chain_2 unparented"
+    );
+    assert_eq!(child_count(&e, 40), 0);
+    e.store.assert_invariants();
+}
+
+#[test]
+fn h10_reparenting_exact_depth_64_accepted_and_65_rejected() {
+    let mut e = Engine::new();
+    let mut cmds = Vec::new();
+    // Upper chain: 0 -> 1 -> ... -> 32 (depth 32, 33 nodes)
+    for id in 0..=32u32 {
+        cmds.push(spawn(id));
+        cmds.push(setpos(id, 1.0, 0.0));
+        if id > 0 {
+            cmds.push(parent(id, id - 1));
+        }
+    }
+    // Lower chain: 100 -> 101 -> ... -> 131 (subtree depth 31, 32 nodes)
+    for id in 100..=131u32 {
+        cmds.push(spawn(id));
+        cmds.push(setpos(id, 1.0, 0.0));
+        if id > 100 {
+            cmds.push(parent(id, id - 1));
+        }
+    }
+    cmds.push(spawn(132));
+    cmds.push(setpos(132, 1.0, 0.0));
+    // Shallow branch under 100 to verify DFS scans all branches, not only first child.
+    cmds.push(spawn(200));
+    cmds.push(parent(200, 100));
+    // Anchor node at depth 1 to test preservation of existing parent on rejected reparent.
+    cmds.push(spawn(300));
+    cmds.push(parent(300, 0));
+
+    e.process_commands(&cmds);
+    e.update(1.0 / 60.0);
+
+    // Exact depth 64: 32 + 1 + 31 = 64 -> ACCEPTED and propagated all the way to 131.
+    assert!(
+        e.store.set_parent(100, 32),
+        "total depth 32 + 1 + 31 == 64 must be accepted"
+    );
+    e.update(1.0 / 60.0);
+    let (_, _, world_131) = gpu_row(&e, 131);
+    assert_eq!(
+        world_131[12], 65.0,
+        "depth-64 leaf must accumulate all 65 transforms (0..=32 and 100..=131)"
+    );
+
+    // Moving root 0 propagates down to depth 64 (Pass C).
+    e.process_commands(&[setpos(0, 10.0, 0.0)]);
+    e.update(1.0 / 60.0);
+    assert_eq!(gpu_row(&e, 131).2[12], 74.0);
+
+    // Moving depth-64 leaf directly updates cleanly (Pass B).
+    e.process_commands(&[setpos(131, 2.0, 0.0)]);
+    e.update(1.0 / 60.0);
+    assert_eq!(gpu_row(&e, 131).2[12], 75.0);
+
+    // Appending depth 65 leaf must be rejected.
+    assert!(
+        !e.store.set_parent(132, 131),
+        "appending under a depth-64 node (total depth 65) must be rejected"
+    );
+
+    // Reparent 100 under 300 (depth 1 -> total depth 33), then extend lower chain to 32 (132 under 131).
+    assert!(e.store.set_parent(100, 300));
+    assert!(e.store.set_parent(132, 131));
+    // Now reparenting 100 (subtree depth 32) under 32 (ancestor depth 32) -> 32 + 1 + 32 = 65 > 64 -> REJECTED!
+    assert!(
+        !e.store.set_parent(100, 32),
+        "total depth 32 + 1 + 32 == 65 must be rejected"
+    );
+    assert_eq!(
+        e.store.parent_ext(e.store.slot_of(100).unwrap()),
+        300,
+        "rejected reparent must preserve previous parent link"
+    );
+    assert_eq!(child_count(&e, 32), 0);
+    e.store.assert_invariants();
+}
+
+#[test]
+fn h11_single_chain_exact_boundary_depth_64_accepted_and_65_rejected() {
+    let mut e = Engine::new();
+    let mut cmds = Vec::new();
+    for id in 0..=65u32 {
+        cmds.push(spawn(id));
+        cmds.push(setpos(id, 1.0, 0.0));
+    }
+    e.process_commands(&cmds);
+
+    for id in 1..=64u32 {
+        assert!(
+            e.store.set_parent(id, id - 1),
+            "attaching node {id} at depth {id} <= 64 must be accepted"
+        );
+    }
+    assert!(
+        !e.store.set_parent(65, 64),
+        "attaching node 65 at depth 65 > 64 must be rejected"
+    );
+    e.update(1.0 / 60.0);
+    assert_eq!(gpu_row(&e, 64).2[12], 65.0);
+    assert_eq!(e.store.parent_ext(e.store.slot_of(65).unwrap()), NO_LINK);
+    e.store.assert_invariants();
+}
