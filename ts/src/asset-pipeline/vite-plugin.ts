@@ -63,3 +63,40 @@ export function hyperionAssets(options: HyperionAssetsOptions) {
     },
   };
 }
+
+export interface HyperionViteOptions {
+  /** Inject COOP (`same-origin`) and COEP (`require-corp`) headers in dev and preview servers. Default: `true`. */
+  crossOriginIsolation?: boolean;
+  /** Additional package names to exclude from Vite optimizeDeps pre-bundling. */
+  exclude?: string[];
+}
+
+const COOP_COEP_HEADERS = {
+  'Cross-Origin-Opener-Policy': 'same-origin',
+  'Cross-Origin-Embedder-Policy': 'require-corp',
+} as const;
+
+/**
+ * Vite plugin configuring a downstream consumer app for `hyperion-engine`:
+ * COOP/COEP headers for `SharedArrayBuffer`, ES-module Web Workers, and
+ * `optimizeDeps.exclude` so Vite preserves WASM/Worker `import.meta.url` resolution.
+ */
+export function hyperionVite(options: HyperionViteOptions = {}) {
+  const iso = options.crossOriginIsolation ?? true;
+  const exclude = ['hyperion-engine', ...(options.exclude ?? [])];
+  return {
+    name: 'hyperion-vite',
+    config() {
+      return {
+        ...(iso
+          ? {
+              server: { headers: { ...COOP_COEP_HEADERS } },
+              preview: { headers: { ...COOP_COEP_HEADERS } },
+            }
+          : {}),
+        worker: { format: 'es' as const },
+        optimizeDeps: { exclude },
+      };
+    },
+  };
+}

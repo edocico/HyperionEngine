@@ -1,3 +1,5 @@
+/// <reference types="@webgpu/types" preserve="true" />
+
 export { Hyperion } from './hyperion';
 export type {
   HyperionConfig,
@@ -72,6 +74,8 @@ export { ProfilerOverlay } from './profiler';
 export type { ProfilerConfig } from './profiler';
 
 // Rendering passes
+export type { RenderPass, FrameState } from './render/render-pass';
+export type { ResourcePool } from './render/resource-pool';
 export type { BloomConfig } from './render/passes/bloom-pass';
 export type { PassTiming, GpuFrameTiming } from './render/gpu-profiler';
 export { SCENE_HDR_FORMAT, JFA_FORMAT } from './render/formats';

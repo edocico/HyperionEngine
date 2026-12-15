@@ -85,7 +85,8 @@ export class BasisTranscoder {
     const { default: createModule } = await import(
       '../vendor/basis_transcoder.js'
     );
-    const module = await (createModule() as Promise<BasisModule>);
+    const basisWasmUrl = new URL('../vendor/basis_transcoder.wasm', import.meta.url).href;
+    const module = await (createModule({ locateFile: () => basisWasmUrl }) as Promise<BasisModule>);
     module.initializeBasis();
     BasisTranscoder.instance = new BasisTranscoder(module);
     return BasisTranscoder.instance;

@@ -1,5 +1,5 @@
-export { hyperionAssets } from './vite-plugin';
-export type { HyperionAssetsOptions } from './vite-plugin';
+export { hyperionAssets, hyperionVite } from './vite-plugin';
+export type { HyperionAssetsOptions, HyperionViteOptions } from './vite-plugin';
 export { scanTextures } from './scanner';
 export type { TextureEntry } from './scanner';
 export { generateAssetCode } from './codegen';

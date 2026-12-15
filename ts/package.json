@@ -1,11 +1,34 @@
 {
   "name": "hyperion-engine",
   "version": "0.1.0",
+  "description": "Web-native 2D game engine (Rust/WASM + TypeScript/WebGPU)",
+  "license": "MIT",
   "private": true,
   "type": "module",
+  "main": "./dist-lib/index.js",
+  "module": "./dist-lib/index.js",
+  "types": "./dist-lib/types/index.d.ts",
+  "files": [
+    "dist-lib/"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist-lib/types/index.d.ts",
+      "import": "./dist-lib/index.js"
+    },
+    "./asset-pipeline": {
+      "types": "./dist-lib/types/asset-pipeline/index.d.ts",
+      "import": "./dist-lib/asset-pipeline.js"
+    },
+    "./wasm": "./dist-lib/wasm/core.wasm",
+    "./wasm-physics": "./dist-lib/wasm/physics.wasm"
+  },
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
+    "build:types": "tsc -p tsconfig.lib.json",
+    "build:lib": "node ../scripts/build-lib.mjs && npm run build:types",
+    "test:pack-smoke": "node ../scripts/smoke-package.mjs",
     "build:wasm": "node ../scripts/build-wasm.mjs --out-dir ts/wasm --profile release",
     "build:wasm:opt": "command -v wasm-opt >/dev/null 2>&1 || { echo 'ERROR: wasm-opt not found on PATH. Install binaryen (macOS: brew install binaryen).' >&2; exit 1; }; test -f wasm/hyperion_core.wasm || { echo 'ERROR: wasm/hyperion_core.wasm not found. Run build:wasm first.' >&2; exit 1; }; wasm-opt -O3 --strip-debug --enable-simd wasm/hyperion_core.wasm -o wasm/hyperion_core.wasm",
     "build:wasm:release": "node ../scripts/build-wasm.mjs --out-dir ts/wasm --profile release --opt",
@@ -23,9 +46,11 @@
   "engines": {
     "node": "^24"
   },
+  "dependencies": {
+    "@webgpu/types": "^0.1.71"
+  },
   "devDependencies": {
     "@types/node": "^24.10.1",
-    "@webgpu/types": "^0.1.71",
     "typescript": "^5.7",
     "vite": "^6.1",
     "vitest": "^4.0.18"

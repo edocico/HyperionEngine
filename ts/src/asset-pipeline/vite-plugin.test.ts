@@ -53,4 +53,40 @@ describe('hyperionAssets', () => {
     });
     expect(typeof plugin.configureServer).toBe('function');
   });
+
+  it('hyperionVite configures COOP/COEP headers, es workers, and hyperion-engine optimizeDeps exclusion', async () => {
+    const mod = await import('./vite-plugin');
+    const hyperionVite = (mod as Record<string, unknown>).hyperionVite as
+      | ((opts?: { crossOriginIsolation?: boolean; exclude?: string[] }) => {
+          name: string;
+          config?: () => Record<string, unknown>;
+        })
+      | undefined;
+    expect(typeof hyperionVite).toBe('function');
+
+    const plugin = hyperionVite!();
+    expect(plugin.name).toBe('hyperion-vite');
+    const cfg = plugin.config!() as {
+      server: { headers: Record<string, string> };
+      preview: { headers: Record<string, string> };
+      worker: { format: string };
+      optimizeDeps: { exclude: string[] };
+    };
+    expect(cfg.server.headers).toEqual({
+      'Cross-Origin-Opener-Policy': 'same-origin',
+      'Cross-Origin-Embedder-Policy': 'require-corp',
+    });
+    expect(cfg.preview.headers).toEqual(cfg.server.headers);
+    expect(cfg.worker.format).toBe('es');
+    expect(cfg.optimizeDeps.exclude).toContain('hyperion-engine');
+
+    const custom = hyperionVite!({ crossOriginIsolation: false, exclude: ['extra-pkg'] }).config!() as {
+      server?: unknown;
+      preview?: unknown;
+      optimizeDeps: { exclude: string[] };
+    };
+    expect(custom.server).toBeUndefined();
+    expect(custom.preview).toBeUndefined();
+    expect(custom.optimizeDeps.exclude).toEqual(['hyperion-engine', 'extra-pkg']);
+  });
 });
