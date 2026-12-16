@@ -1732,4 +1732,69 @@ describe('createRenderWorkerRuntime (Step 10)', () => {
     await runtime.onMessage({ type: 'set-render-mode', mode: 'continuous' });
     expect(rafQueue).toHaveLength(1);
   });
+
+  it('C3.3: creates and updates dynamic textures inside RenderWorkerRuntime with gpuTextureBytes snapshots', async () => {
+    const posted: RenderWorkerOutMessage[] = [];
+    const createDynamicTexture = vi.fn(() => 0x0004_0001 as any);
+    const updateTexture = vi.fn();
+    const mockRenderer = {
+      device: {} as unknown as GPUDevice,
+      textureManager: {
+        compressedFormat: null,
+        getLayerCount: () => 0,
+        getAllocatedLayers: () => 0,
+        getOverflowLayerCount: () => 0,
+        getOverflowAllocatedLayers: () => 0,
+        getTierUtilization: () => [0, 0, 0, 0],
+        getGpuTextureBytes: () => 8192,
+        createDynamicTexture,
+        updateTexture,
+        getTextureInfo: () => ({
+          width: 64, height: 32, tier: 4, layer: 1, overflow: false,
+          nearest: false, generation: 0, uvRect: [0, 0, 1, 1], mipCount: 1,
+        }),
+      },
+      render: vi.fn(),
+      destroy: vi.fn(),
+    } as any;
+
+    const runtime = createRenderWorkerRuntime({
+      createRenderer: vi.fn(async () => mockRenderer),
+      acquireDevice: vi.fn(),
+      post: (msg) => { posted.push(msg); },
+      requestFrame: () => 1,
+      cancelFrame: () => {},
+    });
+
+    await runtime.onMessage({
+      type: 'attach-canvas',
+      canvas: { width: 100, height: 100 } as unknown as OffscreenCanvas,
+      width: 100,
+      height: 100,
+      ecsPort: { onmessage: null, postMessage: vi.fn() } as unknown as MessagePort,
+    });
+
+    await runtime.onMessage({
+      type: 'create-dynamic-texture',
+      requestId: 77,
+      width: 64,
+      height: 32,
+      opts: { colorSpace: 'linear' },
+    });
+    expect(createDynamicTexture).toHaveBeenCalledWith(64, 32, { colorSpace: 'linear' });
+    const res = posted.find((m) => m.type === 'texture-result' && m.requestId === 77) as any;
+    expect(res?.ok).toBe(true);
+    expect(res?.handle).toBe(0x0004_0001);
+
+    const buf = new Uint8Array([10, 20, 30, 40]).buffer;
+    await runtime.onMessage({
+      type: 'update-texture',
+      handle: 0x0004_0001 as any,
+      data: buf,
+      region: { x: 1, y: 2, width: 1, height: 1 },
+    });
+    expect(updateTexture).toHaveBeenCalledTimes(1);
+    expect(updateTexture.mock.calls[0][1]).toBeInstanceOf(Uint8Array);
+    expect(updateTexture.mock.calls[0][2]).toEqual({ x: 1, y: 2, width: 1, height: 1 });
+  });
 });

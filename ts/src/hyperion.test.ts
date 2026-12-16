@@ -3641,4 +3641,46 @@ describe('Hyperion.compact() WASM + shadow wiring (Task 18)', () => {
     expect((bridge.commandBuffer.setPosition as ReturnType<typeof vi.fn>).mock.calls.length).toBe(callsBefore);
     engine.destroy();
   });
+
+  it('C3.3: exposes createDynamicTexture, updateTexture, and memoryStats.gpuTextureBytes across Modes A and B/C', async () => {
+    const bridgeA = mockBridge();
+    const createDynA = vi.fn(async () => 0x0004_0001 as any);
+    const updateTexA = vi.fn();
+    (bridgeA as { createDynamicTexture?: typeof createDynA }).createDynamicTexture = createDynA;
+    (bridgeA as { updateTexture?: typeof updateTexA }).updateTexture = updateTexA;
+    (bridgeA as { gpuTextureBytes?: number }).gpuTextureBytes = 65_536;
+
+    const engA = Hyperion.fromParts(defaultConfig(), bridgeA, null);
+    expect(engA.memoryStats.gpuTextureBytes).toBe(65_536);
+    const handleA = await engA.createDynamicTexture(64, 32, { colorSpace: 'linear' });
+    expect(handleA).toBe(0x0004_0001);
+    const px = new Uint8Array([1, 2, 3, 4]);
+    engA.updateTexture(handleA, px, { x: 0, y: 0, width: 1, height: 1 });
+    expect(createDynA).toHaveBeenCalledWith(64, 32, { colorSpace: 'linear' });
+    expect(updateTexA).toHaveBeenCalledWith(handleA, px, { x: 0, y: 0, width: 1, height: 1 });
+    engA.destroy();
+
+    const bridgeB = mockBridge();
+    const createDynB = vi.fn(() => 0x0004_0002 as any);
+    const updateTexB = vi.fn();
+    const rendererB = {
+      gpuBufferBytes: 1024,
+      gpuTextureBytes: 131_072,
+      render: vi.fn(),
+      destroy: vi.fn(),
+      textureManager: {
+        getTierUtilization: () => [0, 0, 0, 0],
+        createDynamicTexture: createDynB,
+        updateTexture: updateTexB,
+        shrinkUnusedTiers: vi.fn(),
+      },
+    } as any;
+    const engB = Hyperion.fromParts(defaultConfig(), bridgeB, rendererB);
+    expect(engB.memoryStats.gpuTextureBytes).toBe(131_072);
+    const handleB = await engB.createDynamicTexture(32, 32, { colorSpace: 'srgb' });
+    expect(handleB).toBe(0x0004_0002);
+    engB.updateTexture(handleB, px);
+    expect(updateTexB).toHaveBeenCalledWith(handleB, px, undefined);
+    engB.destroy();
+  });
 });

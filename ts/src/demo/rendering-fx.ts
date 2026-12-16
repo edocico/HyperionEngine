@@ -157,8 +157,8 @@ const section: DemoSection = {
           const [bgAces, whiteAces] = await probe('swapchain', [[0, 0], [qx, qy]]);
 
           const noneOk = near(bgNone[0], 0.067, 0.02) && whiteNone[0] > 0.95;
-          const pbrOk = bgPbr[0] < 0.045 && whitePbr[0] > 0.78 && whitePbr[0] < 0.91;
-          const acesOk = whiteAces[0] > 0.70 && whiteAces[0] < 0.92 &&
+          const pbrOk = bgPbr[0] < 0.045 && whitePbr[0] > 0.90 && whitePbr[0] < 0.97;
+          const acesOk = whiteAces[0] > 0.86 && whiteAces[0] < 0.94 &&
             (Math.abs(bgAces[0] - bgPbr[0]) > 0.01 || Math.abs(whiteAces[0] - whitePbr[0]) > 0.02);
           return {
             ok: noneOk && pbrOk && acesOk,

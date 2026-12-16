@@ -2,11 +2,12 @@ import type { Hyperion } from '../hyperion';
 import type { EntityHandle } from '../entity-handle';
 import type { TextureHandle } from '../types';
 import type { TestReporter } from './types';
+import { SCENE_CLEAR_LINEAR, srgbToLinear } from '../color';
 import { encodePng, fillerUrl, pngDataUrl } from './lighting-sprite';
 import { canvasExtent, fmt, fitView, frames, gpuErrorWitness, near, pixelCheck, reportTextureLoadFailure, type Rgba } from './probe-checks';
 
 const SPRITE_SUB_CENTER: [number, number] = [0, 120];
-const BACKGROUND = 0.067;
+const BACKGROUND = SCENE_CLEAR_LINEAR;
 const TOL = 0.05;
 
 export function makeQuadrantPng(): string {
@@ -192,8 +193,11 @@ export async function runSpriteChecks(
       await frames(4);
       await pixelCheck(reporter, 'Quad tint & alpha (fade + black)', engine, async (probe) => {
         const [pTint, pAlpha, pBlack] = await probe('scene-hdr', [[cx - 5, cy], [cx, cy], [cx + 5, cy]]);
-        const tintOk = near(pTint[0], 0.8, TOL) && near(pTint[1], 0.2, TOL) && near(pTint[2], 0.4, TOL);
-        const wantAlphaR = BACKGROUND * 0.5 + 0.5 * 0.5;
+        const tintOk =
+          near(pTint[0], srgbToLinear(0.8), TOL)
+          && near(pTint[1], srgbToLinear(0.2), TOL)
+          && near(pTint[2], srgbToLinear(0.4), TOL);
+        const wantAlphaR = BACKGROUND * 0.5 + srgbToLinear(0.5) * 0.5;
         const wantAlphaG = BACKGROUND * 0.5 + 1.0 * 0.5;
         const alphaOk = near(pAlpha[0], wantAlphaR, TOL) && near(pAlpha[1], wantAlphaG, TOL);
         const blackOk = pBlack[0] < 0.02 && pBlack[1] < 0.02 && pBlack[2] < 0.02;

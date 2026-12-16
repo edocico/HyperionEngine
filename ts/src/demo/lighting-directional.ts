@@ -38,6 +38,7 @@ import type { Hyperion } from '../hyperion';
 import type { EntityHandle, LightOptions } from '../entity-handle';
 import type { TestReporter } from './types';
 import type { Rgb } from './blend-expect';
+import { linearRgbToSrgb } from '../color';
 import { halfResolution } from '../render/passes/occluder-seed-stage';
 import { pixelCheck, fmt, fitView, frames, luminance, viewBounds, canvasExtent, type Rgba } from './probe-checks';
 
@@ -327,7 +328,7 @@ export async function checkDirectional(
     return h;
   };
   const sunLight = (range?: number): LightOptions => ({
-    type: 'directional', color: SUN_COLOR, energy: 1, shadowIntensity: 1, range,
+    type: 'directional', color: linearRgbToSrgb(SUN_COLOR), energy: 1, shadowIntensity: 1, range,
   });
   // The light group of layer 0, the floor's (4 bits per layer), read before
   // a probe; the counts are read after it, so that Mode A skips first.

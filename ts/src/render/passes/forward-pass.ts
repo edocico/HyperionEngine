@@ -3,6 +3,7 @@ import type { ResourcePool } from '../resource-pool';
 import { BUCKETS_PER_TYPE } from './cull-pass';
 import { H_DRAW } from './transparent-sort-constants';
 import { SCENE_HDR_FORMAT } from '../formats';
+import { SCENE_CLEAR_LINEAR } from '../../color';
 import { TextureTierBinding, primitiveGroup0LayoutEntries, textureTierLayoutEntries } from '../primitive-bindings';
 
 /**
@@ -250,13 +251,13 @@ export class ForwardPass implements RenderPass {
       attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' as GPUVertexFormat }],
     };
 
-    // Transparent: depth write disabled, straight-alpha blend. Only the uber
-    // pipeline uses it (design 5b §6.2): there are no per-type transparent
-    // pipelines any more.
+    // Transparent: depth write disabled, premultiplied-alpha blend (C3.1).
+    // Only the uber pipeline uses it (design 5b §6.2): there are no per-type
+    // transparent pipelines any more.
     const blendedTarget: GPUColorTargetState = {
       format,
       blend: {
-        color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+        color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
         alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
       },
     };
@@ -358,7 +359,7 @@ export class ForwardPass implements RenderPass {
         view: targetView,
         loadOp: 'clear' as GPULoadOp,
         storeOp: 'store' as GPUStoreOp,
-        clearValue: { r: 0.067, g: 0.067, b: 0.067, a: 1 },
+        clearValue: { r: SCENE_CLEAR_LINEAR, g: SCENE_CLEAR_LINEAR, b: SCENE_CLEAR_LINEAR, a: 1 },
       }],
       depthStencilAttachment: {
         view: this.depthTexture.createView(),

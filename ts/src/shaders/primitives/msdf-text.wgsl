@@ -55,7 +55,9 @@ fn msdf_shade(in: VertexOutput) -> vec4f {
         discard;
     }
 
-    return vec4f(colorR, colorG, colorB, opacity * entityAlpha(in.entityIdx));
+    let linRgb = srgbToLinear(vec3f(colorR, colorG, colorB));
+    let outAlpha = opacity * entityAlpha(in.entityIdx);
+    return vec4f(linRgb * select(1.0, outAlpha, in.transparent != 0u), outAlpha);
 }
 
 fn msdf_fs(in: VertexOutput) -> vec4f {

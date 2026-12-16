@@ -21,6 +21,7 @@ import type { DemoSection, TestReporter } from './types';
 import type { EntityHandle } from '../entity-handle';
 import type { TextureHandle } from '../types';
 import type { TransparentSortReadback } from '../render/transparent-sort-probe';
+import { srgbRgbToLinear } from '../color';
 import { worldToUv } from '../render/debug-probe';
 import { nextFrameStamp } from '../render/frame-inputs';
 import { pixelCheck, fmt, frames, fitView, reportTextureLoadFailure, canvasExtent, PROBE_TIMEOUT_MS, type Rgba } from './probe-checks';
@@ -262,10 +263,10 @@ export async function checkTransparentDepth(engine: Hyperion, reporter: TestRepo
         const [bg, white, c0, c1, alone, onWhite, c4, c5] = v;
         const texel = measuredLayer(alone, bg, onWhite, white);
         const pairs: Array<{ cell: number; got: Rgb; sprites: Array<[EntityHandle, Layer]> }> = [
-          { cell: 0, got: c0, sprites: [[green, straight(TINT.green, 1)], [red, straight(TINT.red, 0.5)]] },
-          { cell: 1, got: c1, sprites: [[quad, texel], [teal, straight(TINT.teal, 1)]] },
-          { cell: 4, got: c4, sprites: [[blue, straight(TINT.blue, 0.6)], [yellow, straight(TINT.yellow, 1)]] },
-          { cell: 5, got: c5, sprites: [[magenta, straight(TINT.magenta, 1)], [cyan, straight(TINT.cyan, 1)]] },
+          { cell: 0, got: c0, sprites: [[green, straight(srgbRgbToLinear(TINT.green), 1)], [red, straight(srgbRgbToLinear(TINT.red), 0.5)]] },
+          { cell: 1, got: c1, sprites: [[quad, texel], [teal, straight(srgbRgbToLinear(TINT.teal), 1)]] },
+          { cell: 4, got: c4, sprites: [[blue, straight(srgbRgbToLinear(TINT.blue), 0.6)], [yellow, straight(srgbRgbToLinear(TINT.yellow), 1)]] },
+          { cell: 5, got: c5, sprites: [[magenta, straight(srgbRgbToLinear(TINT.magenta), 1)], [cyan, straight(srgbRgbToLinear(TINT.cyan), 1)]] },
         ];
         return pairs.map(({ cell, got, sprites }) => {
           const sorted = sprites.map(([h, layer]) => ({ depth: depthOf.get(h)!, id: h.id, layer }));
@@ -471,10 +472,10 @@ const IMAGE_LINE_X = IMAGE_X + 4;
  * pipeline ignores the alpha (160).
  */
 export const IMAGE_QUADRANTS: ReadonlyArray<{ name: 'TL' | 'TR' | 'BL' | 'BR'; rgb: Rgb }> = [
-  { name: 'TL', rgb: [230 / 255, 60 / 255, 60 / 255] },
-  { name: 'TR', rgb: [60 / 255, 200 / 255, 90 / 255] },
-  { name: 'BL', rgb: [60 / 255, 110 / 255, 230 / 255] },
-  { name: 'BR', rgb: [240 / 255, 200 / 255, 50 / 255] },
+  { name: 'TL', rgb: srgbRgbToLinear([230 / 255, 60 / 255, 60 / 255]) },
+  { name: 'TR', rgb: srgbRgbToLinear([60 / 255, 200 / 255, 90 / 255]) },
+  { name: 'BL', rgb: srgbRgbToLinear([60 / 255, 110 / 255, 230 / 255]) },
+  { name: 'BR', rgb: srgbRgbToLinear([240 / 255, 200 / 255, 50 / 255]) },
 ];
 /** Per-channel tolerance against a quadrant: the closest two differ by 0.549, an 8-bit decode and copy by far less. */
 const IMAGE_TOLERANCE = 0.03;

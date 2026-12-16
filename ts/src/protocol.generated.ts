@@ -411,6 +411,7 @@ export const TEX_HANDLE_NEAREST_SHIFT = 30;
 export const TEX_HANDLE_NEAREST_BIT = 0x40000000;
 export const TEX_HANDLE_OVERFLOW_SHIFT = 31;
 export const TEX_HANDLE_OVERFLOW_BIT = 0x80000000;
+export const TEX_HANDLE_STANDALONE_TIER = 4;
 
 export interface CoreWasmExports {
   readonly memory: WebAssembly.Memory;
@@ -566,6 +567,8 @@ export const RENDER_WORKER_COMMANDS = [
   'unload-texture',
   'load-tiled-texture',
   'unload-tiled-texture',
+  'create-dynamic-texture',
+  'update-texture',
   'compact-textures',
   'particle-create',
   'particle-destroy',

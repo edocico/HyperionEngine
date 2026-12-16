@@ -9,6 +9,7 @@ import type { EntityHandle } from '../entity-handle';
 import { DEFAULT_LIGHTING_QUALITY } from '../lighting-api';
 import type { TestReporter } from './types';
 import type { Rgb } from './blend-expect';
+import { linearRgbToSrgb } from '../color';
 import { pixelCheck, fmt, fitView, frames, luminance, viewBounds, type Rgba } from './probe-checks';
 
 export const OVERSIZE_SCENE: readonly [number, number] = [-200, 0];
@@ -137,7 +138,7 @@ export async function checkOversize(
       keep(engine.spawn().position(cx, cy).depth(0.5).scale(200, 100, 1).receivesLight(true));
       wOff = keep(engine.spawn().position(xL - 1.5, cy).scale(0.6, 2).castsShadow(true));
       sun = keep(engine.spawn().rotation(0).light({
-        type: 'directional', color: SUN_COLOR, energy: 1, shadowIntensity: 1, range: 100,
+        type: 'directional', color: linearRgbToSrgb(SUN_COLOR), energy: 1, shadowIntensity: 1, range: 100,
       }));
     });
     engine.lighting.setQuality({ sdfOversize: 1.0 });
@@ -166,7 +167,7 @@ export async function checkOversize(
     engine.batch(() => {
       keep(engine.spawn().position(xL, cy + 3).scale(0.8, 2).castsShadow(true));
       keep(engine.spawn().position(xL - 6, cy + 5).light({
-        type: 'point', color: POINT_COLOR, energy: 2, range: 20, falloff: 1, shadowIntensity: 1,
+        type: 'point', color: linearRgbToSrgb(POINT_COLOR), energy: 2, range: 20, falloff: 1, shadowIntensity: 1,
       }));
     });
     await frames(4);

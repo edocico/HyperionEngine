@@ -5,7 +5,7 @@
  * Uses the KTX2File high-level API from the Basis module for transcoding.
  */
 
-export type TranscodeTarget = 'bc7' | 'astc' | 'rgba8';
+export type TranscodeTarget = 'bc7' | 'astc' | 'etc2' | 'rgba8';
 
 export interface TranscodeResult {
   width: number;
@@ -14,8 +14,17 @@ export interface TranscodeResult {
   format: GPUTextureFormat;
 }
 
+export interface TranscodeMipResult {
+  level: number;
+  width: number;
+  height: number;
+  data: Uint8Array;
+  format: GPUTextureFormat;
+}
+
 /** Basis Universal format enum values (from basis_transcoder.js). */
 const BASIS_FORMAT = {
+  cTFETC2_RGBA: 1,
   cTFBC7: 6,
   cTFASTC_4x4: 10,
   cTFRGBA32: 13,
@@ -89,11 +98,40 @@ export class BasisTranscoder {
   }
 
   private static async loadAndInit(): Promise<BasisTranscoder> {
-    const { default: createModule } = await import(
-      '../vendor/basis_transcoder.js'
-    );
-    const basisWasmUrl = new URL('../vendor/basis_transcoder.wasm', import.meta.url).href;
-    const module = await (createModule({ locateFile: () => basisWasmUrl }) as Promise<BasisModule>);
+    const mod = (await import('../vendor/basis_transcoder.js')) as Record<string, unknown>;
+    let createModule = (
+      typeof mod.default === 'function'
+        ? mod.default
+        : typeof (mod.default as { default?: unknown } | undefined)?.default === 'function'
+          ? (mod.default as { default: unknown }).default
+          : typeof (globalThis as unknown as { BASIS?: unknown }).BASIS === 'function'
+            ? (globalThis as unknown as { BASIS?: unknown }).BASIS
+            : null
+    ) as ((opts: Record<string, unknown>) => Promise<BasisModule>) | null;
+    if (!createModule && typeof fetch === 'function') {
+      const scriptUrl = new URL('../vendor/basis_transcoder.js', import.meta.url);
+      const res = await fetch(scriptUrl);
+      if (res.ok) {
+        const code = await res.text();
+        const factory = new Function(`${code}\nreturn typeof BASIS === 'function' ? BASIS : null;`) as () => typeof createModule;
+        createModule = factory();
+      }
+    }
+    if (typeof createModule !== 'function') {
+      throw new Error('BasisTranscoder: BASIS module factory not found');
+    }
+    const basisWasmUrl = new URL('../vendor/basis_transcoder.wasm', import.meta.url);
+    let initOpts: Record<string, unknown>;
+    if (basisWasmUrl.protocol === 'file:') {
+      const fsModule = 'node:fs/promises';
+      const { readFile } = (await import(/* @vite-ignore */ fsModule)) as {
+        readFile: (path: URL) => Promise<Uint8Array>;
+      };
+      initOpts = { wasmBinary: await readFile(basisWasmUrl) };
+    } else {
+      initOpts = { locateFile: () => basisWasmUrl.href };
+    }
+    const module = await (createModule(initOpts) as Promise<BasisModule>);
     module.initializeBasis();
     BasisTranscoder.instance = new BasisTranscoder(module);
     return BasisTranscoder.instance;
@@ -141,6 +179,50 @@ export class BasisTranscoder {
     }
   }
 
+  /**
+   * Transcode every mip level (`0 .. levels - 1`) of a KTX2 file into the
+   * target GPU format.
+   */
+  transcodeAllMips(fileData: Uint8Array, target: TranscodeTarget): TranscodeMipResult[] {
+    const basisFormat = BasisTranscoder.mapTargetToBasisFormat(target);
+    const gpuFormat = BasisTranscoder.mapTargetToGPUFormat(target);
+
+    const ktx2File = new this.module.KTX2File(fileData);
+    try {
+      if (!ktx2File.isValid()) {
+        throw new Error('BasisTranscoder: invalid KTX2 file');
+      }
+
+      const baseWidth = ktx2File.getWidth();
+      const baseHeight = ktx2File.getHeight();
+      const levels = Math.max(1, ktx2File.getLevels());
+
+      if (!ktx2File.startTranscoding()) {
+        throw new Error('BasisTranscoder: startTranscoding() failed');
+      }
+
+      const results: TranscodeMipResult[] = [];
+      for (let level = 0; level < levels; level++) {
+        const dstSize = ktx2File.getImageTranscodedSizeInBytes(level, 0, 0, basisFormat);
+        const dst = new Uint8Array(dstSize);
+        if (!ktx2File.transcodeImage(dst, level, 0, 0, basisFormat, 0, -1, -1)) {
+          throw new Error(`BasisTranscoder: transcodeImage() failed at mip ${level}`);
+        }
+        results.push({
+          level,
+          width: Math.max(1, baseWidth >> level),
+          height: Math.max(1, baseHeight >> level),
+          data: dst,
+          format: gpuFormat,
+        });
+      }
+      return results;
+    } finally {
+      ktx2File.close();
+      ktx2File.delete();
+    }
+  }
+
   /** Map TranscodeTarget to WebGPU texture format string. */
   static mapTargetToGPUFormat(target: TranscodeTarget): GPUTextureFormat {
     switch (target) {
@@ -148,6 +230,8 @@ export class BasisTranscoder {
         return 'bc7-rgba-unorm';
       case 'astc':
         return 'astc-4x4-unorm';
+      case 'etc2':
+        return 'etc2-rgba8unorm';
       case 'rgba8':
         return 'rgba8unorm';
     }
@@ -160,6 +244,8 @@ export class BasisTranscoder {
         return BASIS_FORMAT.cTFBC7;
       case 'astc':
         return BASIS_FORMAT.cTFASTC_4x4;
+      case 'etc2':
+        return BASIS_FORMAT.cTFETC2_RGBA;
       case 'rgba8':
         return BASIS_FORMAT.cTFRGBA32;
     }
@@ -168,7 +254,7 @@ export class BasisTranscoder {
   /** Calculate bytesPerRow for writeTexture with block-compressed data. */
   static blockBytesPerRow(width: number, target: TranscodeTarget): number {
     if (target === 'rgba8') return width * 4;
-    // BC7 and ASTC 4x4: 4x4 blocks, 16 bytes each
+    // BC7, ASTC 4x4, and ETC2 RGBA8: 4x4 blocks, 16 bytes each
     return Math.ceil(width / 4) * 16;
   }
 }

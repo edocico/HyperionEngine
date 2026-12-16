@@ -6,6 +6,7 @@ import {
 import { createTestReporter } from './types';
 import { Camera, orthographic } from '../camera';
 import { CameraAPI } from '../camera-api';
+import { linearRgbToSrgb, srgbRgbToLinear } from '../color';
 import { composite, lightLayer, lightsBackToFront, over, straight, type LightBlend, type Rgb } from './blend-expect';
 import { BLEND_MIX, deriveLightGroups } from '../render/light-groups';
 import type { Hyperion } from '../hyperion';
@@ -598,7 +599,8 @@ function modelEngine(rule: Rule, opts: { probeUnavailable?: boolean; fp16TowardZ
   const unavailable = 'The debug probe needs the main-thread renderer of a dev build';
   const global: FakeHandle = {
     id: 119, is2D: false, x: 500, y: 500, d: 0, isTransparent: false,
-    lightOptions: { type: 'global', blend: 'add', ...GLOBAL_LIGHT }, destroyed: false, calls: [],
+    lightOptions: { type: 'global', blend: 'add', color: linearRgbToSrgb(GLOBAL_LIGHT.color), energy: GLOBAL_LIGHT.energy },
+    destroyed: false, calls: [],
   };
   const rows: FakeHandle[] = [global];
   const handles: FakeHandle[] = [];
@@ -650,7 +652,8 @@ function modelEngine(rule: Rule, opts: { probeUnavailable?: boolean; fp16TowardZ
       const range = o.range ?? 100;
       const weight = o.type === 'global' ? 1 : pointWeight([x, y], [h.x, h.y], range, o.falloff ?? 1);
       const energy = o.energy ?? 1;
-      const color = (o.color ?? [1, 1, 1]).map((c) => c * energy) as Rgb;
+      const rawColor = (o.color ?? [1, 1, 1]) as readonly [number, number, number];
+      const color = srgbRgbToLinear(rawColor).map((c) => c * energy) as Rgb;
       return { h, blend: o.blend ?? 'add', depth: h.d, id: h.id, color, weight };
     });
     const mixLast = (l: { blend: LightBlend }): number => (l.blend === 'mix' ? 1 : 0);
@@ -690,7 +693,7 @@ function modelEngine(rule: Rule, opts: { probeUnavailable?: boolean; fp16TowardZ
       get groups() {
         return { groups: [{ layers: 1, sdfSet: -1 }], sdfSets: [], layerToGroup: [0x10, 0], lightIds: Uint32Array.from(listed().map((h) => h.id)) };
       },
-      ambient: [...AMBIENT, 1],
+      ambient: [...linearRgbToSrgb(AMBIENT), 1],
     },
     debug: { probe, readEntityTransforms, readTransparentSort: async () => ({}) },
   } as unknown as Hyperion;

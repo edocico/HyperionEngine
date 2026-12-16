@@ -97,6 +97,25 @@ export class StreamingScheduler {
     return this.entries.get(url)?.state;
   }
 
+  /** Get the parsed KTX2 header once fetched. */
+  getHeader(url: string): KTX2StreamHeader | undefined {
+    return this.entries.get(url)?.header ?? undefined;
+  }
+
+  /** Whether HTTP Range is supported for a queued URL (null until checked). */
+  isRangeSupported(url: string): boolean | null {
+    return this.entries.get(url)?.rangeSupported ?? null;
+  }
+
+  /** Count of entries that are not yet `'complete'` or `'error'`. */
+  get pendingCount(): number {
+    let count = 0;
+    for (const e of this.entries.values()) {
+      if (e.state !== 'complete' && e.state !== 'error') count++;
+    }
+    return count;
+  }
+
   /** Remove a texture from the scheduler. */
   remove(url: string): void {
     this.entries.delete(url);

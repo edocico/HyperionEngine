@@ -37,6 +37,7 @@
 import type { Hyperion } from '../hyperion';
 import type { EntityHandle, LightOptions } from '../entity-handle';
 import type { TestReporter } from './types';
+import { linearRgbToSrgb, srgbToLinear } from '../color';
 import { composite, maxChannelDiff, straight, type Rgb } from './blend-expect';
 import { halfResolution } from '../render/passes/occluder-seed-stage';
 import { pixelCheck, fmt, fitView, frames, viewBounds, canvasExtent, type Rgba } from './probe-checks';
@@ -590,8 +591,12 @@ export async function checkMix(
     entities.push(h);
     return h;
   };
-  const mPoint = (falloff: number): LightOptions => ({ type: 'point', blend: 'mix', ...M_LIGHT, falloff });
-  const pqLight = (color: Rgb): LightOptions => ({ type: 'point', blend: 'mix', color, energy: 1, range: PQ_RANGE, falloff: 0 });
+  const mPoint = (falloff: number): LightOptions => ({
+    type: 'point', blend: 'mix', color: linearRgbToSrgb(M_LIGHT.color), energy: M_LIGHT.energy, range: M_LIGHT.range, falloff,
+  });
+  const pqLight = (color: Rgb): LightOptions => ({
+    type: 'point', blend: 'mix', color: linearRgbToSrgb(color), energy: 1, range: PQ_RANGE, falloff: 0,
+  });
   // The light group of layer 0, the floor's (4 bits per layer), read right
   // before each probe.
   const floorGroup = (): number => (engine.lighting.groups?.layerToGroup[0] ?? 0) & 0xf;
@@ -605,7 +610,7 @@ export async function checkMix(
       keep(engine.spawn().position(cx, cy).depth(0.5).scale(200, 100, 1).receivesLight(true));
       m = keep(engine.spawn({ mode: '2d' }).position(...at(M_AT)).light(mPoint(0)));
       keep(engine.spawn({ mode: '2d' }).position(...at(R_AT)).depth(R_DEPTH)
-        .light({ type: 'point', blend: 'add', color: R_COLOR, energy: 1, range: R_RANGE, falloff: 0 }));
+        .light({ type: 'point', blend: 'add', color: linearRgbToSrgb(R_COLOR), energy: 1, range: R_RANGE, falloff: 0 }));
       p = keep(engine.spawn({ mode: '2d' }).position(...at(P_AT)).depth(P_DEPTH).transparent().light(pqLight(P_COLOR)));
       q = keep(engine.spawn({ mode: '2d' }).position(...at(Q_AT)).depth(Q_DEPTH).light(pqLight(Q_COLOR)));
     });
@@ -626,7 +631,7 @@ export async function checkMix(
         const points = PARTIAL_OFFSETS.map((dx) => lightTexelCentre([mAt[0] + dx, mAt[1]], vp, size));
         const partialRead = await probe('light-buffer', [...points, at(POINTS.floor)], floorGroup());
         // Global, still mix: the whole layer.
-        m.light({ type: 'global', blend: 'mix', color: M_LIGHT.color, energy: M_LIGHT.energy });
+        m.light({ type: 'global', blend: 'mix', color: linearRgbToSrgb(M_LIGHT.color), energy: M_LIGHT.energy });
         await frames(4);
         const global = await probe('light-buffer', [at(POINTS.floor), at(POINTS.mIn), at(POINTS.away)], floorGroup());
         const counts = groupCounts(engine);
@@ -661,9 +666,9 @@ export async function checkMix(
       // The rows of the same frame: P's and Q's z (column 3 of their matrix) must hold both new depths.
       const [after, rows] = await Promise.all([read(), readTransforms()]);
       const rowZ = (id: number): number => rowZAt(rows.cpuRows, rows.entityIds.indexOf(id));
-      // The light buffer's clear, the ambient: floor − ambient is the tab's global light.
+      // The light buffer's clear, the ambient (linearized from sRGB): floor − ambient is the tab's global light.
       const [ar, ag, ab, intensity] = engine.lighting.ambient;
-      const ambient: Rgb = [ar * intensity, ag * intensity, ab * intensity];
+      const ambient: Rgb = [srgbToLinear(ar) * intensity, srgbToLinear(ag) * intensity, srgbToLinear(ab) * intensity];
       return mixOrderVerdict(before, { ...after, rowZ: { p: rowZ(p.id), q: rowZ(q.id) } }, floor, ambient);
     });
 

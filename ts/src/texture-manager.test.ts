@@ -2,6 +2,8 @@ import { describe, it, expect, beforeAll, afterEach, vi } from "vitest";
 import { selectTier, TIER_SIZES, packTextureIndex, unpackTextureIndex, TextureManager, mipLevelCount, mipCopyExtent } from "./texture-manager";
 import { KTX2_MAGIC, VK_FORMAT } from './ktx2-parser';
 import { BasisTranscoder } from './basis-transcoder';
+import { TEX_HANDLE_STANDALONE_TIER } from './protocol.generated';
+import type { TextureHandle } from './types';
 
 // Polyfill GPUTextureUsage for Node/vitest environment (browser global)
 beforeAll(() => {
@@ -322,10 +324,10 @@ describe("TextureManager with compressed format", () => {
     } as unknown as GPUDevice;
     const tm = new TextureManager(device, { compressedFormat: "bc7-rgba-unorm" as GPUTextureFormat });
     tm.ensureTierCapacity(0, 1);
-    expect(textures[0].desc.format).toBe("bc7-rgba-unorm");
+    expect(textures[0].desc.format).toBe("bc7-rgba-unorm-srgb");
   });
 
-  it("should create primary tier with rgba8unorm when no compressed format", () => {
+  it("should create primary tier with rgba8unorm-srgb when no compressed format", () => {
     const textures: any[] = [];
     const device = {
       ...createMockDevice(),
@@ -337,7 +339,7 @@ describe("TextureManager with compressed format", () => {
     } as unknown as GPUDevice;
     const tm = new TextureManager(device);
     tm.ensureTierCapacity(0, 1);
-    expect(textures[0].desc.format).toBe("rgba8unorm");
+    expect(textures[0].desc.format).toBe("rgba8unorm-srgb");
   });
 
   it("should not call writeTexture for compressed primary tier on first allocation", () => {
@@ -374,7 +376,7 @@ describe("TextureManager with compressed format", () => {
     expect(view).toBeTruthy();
   });
 
-  it("ensureOverflowCapacity creates rgba8unorm texture", () => {
+  it("ensureOverflowCapacity creates rgba8unorm-srgb texture", () => {
     const textures: any[] = [];
     const device = {
       ...createMockDevice(),
@@ -386,7 +388,7 @@ describe("TextureManager with compressed format", () => {
     } as unknown as GPUDevice;
     const tm = new TextureManager(device, { compressedFormat: "bc7-rgba-unorm" as GPUTextureFormat });
     tm.ensureOverflowCapacity(0, 1);
-    const overflowTex = textures.find((t) => t.desc.format === "rgba8unorm");
+    const overflowTex = textures.find((t) => t.desc.format === "rgba8unorm-srgb");
     expect(overflowTex).toBeTruthy();
   });
 
@@ -431,10 +433,10 @@ describe("TextureManager with compressed format", () => {
     } as unknown as GPUDevice;
     const tm = new TextureManager(device, { compressedFormat: "astc-4x4-unorm" as GPUTextureFormat });
     tm.getTierView(0);
-    expect(textures[0].desc.format).toBe("astc-4x4-unorm");
+    expect(textures[0].desc.format).toBe("astc-4x4-unorm-srgb");
   });
 
-  it("getOverflowTierView always uses rgba8unorm", () => {
+  it("getOverflowTierView always uses rgba8unorm-srgb", () => {
     const textures: any[] = [];
     const device = {
       ...createMockDevice(),
@@ -446,7 +448,7 @@ describe("TextureManager with compressed format", () => {
     } as unknown as GPUDevice;
     const tm = new TextureManager(device, { compressedFormat: "bc7-rgba-unorm" as GPUTextureFormat });
     tm.getOverflowTierView(0);
-    expect(textures[0].desc.format).toBe("rgba8unorm");
+    expect(textures[0].desc.format).toBe("rgba8unorm-srgb");
   });
 
   it("destroy cleans up overflow textures", () => {
@@ -560,7 +562,7 @@ describe("mipmap support", () => {
     } as unknown as GPUDevice;
     const tm = new TextureManager(device, { compressedFormat: "bc7-rgba-unorm" as GPUTextureFormat });
     tm.ensureOverflowCapacity(0, 1);
-    const overflowTex = textures.find((t) => t.desc.format === "rgba8unorm");
+    const overflowTex = textures.find((t) => t.desc.format === "rgba8unorm-srgb");
     expect(overflowTex!.desc.mipLevelCount).toBe(1);
   });
 
@@ -1447,7 +1449,7 @@ describe("Task 21: KTX2 direct upload (compressed mips, rgba8 overflow, NPOT 4x4
     const h = await tm.loadTexture("bc7-4mips.ktx2");
     const info = tm.getTextureInfo(h)!;
     expect(info.mipCount).toBe(4);
-    expect(createdTextures[0].desc.format).toBe("bc7-rgba-unorm");
+    expect(createdTextures[0].desc.format).toBe("bc7-rgba-unorm-srgb");
     expect(createdTextures[0].desc.mipLevelCount).toBe(mipLevelCount(64));
 
     expect(writes).toHaveLength(4);
@@ -1592,7 +1594,7 @@ describe("Task 21: KTX2 direct upload (compressed mips, rgba8 overflow, NPOT 4x4
     expect(tm.getTextureInfo(h1)!.overflow).toBe(true);
     // Overflow upload write (after layer 0 white placeholder) must use rgba8unorm bytesPerRow = 64 * 4 = 256
     const uploadWrite = writes.find((w) => w.layer === 1)!;
-    expect(uploadWrite.textureDesc.format).toBe("rgba8unorm");
+    expect(uploadWrite.textureDesc.format).toBe("rgba8unorm-srgb");
     expect(uploadWrite.bytesPerRow).toBe(256);
     expect(uploadWrite.rowsPerImage).toBe(64);
 
@@ -1663,7 +1665,7 @@ describe("Task 21: KTX2 direct upload (compressed mips, rgba8 overflow, NPOT 4x4
     const hRgba = await tm.loadTexture("rgba-3mips.ktx2");
     expect(tm.getTextureInfo(hRgba)!.overflow).toBe(true);
     expect(tm.getTextureInfo(hRgba)!.mipCount).toBe(3);
-    const overflowWrites = writes.filter((w) => w.layer === 1 && w.textureDesc.format === "rgba8unorm");
+    const overflowWrites = writes.filter((w) => w.layer === 1 && w.textureDesc.format === "rgba8unorm-srgb");
     expect(overflowWrites.map((w) => ({ mip: w.mipLevel, w: w.width, h: w.height }))).toEqual([
       { mip: 0, w: 64, h: 64 },
       { mip: 1, w: 32, h: 32 },
@@ -1689,5 +1691,578 @@ describe("Task 21: KTX2 direct upload (compressed mips, rgba8 overflow, NPOT 4x4
     // 1024x1024 KTX2 exceeds max tier 512px -> rejects cleanly without allocating
     await expect(tm.loadTexture("too-large.ktx2")).rejects.toThrow(/exceed tier/i);
     expect(tm.getLayerCount(3)).toBe(0);
+  });
+
+  it("C3.1: runs linear GPU premultiply scratch pass on uncompressed sRGB bitmap uploads when uniform support exists", async () => {
+    const copiesToScratch: Array<{ srcLayer: number; label: string; width: number; height: number }> = [];
+    const uniformWrites: Uint32Array[] = [];
+    const device = {
+      createSampler: () => ({}),
+      createShaderModule: () => ({}),
+      createBuffer: () => ({ destroy() {} }),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+      createBindGroup: () => ({}),
+      createTexture: (desc: any) => ({
+        desc,
+        createView: () => ({}),
+        destroy() {},
+      }),
+      queue: {
+        writeTexture: () => {},
+        copyExternalImageToTexture: () => {},
+        writeBuffer: (_b: any, _o: number, data: ArrayBuffer) => {
+          uniformWrites.push(new Uint32Array(data.slice(0)));
+        },
+        submit: () => {},
+      },
+      createCommandEncoder: () => ({
+        copyTextureToTexture: (src: any, dst: any, size: any) => {
+          if (dst.texture.desc.label?.startsWith("premul-scratch-")) {
+            copiesToScratch.push({
+              srcLayer: src.origin.z,
+              label: dst.texture.desc.label,
+              width: size.width,
+              height: size.height,
+            });
+          }
+        },
+        beginRenderPass: () => ({
+          setPipeline() {},
+          setBindGroup() {},
+          setScissorRect() {},
+          draw() {},
+          end() {},
+        }),
+        finish: () => ({}),
+      }),
+    } as unknown as GPUDevice;
+
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) })));
+    vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: 48, height: 32, close: vi.fn() })));
+
+    const tm = new TextureManager(device);
+    await tm.loadTexture("sprite.png", { preserveAspect: true });
+
+    expect(copiesToScratch).toEqual([
+      { srcLayer: 1, label: "premul-scratch-64:rgba8unorm-srgb", width: 48, height: 32 },
+    ]);
+    // Slice 0 premultiply flag = 1 written to MipParams uniform buffer
+    expect(uniformWrites.some((u) => u[4] === 1)).toBe(true);
+  });
+});
+
+describe("C3.2: texTable indirection, 11-bit generation validation, and real tier defragmentation", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  function createTexTableTrackingDevice() {
+    const bufferWrites: Array<{ buffer: any; offset: number; words: Uint32Array }> = [];
+    const createdBuffers: Array<{ desc: any; data: Uint32Array; destroyed: boolean }> = [];
+    const layerCopies: Array<{ srcLayer: number; dstLayer: number; count: number; mip: number; sameTexture: boolean }> = [];
+    const device = {
+      createSampler: () => ({}),
+      createShaderModule: () => ({}),
+      createBuffer: (desc: any) => {
+        const entry = { desc, data: new Uint32Array(Math.ceil((desc.size ?? 16) / 4)), destroyed: false, destroy() { this.destroyed = true; } };
+        createdBuffers.push(entry);
+        return entry;
+      },
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+      createBindGroup: () => ({}),
+      createTexture: (desc: any) => ({
+        desc,
+        createView: () => ({}),
+        destroy() {},
+      }),
+      queue: {
+        writeTexture: () => {},
+        copyExternalImageToTexture: () => {},
+        writeBuffer: (buf: any, offset: number, data: ArrayBufferView | ArrayBuffer, dataOffset = 0, byteLen?: number) => {
+          const src = data instanceof ArrayBuffer
+            ? new Uint8Array(data)
+            : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+          const elementBytes = ArrayBuffer.isView(data) && !(data instanceof DataView) ? (data as Uint8Array).BYTES_PER_ELEMENT ?? 1 : 1;
+          const startByte = data instanceof ArrayBuffer ? dataOffset : dataOffset * elementBytes;
+          const byteCount = byteLen !== undefined ? (data instanceof ArrayBuffer ? byteLen : byteLen * elementBytes) : (src.byteLength - startByte);
+          const slice = src.slice(startByte, startByte + byteCount);
+          const words = new Uint32Array(slice.buffer);
+          if (buf.data && offset >= 0) {
+            buf.data.set(words, offset >>> 2);
+          }
+          bufferWrites.push({ buffer: buf, offset, words });
+        },
+        submit: () => {},
+      },
+      createCommandEncoder: () => ({
+        copyTextureToTexture: (src: any, dst: any, size: any) => {
+          layerCopies.push({
+            srcLayer: src.origin?.z ?? 0,
+            dstLayer: dst.origin?.z ?? 0,
+            count: size.depthOrArrayLayers ?? 1,
+            mip: src.mipLevel ?? 0,
+            sameTexture: src.texture === dst.texture,
+          });
+        },
+        beginRenderPass: () => ({
+          setPipeline() {},
+          setBindGroup() {},
+          setScissorRect() {},
+          draw() {},
+          end() {},
+        }),
+        finish: () => ({}),
+      }),
+    } as unknown as GPUDevice;
+    return { device, createdBuffers, bufferWrites, layerCopies };
+  }
+
+  it("exports TEX_HANDLE_STANDALONE_TIER = 4 from protocol SSOT", () => {
+    expect(TEX_HANDLE_STANDALONE_TIER).toBe(4);
+  });
+
+  it("maintains 36,864 B texTable entries on load/unload with native width/height and bumps generation to invalidate stale handles", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) })));
+    vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: 96, height: 48, close: vi.fn() })));
+
+    const { device, createdBuffers } = createTexTableTrackingDevice();
+    const tm = new TextureManager(device);
+    const texTableBuf = (tm as any).getTexTableBuffer() as { desc: any; data: Uint32Array } | null;
+    expect(texTableBuf).not.toBeNull();
+    expect(createdBuffers.some((b) => b.desc.size === 2304 * 16)).toBe(true);
+
+    const h = await tm.loadTexture("sprite.png", { preserveAspect: true });
+    const u = unpackTextureIndex(h);
+    const entryWordOffset = (u.tier * 256 + u.layer) * 4;
+
+    expect(texTableBuf!.data[entryWordOffset + 0]).toBe(u.layer); // physLayer
+    const flags = texTableBuf!.data[entryWordOffset + 1];
+    expect((flags >>> 31) & 1).toBe(1); // TEX_FLAG_TRACKED
+    expect(flags & 0x7).toBe(u.tier);
+    expect((flags >>> 3) & 1).toBe(0); // not overflow
+    expect((flags >>> 8) & 0x7FF).toBe(u.generation);
+    expect(texTableBuf!.data[entryWordOffset + 2]).toBe(96);
+    expect(texTableBuf!.data[entryWordOffset + 3]).toBe(48);
+
+    expect(tm.unloadTexture(h)).toBe(true);
+    expect(texTableBuf!.data[entryWordOffset + 0]).toBe(0);
+    const clearedFlags = texTableBuf!.data[entryWordOffset + 1];
+    expect((clearedFlags >>> 31) & 1).toBe(1);
+    expect((clearedFlags >>> 8) & 0x7FF).toBe((u.generation + 1) & 0x7FF);
+    expect(texTableBuf!.data[entryWordOffset + 2]).toBe(0);
+    expect(texTableBuf!.data[entryWordOffset + 3]).toBe(0);
+  });
+
+  it("compacts fragmented head-unloaded layers in shrinkUnusedTiers() without changing caller handles", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) })));
+    vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: 64, height: 64, close: vi.fn() })));
+
+    const { device, layerCopies } = createTexTableTrackingDevice();
+    const tm = new TextureManager(device);
+    const texTableBuf = (tm as any).getTexTableBuffer() as { data: Uint32Array };
+
+    const handles: TextureHandle[] = [];
+    for (let i = 0; i < 20; i++) {
+      handles.push(await tm.loadTexture(`tex-${i}.png`));
+    }
+    expect(tm.getAllocatedLayers(0)).toBe(32);
+
+    // Unload the FIRST 15 textures -> only trailing 5 (layers 16..20) survive
+    for (let i = 0; i < 15; i++) {
+      expect(tm.unloadTexture(handles[i])).toBe(true);
+    }
+
+    layerCopies.length = 0;
+    const shrunk = tm.shrinkUnusedTiers();
+    expect(shrunk).toBeGreaterThanOrEqual(1);
+    // Physical defragmentation must have moved surviving layers into 1..5 and shrunk 32 -> 16
+    expect(tm.getAllocatedLayers(0)).toBe(16);
+    expect(layerCopies.some((c) => c.sameTexture && c.dstLayer >= 1 && c.dstLayer <= 5 && c.srcLayer >= 16)).toBe(true);
+
+    // All 5 surviving caller handles stay immutable & valid and map to dense physical layers 1..5
+    const seenPhys = new Set<number>();
+    for (let i = 15; i < 20; i++) {
+      const h = handles[i];
+      const u = unpackTextureIndex(h);
+      const phys = texTableBuf.data[(u.tier * 256 + u.layer) * 4];
+      seenPhys.add(phys);
+      expect(phys).toBeGreaterThanOrEqual(1);
+      expect(phys).toBeLessThanOrEqual(5);
+      expect(tm.getTextureInfo(h)).not.toBeNull();
+      expect(tm.unloadTexture(h)).toBe(true);
+    }
+    expect(seenPhys.size).toBe(5);
+  });
+});
+
+describe("C3.3: 6 samplers, standalone auto-routing, dynamic textures, and gpuTextureBytes", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  function createC33MockDevice() {
+    const samplers: GPUSamplerDescriptor[] = [];
+    const createdTextures: Array<{ desc: any; destroyed: boolean }> = [];
+    const writeTextures: Array<{ dst: any; data: Uint8Array; layout: any; size: any }> = [];
+    const texTableWrites: Uint32Array[] = [];
+    const device = {
+      createSampler: (desc: GPUSamplerDescriptor) => {
+        samplers.push(desc);
+        return { desc };
+      },
+      createShaderModule: () => ({}),
+      createBuffer: (desc: any) => ({
+        desc,
+        data: new Uint32Array(Math.ceil((desc.size ?? 16) / 4)),
+        destroy() {},
+      }),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+      createBindGroup: () => ({}),
+      createTexture: (desc: any) => {
+        const entry = { desc, destroyed: false };
+        createdTextures.push(entry);
+        return {
+          desc,
+          createView: () => ({ desc }),
+          destroy() { entry.destroyed = true; },
+        };
+      },
+      queue: {
+        writeTexture: (dst: any, data: ArrayBufferView | ArrayBuffer, layout: any, size: any) => {
+          const bytes = data instanceof ArrayBuffer
+            ? new Uint8Array(data.slice(0))
+            : new Uint8Array(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
+          writeTextures.push({ dst, data: bytes, layout, size });
+        },
+        copyExternalImageToTexture: () => {},
+        writeBuffer: (buf: any, offset: number, data: ArrayBufferView | ArrayBuffer, dataOffset = 0, byteLen?: number) => {
+          const src = data instanceof ArrayBuffer
+            ? new Uint8Array(data)
+            : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+          const elementBytes = ArrayBuffer.isView(data) && !(data instanceof DataView) ? (data as Uint8Array).BYTES_PER_ELEMENT ?? 1 : 1;
+          const startByte = data instanceof ArrayBuffer ? dataOffset : dataOffset * elementBytes;
+          const byteCount = byteLen !== undefined ? (data instanceof ArrayBuffer ? byteLen : byteLen * elementBytes) : (src.byteLength - startByte);
+          const words = new Uint32Array(src.slice(startByte, startByte + byteCount).buffer);
+          if (buf.data && offset >= 0) buf.data.set(words, offset >>> 2);
+          texTableWrites.push(words);
+        },
+        submit: () => {},
+      },
+      createCommandEncoder: () => ({
+        copyTextureToTexture: () => {},
+        beginRenderPass: () => ({
+          setPipeline() {},
+          setBindGroup() {},
+          setScissorRect() {},
+          draw() {},
+          end() {},
+        }),
+        finish: () => ({}),
+      }),
+    } as unknown as GPUDevice;
+    return { device, samplers, createdTextures, writeTextures, texTableWrites };
+  }
+
+  it("creates repeat, mirror, aniso (maxAnisotropy: 16), and repeat-aniso samplers", () => {
+    const { device, samplers } = createC33MockDevice();
+    const tm = new TextureManager(device) as any;
+
+    expect(tm.getRepeatSampler()).toBeTruthy();
+    expect(tm.getMirrorSampler()).toBeTruthy();
+    expect(tm.getAnisoSampler()).toBeTruthy();
+    expect(tm.getRepeatAnisoSampler()).toBeTruthy();
+
+    expect(samplers.some((s) => s.addressModeU === "repeat" && s.addressModeV === "repeat" && (s.maxAnisotropy ?? 1) === 1)).toBe(true);
+    expect(samplers.some((s) => s.addressModeU === "mirror-repeat" && s.addressModeV === "mirror-repeat")).toBe(true);
+    expect(samplers.some((s) => s.addressModeU === "clamp-to-edge" && s.maxAnisotropy === 16)).toBe(true);
+    expect(samplers.some((s) => s.addressModeU === "repeat" && s.maxAnisotropy === 16)).toBe(true);
+  });
+
+  it("auto-routes >512px images and colorSpace: 'linear' textures onto the unified standalone lane and exposes gpuTextureBytes", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) })));
+    let nextW = 1024;
+    let nextH = 512;
+    vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: nextW, height: nextH, close: vi.fn() })));
+
+    const { device, createdTextures } = createC33MockDevice();
+    const tm = new TextureManager(device) as any;
+
+    expect(tm.getGpuTextureBytes()).toBe(0);
+
+    // >512px image auto-routes to standalone tier 4 (ext0, rgba8unorm-srgb)
+    const hLarge = await tm.loadTexture("bg-1024.png", { addressModeU: "repeat", addressModeV: "repeat", anisotropy: true });
+    expect(unpackTextureIndex(hLarge).tier).toBe(TEX_HANDLE_STANDALONE_TIER);
+    expect(tm.getTextureInfo(hLarge)).toMatchObject({ width: 1024, height: 512, tier: 4 });
+    expect(createdTextures.some((t) => t.desc.size.width === 1024 && t.desc.size.height === 512 && t.desc.format === "rgba8unorm-srgb")).toBe(true);
+
+    // colorSpace: 'linear' small image also routes to standalone rgba8unorm (no hardware sRGB decode)
+    nextW = 64;
+    nextH = 64;
+    const hLinear = await tm.loadTexture("normal-map.png", { colorSpace: "linear" });
+    expect(unpackTextureIndex(hLinear).tier).toBe(TEX_HANDLE_STANDALONE_TIER);
+    expect(createdTextures.some((t) => t.desc.size.width === 64 && t.desc.size.height === 64 && t.desc.format === "rgba8unorm")).toBe(true);
+
+    expect(tm.getGpuTextureBytes()).toBeGreaterThanOrEqual(1024 * 512 * 4 + 64 * 64 * 4);
+    expect(tm.unloadTexture(hLarge)).toBe(true);
+    expect(tm.getTextureInfo(hLarge)).toBeNull();
+  });
+
+  it("creates and updates dynamic textures with sRGB premultiplication or linear data preservation", () => {
+    const { device, writeTextures } = createC33MockDevice();
+    const tm = new TextureManager(device) as any;
+
+    const hSrgb = tm.createDynamicTexture(4, 2, { colorSpace: "srgb" });
+    expect(unpackTextureIndex(hSrgb).tier).toBe(TEX_HANDLE_STANDALONE_TIER);
+
+    writeTextures.length = 0;
+    // Straight sRGB white at ~50% alpha -> premultiplied sRGB RGB drops below 255
+    const straightPx = new Uint8Array([255, 255, 255, 128, 255, 0, 0, 255]);
+    tm.updateTexture(hSrgb, straightPx, { x: 0, y: 0, width: 2, height: 1 });
+    expect(writeTextures).toHaveLength(1);
+    expect(writeTextures[0].data[0]).toBeLessThan(220);
+    expect(writeTextures[0].data[3]).toBe(128);
+    expect(writeTextures[0].data[4]).toBe(255);
+
+    const hLinear = tm.createDynamicTexture(2, 2, { colorSpace: "linear" });
+    writeTextures.length = 0;
+    const rawData = new Uint8Array([200, 100, 50, 128]);
+    tm.updateTexture(hLinear, rawData, { x: 1, y: 1, width: 1, height: 1 });
+    expect(writeTextures).toHaveLength(1);
+    expect([...writeTextures[0].data]).toEqual([200, 100, 50, 128]);
+  });
+
+  it("keeps nearest/linear orthogonal to wrap mode in texTable and sets TEX_FLAG_PREMULTIPLIED accurately", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) })));
+    vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: 64, height: 64, close: vi.fn() })));
+
+    const { device } = createC33MockDevice();
+    const tm = new TextureManager(device) as any;
+    const texTableBuf = tm.getTexTableBuffer() as { data: Uint32Array };
+
+    // 1. Loading nearest then linear on same URL shares layer and keeps tableSampler=0
+    const hNear = await tm.loadTexture("shared-split.png", { tier: 0, filter: "nearest" });
+    const hLin = await tm.loadTexture("shared-split.png", { tier: 0, filter: "linear" });
+    const uNear = unpackTextureIndex(hNear);
+    const uLin = unpackTextureIndex(hLin);
+    expect(uNear.nearest).toBe(true);
+    expect(uLin.nearest).toBe(false);
+    expect(uNear.layer).toBe(uLin.layer);
+    const sharedFlags = texTableBuf.data[(uNear.tier * 256 + uNear.layer) * 4 + 1];
+    expect((sharedFlags >>> 4) & 0x7).toBe(0); // clamp
+    expect((sharedFlags >>> 24) & 1).toBe(1); // TEX_FLAG_PREMULTIPLIED for uncompressed sRGB bitmap
+
+    // 2. repeat + nearest preserves tableSampler=2 (repeat) AND nearest bit on handle
+    const hRepeatNear = await tm.loadTexture("tile.png", {
+      addressModeU: "repeat",
+      addressModeV: "repeat",
+      filter: "nearest",
+    });
+    const uRep = unpackTextureIndex(hRepeatNear);
+    expect(uRep.nearest).toBe(true);
+    const repFlags = texTableBuf.data[(uRep.tier * 256 + uRep.layer) * 4 + 1];
+    expect((repFlags >>> 4) & 0x7).toBe(2);
+
+    // 3. Dynamic textures: sRGB sets TEX_FLAG_PREMULTIPLIED=1, linear sets 0
+    const hDynSrgb = tm.createDynamicTexture(4, 4, { colorSpace: "srgb" });
+    const hDynLin = tm.createDynamicTexture(4, 4, { colorSpace: "linear" });
+    const uDynSrgb = unpackTextureIndex(hDynSrgb);
+    const uDynLin = unpackTextureIndex(hDynLin);
+    const dynSrgbFlags = texTableBuf.data[(8 * 256 + uDynSrgb.layer) * 4 + 1];
+    const dynLinFlags = texTableBuf.data[(8 * 256 + uDynLin.layer) * 4 + 1];
+    expect((dynSrgbFlags >>> 24) & 1).toBe(1);
+    expect((dynLinFlags >>> 24) & 1).toBe(0);
+  });
+});
+
+describe("C3.4: ETC2, multi-mip BasisWorkerPool, Compatibility premultiply, and KTX2 streaming", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  function createKtx2Device() {
+    const writes: Array<{ mip: number; width: number; height: number; format: GPUTextureFormat; data: Uint8Array }> = [];
+    const device = {
+      createSampler: () => ({}),
+      createShaderModule: () => ({}),
+      createBuffer: (desc: any) => ({ desc, data: new Uint32Array(Math.ceil((desc.size ?? 16) / 4)), destroy() {} }),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+      createBindGroup: () => ({}),
+      createTexture: (desc: any) => ({
+        desc,
+        createView: () => ({}),
+        destroy() {},
+      }),
+      queue: {
+        writeTexture: (dst: any, data: ArrayBufferView | ArrayBuffer, _layout: any, size: any) => {
+          const bytes = data instanceof ArrayBuffer
+            ? new Uint8Array(data.slice(0))
+            : new Uint8Array(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
+          writes.push({
+            mip: dst.mipLevel ?? 0,
+            width: size.width,
+            height: size.height,
+            format: dst.texture.desc.format,
+            data: bytes,
+          });
+        },
+        copyExternalImageToTexture: () => {},
+        writeBuffer: () => {},
+        submit: () => {},
+      },
+      createCommandEncoder: () => ({
+        copyTextureToTexture: () => {},
+        beginRenderPass: () => ({ setPipeline() {}, setBindGroup() {}, setScissorRect() {}, draw() {}, end() {} }),
+        finish: () => ({}),
+      }),
+    } as unknown as GPUDevice;
+    return { device, writes };
+  }
+
+  function makeKtx2(opts: {
+    vkFormat: number;
+    width: number;
+    height: number;
+    mipPayloads: Uint8Array[];
+    isSRGB?: boolean;
+    isPremultiplied?: boolean;
+  }): ArrayBuffer {
+    const dfdOff = 80 + opts.mipPayloads.length * 24;
+    const dfdLen = 28;
+    let dataOff = dfdOff + dfdLen;
+    const offsets: number[] = [];
+    for (const p of opts.mipPayloads) {
+      offsets.push(dataOff);
+      dataOff += p.byteLength;
+    }
+    const buf = new ArrayBuffer(dataOff);
+    const u8 = new Uint8Array(buf);
+    const dv = new DataView(buf);
+    u8.set([0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A], 0);
+    dv.setUint32(12, opts.vkFormat, true);
+    dv.setUint32(16, 1, true);
+    dv.setUint32(20, opts.width, true);
+    dv.setUint32(24, opts.height, true);
+    dv.setUint32(36, 1, true);
+    dv.setUint32(40, opts.mipPayloads.length, true);
+    dv.setUint32(48, dfdOff, true);
+    dv.setUint32(52, dfdLen, true);
+    for (let i = 0; i < opts.mipPayloads.length; i++) {
+      const b = 80 + i * 24;
+      dv.setBigUint64(b, BigInt(offsets[i]), true);
+      dv.setBigUint64(b + 8, BigInt(opts.mipPayloads[i].byteLength), true);
+      dv.setBigUint64(b + 16, BigInt(opts.mipPayloads[i].byteLength), true);
+      u8.set(opts.mipPayloads[i], offsets[i]);
+    }
+    dv.setUint32(dfdOff, dfdLen, true);
+    dv.setUint16(dfdOff + 8, 2, true);
+    dv.setUint16(dfdOff + 10, dfdLen - 4, true);
+    u8[dfdOff + 14] = opts.isSRGB === false ? 1 : 2;
+    u8[dfdOff + 15] = opts.isPremultiplied ? 1 : 0;
+    return buf;
+  }
+
+  it("supports etc2-rgba8unorm variant selection and direct ETC2 KTX2 multi-mip upload", async () => {
+    const { device, writes } = createKtx2Device();
+    const tm = new TextureManager(device, { compressedFormat: "etc2-rgba8unorm" });
+    expect(tm.selectKTX2Variant({ etc2: "a.etc2.ktx2", bc7: "a.bc7.ktx2", rgba8: "a.rgba8.ktx2" })).toBe("a.etc2.ktx2");
+
+    const buf = makeKtx2({
+      vkFormat: 152, // ETC2_R8G8B8A8_SRGB_BLOCK
+      width: 64,
+      height: 64,
+      mipPayloads: [new Uint8Array(16 * 16 * 16), new Uint8Array(8 * 8 * 16), new Uint8Array(4 * 4 * 16)],
+      isSRGB: true,
+      isPremultiplied: true,
+    });
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, arrayBuffer: async () => buf })));
+
+    const h = await tm.loadTexture("sprite.etc2.ktx2");
+    expect(tm.getTextureInfo(h)?.mipCount).toBe(3);
+    expect(writes.filter((w) => w.format === "etc2-rgba8unorm-srgb").map((w) => w.mip)).toEqual([0, 1, 2]);
+  });
+
+  it("premultiplies straight sRGB RGBA8 transcoded mips in Compatibility Mode and uploads all transcoded mips", async () => {
+    vi.stubGlobal("Worker", undefined);
+    const mockMips = [
+      { level: 0, width: 64, height: 64, format: "rgba8unorm" as GPUTextureFormat, data: new Uint8Array(64 * 64 * 4) },
+      { level: 1, width: 32, height: 32, format: "rgba8unorm" as GPUTextureFormat, data: new Uint8Array(32 * 32 * 4) },
+    ];
+    for (let i = 0; i < mockMips.length; i++) {
+      const d = mockMips[i].data;
+      for (let p = 0; p < d.length; p += 4) {
+        d[p] = 255; d[p + 1] = 255; d[p + 2] = 255; d[p + 3] = 128; // straight white @ 50% alpha
+      }
+    }
+    vi.spyOn(BasisTranscoder, "getInstance").mockResolvedValue({
+      transcodeAllMips: vi.fn().mockReturnValue(mockMips),
+    } as unknown as BasisTranscoder);
+
+    const ktxBuf = makeKtx2({
+      vkFormat: 0, // VK_FORMAT.UNDEFINED -> needs Basis transcoding
+      width: 64,
+      height: 64,
+      mipPayloads: [new Uint8Array(32)],
+      isSRGB: true,
+      isPremultiplied: false,
+    });
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, arrayBuffer: async () => ktxBuf })));
+
+    const { device, writes } = createKtx2Device();
+    const tm = new TextureManager(device); // Compatibility Mode: compressedFormat = null -> rgba8 target
+    const h = await tm.loadTexture("compat.uastc.ktx2");
+    expect(tm.getTextureInfo(h)?.mipCount).toBe(2);
+    const mip0 = writes.find((w) => w.mip === 0 && w.width === 64 && w.data[3] === 128);
+    expect(mip0).toBeDefined();
+    // Straight white (255, 255, 255, 128) in sRGB premultiplied -> ~187
+    expect(mip0!.data[0]).toBeLessThan(210);
+    expect(mip0!.data[0]).toBeGreaterThan(170);
+  });
+
+  it("streams progressive KTX2 mips via streamTexture + tickStreaming and falls back when Range is unsupported", async () => {
+    const { device, writes } = createKtx2Device();
+    const tm = new TextureManager(device);
+
+    const fakeLoader = {
+      isRangeSupported: vi.fn(async () => true),
+      fetchHeader: vi.fn(async () => ({
+        vkFormat: 43,
+        pixelWidth: 64,
+        pixelHeight: 64,
+        levelCount: 2,
+        supercompressionScheme: 0,
+        sgdByteOffset: 0,
+        sgdByteLength: 0,
+        levels: [
+          { byteOffset: 128, byteLength: 64 * 64 * 4, uncompressedByteLength: 64 * 64 * 4 },
+          { byteOffset: 128 + 64 * 64 * 4, byteLength: 32 * 32 * 4, uncompressedByteLength: 32 * 32 * 4 },
+        ],
+      })),
+      fetchSGD: vi.fn(async () => new ArrayBuffer(0)),
+      fetchMipLevel: vi.fn(async (_u: string, _h: any, lvl: number) =>
+        new ArrayBuffer(lvl === 0 ? 64 * 64 * 4 : 32 * 32 * 4),
+      ),
+    } as any;
+
+    const p = tm.streamTexture("streamed.ktx2", 0, undefined, fakeLoader);
+    expect(tm.hasPendingStreams()).toBe(true);
+    for (let i = 0; i < 6; i++) {
+      await tm.tickStreaming();
+    }
+    const handle = await p;
+    expect(tm.getTextureInfo(handle)?.mipCount).toBe(2);
+    expect(writes.filter((w) => w.width === 32 || w.width === 64).map((w) => w.mip)).toContain(1);
+    expect(writes.filter((w) => w.width === 32 || w.width === 64).map((w) => w.mip)).toContain(0);
+    expect(tm.hasPendingStreams()).toBe(false);
   });
 });

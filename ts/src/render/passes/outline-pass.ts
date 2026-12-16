@@ -1,6 +1,7 @@
 import type { RenderPass, FrameState } from '../render-pass';
 import type { ResourcePool } from '../resource-pool';
 import { JFA_FORMAT, SCENE_HDR_FORMAT } from '../formats';
+import { srgbToLinear } from '../../color';
 
 const SEED_CAMERA_SIZE = 80;
 const JFA_PARAMS_SIZE = 16;
@@ -218,7 +219,7 @@ export class OutlinePass implements RenderPass {
         targets: [{
           format: SCENE_HDR_FORMAT,
           blend: {
-            color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+            color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
             alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
           },
         }],
@@ -271,9 +272,9 @@ export class OutlinePass implements RenderPass {
 
     if (this.compositeParamBuffer) {
       const cf32 = this.compositeParamF32;
-      cf32[0] = this.outlineColor[0];
-      cf32[1] = this.outlineColor[1];
-      cf32[2] = this.outlineColor[2];
+      cf32[0] = srgbToLinear(this.outlineColor[0]);
+      cf32[1] = srgbToLinear(this.outlineColor[1]);
+      cf32[2] = srgbToLinear(this.outlineColor[2]);
       cf32[3] = this.outlineColor[3];
       cf32[4] = this.outlineWidth;
       cf32[5] = invW;

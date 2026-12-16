@@ -5,6 +5,7 @@ import type { ParticleEmitterConfig, ParticleHandle } from "./particle-types";
 import { tileGridLayout } from "./sprite-atlas";
 import { computeBitmapTargetSpec, NUM_TIERS, TIER_SIZES } from "./texture-manager";
 import type {
+  DynamicTextureSource,
   KTX2Variants,
   LoadTextureOptions,
   LoopConfigUpdate,
@@ -13,6 +14,7 @@ import type {
   ResolvedPhysicsConfig,
   TextureHandle,
   TextureInfo,
+  TextureRegion,
   TiledTexture,
 } from "./types";
 import { FIXED_TIMESTEP, MAX_GPU_ENTITIES, RING_DEFAULT_CAPACITY, STAGING_STRIDE, type DirectWasmEngine } from "./protocol.generated";
@@ -217,12 +219,15 @@ export interface EngineBridge {
   getTextureInfo?(handle: TextureHandle): TextureInfo | null;
   loadTiledTexture?(url: string, opts?: { filter?: 'linear' | 'nearest'; mipmaps?: boolean }): Promise<TiledTexture>;
   unloadTiledTexture?(tiled: TiledTexture): boolean;
+  createDynamicTexture?(width: number, height: number, opts?: LoadTextureOptions): Promise<TextureHandle>;
+  updateTexture?(handle: TextureHandle, source: DynamicTextureSource, region?: TextureRegion): void;
   compactTextures?(): void;
   selectKTX2Variant?(variants: KTX2Variants): string | null;
   readonly compressionFormat?: GPUTextureFormat | null;
   readonly textureTiers?: TextureTiersState | null;
   readonly tierUtilization?: number[];
   readonly textureLayerCounts?: Uint16Array;
+  readonly gpuTextureBytes?: number;
   createParticleEmitter?(config: ParticleEmitterConfig, entityId?: number): ParticleHandle;
   destroyParticleEmitter?(handle: ParticleHandle): void;
   forgetParticleEntity?(entityId: number): void;
@@ -1103,6 +1108,7 @@ export function createFullIsolationBridge(
             compressedFormat: msg.compressedFormat ?? null,
             textureTiers: msg.textureTiers,
             tierUtilization: msg.tierUtilization,
+            ...(msg.gpuTextureBytes !== undefined ? { gpuTextureBytes: msg.gpuTextureBytes } : {}),
             ...(msg.stateSeq !== undefined ? { stateSeq: msg.stateSeq } : {}),
             ...(msg.ackSeq !== undefined ? { ackSeq: msg.ackSeq } : {}),
           });
@@ -1118,6 +1124,7 @@ export function createFullIsolationBridge(
           compressedFormat: msg.compressedFormat,
           textureTiers: msg.textureTiers,
           tierUtilization: msg.tierUtilization,
+          ...(msg.gpuTextureBytes !== undefined ? { gpuTextureBytes: msg.gpuTextureBytes } : {}),
           ...(msg.stateSeq !== undefined ? { stateSeq: msg.stateSeq } : {}),
           ...(msg.ackSeq !== undefined ? { ackSeq: msg.ackSeq } : {}),
         });
@@ -1135,6 +1142,7 @@ export function createFullIsolationBridge(
             compressedFormat: msg.compressedFormat,
             textureTiers: msg.textureTiers,
             tierUtilization: msg.tierUtilization,
+            ...(msg.gpuTextureBytes !== undefined ? { gpuTextureBytes: msg.gpuTextureBytes } : {}),
             ...(msg.stateSeq !== undefined ? { stateSeq: msg.stateSeq } : {}),
             ...(msg.ackSeq !== undefined ? { ackSeq: msg.ackSeq } : {}),
           });
@@ -1191,6 +1199,7 @@ export function createFullIsolationBridge(
             compressedFormat: msg.compressedFormat,
             textureTiers: msg.textureTiers,
             tierUtilization: msg.tierUtilization,
+            ...(msg.gpuTextureBytes !== undefined ? { gpuTextureBytes: msg.gpuTextureBytes } : {}),
             ...(msg.stateSeq !== undefined ? { stateSeq: msg.stateSeq } : {}),
             ...(msg.ackSeq !== undefined ? { ackSeq: msg.ackSeq } : {}),
           };
@@ -1573,6 +1582,89 @@ export function createFullIsolationBridge(
       }
       return all;
     },
+    createDynamicTexture(width: number, height: number, opts?: LoadTextureOptions) {
+      return startRpc<TextureHandle>("createDynamicTexture", (requestId) => {
+        renderWorker.postMessage({
+          type: "create-dynamic-texture",
+          requestId,
+          width,
+          height,
+          ...(opts !== undefined ? { opts } : {}),
+        });
+      });
+    },
+    updateTexture(handle: TextureHandle, source: DynamicTextureSource, region?: TextureRegion) {
+      if (destroyedA) return;
+      if (source instanceof Uint8Array || ArrayBuffer.isView(source)) {
+        const view = source instanceof Uint8Array
+          ? source
+          : new Uint8Array(source.buffer, source.byteOffset, source.byteLength);
+        const copy = new Uint8Array(view.byteLength);
+        copy.set(view);
+        renderWorker.postMessage(
+          {
+            type: "update-texture",
+            handle,
+            data: copy.buffer,
+            ...(region ? { region, width: region.width, height: region.height } : {}),
+          },
+          [copy.buffer],
+        );
+        return;
+      }
+      const maybeImageData = source as { width?: number; height?: number; data?: Uint8ClampedArray };
+      if (maybeImageData.data instanceof Uint8ClampedArray) {
+        const copy = new Uint8Array(maybeImageData.data.byteLength);
+        copy.set(maybeImageData.data);
+        renderWorker.postMessage(
+          {
+            type: "update-texture",
+            handle,
+            width: maybeImageData.width,
+            height: maybeImageData.height,
+            data: copy.buffer,
+            ...(region ? { region } : {}),
+          },
+          [copy.buffer],
+        );
+        return;
+      }
+      if (typeof ImageBitmap !== "undefined" && source instanceof ImageBitmap) {
+        renderWorker.postMessage(
+          {
+            type: "update-texture",
+            handle,
+            width: source.width,
+            height: source.height,
+            bitmap: source,
+            ...(region ? { region } : {}),
+          },
+          [source],
+        );
+        return;
+      }
+      if (typeof createImageBitmap === "function") {
+        void createImageBitmap(source as ImageBitmapSource)
+          .then((bitmap) => {
+            if (destroyedA) {
+              try { bitmap.close(); } catch {}
+              return;
+            }
+            renderWorker.postMessage(
+              {
+                type: "update-texture",
+                handle,
+                width: bitmap.width,
+                height: bitmap.height,
+                bitmap,
+                ...(region ? { region } : {}),
+              },
+              [bitmap],
+            );
+          })
+          .catch(() => {});
+      }
+    },
     compactTextures() {
       textureMirror.compact();
       const clientSeq = textureMirror.nextClientSeq();
@@ -1592,6 +1684,9 @@ export function createFullIsolationBridge(
     },
     get textureLayerCounts() {
       return textureMirror.getLayerCounts();
+    },
+    get gpuTextureBytes() {
+      return textureMirror.getGpuTextureBytes();
     },
     createParticleEmitter(config: ParticleEmitterConfig, entityId?: number) {
       const remoteHandle = nextParticleHandleA++ as ParticleHandle;

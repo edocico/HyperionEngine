@@ -5,6 +5,7 @@ import type { TextureHandle } from './types';
 import type { JointHandle, CharacterControllerConfig } from './physics-api';
 import { packRgb24 } from './prim-params-schema';
 import { gridFrameUv, type UvRect } from './sprite-atlas';
+import { srgbRgbToLinear } from './color';
 import {
   RenderPrimitiveType,
   LIGHT_TYPE_IDS,
@@ -238,26 +239,21 @@ export interface LightOptions {
 }
 
 /**
- * Accept `'#rgb'`, `'#rrggbb'` or an `[r, g, b]` triple, and return linear
- * 0-1 components.
- *
- * No sRGB→linear conversion: `scene-hdr` is `rgba16float` and the tonemap runs
- * at the end of the chain, so a light's colour is already the linear radiance
- * the accumulation buffer wants. Converting here would darken every light by
- * roughly a factor of two for no reason.
+ * Accept `'#rgb'`, `'#rrggbb'` or an `[r, g, b]` triple in sRGB, and return
+ * linear radiance components before multiplying by energy (C3.1).
  */
 function normalizeColor(c: string | readonly [number, number, number]): [number, number, number] {
-  if (typeof c !== 'string') return [c[0], c[1], c[2]];
+  if (typeof c !== 'string') return srgbRgbToLinear([c[0], c[1], c[2]]);
   let hex = c.startsWith('#') ? c.slice(1) : c;
   if (hex.length === 3) hex = hex[0] + hex[0] + hex[1] + hex[1] + hex[2] + hex[2];
   if (hex.length !== 6 || !/^[0-9a-fA-F]{6}$/.test(hex)) {
     throw new Error(`Invalid light color '${c}': expected '#rgb', '#rrggbb' or [r, g, b]`);
   }
-  return [
+  return srgbRgbToLinear([
     parseInt(hex.slice(0, 2), 16) / 255,
     parseInt(hex.slice(2, 4), 16) / 255,
     parseInt(hex.slice(4, 6), 16) / 255,
-  ];
+  ]);
 }
 
 /** primParams slots 4-6 as `light()` last wrote them. See `shadows()`. */

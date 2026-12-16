@@ -1,5 +1,5 @@
 // Outline composite: reads the final JFA texture via integer textureLoad and
-// draws straight-alpha outline coverage directly onto linear scene-hdr using
+// draws premultiplied-alpha linear outline coverage onto linear scene-hdr using
 // hardware blending (no sceneTex read, no FXAA).
 
 @group(0) @binding(0) var jfaTex: texture_2d<f32>;
@@ -46,5 +46,6 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
         discard;
     }
 
-    return vec4f(params.outlineColor.rgb, outlineAlpha * params.outlineColor.a);
+    let outAlpha = outlineAlpha * params.outlineColor.a;
+    return vec4f(params.outlineColor.rgb * outAlpha, outAlpha);
 }

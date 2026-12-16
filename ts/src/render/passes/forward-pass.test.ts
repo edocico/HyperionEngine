@@ -42,11 +42,13 @@ function setUpOnPool(
   for (const name of ['entity-transforms', 'visible-indices', 'tex-indices', 'indirect-args', 'render-meta', 'prim-params', 'transparent-order', 'transparent-args']) {
     if (!omit.includes(name)) pool.setBuffer(name, { name } as unknown as GPUBuffer);
   }
-  for (const name of ['tier0', 'tier1', 'tier2', 'tier3', 'ovf0', 'ovf1', 'ovf2', 'ovf3', 'scene-hdr']) {
+  for (const name of ['tier0', 'tier1', 'tier2', 'tier3', 'ovf0', 'ovf1', 'ovf2', 'ovf3', 'ext0', 'ext1', 'ext2', 'ext3', 'ext4', 'ext5', 'scene-hdr']) {
     pool.setTextureView(name, { name } as unknown as GPUTextureView);
   }
-  pool.setSampler('texSampler', {} as GPUSampler);
-  pool.setSampler('texSamplerNearest', {} as GPUSampler);
+  for (const s of ['texSampler', 'texSamplerNearest', 'texSamplerRepeat', 'texSamplerMirror', 'texSamplerAniso', 'texSamplerRepeatAniso']) {
+    pool.setSampler(s, {} as GPUSampler);
+  }
+  if (!omit.includes('tex-table')) pool.setBuffer('tex-table', { name: 'tex-table' } as unknown as GPUBuffer);
 
   const pass = new ForwardPass({ ...passOptions, shaderSources: sources, uberSource: uber });
   pass.setup(device, pool);
@@ -377,25 +379,29 @@ describe('packed index 0: white in every tier-sampling primitive, no light in li
   // row order (no flipY at upload), so sampleTierOrWhiteLod turns v over once,
   // after the white answer. No library changes its vertex uv, and msdf, whose
   // atlas rect is in texture coordinates, keeps the raw sampleTier.
-  it('a tier image is drawn upright: sampleTierOrWhiteLod turns v over after the white answer, the one turn-over of every composed module, and no vertex uv changes', () => {
-    const fn = body(prelude, 'sampleTierOrWhiteLod');
-    const white = fn.search(/in\.isOverflow == 0u && in\.texTier == 0u && in\.texLayer == 0u\s*\)\s*\{\s*return vec4f\(1\.0\);\s*\}/);
-    const flip = fn.search(/var image = in;\s*image\.uv = vec2f\(in\.uv\.x, 1\.0 - in\.uv\.y\);\s*return sampleTierLod\(image, lod\);/);
-    expect(white, 'the white answer').toBeGreaterThan(-1);
-    expect(flip, 'the flip, then the raw sample').toBeGreaterThan(white);
+  it('a tier image is drawn upright: sampleTierOrWhiteLod and sampleTierOrWhiteGrad turn v over once each after the white answer, and no vertex uv changes', () => {
+    const fnLod = body(prelude, 'sampleTierOrWhiteLod');
+    const fnGrad = body(prelude, 'sampleTierOrWhiteGrad');
+    for (const [fn, sampleCall] of [[fnLod, 'sampleTierLod\\(image, lod\\)'], [fnGrad, 'sampleTierGrad\\(image, ddx, ddy\\)']] as const) {
+      const white = fn.search(/in\.isOverflow == 0u && in\.texTier == 0u && in\.texLayer == 0u\s*\)\s*\{\s*return vec4f\(1\.0\);\s*\}/);
+      const flip = fn.search(new RegExp(`var image = in;\\s*image\\.uv = vec2f\\(in\\.uv\\.x, 1\\.0 - in\\.uv\\.y\\);\\s*return ${sampleCall};`));
+      expect(white, 'the white answer').toBeGreaterThan(-1);
+      expect(flip, 'the flip, then the raw sample').toBeGreaterThan(white);
+    }
     expect(body(prelude, 'sampleTierLod'), 'sampleTierLod stays in texture coordinates').not.toMatch(/1\.0 - in\.uv/);
-    // Once per composed module, in sampleTierOrWhiteLod: a second turn-over in a library's <p>_shade or <p>_fs would
-    // draw that library's images upside down again, and no other headless test sees it (on the GPU, 2D Twins reads
-    // a textured quad and a textured line only). Match any `<ident>.uv.y` so a flip on a copy is caught too (5h).
+    expect(body(prelude, 'sampleTierGrad'), 'sampleTierGrad stays in texture coordinates').not.toMatch(/1\.0 - in\.uv/);
     const flips = (text: string): number => text.match(/1\.0\s*-\s*\w+\.uv\.y/g)?.length ?? 0;
     const composed: Array<[string, string]> = [...PRIMITIVE_LIBRARIES.map((l): [string, string] => [l.name, moduleOf(l.name)]), ['uber', uber]];
-    // Every module at once (each count over the whole comment-stripped module, and the functions holding them).
     const found = composed.map(([name, src]) => ({
       module: name,
       count: flips(src),
       in: topLevelDecls(src).filter((d) => d.kind === 'fn' && flips(body(src, d.name)) > 0).map((d) => d.name),
     }));
-    expect(found).toEqual(composed.map(([name]) => ({ module: name, count: 1, in: ['sampleTierOrWhiteLod'] })));
+    expect(found).toEqual(composed.map(([name]) => ({
+      module: name,
+      count: 2,
+      in: ['sampleTierOrWhiteLod', 'sampleTierOrWhiteGrad'],
+    })));
     for (const name of ['quad', 'bezier'] as PrimitiveLibraryName[]) {
       expect(body(moduleOf(name), fnOf(name, 'vs'))).toMatch(/unitQuadVertex\(position, entityIdx, position\.xy \+ 0\.5\)/);
     }
@@ -404,23 +410,28 @@ describe('packed index 0: white in every tier-sampling primitive, no light in li
     expect(body(moduleOf('msdf-text'), fnOf('msdf-text', 'shade'))).toMatch(/let msdf = sampleTier\(in\);/);
   });
 
-  it('sampleTierLod is the one function that samples the tiers: all eight x 2 samplers, with textureSampleLevel', () => {
+  it('sampleTierLod and sampleTierGrad are the functions that sample the tiers: all eight tiers across 6 samplers', () => {
     const fn = body(prelude, 'sampleTierLod');
+    const fnGrad = body(prelude, 'sampleTierGrad');
     for (const tier of TIERS) {
-      expect(fn).toMatch(new RegExp(`textureSampleLevel\\(\\s*${tier}\\s*,\\s*texSampler\\s*,\\s*in\\.uv\\s*,\\s*in\\.texLayer\\s*,\\s*lod\\s*\\)`));
-      expect(fn).toMatch(new RegExp(`textureSampleLevel\\(\\s*${tier}\\s*,\\s*texSamplerNearest\\s*,\\s*in\\.uv\\s*,\\s*in\\.texLayer\\s*,\\s*0\\.0\\s*\\)`));
+      expect(fn).toMatch(new RegExp(`textureSampleLevel\\(\\s*${tier}\\s*,\\s*texSampler\\s*,\\s*in\\.uv\\s*,\\s*res\\.physLayer\\s*,\\s*lod\\s*\\)`));
+      expect(fn).toMatch(new RegExp(`textureSampleLevel\\(\\s*${tier}\\s*,\\s*texSamplerNearest\\s*,\\s*in\\.uv\\s*,\\s*res\\.physLayer\\s*,\\s*0\\.0\\s*\\)`));
+      expect(fnGrad).toMatch(new RegExp(`textureSampleGrad\\(\\s*${tier}\\s*,\\s*texSampler\\s*,\\s*in\\.uv\\s*,\\s*res\\.physLayer\\s*,\\s*ddx\\s*,\\s*ddy\\s*\\)`));
     }
     const samplers = [...callGraph(uber)].filter(([, refs]) => TIERS.some((t) => refs.has(t))).map(([name]) => name);
-    expect(samplers).toEqual(['sampleTierLod']);
+    expect(samplers).toEqual(['sampleTierLod', 'sampleTierGrad']);
   });
 
-  it.each(WHITE_AT_INDEX_0)('%s: its coverage function takes the colour from sampleTierOrWhite(Lod), never sampleTier(Lod)', (name) => {
+  it.each(WHITE_AT_INDEX_0)('%s: its coverage function takes the colour from sampleTierOrWhite(Lod|Grad), never sampleTier(Lod|Grad)', (name) => {
     for (const src of [moduleOf(name), uber]) {
       const refs = callGraph(src).get(fnOf(name, 'shade'));
       expect(refs, fnOf(name, 'shade')).toBeDefined();
-      expect(refs!.has('sampleTierOrWhite') || refs!.has('sampleTierOrWhiteLod')).toBe(true);
+      expect(
+        refs!.has('sampleTierOrWhite') || refs!.has('sampleTierOrWhiteLod') || refs!.has('sampleTierOrWhiteGrad'),
+      ).toBe(true);
       expect(refs!.has('sampleTier')).toBe(false);
       expect(refs!.has('sampleTierLod')).toBe(false);
+      expect(refs!.has('sampleTierGrad')).toBe(false);
     }
   });
 
@@ -468,8 +479,8 @@ describe('packed index 0: white in every tier-sampling primitive, no light in li
     expect(reachableFrom(light, 'fs_main').has('cookieLayers')).toBe(true);
     expect(reachableFrom(light, 'vs_main').has('sampleTierLod')).toBe(false);
     for (const tier of TIERS) {
-      expect(body(light, 'sampleTierLod')).toMatch(new RegExp(`textureSampleLevel\\(\\s*${tier}\\s*,\\s*texSampler\\s*,\\s*in\\.uv\\s*,\\s*in\\.texLayer\\s*,\\s*lod\\s*\\)`));
-      expect(body(light, 'sampleTierLod')).toMatch(new RegExp(`textureSampleLevel\\(\\s*${tier}\\s*,\\s*texSamplerNearest\\s*,\\s*in\\.uv\\s*,\\s*in\\.texLayer\\s*,\\s*0\\.0\\s*\\)`));
+      expect(body(light, 'sampleTierLod')).toMatch(new RegExp(`textureSampleLevel\\(\\s*${tier}\\s*,\\s*texSampler\\s*,\\s*in\\.uv\\s*,\\s*res\\.physLayer\\s*,\\s*lod\\s*\\)`));
+      expect(body(light, 'sampleTierLod')).toMatch(new RegExp(`textureSampleLevel\\(\\s*${tier}\\s*,\\s*texSamplerNearest\\s*,\\s*in\\.uv\\s*,\\s*res\\.physLayer\\s*,\\s*0\\.0\\s*\\)`));
     }
   });
 });
@@ -787,7 +798,7 @@ describe('ForwardPass: the uber draw of the sorted transparents', () => {
     expect(d.fragment!.entryPoint).toBe('fs_main');
     expect([...d.fragment!.targets][0]!.format).toBe(SCENE_HDR_FORMAT);
     expect([...d.fragment!.targets][0]!.blend).toEqual({
-      color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+      color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
       alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
     });
     expect(d.depthStencil).toEqual({ format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' });

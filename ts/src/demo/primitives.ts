@@ -6,13 +6,15 @@
 import type { Hyperion } from '../hyperion';
 import type { DemoSection, TestReporter } from './types';
 import type { EntityHandle } from '../entity-handle';
+import { SCENE_CLEAR_LINEAR, srgbToLinear } from '../color';
 import { pixelCheck, near, fmt, frames, fitView, type Rgba } from './probe-checks';
 import { runSpriteChecks } from './sprite-checks';
+import { runTexture3Checks } from './texture3-checks';
 
 const entities: EntityHandle[] = [];
 
-/** The clear colour of scene-hdr (ForwardPass). */
-const BACKGROUND = 0.067;
+/** The clear colour of scene-hdr (ForwardPass linear radiance). */
+const BACKGROUND = SCENE_CLEAR_LINEAR;
 /** Half the width of the scene below, margin included: it fits any aspect. */
 const SCENE_HALF_WIDTH = 19;
 const SCENE_CENTER_X = 4.5;
@@ -126,9 +128,9 @@ const section: DemoSection = {
         at(-4, inset), at(-4, inset, inset), // rounded: along an edge, in the cut-off corner
       ]);
       // Alpha-blended over the clear: bg * (1 - a) + colour * a.
-      const blend = (c: number, a: number) => BACKGROUND * (1 - a) + c * a;
+      const blend = (c: number, a: number) => BACKGROUND * (1 - a) + srgbToLinear(c) * a;
       const sharp = near(sharpC[0], blend(0.2, 0.9), 0.02) && near(sharpOut[0], BACKGROUND, 0.01);
-      const soft = near(softC[2], blend(0.4, 0.8), 0.03) && softEdge[2] < softC[2] - 0.1;
+      const soft = near(softC[2], blend(0.4, 0.8), 0.03) && softEdge[2] < BACKGROUND + (softC[2] - BACKGROUND) * 0.25;
       const rounded = near(roundEdge[0], blend(0.4, 0.85), 0.02) && near(roundCorner[0], BACKGROUND, 0.01);
       return {
         ok: sharp && soft && rounded,
@@ -141,7 +143,7 @@ const section: DemoSection = {
       // and restore it afterwards so no entity is spawned and M4 baseline IDs stay intact.
       // localPos = (in.uv - 0.5) * vec2(2 + 0.5*4, 2 + 0.5*4) = dx * 4.
       const at = (dx: number, dy = 0): [number, number] => [SHADOW_X + dx * 3, -4 + dy * 3];
-      const blend = (c: number, a: number) => BACKGROUND * (1 - a) + c * a;
+      const blend = (c: number, a: number) => BACKGROUND * (1 - a) + srgbToLinear(c) * a;
       try {
         roundedShadow.boxShadow(2, 2, 1, 0.5, 0.4, 0.1, 0.1, 0.85);
         await frames(4);
@@ -326,6 +328,9 @@ const section: DemoSection = {
 
     // ── 7. P7 Sprite / Texture 2.0 / Visibility / Gradient checks ──────
     await runSpriteChecks(engine, reporter, () => fitView(engine, SCENE_CENTER_X, 0, SCENE_HALF_WIDTH));
+
+    // ── 8. C3 Texture Model 3.0, Color Pipeline & KTX2 checks ──────────
+    await runTexture3Checks(engine, reporter, () => fitView(engine, SCENE_CENTER_X, 0, SCENE_HALF_WIDTH));
   },
 
   teardown(engine: Hyperion) {

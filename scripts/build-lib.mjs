@@ -81,6 +81,14 @@ function hyperionLibPlugin() {
         return { contents: source, loader: 'ts' };
       });
 
+      build.onLoad({ filter: /basis-worker-pool\.ts$/ }, (args) => {
+        let source = readFileSync(args.path, 'utf8');
+        source = source
+          .replaceAll('new URL("./basis-worker.ts", import.meta.url)', 'new URL("./basis-worker.js", import.meta.url)')
+          .replaceAll("new URL('./basis-worker.ts', import.meta.url)", 'new URL("./basis-worker.js", import.meta.url)');
+        return { contents: source, loader: 'ts' };
+      });
+
       build.onLoad({ filter: /basis-transcoder\.ts$/ }, (args) => {
         let source = readFileSync(args.path, 'utf8');
         source = source
@@ -104,6 +112,7 @@ await esbuild.build({
     index: resolve(TS_ROOT, 'src/index.ts'),
     'engine-worker': resolve(TS_ROOT, 'src/engine-worker.ts'),
     'render-worker': resolve(TS_ROOT, 'src/render-worker.ts'),
+    'basis-worker': resolve(TS_ROOT, 'src/basis-worker.ts'),
   },
   outdir: OUT_DIR,
   bundle: true,

@@ -1,14 +1,23 @@
+import { premultiplyRgba8Srgb } from './color';
 import { isKTX2, parseKTX2, VK_FORMAT } from './ktx2-parser';
-import { BasisTranscoder } from './basis-transcoder';
+import { BasisTranscoder, type TranscodeTarget } from './basis-transcoder';
+import { BasisWorkerPool } from './basis-worker-pool';
+import { KTX2StreamLoader, type KTX2StreamHeader } from './ktx2-stream-loader';
+import { StreamingScheduler } from './texture-streaming';
 import { GpuMipmapGenerator } from './render/mipmap-generator';
+import { isCompressedFormat, toSrgbFormat, toUnormFormat } from './render/formats';
 import type { RemoteTextureStateSnapshot, TiledTextureBitmapData } from './render-worker-protocol';
 import { tileGridLayout, type UvRect } from './sprite-atlas';
 import type {
+  DynamicTextureSource,
   KTX2Variants,
   LoadTextureOptions,
   StandaloneTexture,
+  TextureAddressMode,
+  TextureColorSpace,
   TextureHandle,
   TextureInfo,
+  TextureRegion,
   TiledTexture,
   TiledTextureTile,
 } from './types';
@@ -19,6 +28,7 @@ import {
   TEX_HANDLE_LAYER_MASK,
   TEX_HANDLE_NEAREST_BIT,
   TEX_HANDLE_OVERFLOW_BIT,
+  TEX_HANDLE_STANDALONE_TIER,
   TEX_HANDLE_TIER_MASK,
   TEX_HANDLE_TIER_SHIFT,
 } from './protocol.generated';
@@ -27,6 +37,15 @@ import {
 export const TIER_SIZES = [64, 128, 256, 512] as const;
 export const NUM_TIERS = TIER_SIZES.length;
 export const MAX_LAYERS_PER_TIER = 256;
+export const MAX_STANDALONE_SLOTS = 6;
+const OVERFLOW_TIER_FORMAT: GPUTextureFormat = 'rgba8unorm-srgb';
+
+const TEX_TABLE_BUCKETS = 9; // 0..3 primary, 4..7 overflow, 8 standalone
+const TEX_TABLE_ENTRY_WORDS = 4; // 16 bytes per TexTableEntry
+const TEX_TABLE_TOTAL_ENTRIES = TEX_TABLE_BUCKETS * MAX_LAYERS_PER_TIER; // 2304
+const TEX_TABLE_BYTES = TEX_TABLE_TOTAL_ENTRIES * TEX_TABLE_ENTRY_WORDS * 4; // 36,864 B
+const TEX_FLAG_TRACKED = 0x80000000;
+const TEX_FLAG_PREMULTIPLIED = 1 << 24;
 
 const GENERATION_MASK = TEX_HANDLE_GENERATION_MASK;
 const NEAREST_BIT = TEX_HANDLE_NEAREST_BIT;
@@ -291,7 +310,54 @@ interface NormalizedLoadOptions {
   filter: 'linear' | 'nearest';
   preserveAspect: boolean;
   mipmaps: boolean;
+  addressModeU: TextureAddressMode;
+  addressModeV: TextureAddressMode;
+  anisotropy: boolean;
+  colorSpace: TextureColorSpace;
+  samplerMode: number;
   cacheKey: string;
+}
+
+interface StandaloneEntry {
+  slot: number;
+  extSlot: number;
+  texture: GPUTexture;
+  view: GPUTextureView;
+  width: number;
+  height: number;
+  mipCount: number;
+  format: GPUTextureFormat;
+  colorSpace: TextureColorSpace;
+  samplerMode: number;
+  premultiplied?: boolean;
+  refCount: number;
+  generation: number;
+  cacheKey: string | null;
+  dynamic: boolean;
+}
+
+function normalizeAnisotropy(anisotropy?: boolean | number): boolean {
+  return typeof anisotropy === 'number' ? anisotropy > 1 : Boolean(anisotropy);
+}
+
+/**
+ * Resolves base GPU sampler mode (wrap + anisotropy). Nearest vs linear is
+ * carried orthogonally per handle in `TEX_HANDLE_NEAREST_BIT` so both share one
+ * GPU layer and `texTable` entry cleanly while preserving wrap modes.
+ */
+function resolveSamplerMode(opts?: {
+  filter?: 'linear' | 'nearest';
+  addressModeU?: TextureAddressMode;
+  addressModeV?: TextureAddressMode;
+  anisotropy?: boolean | number;
+}): number {
+  const u = opts?.addressModeU ?? 'clamp';
+  const v = opts?.addressModeV ?? 'clamp';
+  const aniso = normalizeAnisotropy(opts?.anisotropy);
+  if (u === 'mirror' || u === 'mirror-repeat' || v === 'mirror' || v === 'mirror-repeat') return 3;
+  if (u === 'repeat' || v === 'repeat') return aniso ? 5 : 2;
+  if (aniso) return 4;
+  return 0;
 }
 
 interface FetchJob {
@@ -319,9 +385,11 @@ interface SlotRecord {
   uvRect: UvRect;
   mipCount: number;
   baseHandle: TextureHandle;
+  samplerMode?: number;
+  premultiplied?: boolean;
 }
 
-/** Per-tier state for lazy allocation, generational free-list reuse, and mipmaps. */
+/** Per-tier state for lazy allocation, generational free-list reuse, defragmentation, and mipmaps. */
 interface TierState {
   size: number;
   format: GPUTextureFormat;
@@ -335,7 +403,12 @@ interface TierState {
   freeList: number[];
   generations: Uint16Array;
   slots: Array<SlotRecord | null>;
-  // Overflow (rgba8unorm for PNG/JPEG on compressed-primary devices)
+  logicalToPhysical: Int16Array;
+  physicalToLogical: Int16Array;
+  physicalNextFreeLayer: number;
+  physicalHighWaterLayer: number;
+  physicalFreeList: number[];
+  // Overflow (rgba8unorm-srgb for PNG/JPEG on compressed-primary devices)
   overflowTexture: GPUTexture | null;
   overflowView: GPUTextureView | null;
   overflowMipCount: number;
@@ -346,6 +419,11 @@ interface TierState {
   overflowFreeList: number[];
   overflowGenerations: Uint16Array;
   overflowSlots: Array<SlotRecord | null>;
+  overflowLogicalToPhysical: Int16Array;
+  overflowPhysicalToLogical: Int16Array;
+  overflowPhysicalNextFreeLayer: number;
+  overflowPhysicalHighWaterLayer: number;
+  overflowPhysicalFreeList: number[];
 }
 
 function normalizeOptions(
@@ -360,6 +438,11 @@ function normalizeOptions(
       filter: 'linear',
       preserveAspect: false,
       mipmaps: false,
+      addressModeU: 'clamp',
+      addressModeV: 'clamp',
+      anisotropy: false,
+      colorSpace: 'srgb',
+      samplerMode: 0,
       cacheKey: url,
     };
   }
@@ -367,11 +450,30 @@ function normalizeOptions(
   const filter = tierOrOpts.filter ?? 'linear';
   const preserveAspect = tierOrOpts.preserveAspect ?? false;
   const mipmaps = tierOrOpts.mipmaps ?? false;
-  // Linear vs nearest filter shares the exact same GPU layer and cache entry!
-  const cacheKey = !preserveAspect && tierOverride === -1
+  const addressModeU = tierOrOpts.addressModeU ?? 'clamp';
+  const addressModeV = tierOrOpts.addressModeV ?? 'clamp';
+  const anisotropy = normalizeAnisotropy(tierOrOpts.anisotropy);
+  const colorSpace = tierOrOpts.colorSpace ?? 'srgb';
+  const samplerMode = resolveSamplerMode({ filter, addressModeU, addressModeV, anisotropy });
+  // Linear vs nearest clamp shares the exact same GPU layer and cache entry!
+  const nonFilterSamplerMode = filter === 'nearest'
+    ? resolveSamplerMode({ filter: 'linear', addressModeU, addressModeV, anisotropy })
+    : samplerMode;
+  const cacheKey = !preserveAspect && tierOverride === -1 && nonFilterSamplerMode === 0 && colorSpace === 'srgb'
     ? url
-    : `${url}#t=${tierOverride},a=${preserveAspect ? 1 : 0}`;
-  return { tierOverride, filter, preserveAspect, mipmaps, cacheKey };
+    : `${url}#t=${tierOverride},a=${preserveAspect ? 1 : 0},s=${nonFilterSamplerMode},c=${colorSpace}`;
+  return {
+    tierOverride,
+    filter,
+    preserveAspect,
+    mipmaps,
+    addressModeU,
+    addressModeV,
+    anisotropy,
+    colorSpace,
+    samplerMode,
+    cacheKey,
+  };
 }
 
 function smallestGrowthStep(needed: number): number {
@@ -396,7 +498,12 @@ export class TextureManager {
   private readonly tiers: TierState[];
   private readonly _sampler: GPUSampler;
   private readonly _nearestSampler: GPUSampler;
+  private readonly _repeatSampler: GPUSampler;
+  private readonly _mirrorSampler: GPUSampler;
+  private readonly _anisoSampler: GPUSampler;
+  private readonly _repeatAnisoSampler: GPUSampler;
   private mipmapGenerator: GpuMipmapGenerator | null = null;
+  private readonly premultiplyScratch = new Map<string, GPUTexture>();
   private activeFetches = 0;
   private readonly fetchQueue: FetchJob[] = [];
   private readonly priorityQueue = new TexturePriorityQueue();
@@ -407,6 +514,31 @@ export class TextureManager {
   private readonly bitmapCache = new Map<string, ImageBitmap>();
   private readonly zeroBuffers = new Map<number, Uint8Array<ArrayBuffer>>();
   private readonly standaloneTextures = new Set<StandaloneTexture>();
+  private readonly standaloneGenerations = new Uint16Array(MAX_LAYERS_PER_TIER);
+  private readonly standaloneEntries = new Array<StandaloneEntry | null>(MAX_LAYERS_PER_TIER).fill(null);
+  private readonly standaloneFreeSlots: number[] = [];
+  private standaloneNextSlot = 1;
+  private basisPool: BasisWorkerPool | null = null;
+  private streamingScheduler: StreamingScheduler | null = null;
+  private readonly activeStreams = new Map<string, {
+    url: string;
+    options: NormalizedLoadOptions;
+    priority: number;
+    layer: number;
+    physLayer: number;
+    isOverflow: boolean;
+    actualTier: number;
+    target: TranscodeTarget;
+    targetFormat: GPUTextureFormat;
+    allocated: boolean;
+    uploadedMips: number;
+    resolve: (h: TextureHandle) => void;
+    reject: (err: Error) => void;
+  }>();
+  private readonly extBindings = new Array<StandaloneEntry | null>(MAX_STANDALONE_SLOTS).fill(null);
+  private readonly extPlaceholders = new Array<{ texture: GPUTexture; view: GPUTextureView } | null>(MAX_STANDALONE_SLOTS).fill(null);
+  private readonly texTableData = new Uint32Array(TEX_TABLE_TOTAL_ENTRIES * TEX_TABLE_ENTRY_WORDS);
+  private texTableBuffer: GPUBuffer | null = null;
   private loaded = 0;
   private total = 0;
   private _stateSeq = 0;
@@ -449,12 +581,42 @@ export class TextureManager {
       minFilter: 'nearest',
       mipmapFilter: 'nearest',
     });
+    this._repeatSampler = device.createSampler({
+      addressModeU: 'repeat',
+      addressModeV: 'repeat',
+      magFilter: 'linear',
+      minFilter: 'linear',
+      mipmapFilter: 'linear',
+    });
+    this._mirrorSampler = device.createSampler({
+      addressModeU: 'mirror-repeat',
+      addressModeV: 'mirror-repeat',
+      magFilter: 'linear',
+      minFilter: 'linear',
+      mipmapFilter: 'linear',
+    });
+    this._anisoSampler = device.createSampler({
+      addressModeU: 'clamp-to-edge',
+      addressModeV: 'clamp-to-edge',
+      magFilter: 'linear',
+      minFilter: 'linear',
+      mipmapFilter: 'linear',
+      maxAnisotropy: 16,
+    });
+    this._repeatAnisoSampler = device.createSampler({
+      addressModeU: 'repeat',
+      addressModeV: 'repeat',
+      magFilter: 'linear',
+      minFilter: 'linear',
+      mipmapFilter: 'linear',
+      maxAnisotropy: 16,
+    });
 
     this.tiers = [];
     for (let tier = 0; tier < NUM_TIERS; tier++) {
       const size = TIER_SIZES[tier];
-      const primaryFormat = this.compressedFormat ?? 'rgba8unorm';
-      const primaryMips = defaultMips && primaryFormat === 'rgba8unorm' ? mipLevelCount(size) : 1;
+      const primaryFormat = toSrgbFormat(this.compressedFormat ?? 'rgba8unorm');
+      const primaryMips = defaultMips && !isCompressedFormat(primaryFormat) ? mipLevelCount(size) : 1;
       const overflowMips = defaultMips ? mipLevelCount(size) : 1;
       this.tiers.push({
         size,
@@ -469,6 +631,11 @@ export class TextureManager {
         freeList: [],
         generations: new Uint16Array(MAX_LAYERS_PER_TIER),
         slots: new Array<SlotRecord | null>(MAX_LAYERS_PER_TIER).fill(null),
+        logicalToPhysical: new Int16Array(MAX_LAYERS_PER_TIER).fill(-1),
+        physicalToLogical: new Int16Array(MAX_LAYERS_PER_TIER).fill(-1),
+        physicalNextFreeLayer: 0,
+        physicalHighWaterLayer: 0,
+        physicalFreeList: [],
         overflowTexture: null,
         overflowView: null,
         overflowMipCount: overflowMips,
@@ -479,7 +646,76 @@ export class TextureManager {
         overflowFreeList: [],
         overflowGenerations: new Uint16Array(MAX_LAYERS_PER_TIER),
         overflowSlots: new Array<SlotRecord | null>(MAX_LAYERS_PER_TIER).fill(null),
+        overflowLogicalToPhysical: new Int16Array(MAX_LAYERS_PER_TIER).fill(-1),
+        overflowPhysicalToLogical: new Int16Array(MAX_LAYERS_PER_TIER).fill(-1),
+        overflowPhysicalNextFreeLayer: 0,
+        overflowPhysicalHighWaterLayer: 0,
+        overflowPhysicalFreeList: [],
       });
+    }
+
+    if (typeof device.createBuffer === 'function' && typeof device.queue?.writeBuffer === 'function') {
+      const storageUsage = typeof GPUBufferUsage !== 'undefined'
+        ? (GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST)
+        : (0x80 | 0x08);
+      this.texTableBuffer = device.createBuffer({
+        label: 'tex-table',
+        size: TEX_TABLE_BYTES,
+        usage: storageUsage,
+      });
+      device.queue.writeBuffer(this.texTableBuffer, 0, this.texTableData);
+    }
+  }
+
+  /** Returns the GPU storage buffer backing the 2304-entry `texTable`, or `null` in minimal mocks. */
+  getTexTableBuffer(): GPUBuffer | null {
+    return this.texTableBuffer;
+  }
+
+  private texTableBucket(tier: number, overflow: boolean): number {
+    if (tier === TEX_HANDLE_STANDALONE_TIER) return 8;
+    return overflow ? 4 + tier : tier;
+  }
+
+  private writeTexTableEntry(
+    bucket: number,
+    slot: number,
+    opts: {
+      physLayer: number;
+      physTier: number;
+      overflow: boolean;
+      samplerMode: number;
+      linear: boolean;
+      premultiplied?: boolean;
+      generation: number;
+      standaloneSlot: number;
+      width: number;
+      height: number;
+      tracked: boolean;
+    },
+  ): void {
+    const wordOff = (bucket * MAX_LAYERS_PER_TIER + (slot & 0xFF)) * TEX_TABLE_ENTRY_WORDS;
+    const flags =
+      ((opts.tracked ? TEX_FLAG_TRACKED : 0)
+        | (opts.premultiplied ? TEX_FLAG_PREMULTIPLIED : 0)
+        | ((opts.standaloneSlot & 0x1F) << 19)
+        | ((opts.generation & GENERATION_MASK) << 8)
+        | ((opts.linear ? 1 : 0) << 7)
+        | ((opts.samplerMode & 0x7) << 4)
+        | ((opts.overflow ? 1 : 0) << 3)
+        | (opts.physTier & 0x7)) >>> 0;
+    this.texTableData[wordOff] = opts.physLayer >>> 0;
+    this.texTableData[wordOff + 1] = flags;
+    this.texTableData[wordOff + 2] = opts.width >>> 0;
+    this.texTableData[wordOff + 3] = opts.height >>> 0;
+    if (this.texTableBuffer && typeof this.device.queue?.writeBuffer === 'function') {
+      this.device.queue.writeBuffer(
+        this.texTableBuffer,
+        wordOff * 4,
+        this.texTableData,
+        wordOff,
+        TEX_TABLE_ENTRY_WORDS,
+      );
     }
   }
 
@@ -506,7 +742,7 @@ export class TextureManager {
     width: number,
     height: number,
   ): void {
-    if (!reused || format !== 'rgba8unorm') return;
+    if (!reused || isCompressedFormat(format)) return;
     if (width >= tierSize && height >= tierSize) return;
     this.device.queue.writeTexture(
       { texture, mipLevel: 0, origin: { x: 0, y: 0, z: layer } },
@@ -518,9 +754,61 @@ export class TextureManager {
 
   private getMipmapGenerator(): GpuMipmapGenerator {
     if (!this.mipmapGenerator) {
-      this.mipmapGenerator = new GpuMipmapGenerator(this.device, 'rgba8unorm');
+      this.mipmapGenerator = new GpuMipmapGenerator(this.device, OVERFLOW_TIER_FORMAT);
     }
     return this.mipmapGenerator;
+  }
+
+  private premultiplyAndGenerateMips(
+    targetTexture: GPUTexture,
+    format: GPUTextureFormat,
+    tierSize: number,
+    layer: number,
+    contentWidth: number,
+    contentHeight: number,
+    mips: number,
+    premultiply: boolean,
+  ): boolean {
+    const isUncompressed = !isCompressedFormat(format);
+    const canUniformPass =
+      typeof this.device.createBuffer === 'function'
+      && typeof this.device.createBindGroupLayout === 'function'
+      && typeof this.device.queue?.writeBuffer === 'function';
+    const needPremultiply = premultiply && isUncompressed && canUniformPass;
+    const needMips = mips > 1 && isUncompressed;
+    if (!needPremultiply && !needMips) return false;
+
+    const gen = this.getMipmapGenerator();
+    gen.beginBatch();
+    const encoder = this.device.createCommandEncoder();
+    let didPremultiply = false;
+
+    if (needPremultiply && typeof encoder.copyTextureToTexture === 'function') {
+      didPremultiply = true;
+      const scratchKey = `${tierSize}:${format}`;
+      let scratch = this.premultiplyScratch.get(scratchKey);
+      if (!scratch) {
+        scratch = this.device.createTexture({
+          label: `premul-scratch-${scratchKey}`,
+          size: { width: tierSize, height: tierSize, depthOrArrayLayers: 1 },
+          format,
+          usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
+        });
+        this.premultiplyScratch.set(scratchKey, scratch);
+      }
+      encoder.copyTextureToTexture(
+        { texture: targetTexture, mipLevel: 0, origin: { x: 0, y: 0, z: layer } },
+        { texture: scratch, mipLevel: 0, origin: { x: 0, y: 0, z: 0 } },
+        { width: contentWidth, height: contentHeight, depthOrArrayLayers: 1 },
+      );
+      gen.premultiplyIntoLayer(encoder, scratch, targetTexture, layer, contentWidth, contentHeight, format);
+    }
+
+    if (needMips) {
+      gen.generateLayer(encoder, targetTexture, layer, mips, contentWidth, contentHeight, tierSize, tierSize, format);
+    }
+    this.device.queue.submit([encoder.finish()]);
+    return didPremultiply;
   }
 
   private slotRecord(tier: number, layer: number, overflow: boolean): SlotRecord | null {
@@ -537,20 +825,20 @@ export class TextureManager {
 
   private enableTierMipmaps(tierIdx: number, overflow: boolean): void {
     const state = this.tiers[tierIdx];
-    const format = overflow ? 'rgba8unorm' : state.format;
-    if (format !== 'rgba8unorm') return;
+    const format = overflow ? OVERFLOW_TIER_FORMAT : state.format;
+    if (isCompressedFormat(format)) return;
     this.upgradeTierMipCount(tierIdx, overflow);
   }
 
   /**
    * Expand a primary or overflow tier array from its current mipCount to the full
-   * mip chain (`mipLevelCount(state.size)`). For `rgba8unorm`, also generates GPU
+   * mip chain (`mipLevelCount(state.size)`). For uncompressed tiers, also generates GPU
    * mipmaps for existing layers; for compressed tiers, copies existing mips only.
    */
   private upgradeTierMipCount(tierIdx: number, overflow: boolean): void {
     const state = this.tiers[tierIdx];
-    const format = overflow ? 'rgba8unorm' : state.format;
-    const isCompressed = format !== 'rgba8unorm';
+    const format = overflow ? OVERFLOW_TIER_FORMAT : state.format;
+    const isCompressed = isCompressedFormat(format);
 
     const targetMips = mipLevelCount(state.size);
     const currentMips = overflow ? state.overflowMipCount : state.mipCount;
@@ -575,7 +863,7 @@ export class TextureManager {
         (isCompressed ? 0 : GPUTextureUsage.RENDER_ATTACHMENT),
     });
 
-    const highWater = Math.max(1, overflow ? state.overflowNextFreeLayer : state.nextFreeLayer);
+    const highWater = Math.max(1, overflow ? state.overflowPhysicalNextFreeLayer : state.physicalNextFreeLayer);
     const layersToCopy = Math.min(highWater, allocated);
     const encoder = this.device.createCommandEncoder();
     for (let mip = 0; mip < currentMips; mip++) {
@@ -589,12 +877,15 @@ export class TextureManager {
 
     if (!isCompressed) {
       const gen = this.getMipmapGenerator();
-      gen.generateLayer(encoder, newTexture, 0, targetMips);
+      gen.beginBatch();
+      gen.generateLayer(encoder, newTexture, 0, targetMips, size, size, size, size, format);
       const slots = overflow ? state.overflowSlots : state.slots;
-      for (let layer = 1; layer < highWater; layer++) {
-        const rec = slots[layer];
+      const p2l = overflow ? state.overflowPhysicalToLogical : state.physicalToLogical;
+      for (let physLayer = 1; physLayer < highWater; physLayer++) {
+        const logical = p2l[physLayer];
+        const rec = logical >= 0 ? slots[logical] : null;
         if (rec) {
-          gen.generateLayer(encoder, newTexture, layer, targetMips);
+          gen.generateLayer(encoder, newTexture, physLayer, targetMips, rec.width, rec.height, size, size, format);
           rec.mipCount = targetMips;
         }
       }
@@ -615,47 +906,75 @@ export class TextureManager {
   }
 
   /**
-   * Allocate a reusable layer slot in primary or overflow array of `tierIdx`.
-   * Reuses entries from `freeList` before bumping `nextFreeLayer` and growing capacity.
+   * Allocate a logical slot (`layer` encoded in caller TextureHandle) and a physical
+   * GPU array slice (`physLayer`, movable during defragmentation).
    */
-  private allocateLayer(tierIdx: number, overflow: boolean): { layer: number; reused: boolean } {
+  private allocateLayer(
+    tierIdx: number,
+    overflow: boolean,
+  ): { layer: number; physLayer: number; reused: boolean } {
     const state = this.tiers[tierIdx];
     const freeList = overflow ? state.overflowFreeList : state.freeList;
-    if (freeList.length > 0) {
-      const reusedLayer = freeList.pop()!;
-      if (overflow) {
-        state.overflowActiveLayers++;
-      } else {
-        state.activeLayers++;
-      }
-      return { layer: reusedLayer, reused: true };
-    }
+    const physFreeList = overflow ? state.overflowPhysicalFreeList : state.physicalFreeList;
+    const l2p = overflow ? state.overflowLogicalToPhysical : state.logicalToPhysical;
+    const p2l = overflow ? state.overflowPhysicalToLogical : state.physicalToLogical;
 
-    if (overflow) {
+    let logicalSlot: number;
+    if (freeList.length > 0) {
+      logicalSlot = freeList.pop()!;
+    } else if (overflow) {
       this.ensureOverflowCapacity(tierIdx, state.overflowNextFreeLayer + 1);
-      const layer = state.overflowNextFreeLayer;
-      if (layer >= MAX_LAYERS_PER_TIER) {
+      logicalSlot = state.overflowNextFreeLayer;
+      if (logicalSlot >= MAX_LAYERS_PER_TIER) {
         throw new Error(`Overflow tier ${tierIdx} (${state.size}px) is full`);
       }
       state.overflowNextFreeLayer++;
-      state.overflowActiveLayers++;
-      const reused = layer < state.overflowHighWaterLayer;
-      if (!reused) state.overflowHighWaterLayer = layer + 1;
-      return { layer, reused };
+      if (logicalSlot >= state.overflowHighWaterLayer) state.overflowHighWaterLayer = logicalSlot + 1;
+    } else {
+      this.ensureTierCapacity(tierIdx, state.nextFreeLayer + 1);
+      logicalSlot = state.nextFreeLayer;
+      if (logicalSlot >= MAX_LAYERS_PER_TIER) {
+        throw new Error(
+          `Tier ${tierIdx} (${state.size}px) is full — max ${MAX_LAYERS_PER_TIER} layers`,
+        );
+      }
+      state.nextFreeLayer++;
+      if (logicalSlot >= state.highWaterLayer) state.highWaterLayer = logicalSlot + 1;
     }
 
-    this.ensureTierCapacity(tierIdx, state.nextFreeLayer + 1);
-    const layer = state.nextFreeLayer;
-    if (layer >= MAX_LAYERS_PER_TIER) {
-      throw new Error(
-        `Tier ${tierIdx} (${state.size}px) is full — max ${MAX_LAYERS_PER_TIER} layers`,
-      );
+    let physLayer: number;
+    let reused: boolean;
+    if (physFreeList.length > 0) {
+      physLayer = physFreeList.pop()!;
+      reused = true;
+    } else if (overflow) {
+      this.ensureOverflowCapacity(tierIdx, state.overflowPhysicalNextFreeLayer + 1);
+      physLayer = state.overflowPhysicalNextFreeLayer;
+      if (physLayer >= MAX_LAYERS_PER_TIER) {
+        throw new Error(`Overflow tier ${tierIdx} (${state.size}px) physical storage is full`);
+      }
+      state.overflowPhysicalNextFreeLayer++;
+      reused = physLayer < state.overflowPhysicalHighWaterLayer;
+      if (!reused) state.overflowPhysicalHighWaterLayer = physLayer + 1;
+    } else {
+      this.ensureTierCapacity(tierIdx, state.physicalNextFreeLayer + 1);
+      physLayer = state.physicalNextFreeLayer;
+      if (physLayer >= MAX_LAYERS_PER_TIER) {
+        throw new Error(`Tier ${tierIdx} (${state.size}px) physical storage is full`);
+      }
+      state.physicalNextFreeLayer++;
+      reused = physLayer < state.physicalHighWaterLayer;
+      if (!reused) state.physicalHighWaterLayer = physLayer + 1;
     }
-    state.nextFreeLayer++;
-    state.activeLayers++;
-    const reused = layer < state.highWaterLayer;
-    if (!reused) state.highWaterLayer = layer + 1;
-    return { layer, reused };
+
+    if (overflow) {
+      state.overflowActiveLayers++;
+    } else {
+      state.activeLayers++;
+    }
+    l2p[logicalSlot] = physLayer;
+    p2l[physLayer] = logicalSlot;
+    return { layer: logicalSlot, physLayer, reused };
   }
 
   /**
@@ -667,7 +986,7 @@ export class TextureManager {
     const state = this.tiers[tier];
     if (state.view === null) {
       const size = state.size;
-      const isCompressed = state.format !== 'rgba8unorm';
+      const isCompressed = isCompressedFormat(state.format);
       state.texture = this.device.createTexture({
         size: { width: size, height: size, depthOrArrayLayers: 1 },
         format: state.format,
@@ -678,7 +997,7 @@ export class TextureManager {
           GPUTextureUsage.COPY_SRC |
           (isCompressed ? 0 : GPUTextureUsage.RENDER_ATTACHMENT),
       });
-      if (state.format === 'rgba8unorm') {
+      if (!isCompressed) {
         const white = new Uint8Array(size * size * 4);
         white.fill(255);
         this.device.queue.writeTexture(
@@ -703,9 +1022,134 @@ export class TextureManager {
     return this._nearestSampler;
   }
 
-  /** High-water mark of layers in a tier (including reserved layer 0). */
+  /** Returns the shared linear repeat sampler (mode 2). */
+  getRepeatSampler(): GPUSampler {
+    return this._repeatSampler;
+  }
+
+  /** Returns the shared linear mirror-repeat sampler (mode 3). */
+  getMirrorSampler(): GPUSampler {
+    return this._mirrorSampler;
+  }
+
+  /** Returns the shared clamp anisotropic (16x) sampler (mode 4). */
+  getAnisoSampler(): GPUSampler {
+    return this._anisoSampler;
+  }
+
+  /** Returns the shared repeat anisotropic (16x) sampler (mode 5). */
+  getRepeatAnisoSampler(): GPUSampler {
+    return this._repeatAnisoSampler;
+  }
+
+  /**
+   * Returns the 2D view for standalone fallback bank slot `0..5` (`ext0..ext5`).
+   * Creates a lazy 1x1 white placeholder texture when the slot is unbound.
+   */
+  getExtView(slot: number): GPUTextureView {
+    if (slot < 0 || slot >= MAX_STANDALONE_SLOTS) {
+      throw new Error(`Invalid standalone ext slot ${slot}, must be 0-${MAX_STANDALONE_SLOTS - 1}`);
+    }
+    const active = this.extBindings[slot];
+    if (active) return active.view;
+    let placeholder = this.extPlaceholders[slot];
+    if (!placeholder) {
+      const texture = this.device.createTexture({
+        label: `ext-placeholder-${slot}`,
+        size: { width: 1, height: 1, depthOrArrayLayers: 1 },
+        format: OVERFLOW_TIER_FORMAT,
+        mipLevelCount: 1,
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      });
+      this.device.queue.writeTexture(
+        { texture, origin: { x: 0, y: 0, z: 0 } },
+        new Uint8Array([255, 255, 255, 255]),
+        { bytesPerRow: 4, rowsPerImage: 1 },
+        { width: 1, height: 1, depthOrArrayLayers: 1 },
+      );
+      placeholder = { texture, view: texture.createView({ dimension: '2d' }) };
+      this.extPlaceholders[slot] = placeholder;
+    }
+    return placeholder.view;
+  }
+
+  private allocateStandaloneSlot(): { slot: number; extSlot: number; generation: number } {
+    const extSlot = this.extBindings.findIndex((e) => e === null);
+    if (extSlot === -1) {
+      throw new Error(
+        `Standalone texture bank full (max ${MAX_STANDALONE_SLOTS} concurrent standalone/dynamic textures)`,
+      );
+    }
+    let slot: number;
+    if (this.standaloneFreeSlots.length > 0) {
+      slot = this.standaloneFreeSlots.pop()!;
+    } else {
+      if (this.standaloneNextSlot >= MAX_LAYERS_PER_TIER) {
+        throw new Error(`Standalone logical handle table is full (max ${MAX_LAYERS_PER_TIER - 1})`);
+      }
+      slot = this.standaloneNextSlot++;
+    }
+    return { slot, extSlot, generation: this.standaloneGenerations[slot] };
+  }
+
+  private mipChainByteSize(
+    width: number,
+    height: number,
+    layers: number,
+    format: GPUTextureFormat,
+    mipCount: number,
+  ): number {
+    if (layers <= 0) return 0;
+    const isCompressed = isCompressedFormat(format);
+    const bytesPerBlock = isCompressed ? 16 : 4;
+    let perLayer = 0;
+    for (let mip = 0; mip < mipCount; mip++) {
+      const mw = Math.max(1, width >> mip);
+      const mh = Math.max(1, height >> mip);
+      if (isCompressed) {
+        perLayer += Math.ceil(mw / 4) * Math.ceil(mh / 4) * bytesPerBlock;
+      } else {
+        perLayer += mw * mh * 4;
+      }
+    }
+    return perLayer * layers;
+  }
+
+  /** Total GPU memory currently allocated across tier arrays and standalone textures (bytes). */
+  getGpuTextureBytes(): number {
+    let total = 0;
+    for (const state of this.tiers) {
+      total += this.mipChainByteSize(
+        state.size,
+        state.size,
+        state.allocatedLayers,
+        state.format,
+        state.mipCount,
+      );
+      total += this.mipChainByteSize(
+        state.size,
+        state.size,
+        state.overflowAllocatedLayers,
+        OVERFLOW_TIER_FORMAT,
+        state.overflowMipCount,
+      );
+    }
+    const countedStandalone = new Set<GPUTexture>();
+    for (const entry of this.standaloneEntries) {
+      if (!entry) continue;
+      countedStandalone.add(entry.texture);
+      total += this.mipChainByteSize(entry.width, entry.height, 1, entry.format, entry.mipCount);
+    }
+    for (const tex of this.standaloneTextures) {
+      if (countedStandalone.has(tex.texture)) continue;
+      total += this.mipChainByteSize(tex.width, tex.height, 1, OVERFLOW_TIER_FORMAT, tex.mipCount);
+    }
+    return total;
+  }
+
+  /** High-water mark of physical layers in a tier (including reserved layer 0). */
   getLayerCount(tier: number): number {
-    return this.tiers[tier].nextFreeLayer;
+    return this.tiers[tier].physicalNextFreeLayer;
   }
 
   /** Number of currently active (loaded, non-unloaded) layers in a tier (excluding layer 0). */
@@ -718,9 +1162,9 @@ export class TextureManager {
     return this.tiers[tierIdx].allocatedLayers;
   }
 
-  /** High-water mark of layers in a tier's overflow array (including reserved layer 0). */
+  /** High-water mark of physical layers in a tier's overflow array (including reserved layer 0). */
   getOverflowLayerCount(tier: number): number {
-    return this.tiers[tier].overflowNextFreeLayer;
+    return this.tiers[tier].overflowPhysicalNextFreeLayer;
   }
 
   /** Number of currently active layers in a tier's overflow array (excluding layer 0). */
@@ -745,6 +1189,23 @@ export class TextureManager {
   /** Return metadata tracked for an active {@link TextureHandle}, or `null` if stale/invalid. */
   getTextureInfo(handle: TextureHandle): TextureInfo | null {
     const { tier, layer, overflow, nearest, generation } = unpackTextureIndex(handle);
+    if (tier === TEX_HANDLE_STANDALONE_TIER) {
+      if (overflow || layer < 1 || layer >= MAX_LAYERS_PER_TIER) return null;
+      if (this.standaloneGenerations[layer] !== generation) return null;
+      const entry = this.standaloneEntries[layer];
+      if (!entry) return null;
+      return {
+        width: entry.width,
+        height: entry.height,
+        tier: TEX_HANDLE_STANDALONE_TIER,
+        layer,
+        overflow: false,
+        nearest,
+        generation,
+        uvRect: [0, 0, 1, 1],
+        mipCount: entry.mipCount,
+      };
+    }
     if (tier < 0 || tier >= NUM_TIERS) return null;
     if (this.generationOf(tier, layer, overflow) !== generation) return null;
     const rec = this.slotRecord(tier, layer, overflow);
@@ -772,7 +1233,7 @@ export class TextureManager {
       const size = state.size;
       state.overflowTexture = this.device.createTexture({
         size: { width: size, height: size, depthOrArrayLayers: 1 },
-        format: 'rgba8unorm',
+        format: OVERFLOW_TIER_FORMAT,
         mipLevelCount: 1,
         usage:
           GPUTextureUsage.TEXTURE_BINDING |
@@ -810,7 +1271,7 @@ export class TextureManager {
 
     const newTexture = this.device.createTexture({
       size: { width: size, height: size, depthOrArrayLayers: newAllocation },
-      format: 'rgba8unorm',
+      format: OVERFLOW_TIER_FORMAT,
       mipLevelCount: mips,
       usage:
         GPUTextureUsage.TEXTURE_BINDING |
@@ -830,12 +1291,18 @@ export class TextureManager {
       );
       if (mips > 1) {
         const enc = this.device.createCommandEncoder();
-        this.getMipmapGenerator().generateLayer(enc, newTexture, 0, mips);
+        const gen = this.getMipmapGenerator();
+        gen.beginBatch();
+        gen.generateLayer(enc, newTexture, 0, mips, size, size, size, size, OVERFLOW_TIER_FORMAT);
         this.device.queue.submit([enc.finish()]);
       }
       if (state.overflowNextFreeLayer === 0) {
         state.overflowNextFreeLayer = 1;
         state.overflowHighWaterLayer = 1;
+      }
+      if (state.overflowPhysicalNextFreeLayer === 0) {
+        state.overflowPhysicalNextFreeLayer = 1;
+        state.overflowPhysicalHighWaterLayer = 1;
       }
     } else if (oldTexture !== null && oldAllocatedLayers > 0) {
       const encoder = this.device.createCommandEncoder();
@@ -870,7 +1337,7 @@ export class TextureManager {
     const isFirstAllocation = state.allocatedLayers === 0;
     const oldTexture = state.texture;
     const oldAllocatedLayers = state.allocatedLayers;
-    const isCompressed = state.format !== 'rgba8unorm';
+    const isCompressed = isCompressedFormat(state.format);
     const mips = state.mipCount;
 
     const newTexture = this.device.createTexture({
@@ -885,7 +1352,7 @@ export class TextureManager {
     });
 
     if (isFirstAllocation) {
-      if (state.format === 'rgba8unorm') {
+      if (!isCompressed) {
         const white = new Uint8Array(size * size * 4);
         white.fill(255);
         this.device.queue.writeTexture(
@@ -896,13 +1363,19 @@ export class TextureManager {
         );
         if (mips > 1) {
           const enc = this.device.createCommandEncoder();
-          this.getMipmapGenerator().generateLayer(enc, newTexture, 0, mips);
+          const gen = this.getMipmapGenerator();
+          gen.beginBatch();
+          gen.generateLayer(enc, newTexture, 0, mips, size, size, size, size, state.format);
           this.device.queue.submit([enc.finish()]);
         }
       }
       if (state.nextFreeLayer === 0) {
         state.nextFreeLayer = 1;
         state.highWaterLayer = 1;
+      }
+      if (state.physicalNextFreeLayer === 0) {
+        state.physicalNextFreeLayer = 1;
+        state.physicalHighWaterLayer = 1;
       }
     } else if (oldTexture !== null && oldAllocatedLayers > 0) {
       const encoder = this.device.createCommandEncoder();
@@ -932,6 +1405,47 @@ export class TextureManager {
    */
   unloadTexture(handle: TextureHandle): boolean {
     const { tier, layer, overflow, generation } = unpackTextureIndex(handle);
+    if (tier === TEX_HANDLE_STANDALONE_TIER) {
+      if (overflow || layer < 1 || layer >= MAX_LAYERS_PER_TIER) return false;
+      if (this.standaloneGenerations[layer] !== generation) return false;
+      const entry = this.standaloneEntries[layer];
+      if (!entry) return false;
+
+      entry.refCount--;
+      if (entry.refCount > 0) {
+        this._stateSeq++;
+        return true;
+      }
+
+      if (entry.cacheKey !== null) {
+        this.cache.delete(entry.cacheKey);
+      }
+      this.standaloneEntries[layer] = null;
+      if (this.extBindings[entry.extSlot] === entry) {
+        this.extBindings[entry.extSlot] = null;
+      }
+      const nextGen = (generation + 1) & GENERATION_MASK;
+      this.standaloneGenerations[layer] = nextGen;
+      this.standaloneFreeSlots.push(layer);
+      entry.texture.destroy();
+
+      this.writeTexTableEntry(this.texTableBucket(TEX_HANDLE_STANDALONE_TIER, false), layer, {
+        physLayer: 0,
+        physTier: TEX_HANDLE_STANDALONE_TIER,
+        overflow: false,
+        samplerMode: 0,
+        linear: false,
+        generation: nextGen,
+        standaloneSlot: 0,
+        width: 0,
+        height: 0,
+        tracked: true,
+      });
+
+      this._stateSeq++;
+      this.onViewsChanged?.();
+      return true;
+    }
     if (tier < 0 || tier >= NUM_TIERS || layer < 1 || layer >= MAX_LAYERS_PER_TIER) {
       return false;
     }
@@ -956,7 +1470,29 @@ export class TextureManager {
     }
 
     slots[layer] = null;
-    gens[layer] = (gens[layer] + 1) & GENERATION_MASK;
+    const nextGen = (gens[layer] + 1) & GENERATION_MASK;
+    gens[layer] = nextGen;
+
+    const l2p = overflow ? state.overflowLogicalToPhysical : state.logicalToPhysical;
+    const p2l = overflow ? state.overflowPhysicalToLogical : state.physicalToLogical;
+    const physLayer = l2p[layer];
+    l2p[layer] = -1;
+    if (physLayer >= 1) {
+      p2l[physLayer] = -1;
+    }
+
+    this.writeTexTableEntry(this.texTableBucket(tier, overflow), layer, {
+      physLayer: 0,
+      physTier: tier,
+      overflow,
+      samplerMode: 0,
+      linear: false,
+      generation: nextGen,
+      standaloneSlot: 0,
+      width: 0,
+      height: 0,
+      tracked: true,
+    });
 
     if (overflow) {
       state.overflowActiveLayers = Math.max(0, state.overflowActiveLayers - 1);
@@ -967,6 +1503,17 @@ export class TextureManager {
       if (state.overflowFreeList.length > 0) {
         state.overflowFreeList = state.overflowFreeList.filter((l) => l < state.overflowNextFreeLayer);
       }
+      if (physLayer >= 1) {
+        state.overflowPhysicalFreeList.push(physLayer);
+        while (state.overflowPhysicalNextFreeLayer > 1 && state.overflowPhysicalToLogical[state.overflowPhysicalNextFreeLayer - 1] === -1) {
+          state.overflowPhysicalNextFreeLayer--;
+        }
+        if (state.overflowPhysicalFreeList.length > 0) {
+          state.overflowPhysicalFreeList = state.overflowPhysicalFreeList.filter(
+            (p) => p < state.overflowPhysicalNextFreeLayer,
+          );
+        }
+      }
     } else {
       state.activeLayers = Math.max(0, state.activeLayers - 1);
       state.freeList.push(layer);
@@ -976,9 +1523,99 @@ export class TextureManager {
       if (state.freeList.length > 0) {
         state.freeList = state.freeList.filter((l) => l < state.nextFreeLayer);
       }
+      if (physLayer >= 1) {
+        state.physicalFreeList.push(physLayer);
+        while (state.physicalNextFreeLayer > 1 && state.physicalToLogical[state.physicalNextFreeLayer - 1] === -1) {
+          state.physicalNextFreeLayer--;
+        }
+        if (state.physicalFreeList.length > 0) {
+          state.physicalFreeList = state.physicalFreeList.filter((p) => p < state.physicalNextFreeLayer);
+        }
+      }
     }
     this._stateSeq++;
     return true;
+  }
+
+  /**
+   * Compact sparse physical layers `[1 .. physicalNextFreeLayer - 1]` down into
+   * dense `[1 .. activeLayers]` inside the current array texture and update
+   * `texTable[logicalSlot].physLayer` so caller handles stay immutable.
+   */
+  private compactPhysicalLayers(tierIdx: number, overflow: boolean): boolean {
+    const state = this.tiers[tierIdx];
+    const active = overflow ? state.overflowActiveLayers : state.activeLayers;
+    const texture = overflow ? state.overflowTexture : state.texture;
+    const highWater = overflow ? state.overflowPhysicalNextFreeLayer : state.physicalNextFreeLayer;
+    if (active <= 0 || texture === null || highWater <= active + 1) return false;
+
+    const l2p = overflow ? state.overflowLogicalToPhysical : state.logicalToPhysical;
+    const p2l = overflow ? state.overflowPhysicalToLogical : state.physicalToLogical;
+    const slots = overflow ? state.overflowSlots : state.slots;
+    const gens = overflow ? state.overflowGenerations : state.generations;
+    const format = overflow ? OVERFLOW_TIER_FORMAT : state.format;
+    const isCompressed = isCompressedFormat(format);
+    const mips = overflow ? state.overflowMipCount : state.mipCount;
+    const size = state.size;
+    const bucket = this.texTableBucket(tierIdx, overflow);
+
+    const moves: Array<{ dst: number; src: number; logical: number }> = [];
+    let dst = 1;
+    let src = highWater - 1;
+    while (dst < src) {
+      while (dst < src && p2l[dst] !== -1) dst++;
+      while (dst < src && p2l[src] === -1) src--;
+      if (dst >= src) break;
+      const logical = p2l[src];
+      l2p[logical] = dst;
+      p2l[dst] = logical;
+      p2l[src] = -1;
+      moves.push({ dst, src, logical });
+      dst++;
+      src--;
+    }
+
+    if (moves.length > 0) {
+      const encoder = this.device.createCommandEncoder();
+      for (const m of moves) {
+        for (let mip = 0; mip < mips; mip++) {
+          const mipSize = mipCopyExtent(size, mip, isCompressed);
+          encoder.copyTextureToTexture(
+            { texture, mipLevel: mip, origin: { x: 0, y: 0, z: m.src } },
+            { texture, mipLevel: mip, origin: { x: 0, y: 0, z: m.dst } },
+            { width: mipSize, height: mipSize, depthOrArrayLayers: 1 },
+          );
+        }
+        const rec = slots[m.logical];
+        if (rec) {
+        this.writeTexTableEntry(bucket, m.logical, {
+            physLayer: m.dst,
+            physTier: tierIdx,
+            overflow,
+            samplerMode: rec.samplerMode ?? 0,
+            linear: false,
+            premultiplied: rec.premultiplied ?? false,
+            generation: gens[m.logical],
+            standaloneSlot: 0,
+            width: rec.width,
+            height: rec.height,
+            tracked: true,
+          });
+        }
+      }
+      this.device.queue.submit([encoder.finish()]);
+    }
+
+    if (overflow) {
+      state.overflowPhysicalNextFreeLayer = active + 1;
+      state.overflowPhysicalHighWaterLayer = active + 1;
+      state.overflowPhysicalFreeList.length = 0;
+    } else {
+      state.physicalNextFreeLayer = active + 1;
+      state.physicalHighWaterLayer = active + 1;
+      state.physicalFreeList.length = 0;
+    }
+    return moves.length > 0;
   }
 
   /**
@@ -995,7 +1632,7 @@ export class TextureManager {
     for (let tierIdx = 0; tierIdx < NUM_TIERS; tierIdx++) {
       const state = this.tiers[tierIdx];
       const size = state.size;
-      const isCompressed = state.format !== 'rgba8unorm';
+      const isCompressed = isCompressedFormat(state.format);
 
       // Primary array
       if (state.allocatedLayers > 0) {
@@ -1007,9 +1644,15 @@ export class TextureManager {
           state.nextFreeLayer = 0;
           state.highWaterLayer = 0;
           state.freeList.length = 0;
+          state.logicalToPhysical.fill(-1);
+          state.physicalToLogical.fill(-1);
+          state.physicalNextFreeLayer = 0;
+          state.physicalHighWaterLayer = 0;
+          state.physicalFreeList.length = 0;
           changed++;
         } else {
-          const targetAlloc = smallestGrowthStep(state.nextFreeLayer);
+          const defragged = this.compactPhysicalLayers(tierIdx, false);
+          const targetAlloc = smallestGrowthStep(state.physicalNextFreeLayer);
           if (targetAlloc < state.allocatedLayers && state.texture !== null) {
             const oldTexture = state.texture;
             const mips = state.mipCount;
@@ -1029,7 +1672,7 @@ export class TextureManager {
               encoder.copyTextureToTexture(
                 { texture: oldTexture, mipLevel: mip, origin: { x: 0, y: 0, z: 0 } },
                 { texture: newTexture, mipLevel: mip, origin: { x: 0, y: 0, z: 0 } },
-                { width: mipSize, height: mipSize, depthOrArrayLayers: state.nextFreeLayer },
+                { width: mipSize, height: mipSize, depthOrArrayLayers: state.physicalNextFreeLayer },
               );
             }
             this.device.queue.submit([encoder.finish()]);
@@ -1037,6 +1680,8 @@ export class TextureManager {
             state.texture = newTexture;
             state.view = newTexture.createView({ dimension: '2d-array' });
             state.allocatedLayers = targetAlloc;
+            changed++;
+          } else if (defragged) {
             changed++;
           }
         }
@@ -1052,15 +1697,21 @@ export class TextureManager {
           state.overflowNextFreeLayer = 0;
           state.overflowHighWaterLayer = 0;
           state.overflowFreeList.length = 0;
+          state.overflowLogicalToPhysical.fill(-1);
+          state.overflowPhysicalToLogical.fill(-1);
+          state.overflowPhysicalNextFreeLayer = 0;
+          state.overflowPhysicalHighWaterLayer = 0;
+          state.overflowPhysicalFreeList.length = 0;
           changed++;
         } else {
-          const targetAlloc = smallestGrowthStep(state.overflowNextFreeLayer);
+          const defragged = this.compactPhysicalLayers(tierIdx, true);
+          const targetAlloc = smallestGrowthStep(state.overflowPhysicalNextFreeLayer);
           if (targetAlloc < state.overflowAllocatedLayers && state.overflowTexture !== null) {
             const oldTexture = state.overflowTexture;
             const mips = state.overflowMipCount;
             const newTexture = this.device.createTexture({
               size: { width: size, height: size, depthOrArrayLayers: targetAlloc },
-              format: 'rgba8unorm',
+              format: OVERFLOW_TIER_FORMAT,
               mipLevelCount: mips,
               usage:
                 GPUTextureUsage.TEXTURE_BINDING |
@@ -1074,7 +1725,7 @@ export class TextureManager {
               encoder.copyTextureToTexture(
                 { texture: oldTexture, mipLevel: mip, origin: { x: 0, y: 0, z: 0 } },
                 { texture: newTexture, mipLevel: mip, origin: { x: 0, y: 0, z: 0 } },
-                { width: mipSize, height: mipSize, depthOrArrayLayers: state.overflowNextFreeLayer },
+                { width: mipSize, height: mipSize, depthOrArrayLayers: state.overflowPhysicalNextFreeLayer },
               );
             }
             this.device.queue.submit([encoder.finish()]);
@@ -1082,6 +1733,8 @@ export class TextureManager {
             state.overflowTexture = newTexture;
             state.overflowView = newTexture.createView({ dimension: '2d-array' });
             state.overflowAllocatedLayers = targetAlloc;
+            changed++;
+          } else if (defragged) {
             changed++;
           }
         }
@@ -1099,9 +1752,224 @@ export class TextureManager {
   selectKTX2Variant(variants: KTX2Variants): string | null {
     if (this.compressedFormat === 'bc7-rgba-unorm' && variants.bc7) return variants.bc7;
     if (this.compressedFormat === 'astc-4x4-unorm' && variants.astc) return variants.astc;
+    if (this.compressedFormat === 'etc2-rgba8unorm' && variants.etc2) return variants.etc2;
     if (variants.rgba8) return variants.rgba8;
     return variants.fallback ?? null;
   }
+
+  private getBasisPool(): BasisWorkerPool {
+    if (!this.basisPool) {
+      this.basisPool = new BasisWorkerPool();
+    }
+    return this.basisPool;
+  }
+
+  /** Whether any progressive KTX2 streams are waiting for ticks. */
+  hasPendingStreams(): boolean {
+    return this.activeStreams.size > 0 || (this.streamingScheduler?.pendingCount ?? 0) > 0;
+  }
+
+  private getStreamingScheduler(loader?: KTX2StreamLoader): StreamingScheduler {
+    if (!this.streamingScheduler || loader) {
+      this.streamingScheduler = new StreamingScheduler(undefined, loader ?? new KTX2StreamLoader());
+    }
+    return this.streamingScheduler;
+  }
+
+  /** Advance active progressive KTX2 streams by one frame budget tick. */
+  async tickStreaming(): Promise<void> {
+    if (!this.streamingScheduler || this.activeStreams.size === 0) return;
+    await this.streamingScheduler.tick();
+    for (const [url, stream] of Array.from(this.activeStreams.entries())) {
+      const state = this.streamingScheduler.getState(url);
+      if (!state) continue;
+      if (state === 'error') {
+        this.activeStreams.delete(url);
+        this.streamingScheduler.remove(url);
+        this.loadTextureWithPriority(stream.url, stream.priority, {
+          ...(stream.options.tierOverride !== -1 ? { tier: stream.options.tierOverride } : {}),
+          filter: stream.options.filter,
+          preserveAspect: stream.options.preserveAspect,
+          mipmaps: stream.options.mipmaps,
+          addressModeU: stream.options.addressModeU,
+          addressModeV: stream.options.addressModeV,
+          anisotropy: stream.options.anisotropy,
+          colorSpace: stream.options.colorSpace,
+        }).then(stream.resolve, stream.reject);
+        continue;
+      }
+      if (state === 'complete') {
+        if (!stream.allocated) {
+          this.activeStreams.delete(url);
+          this.streamingScheduler.remove(url);
+          this.loadTextureWithPriority(stream.url, stream.priority, {
+            ...(stream.options.tierOverride !== -1 ? { tier: stream.options.tierOverride } : {}),
+            filter: stream.options.filter,
+            preserveAspect: stream.options.preserveAspect,
+            mipmaps: stream.options.mipmaps,
+            addressModeU: stream.options.addressModeU,
+            addressModeV: stream.options.addressModeV,
+            anisotropy: stream.options.anisotropy,
+            colorSpace: stream.options.colorSpace,
+          }).then(stream.resolve, stream.reject);
+          continue;
+        }
+        const tierState = this.tiers[stream.actualTier];
+        const gens = stream.isOverflow ? tierState.overflowGenerations : tierState.generations;
+        const slots = stream.isOverflow ? tierState.overflowSlots : tierState.slots;
+        const hdr = this.streamingScheduler.getHeader(url)!;
+        const generation = gens[stream.layer];
+        const uvRect: UvRect = stream.options.preserveAspect
+          ? [0, 0, hdr.pixelWidth / tierState.size, hdr.pixelHeight / tierState.size]
+          : [0, 0, 1, 1];
+        const baseHandle = packTextureIndex(stream.actualTier, stream.layer, stream.isOverflow, false, generation);
+        slots[stream.layer] = {
+          cacheKey: stream.options.cacheKey,
+          bitmapKey: stream.options.cacheKey,
+          refCount: 1,
+          width: hdr.pixelWidth,
+          height: hdr.pixelHeight,
+          uvRect,
+          mipCount: stream.uploadedMips,
+          baseHandle,
+          samplerMode: stream.options.samplerMode,
+        };
+        this.writeTexTableEntry(this.texTableBucket(stream.actualTier, stream.isOverflow), stream.layer, {
+          physLayer: stream.physLayer,
+          physTier: stream.actualTier,
+          overflow: stream.isOverflow,
+          samplerMode: stream.options.samplerMode,
+          linear: false,
+          generation,
+          standaloneSlot: 0,
+          width: hdr.pixelWidth,
+          height: hdr.pixelHeight,
+          tracked: true,
+        });
+        this.cache.set(stream.options.cacheKey, baseHandle);
+        this._stateSeq++;
+        this.activeStreams.delete(url);
+        this.streamingScheduler.remove(url);
+        stream.resolve(
+          packTextureIndex(
+            stream.actualTier,
+            stream.layer,
+            stream.isOverflow,
+            stream.options.filter === 'nearest',
+            generation,
+          ),
+        );
+      }
+    }
+  }
+
+  /**
+   * Progressively stream a KTX2 texture via HTTP Range (coarsest mip first),
+   * falling back cleanly to {@link loadTextureWithPriority} for non-Range servers
+   * or supercompressed Basis files.
+   */
+  streamTexture(
+    url: string,
+    priority = 0,
+    tierOrOpts?: number | LoadTextureOptions,
+    loaderOverride?: KTX2StreamLoader,
+  ): Promise<TextureHandle> {
+    const opts = normalizeOptions(url, tierOrOpts);
+    const cached = this.cache.get(opts.cacheKey);
+    if (cached !== undefined) {
+      const u = unpackTextureIndex(cached);
+      const rec = this.slotRecord(u.tier, u.layer, u.overflow);
+      if (rec) {
+        rec.refCount++;
+        this._stateSeq++;
+        return Promise.resolve(withNearestFilter(cached, opts.filter === 'nearest'));
+      }
+      this.cache.delete(opts.cacheKey);
+    }
+
+    const scheduler = this.getStreamingScheduler(loaderOverride);
+    return new Promise<TextureHandle>((resolve, reject) => {
+      const streamEntry = {
+        url,
+        options: opts,
+        priority,
+        layer: 0,
+        physLayer: 0,
+        isOverflow: false,
+        actualTier: 0,
+        target: 'rgba8' as TranscodeTarget,
+        targetFormat: OVERFLOW_TIER_FORMAT as GPUTextureFormat,
+        allocated: false,
+        uploadedMips: 0,
+        resolve,
+        reject,
+      };
+      this.activeStreams.set(url, streamEntry);
+      scheduler.enqueue(url, priority, (level: number, data: ArrayBuffer, header: KTX2StreamHeader) => {
+        if (header.supercompressionScheme !== 0 || header.vkFormat === VK_FORMAT.UNDEFINED) {
+          // Cannot progressively upload single BasisLZ/UASTC mips without full container; abort stream -> fallback.
+          scheduler.remove(url);
+          this.activeStreams.delete(url);
+          this.loadTextureWithPriority(url, priority, tierOrOpts).then(resolve, reject);
+          return;
+        }
+        if (!streamEntry.allocated) {
+          const isBC7 = header.vkFormat === VK_FORMAT.BC7_UNORM_BLOCK || header.vkFormat === VK_FORMAT.BC7_SRGB_BLOCK;
+          const isASTC = header.vkFormat === VK_FORMAT.ASTC_4x4_UNORM_BLOCK || header.vkFormat === VK_FORMAT.ASTC_4x4_SRGB_BLOCK;
+          const isETC2 = header.vkFormat === VK_FORMAT.ETC2_R8G8B8A8_UNORM_BLOCK || header.vkFormat === VK_FORMAT.ETC2_R8G8B8A8_SRGB_BLOCK;
+          const isRGBA8 = header.vkFormat === VK_FORMAT.R8G8B8A8_UNORM || header.vkFormat === VK_FORMAT.R8G8B8A8_SRGB;
+          streamEntry.actualTier = opts.tierOverride === -1
+            ? selectTier(header.pixelWidth, header.pixelHeight)
+            : opts.tierOverride;
+          const tierState = this.tiers[streamEntry.actualTier];
+          streamEntry.isOverflow = isRGBA8 && this.compressedFormat !== null;
+          streamEntry.targetFormat = streamEntry.isOverflow ? OVERFLOW_TIER_FORMAT : tierState.format;
+          const baseFormat = toUnormFormat(streamEntry.targetFormat);
+          const formatMatches =
+            (baseFormat === 'bc7-rgba-unorm' && isBC7)
+            || (baseFormat === 'astc-4x4-unorm' && isASTC)
+            || (baseFormat === 'etc2-rgba8unorm' && isETC2)
+            || (baseFormat === 'rgba8unorm' && isRGBA8);
+          if (!formatMatches || header.pixelWidth > tierState.size || header.pixelHeight > tierState.size) {
+            scheduler.remove(url);
+            this.activeStreams.delete(url);
+            reject(new Error(`Stream KTX2 format/size mismatch for ${url}`));
+            return;
+          }
+          streamEntry.target =
+            baseFormat === 'bc7-rgba-unorm' ? 'bc7'
+              : baseFormat === 'astc-4x4-unorm' ? 'astc'
+                : baseFormat === 'etc2-rgba8unorm' ? 'etc2'
+                  : 'rgba8';
+          if (header.levelCount > 1) {
+            this.upgradeTierMipCount(streamEntry.actualTier, streamEntry.isOverflow);
+          }
+          const alloc = this.allocateLayer(streamEntry.actualTier, streamEntry.isOverflow);
+          streamEntry.layer = alloc.layer;
+          streamEntry.physLayer = alloc.physLayer;
+          streamEntry.allocated = true;
+        }
+        const tierState = this.tiers[streamEntry.actualTier];
+        const tex = streamEntry.isOverflow ? tierState.overflowTexture! : tierState.texture!;
+        const tierMips = streamEntry.isOverflow ? tierState.overflowMipCount : tierState.mipCount;
+        if (level < tierMips) {
+          this.writeKtx2Level(
+            tex,
+            streamEntry.physLayer,
+            level,
+            header.pixelWidth,
+            header.pixelHeight,
+            streamEntry.target,
+            new Uint8Array(data),
+          );
+          streamEntry.uploadedMips++;
+        }
+      });
+    });
+  }
+
+  /** Alias for {@link streamTexture}. */
+  streamKTX2Texture = this.streamTexture.bind(this);
 
   /**
    * Load a texture from an already-decoded and pre-sized `ImageBitmap` produced
@@ -1147,15 +2015,25 @@ export class TextureManager {
     const cached = this.cache.get(opts.cacheKey);
     if (cached !== undefined) {
       const u = unpackTextureIndex(cached);
-      const rec = this.slotRecord(u.tier, u.layer, u.overflow);
-      if (rec) {
-        rec.refCount++;
-        if (opts.mipmaps && rec.mipCount === 1) {
-          this.enableTierMipmaps(u.tier, u.overflow);
+      if (u.tier === TEX_HANDLE_STANDALONE_TIER) {
+        const entry = this.standaloneEntries[u.layer];
+        if (entry && this.standaloneGenerations[u.layer] === u.generation) {
+          entry.refCount++;
+          this._stateSeq++;
+          orig.close();
+          return withNearestFilter(cached, opts.filter === 'nearest');
         }
-        this._stateSeq++;
-        orig.close();
-        return withNearestFilter(cached, opts.filter === 'nearest');
+      } else {
+        const rec = this.slotRecord(u.tier, u.layer, u.overflow);
+        if (rec) {
+          rec.refCount++;
+          if (opts.mipmaps && rec.mipCount === 1) {
+            this.enableTierMipmaps(u.tier, u.overflow);
+          }
+          this._stateSeq++;
+          orig.close();
+          return withNearestFilter(cached, opts.filter === 'nearest');
+        }
       }
       this.cache.delete(opts.cacheKey);
     }
@@ -1190,6 +2068,7 @@ export class TextureManager {
             resizeWidth: uploadedWidth,
             resizeHeight: uploadedHeight,
             resizeQuality: 'high',
+            premultiplyAlpha: 'none',
           });
           orig.close();
           uvRect = [0, 0, uploadedWidth / tierSize, uploadedHeight / tierSize];
@@ -1212,6 +2091,7 @@ export class TextureManager {
           resizeWidth: tierSize,
           resizeHeight: tierSize,
           resizeQuality: 'high',
+          premultiplyAlpha: 'none',
         });
         orig.close();
         uploadedWidth = tierSize;
@@ -1265,14 +2145,23 @@ export class TextureManager {
     const cached = this.cache.get(opts.cacheKey);
     if (cached !== undefined) {
       const u = unpackTextureIndex(cached);
-      const rec = this.slotRecord(u.tier, u.layer, u.overflow);
-      if (rec) {
-        rec.refCount++;
-        if (opts.mipmaps && rec.mipCount === 1) {
-          this.enableTierMipmaps(u.tier, u.overflow);
+      if (u.tier === TEX_HANDLE_STANDALONE_TIER) {
+        const entry = this.standaloneEntries[u.layer];
+        if (entry && this.standaloneGenerations[u.layer] === u.generation) {
+          entry.refCount++;
+          this._stateSeq++;
+          return Promise.resolve(withNearestFilter(cached, opts.filter === 'nearest'));
         }
-        this._stateSeq++;
-        return Promise.resolve(withNearestFilter(cached, opts.filter === 'nearest'));
+      } else {
+        const rec = this.slotRecord(u.tier, u.layer, u.overflow);
+        if (rec) {
+          rec.refCount++;
+          if (opts.mipmaps && rec.mipCount === 1) {
+            this.enableTierMipmaps(u.tier, u.overflow);
+          }
+          this._stateSeq++;
+          return Promise.resolve(withNearestFilter(cached, opts.filter === 'nearest'));
+        }
       }
       this.cache.delete(opts.cacheKey);
     }
@@ -1373,28 +2262,25 @@ export class TextureManager {
       if (cell.sw <= 0 || cell.sh <= 0 || cell.sw > tierSize || cell.sh > tierSize) {
         throw new Error(`Invalid tile dimensions (${cell.sw}x${cell.sh}) for tier ${tierIdx} (${tierSize}px)`);
       }
-      const { layer, reused } = this.allocateLayer(tierIdx, useOverflow);
+      const { layer, physLayer, reused } = this.allocateLayer(tierIdx, useOverflow);
       const state = this.tiers[tierIdx];
       const targetTex = useOverflow ? state.overflowTexture! : state.texture!;
-      const format = useOverflow ? 'rgba8unorm' : state.format;
+      const format = useOverflow ? OVERFLOW_TIER_FORMAT : state.format;
       const gens = useOverflow ? state.overflowGenerations : state.generations;
       const slots = useOverflow ? state.overflowSlots : state.slots;
       const mips = useOverflow ? state.overflowMipCount : state.mipCount;
 
-      this.clearLayerIfPartialReuse(targetTex, format, tierSize, layer, reused, cell.sw, cell.sh);
+      this.clearLayerIfPartialReuse(targetTex, format, tierSize, physLayer, reused, cell.sw, cell.sh);
 
       this.device.queue.copyExternalImageToTexture(
         { source: crop },
-        { texture: targetTex, origin: { x: 0, y: 0, z: layer } },
+        { texture: targetTex, origin: { x: 0, y: 0, z: physLayer } },
         { width: cell.sw, height: cell.sh },
       );
 
-      if (mips > 1) {
-        const enc = this.device.createCommandEncoder();
-        this.getMipmapGenerator().generateLayer(enc, targetTex, layer, mips);
-        this.device.queue.submit([enc.finish()]);
-      }
+      const didPremultiply = this.premultiplyAndGenerateMips(targetTex, format, tierSize, physLayer, cell.sw, cell.sh, mips, true);
 
+      const samplerMode = 0;
       const handle = packTextureIndex(
         tierIdx,
         layer,
@@ -1412,7 +2298,22 @@ export class TextureManager {
         uvRect: cell.uvRect,
         mipCount: mips,
         baseHandle: handle,
+        samplerMode,
+        premultiplied: didPremultiply,
       };
+      this.writeTexTableEntry(this.texTableBucket(tierIdx, useOverflow), layer, {
+        physLayer,
+        physTier: tierIdx,
+        overflow: useOverflow,
+        samplerMode,
+        linear: false,
+        premultiplied: didPremultiply,
+        generation: gens[layer],
+        standaloneSlot: 0,
+        width: cell.sw,
+        height: cell.sh,
+        tracked: true,
+      });
       this._stateSeq++;
       return {
         handle,
@@ -1491,7 +2392,7 @@ export class TextureManager {
     let imgW: number;
     let imgH: number;
     try {
-      const orig = await createImageBitmap(blob);
+      const orig = await createImageBitmap(blob, { premultiplyAlpha: 'none' });
       imgW = orig.width;
       imgH = orig.height;
       orig.close();
@@ -1513,7 +2414,7 @@ export class TextureManager {
       for (const cell of layout.tiles) {
         let crop: ImageBitmap;
         try {
-          crop = await createImageBitmap(blob, cell.sx, cell.sy, cell.sw, cell.sh);
+          crop = await createImageBitmap(blob, cell.sx, cell.sy, cell.sw, cell.sh, { premultiplyAlpha: 'none' });
         } catch (err) {
           throw attachFetchedBytes(err, arrayBuffer);
         }
@@ -1556,48 +2457,25 @@ export class TextureManager {
    */
   async loadStandaloneTexture(
     url: string,
-    opts?: { mipmaps?: boolean },
+    opts?: { mipmaps?: boolean; colorSpace?: TextureColorSpace; filter?: 'linear' | 'nearest'; addressModeU?: TextureAddressMode; addressModeV?: TextureAddressMode; anisotropy?: boolean | number },
   ): Promise<StandaloneTexture> {
     const response = await fetch(url);
     if (!response.ok) throw new Error(`Failed to fetch ${url}: ${response.status}`);
     const arrayBuffer = await response.arrayBuffer();
     const blob = new Blob([arrayBuffer]);
-    const bitmap = await createImageBitmap(blob);
-    const width = bitmap.width;
-    const height = bitmap.height;
-    const mipCount = opts?.mipmaps ? mipLevelCount(Math.max(width, height)) : 1;
-
-    const texture = this.device.createTexture({
-      size: { width, height, depthOrArrayLayers: 1 },
-      format: 'rgba8unorm',
-      mipLevelCount: mipCount,
-      usage:
-        GPUTextureUsage.TEXTURE_BINDING |
-        GPUTextureUsage.COPY_DST |
-        GPUTextureUsage.RENDER_ATTACHMENT,
-    });
-    this.device.queue.copyExternalImageToTexture(
-      { source: bitmap },
-      { texture, origin: { x: 0, y: 0, z: 0 } },
-      { width, height },
-    );
-    bitmap.close();
-
-    if (mipCount > 1) {
-      const enc = this.device.createCommandEncoder();
-      this.getMipmapGenerator().generate2D(enc, texture, mipCount);
-      this.device.queue.submit([enc.finish()]);
-    }
-
-    const view = texture.createView({ dimension: '2d' });
+    const bitmap = await createImageBitmap(blob, { premultiplyAlpha: 'none' });
+    const norm = normalizeOptions(url, opts);
+    const { entry, handle } = this.uploadStandaloneEntryFromBitmap(bitmap, norm, 1, false);
+    const manager = this;
     const standalone: StandaloneTexture = {
-      texture,
-      view,
-      width,
-      height,
-      mipCount,
+      texture: entry.texture,
+      view: entry.view,
+      width: entry.width,
+      height: entry.height,
+      mipCount: entry.mipCount,
+      handle,
       destroy: () => {
-        this.unloadStandaloneTexture(standalone);
+        manager.unloadStandaloneTexture(standalone);
       },
     };
     this.standaloneTextures.add(standalone);
@@ -1607,8 +2485,341 @@ export class TextureManager {
   /** Destroy a standalone 2D texture created by {@link loadStandaloneTexture}. */
   unloadStandaloneTexture(tex: StandaloneTexture): boolean {
     if (!this.standaloneTextures.delete(tex)) return false;
-    tex.texture.destroy();
-    return true;
+    return this.unloadTexture(tex.handle);
+  }
+
+  private uploadStandaloneEntryFromBitmap(
+    bitmap: ImageBitmap,
+    options: NormalizedLoadOptions,
+    refCount: number,
+    registerCache: boolean,
+  ): { entry: StandaloneEntry; handle: TextureHandle } {
+    const width = bitmap.width;
+    const height = bitmap.height;
+    const isLinear = options.colorSpace === 'linear';
+    const format: GPUTextureFormat = isLinear ? 'rgba8unorm' : OVERFLOW_TIER_FORMAT;
+    const mipCount = options.mipmaps ? mipLevelCount(Math.max(width, height)) : 1;
+
+    let slot: number;
+    let extSlot: number;
+    let generation: number;
+    try {
+      ({ slot, extSlot, generation } = this.allocateStandaloneSlot());
+    } catch (err) {
+      bitmap.close();
+      throw err;
+    }
+
+    const texture = this.device.createTexture({
+      size: { width, height, depthOrArrayLayers: 1 },
+      format,
+      mipLevelCount: mipCount,
+      usage:
+        GPUTextureUsage.TEXTURE_BINDING |
+        GPUTextureUsage.COPY_DST |
+        GPUTextureUsage.COPY_SRC |
+        GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    this.device.queue.copyExternalImageToTexture(
+      { source: bitmap },
+      { texture, origin: { x: 0, y: 0, z: 0 } },
+      { width, height },
+    );
+    bitmap.close();
+
+    const canUniformPass =
+      typeof this.device.createBuffer === 'function'
+      && typeof this.device.createBindGroupLayout === 'function'
+      && typeof this.device.queue?.writeBuffer === 'function';
+    let didPremultiply = false;
+    if ((!isLinear && canUniformPass) || mipCount > 1) {
+      const enc = this.device.createCommandEncoder();
+      const gen = this.getMipmapGenerator();
+      gen.beginBatch();
+      if (!isLinear && canUniformPass && typeof enc.copyTextureToTexture === 'function') {
+        didPremultiply = true;
+        const scratchKey = `${width}x${height}:${format}`;
+        let scratch = this.premultiplyScratch.get(scratchKey);
+        if (!scratch) {
+          scratch = this.device.createTexture({
+            label: `premul-scratch-${scratchKey}`,
+            size: { width, height, depthOrArrayLayers: 1 },
+            format,
+            usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
+          });
+          this.premultiplyScratch.set(scratchKey, scratch);
+        }
+        enc.copyTextureToTexture(
+          { texture, mipLevel: 0, origin: { x: 0, y: 0, z: 0 } },
+          { texture: scratch, mipLevel: 0, origin: { x: 0, y: 0, z: 0 } },
+          { width, height, depthOrArrayLayers: 1 },
+        );
+        gen.premultiplyIntoLayer(enc, scratch, texture, 0, width, height, format);
+      }
+      if (mipCount > 1) {
+        gen.generate2D(enc, texture, mipCount, format);
+      }
+      this.device.queue.submit([enc.finish()]);
+    }
+
+    const view = texture.createView({ dimension: '2d' });
+    const entry: StandaloneEntry = {
+      slot,
+      extSlot,
+      texture,
+      view,
+      width,
+      height,
+      mipCount,
+      format,
+      colorSpace: options.colorSpace,
+      samplerMode: options.samplerMode,
+      premultiplied: didPremultiply,
+      refCount,
+      generation,
+      cacheKey: registerCache ? options.cacheKey : null,
+      dynamic: false,
+    };
+    this.standaloneEntries[slot] = entry;
+    this.extBindings[extSlot] = entry;
+
+    this.writeTexTableEntry(this.texTableBucket(TEX_HANDLE_STANDALONE_TIER, false), slot, {
+      physLayer: 0,
+      physTier: TEX_HANDLE_STANDALONE_TIER,
+      overflow: false,
+      samplerMode: options.samplerMode,
+      linear: isLinear,
+      premultiplied: didPremultiply,
+      generation,
+      standaloneSlot: extSlot,
+      width,
+      height,
+      tracked: true,
+    });
+
+    const baseHandle = packTextureIndex(
+      TEX_HANDLE_STANDALONE_TIER,
+      slot,
+      false,
+      false,
+      generation,
+    );
+    if (registerCache) {
+      this.cache.set(options.cacheKey, baseHandle);
+    }
+    this._stateSeq++;
+    this.onViewsChanged?.();
+    return {
+      entry,
+      handle: packTextureIndex(
+        TEX_HANDLE_STANDALONE_TIER,
+        slot,
+        false,
+        options.filter === 'nearest',
+        generation,
+      ),
+    };
+  }
+
+  /**
+   * Create an empty GPU 2D dynamic texture on the unified standalone lane
+   * (`TIER = 4`), writable frame-by-frame via {@link updateTexture}.
+   */
+  createDynamicTexture(
+    width: number,
+    height: number,
+    opts?: {
+      colorSpace?: TextureColorSpace;
+      filter?: 'linear' | 'nearest';
+      addressModeU?: TextureAddressMode;
+      addressModeV?: TextureAddressMode;
+      anisotropy?: boolean | number;
+    },
+  ): TextureHandle {
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+      throw new Error(`Invalid dynamic texture dimensions (${width}x${height}), must be > 0`);
+    }
+    const w = Math.floor(width);
+    const h = Math.floor(height);
+    const colorSpace: TextureColorSpace = opts?.colorSpace ?? 'srgb';
+    const isLinear = colorSpace === 'linear';
+    const format: GPUTextureFormat = isLinear ? 'rgba8unorm' : OVERFLOW_TIER_FORMAT;
+    const samplerMode = resolveSamplerMode(opts);
+    const { slot, extSlot, generation } = this.allocateStandaloneSlot();
+
+    const texture = this.device.createTexture({
+      label: `dynamic-tex-${slot}`,
+      size: { width: w, height: h, depthOrArrayLayers: 1 },
+      format,
+      mipLevelCount: 1,
+      usage:
+        GPUTextureUsage.TEXTURE_BINDING |
+        GPUTextureUsage.COPY_DST |
+        GPUTextureUsage.COPY_SRC |
+        GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    const view = texture.createView({ dimension: '2d' });
+    const entry: StandaloneEntry = {
+      slot,
+      extSlot,
+      texture,
+      view,
+      width: w,
+      height: h,
+      mipCount: 1,
+      format,
+      colorSpace,
+      samplerMode,
+      premultiplied: !isLinear,
+      refCount: 1,
+      generation,
+      cacheKey: null,
+      dynamic: true,
+    };
+    this.standaloneEntries[slot] = entry;
+    this.extBindings[extSlot] = entry;
+
+    this.writeTexTableEntry(this.texTableBucket(TEX_HANDLE_STANDALONE_TIER, false), slot, {
+      physLayer: 0,
+      physTier: TEX_HANDLE_STANDALONE_TIER,
+      overflow: false,
+      samplerMode,
+      linear: isLinear,
+      premultiplied: !isLinear,
+      generation,
+      standaloneSlot: extSlot,
+      width: w,
+      height: h,
+      tracked: true,
+    });
+    this._stateSeq++;
+    this.onViewsChanged?.();
+    return packTextureIndex(
+      TEX_HANDLE_STANDALONE_TIER,
+      slot,
+      false,
+      opts?.filter === 'nearest',
+      generation,
+    );
+  }
+
+  /**
+   * Update all or a sub-region of a standalone/dynamic texture created via
+   * {@link createDynamicTexture}. Straight sRGB CPU byte uploads are premultiplied
+   * through IEC 61966-2-1 linear light before `queue.writeTexture`; linear textures
+   * preserve raw channel values unchanged.
+   */
+  updateTexture(
+    handle: TextureHandle,
+    source: DynamicTextureSource,
+    region?: TextureRegion,
+  ): void {
+    const { tier, layer, overflow, generation } = unpackTextureIndex(handle);
+    if (tier !== TEX_HANDLE_STANDALONE_TIER || overflow || layer < 1 || layer >= MAX_LAYERS_PER_TIER) {
+      throw new Error(`Invalid dynamic texture handle: tier=${tier} layer=${layer}`);
+    }
+    if (this.standaloneGenerations[layer] !== generation) {
+      throw new Error(`Stale texture handle (layer=${layer}, generation=${generation})`);
+    }
+    const entry = this.standaloneEntries[layer];
+    if (!entry) {
+      throw new Error(`Texture slot ${layer} is not active`);
+    }
+
+    const x = region?.x ?? 0;
+    const y = region?.y ?? 0;
+
+    if (source instanceof Uint8Array || ArrayBuffer.isView(source)) {
+      const rawBytes = source instanceof Uint8Array
+        ? source
+        : new Uint8Array(source.buffer, source.byteOffset, source.byteLength);
+      const w = region?.width ?? entry.width;
+      const h = region?.height ?? entry.height;
+      const uploadBytes = entry.colorSpace === 'srgb'
+        ? premultiplyRgba8Srgb(rawBytes)
+        : rawBytes;
+      this.device.queue.writeTexture(
+        { texture: entry.texture, mipLevel: 0, origin: { x, y, z: 0 } },
+        uploadBytes as Uint8Array<ArrayBuffer>,
+        { bytesPerRow: w * 4, rowsPerImage: h },
+        { width: w, height: h, depthOrArrayLayers: 1 },
+      );
+      this._stateSeq++;
+      return;
+    }
+
+    if (typeof ImageData !== 'undefined' && source instanceof ImageData) {
+      const w = region?.width ?? source.width;
+      const h = region?.height ?? source.height;
+      const rawBytes = new Uint8Array(source.data.buffer, source.data.byteOffset, source.data.byteLength);
+      const uploadBytes = entry.colorSpace === 'srgb'
+        ? premultiplyRgba8Srgb(rawBytes)
+        : rawBytes;
+      this.device.queue.writeTexture(
+        { texture: entry.texture, mipLevel: 0, origin: { x, y, z: 0 } },
+        uploadBytes as Uint8Array<ArrayBuffer>,
+        { bytesPerRow: w * 4, rowsPerImage: h },
+        { width: w, height: h, depthOrArrayLayers: 1 },
+      );
+      this._stateSeq++;
+      return;
+    }
+
+    const srcDim = source as { width?: number; height?: number; displayWidth?: number; displayHeight?: number; data?: Uint8ClampedArray };
+    if (srcDim.data instanceof Uint8ClampedArray) {
+      const w = region?.width ?? srcDim.width ?? entry.width;
+      const h = region?.height ?? srcDim.height ?? entry.height;
+      const rawBytes = new Uint8Array(srcDim.data.buffer, srcDim.data.byteOffset, srcDim.data.byteLength);
+      const uploadBytes = entry.colorSpace === 'srgb'
+        ? premultiplyRgba8Srgb(rawBytes)
+        : rawBytes;
+      this.device.queue.writeTexture(
+        { texture: entry.texture, mipLevel: 0, origin: { x, y, z: 0 } },
+        uploadBytes as Uint8Array<ArrayBuffer>,
+        { bytesPerRow: w * 4, rowsPerImage: h },
+        { width: w, height: h, depthOrArrayLayers: 1 },
+      );
+      this._stateSeq++;
+      return;
+    }
+
+    const w = region?.width ?? srcDim.displayWidth ?? srcDim.width ?? entry.width;
+    const h = region?.height ?? srcDim.displayHeight ?? srcDim.height ?? entry.height;
+    this.device.queue.copyExternalImageToTexture(
+      { source: source as GPUCopyExternalImageSource },
+      { texture: entry.texture, origin: { x, y, z: 0 } },
+      { width: w, height: h },
+    );
+    const canUniformPass =
+      typeof this.device.createBuffer === 'function'
+      && typeof this.device.createBindGroupLayout === 'function'
+      && typeof this.device.queue?.writeBuffer === 'function';
+    if (entry.colorSpace === 'srgb' && canUniformPass) {
+      const enc = this.device.createCommandEncoder();
+      if (typeof enc.copyTextureToTexture === 'function') {
+        const scratchKey = `${entry.width}x${entry.height}:${entry.format}`;
+        let scratch = this.premultiplyScratch.get(scratchKey);
+        if (!scratch) {
+          scratch = this.device.createTexture({
+            label: `premul-scratch-${scratchKey}`,
+            size: { width: entry.width, height: entry.height, depthOrArrayLayers: 1 },
+            format: entry.format,
+            usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
+          });
+          this.premultiplyScratch.set(scratchKey, scratch);
+        }
+        enc.copyTextureToTexture(
+          { texture: entry.texture, mipLevel: 0, origin: { x: 0, y: 0, z: 0 } },
+          { texture: scratch, mipLevel: 0, origin: { x: 0, y: 0, z: 0 } },
+          { width: entry.width, height: entry.height, depthOrArrayLayers: 1 },
+        );
+        const gen = this.getMipmapGenerator();
+        gen.beginBatch();
+        gen.premultiplyIntoLayer(enc, scratch, entry.texture, 0, entry.width, entry.height, entry.format);
+        this.device.queue.submit([enc.finish()]);
+      }
+    }
+    this._stateSeq++;
   }
 
   private drainFetchQueue(): void {
@@ -1675,8 +2886,33 @@ export class TextureManager {
 
     try {
       if (options.preserveAspect || options.tierOverride === -1) {
-        const orig = await createImageBitmap(blob);
+        const orig = await createImageBitmap(blob, { premultiplyAlpha: 'none' });
         try {
+          const maxTierSize = TIER_SIZES[NUM_TIERS - 1];
+          const nonTierFilling =
+            orig.width !== orig.height || !(TIER_SIZES as readonly number[]).includes(orig.width);
+          const hasNonClamp =
+            (options.addressModeU !== 'clamp' && options.addressModeU !== 'clamp-to-edge')
+            || (options.addressModeV !== 'clamp' && options.addressModeV !== 'clamp-to-edge');
+          const wrappedNpot =
+            options.preserveAspect
+            && hasNonClamp
+            && nonTierFilling;
+          const needsStandalone =
+            options.tierOverride === -1 &&
+            (orig.width > maxTierSize || orig.height > maxTierSize || options.colorSpace === 'linear' || wrappedNpot);
+          if (needsStandalone) {
+            const { handle } = this.uploadStandaloneEntryFromBitmap(
+              orig,
+              options,
+              this.inFlightRefs.get(options.cacheKey) ?? 1,
+              true,
+            );
+            this.loaded++;
+            this.onProgress?.(this.loaded, this.total);
+            job.resolve(handle);
+            return;
+          }
           const spec = computeBitmapTargetSpec(orig.width, orig.height, {
             ...(options.tierOverride !== -1 ? { tier: options.tierOverride } : {}),
             preserveAspect: options.preserveAspect,
@@ -1693,6 +2929,7 @@ export class TextureManager {
               resizeWidth: uploadedWidth,
               resizeHeight: uploadedHeight,
               resizeQuality: 'high',
+              premultiplyAlpha: 'none',
             });
           }
         } catch (err) {
@@ -1706,6 +2943,7 @@ export class TextureManager {
           resizeWidth: targetSize,
           resizeHeight: targetSize,
           resizeQuality: 'high',
+          premultiplyAlpha: 'none',
         });
         uploadedWidth = targetSize;
         uploadedHeight = targetSize;
@@ -1742,9 +2980,10 @@ export class TextureManager {
     }
 
     let layer: number;
+    let physLayer: number;
     let reused: boolean;
     try {
-      ({ layer, reused } = this.allocateLayer(actualTier, isOverflow));
+      ({ layer, physLayer, reused } = this.allocateLayer(actualTier, isOverflow));
     } catch (err) {
       bitmap.close();
       throw err;
@@ -1752,7 +2991,7 @@ export class TextureManager {
 
     const state = this.tiers[actualTier];
     const targetTexture = isOverflow ? state.overflowTexture! : state.texture!;
-    const format = isOverflow ? 'rgba8unorm' : state.format;
+    const format = isOverflow ? OVERFLOW_TIER_FORMAT : state.format;
     const mips = isOverflow ? state.overflowMipCount : state.mipCount;
     const gens = isOverflow ? state.overflowGenerations : state.generations;
     const slots = isOverflow ? state.overflowSlots : state.slots;
@@ -1761,7 +3000,7 @@ export class TextureManager {
       targetTexture,
       format,
       state.size,
-      layer,
+      physLayer,
       reused,
       bitmap.width,
       bitmap.height,
@@ -1769,15 +3008,20 @@ export class TextureManager {
 
     this.device.queue.copyExternalImageToTexture(
       { source: bitmap },
-      { texture: targetTexture, origin: { x: 0, y: 0, z: layer } },
+      { texture: targetTexture, origin: { x: 0, y: 0, z: physLayer } },
       { width: bitmap.width, height: bitmap.height },
     );
 
-    if (mips > 1) {
-      const encoder = this.device.createCommandEncoder();
-      this.getMipmapGenerator().generateLayer(encoder, targetTexture, layer, mips);
-      this.device.queue.submit([encoder.finish()]);
-    }
+    const didPremultiply = this.premultiplyAndGenerateMips(
+      targetTexture,
+      format,
+      state.size,
+      physLayer,
+      bitmap.width,
+      bitmap.height,
+      mips,
+      true,
+    );
 
     if (this.retainBitmaps) {
       this.bitmapCache.set(options.cacheKey, bitmap);
@@ -1786,6 +3030,7 @@ export class TextureManager {
     }
 
     const generation = gens[layer];
+    const samplerMode = options.samplerMode;
     const baseHandle = packTextureIndex(actualTier, layer, isOverflow, false, generation);
     slots[layer] = {
       cacheKey: options.cacheKey,
@@ -1796,7 +3041,22 @@ export class TextureManager {
       uvRect,
       mipCount: mips,
       baseHandle,
+      samplerMode,
+      premultiplied: didPremultiply,
     };
+    this.writeTexTableEntry(this.texTableBucket(actualTier, isOverflow), layer, {
+      physLayer,
+      physTier: actualTier,
+      overflow: isOverflow,
+      samplerMode,
+      linear: false,
+      premultiplied: didPremultiply,
+      generation,
+      standaloneSlot: 0,
+      width: uploadedWidth,
+      height: uploadedHeight,
+      tracked: true,
+    });
 
     this.cache.set(options.cacheKey, baseHandle);
     this._stateSeq++;
@@ -1811,7 +3071,7 @@ export class TextureManager {
     mip: number,
     baseWidth: number,
     baseHeight: number,
-    target: 'bc7' | 'astc' | 'rgba8',
+    target: TranscodeTarget,
     data: Uint8Array,
   ): void {
     const isCompressed = target !== 'rgba8';
@@ -1831,10 +3091,12 @@ export class TextureManager {
     job: FetchJob,
     actualTier: number,
     layer: number,
+    physLayer: number,
     isOverflow: boolean,
     width: number,
     height: number,
     mipCount: number,
+    premultiplied = false,
   ): void {
     const { options } = job;
     const state = this.tiers[actualTier];
@@ -1845,6 +3107,7 @@ export class TextureManager {
       ? [0, 0, width / tierSize, height / tierSize]
       : [0, 0, 1, 1];
     const generation = gens[layer];
+    const samplerMode = options.samplerMode;
     const baseHandle = packTextureIndex(actualTier, layer, isOverflow, false, generation);
     slots[layer] = {
       cacheKey: options.cacheKey,
@@ -1855,7 +3118,22 @@ export class TextureManager {
       uvRect,
       mipCount,
       baseHandle,
+      samplerMode,
+      premultiplied,
     };
+    this.writeTexTableEntry(this.texTableBucket(actualTier, isOverflow), layer, {
+      physLayer,
+      physTier: actualTier,
+      overflow: isOverflow,
+      samplerMode,
+      linear: false,
+      premultiplied,
+      generation,
+      standaloneSlot: 0,
+      width,
+      height,
+      tracked: true,
+    });
     this.cache.set(options.cacheKey, baseHandle);
     this._stateSeq++;
     this.loaded++;
@@ -1878,62 +3156,86 @@ export class TextureManager {
       container.supercompressionScheme !== 0 || container.vkFormat === VK_FORMAT.UNDEFINED;
 
     if (needsTranscoding) {
-      const target =
-        this.compressedFormat === 'bc7-rgba-unorm' ? 'bc7' as const
-          : this.compressedFormat === 'astc-4x4-unorm' ? 'astc' as const
-            : 'rgba8' as const;
-      const transcoder = await BasisTranscoder.getInstance();
-      const result = transcoder.transcode(new Uint8Array(arrayBuffer), target);
-      if (result.width > state.size || result.height > state.size) {
+      const cf = this.compressedFormat ? toUnormFormat(this.compressedFormat) : null;
+      const target: TranscodeTarget =
+        cf === 'bc7-rgba-unorm' ? 'bc7'
+          : cf === 'astc-4x4-unorm' ? 'astc'
+            : cf === 'etc2-rgba8unorm' ? 'etc2'
+              : 'rgba8';
+      const mips = await this.getBasisPool().transcodeAllMips(new Uint8Array(arrayBuffer), target);
+      if (mips.length === 0) {
+        throw new Error('BasisTranscoder: zero mip levels produced');
+      }
+      const baseW = mips[0].width;
+      const baseH = mips[0].height;
+      if (baseW > state.size || baseH > state.size) {
         throw new Error(
-          `KTX2 dimensions (${result.width}x${result.height}) exceed tier ${actualTier} (${state.size}px)`,
+          `KTX2 dimensions (${baseW}x${baseH}) exceed tier ${actualTier} (${state.size}px)`,
         );
       }
 
-      if (target === 'rgba8' && options.mipmaps) {
+      if (mips.length > 1) {
+        this.upgradeTierMipCount(actualTier, false);
+      } else if (target === 'rgba8' && options.mipmaps) {
         this.enableTierMipmaps(actualTier, false);
       }
-      const { layer, reused } = this.allocateLayer(actualTier, false);
+      const { layer, physLayer, reused } = this.allocateLayer(actualTier, false);
       this.clearLayerIfPartialReuse(
         state.texture!,
         state.format,
         state.size,
-        layer,
+        physLayer,
         reused,
-        result.width,
-        result.height,
+        baseW,
+        baseH,
       );
-      this.writeKtx2Level(state.texture!, layer, 0, result.width, result.height, target, result.data);
+      const maxUploadMips = Math.min(mips.length, state.mipCount);
+      for (let m = 0; m < maxUploadMips; m++) {
+        const mipRes = mips[m];
+        const uploadData =
+          target === 'rgba8' && container.isSRGB && !container.isPremultiplied
+            ? premultiplyRgba8Srgb(mipRes.data)
+            : mipRes.data;
+        this.writeKtx2Level(state.texture!, physLayer, mipRes.level, baseW, baseH, target, uploadData);
+      }
 
-      let reportedMipCount = 1;
-      if (target === 'rgba8' && state.mipCount > 1) {
+      let reportedMipCount = maxUploadMips;
+      if (target === 'rgba8' && maxUploadMips === 1 && state.mipCount > 1) {
         const encoder = this.device.createCommandEncoder();
-        this.getMipmapGenerator().generateLayer(encoder, state.texture!, layer, state.mipCount);
+        const gen = this.getMipmapGenerator();
+        gen.beginBatch();
+        gen.generateLayer(encoder, state.texture!, physLayer, state.mipCount, baseW, baseH, state.size, state.size, state.format);
         this.device.queue.submit([encoder.finish()]);
         reportedMipCount = state.mipCount;
       }
 
-      this.finalizeKtx2Upload(job, actualTier, layer, false, result.width, result.height, reportedMipCount);
+      const didPremultiply = container.isPremultiplied || (target === 'rgba8' && container.isSRGB);
+      this.finalizeKtx2Upload(job, actualTier, layer, physLayer, false, baseW, baseH, reportedMipCount, didPremultiply);
       return;
     }
 
-    // Direct upload — fast path for pre-compressed KTX2 (BC7 / ASTC / R8G8B8A8)
+    // Direct upload — fast path for pre-compressed KTX2 (BC7 / ASTC / ETC2 / R8G8B8A8)
     const isBC7 =
       container.vkFormat === VK_FORMAT.BC7_UNORM_BLOCK ||
       container.vkFormat === VK_FORMAT.BC7_SRGB_BLOCK;
     const isASTC =
       container.vkFormat === VK_FORMAT.ASTC_4x4_UNORM_BLOCK ||
       container.vkFormat === VK_FORMAT.ASTC_4x4_SRGB_BLOCK;
+    const isETC2 =
+      container.vkFormat === VK_FORMAT.ETC2_R8G8B8A8_UNORM_BLOCK ||
+      container.vkFormat === VK_FORMAT.ETC2_R8G8B8A8_SRGB_BLOCK;
     const isRGBA8 =
       container.vkFormat === VK_FORMAT.R8G8B8A8_UNORM ||
       container.vkFormat === VK_FORMAT.R8G8B8A8_SRGB;
 
     const isOverflow = isRGBA8 && this.compressedFormat !== null;
-    const targetFormat: GPUTextureFormat = isOverflow ? 'rgba8unorm' : state.format;
+    const targetFormat: GPUTextureFormat = isOverflow ? OVERFLOW_TIER_FORMAT : state.format;
+    const baseFormat = toUnormFormat(targetFormat);
     const formatMatchesTier =
-      (targetFormat === 'bc7-rgba-unorm' && isBC7) ||
-      (targetFormat === 'astc-4x4-unorm' && isASTC) ||
-      (targetFormat === 'rgba8unorm' && isRGBA8);
+      (baseFormat === 'bc7-rgba-unorm' && isBC7) ||
+      (baseFormat === 'astc-4x4-unorm' && isASTC) ||
+      (baseFormat === 'etc2-rgba8unorm' && isETC2) ||
+      (baseFormat === 'rgba8unorm' && isRGBA8);
 
     if (!formatMatchesTier) {
       throw new Error(
@@ -1946,10 +3248,11 @@ export class TextureManager {
       );
     }
 
-    const target: 'bc7' | 'astc' | 'rgba8' =
-      targetFormat === 'bc7-rgba-unorm' ? 'bc7'
-        : targetFormat === 'astc-4x4-unorm' ? 'astc'
-          : 'rgba8';
+    const target: TranscodeTarget =
+      baseFormat === 'bc7-rgba-unorm' ? 'bc7'
+        : baseFormat === 'astc-4x4-unorm' ? 'astc'
+          : baseFormat === 'etc2-rgba8unorm' ? 'etc2'
+            : 'rgba8';
     const isCompressed = target !== 'rgba8';
 
     if (container.levels.length > 1) {
@@ -1958,7 +3261,7 @@ export class TextureManager {
       this.enableTierMipmaps(actualTier, isOverflow);
     }
 
-    const { layer, reused } = this.allocateLayer(actualTier, isOverflow);
+    const { layer, physLayer, reused } = this.allocateLayer(actualTier, isOverflow);
     const targetTexture = isOverflow ? state.overflowTexture! : state.texture!;
     const tierMips = isOverflow ? state.overflowMipCount : state.mipCount;
 
@@ -1966,7 +3269,7 @@ export class TextureManager {
       targetTexture,
       targetFormat,
       state.size,
-      layer,
+      physLayer,
       reused,
       container.pixelWidth,
       container.pixelHeight,
@@ -1975,10 +3278,14 @@ export class TextureManager {
     const maxUploadMips = Math.min(container.levels.length, tierMips);
     for (let mip = 0; mip < maxUploadMips; mip++) {
       const level = container.levels[mip];
-      const levelData = new Uint8Array(arrayBuffer, level.offset, level.length);
+      const rawLevelData = new Uint8Array(arrayBuffer, level.offset, level.length);
+      const levelData =
+        isRGBA8 && container.isSRGB && !container.isPremultiplied
+          ? premultiplyRgba8Srgb(rawLevelData)
+          : rawLevelData;
       this.writeKtx2Level(
         targetTexture,
-        layer,
+        physLayer,
         mip,
         container.pixelWidth,
         container.pixelHeight,
@@ -1990,19 +3297,24 @@ export class TextureManager {
     let reportedMipCount = maxUploadMips;
     if (!isCompressed && options.mipmaps && maxUploadMips === 1 && tierMips > 1) {
       const encoder = this.device.createCommandEncoder();
-      this.getMipmapGenerator().generateLayer(encoder, targetTexture, layer, tierMips);
+      const gen = this.getMipmapGenerator();
+      gen.beginBatch();
+      gen.generateLayer(encoder, targetTexture, physLayer, tierMips, container.pixelWidth, container.pixelHeight, state.size, state.size, targetFormat);
       this.device.queue.submit([encoder.finish()]);
       reportedMipCount = tierMips;
     }
 
+    const didPremultiply = container.isPremultiplied || (isRGBA8 && container.isSRGB);
     this.finalizeKtx2Upload(
       job,
       actualTier,
       layer,
+      physLayer,
       isOverflow,
       container.pixelWidth,
       container.pixelHeight,
       reportedMipCount,
+      didPremultiply,
     );
   }
 
@@ -2023,11 +3335,42 @@ export class TextureManager {
       state.overflowSlots.fill(null);
       state.freeList.length = 0;
       state.overflowFreeList.length = 0;
+      state.logicalToPhysical.fill(-1);
+      state.physicalToLogical.fill(-1);
+      state.physicalFreeList.length = 0;
+      state.overflowLogicalToPhysical.fill(-1);
+      state.overflowPhysicalToLogical.fill(-1);
+      state.overflowPhysicalFreeList.length = 0;
+    }
+    this.texTableBuffer?.destroy();
+    this.texTableBuffer = null;
+    for (let i = 0; i < this.standaloneEntries.length; i++) {
+      const entry = this.standaloneEntries[i];
+      if (entry) {
+        entry.texture.destroy();
+        this.standaloneEntries[i] = null;
+      }
+    }
+    this.standaloneFreeSlots.length = 0;
+    this.extBindings.fill(null);
+    for (let i = 0; i < this.extPlaceholders.length; i++) {
+      this.extPlaceholders[i]?.texture.destroy();
+      this.extPlaceholders[i] = null;
     }
     for (const tex of this.standaloneTextures) {
       tex.texture.destroy();
     }
     this.standaloneTextures.clear();
+    for (const tex of this.premultiplyScratch.values()) {
+      tex.destroy();
+    }
+    this.premultiplyScratch.clear();
+    this.mipmapGenerator?.destroy();
+    this.basisPool?.destroy();
+    this.basisPool = null;
+    this.streamingScheduler?.destroy();
+    this.streamingScheduler = null;
+    this.activeStreams.clear();
     for (const bm of this.bitmapCache.values()) bm.close();
     this.bitmapCache.clear();
   }
@@ -2036,6 +3379,7 @@ export class TextureManager {
 /** Snapshot TextureManager tier/utilization state for Mode A worker -> main sync. */
 export function snapshotTextureState(tm: TextureManager): RemoteTextureStateSnapshot {
   const seq = (tm as { stateSeq?: number }).stateSeq;
+  const gpuTextureBytes = typeof tm.getGpuTextureBytes === 'function' ? tm.getGpuTextureBytes() : undefined;
   return {
     compressedFormat: tm.compressedFormat,
     textureTiers: {
@@ -2049,6 +3393,7 @@ export function snapshotTextureState(tm: TextureManager): RemoteTextureStateSnap
       })),
     },
     tierUtilization: tm.getTierUtilization(),
+    ...(gpuTextureBytes !== undefined ? { gpuTextureBytes } : {}),
     ...(typeof seq === 'number' ? { stateSeq: seq } : {}),
   };
 }

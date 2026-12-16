@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { crc32 as zlibCrc32, inflateSync } from 'node:zlib';
+import { srgbToLinear } from '../color';
 import {
   blockAt, blockCentres, blockLight, blockMix, checkSprite, cookiePixels, cookieTexel, cookieUv, cookieVerdict, crc32, decodeBlock, encodePng,
   fillerUrl, growthVerdict, mixVerdict, pokeGeometry, popVerdict, spriteShadowVerdict, COOKIE_SIZE, COOKIE_THETAS, COOKIE_URL, ENERGY,
@@ -146,8 +147,8 @@ describe('cookieVerdict', () => {
     }
     // The alpha ignored: the translucent blocks read as opaque ones.
     const alpha = cookieRead(0);
-    alpha.values[1 * 4 + 2] = rgba(sum(F, [ENERGY * 2 / 3, ENERGY / 3, ENERGY]));
-    alpha.values[2 * 4 + 2] = rgba(sum(F, [ENERGY * 2 / 3, ENERGY * 2 / 3, ENERGY]));
+    alpha.values[1 * 4 + 2] = rgba(sum(F, [ENERGY * srgbToLinear(2 / 3), ENERGY * srgbToLinear(1 / 3), ENERGY]));
+    alpha.values[2 * 4 + 2] = rgba(sum(F, [ENERGY * srgbToLinear(2 / 3), ENERGY * srgbToLinear(2 / 3), ENERGY]));
     expect(cookieVerdict([alpha], ENERGY).detail).toMatch(/the cookie's alpha is not the weight/);
   });
 
@@ -232,11 +233,11 @@ describe('cookieVerdict', () => {
     const scaled = cookieRead(0);
     scaled.values = scaled.values.map((v) => rgba(sum(F, [1.1 * (v[0] - F[0]), 1.1 * (v[1] - F[1]), 1.1 * (v[2] - F[2])])));
     expect(cookieVerdict([scaled], ENERGY).detail).toBe('blocks 0° 0/16; at 0°: 16 blocks off within their codes: '
-      + '(0,0) read (0.185, 0.170, 2.495) want (0.185, 0.170, 2.295), (1,0) read (0.918, 0.170, 2.495) want (0.852, 0.170, 2.295), '
-      + '(2,0) read (1.652, 0.170, 2.495) want (1.518, 0.170, 2.295), (3,0) read (2.385, 0.170, 2.495) want (2.185, 0.170, 2.295)');
+      + '(0,0) read (0.185, 0.170, 2.495) want (0.185, 0.170, 2.295), (1,0) read (0.385, 0.170, 2.495) want (0.367, 0.170, 2.295), '
+      + '(2,0) read (1.069, 0.170, 2.495) want (0.989, 0.170, 2.295), (3,0) read (2.385, 0.170, 2.495) want (2.185, 0.170, 2.295)');
     const one = cookieRead(0);
     one.values[5] = rgba(sum(one.values[5], [0.04, 0, 0]));
-    expect(cookieVerdict([one], ENERGY).detail).toBe('blocks 0° 15/16; at 0°: 1 blocks off within their codes: (1,1) read (0.892, 0.837, 2.295) want (0.852, 0.837, 2.295)');
+    expect(cookieVerdict([one], ENERGY).detail).toBe('blocks 0° 15/16; at 0°: 1 blocks off within their codes: (1,1) read (0.407, 0.352, 2.295) want (0.367, 0.352, 2.295)');
   });
 });
 
@@ -254,7 +255,7 @@ describe('mixVerdict', () => {
 
   it('names a mix added like add, a weight that ignores the alpha, and a non-finite read', () => {
     expect(mixVerdict(read((i, j) => sum(F, blockLight(i, j, ENERGY))), ENERGY).detail).toBe('mix 0° 0/16; mix added like add (floor + target × alpha)');
-    const target = (i: number, j: number) => cookieTexel(i, j).slice(0, 3).map((v) => (ENERGY * v) / 255);
+    const target = (i: number, j: number) => cookieTexel(i, j).slice(0, 3).map((v) => ENERGY * srgbToLinear(v / 255));
     expect(mixVerdict(read(target), ENERGY).detail).toContain("the mix weight ignores the cookie's alpha (the target at every block)");
     const nan = read((i, j) => blockMix(F, i, j, ENERGY));
     nan.values[0] = [NaN, NaN, NaN, 1];
@@ -273,8 +274,8 @@ describe('mixVerdict', () => {
     const offAt = ['1,0', '3,1', '0,2', '2,2', '3,3'];
     const scattered = read((i, j) => blockMix(F, i, j, ENERGY).map((v) => (offAt.includes(`${i},${j}`) ? 1.1 * v : v)));
     expect(mixVerdict(scattered, ENERGY).detail).toBe('mix 0° 11/16; 5 blocks off: '
-      + '(1,0) read (0.733, 0.000, 2.200) want (0.667, 0.000, 2.000), (3,1) read (2.200, 0.733, 2.200) want (2.000, 0.667, 2.000), '
-      + '(0,2) read (0.000, 1.467, 2.200) want (0.000, 1.333, 2.000), (2,2) read (0.838, 0.829, 1.266) want (0.761, 0.754, 1.151)');
+      + '(1,0) read (0.200, 0.000, 2.200) want (0.182, 0.000, 2.000), (3,1) read (2.200, 0.200, 2.200) want (2.000, 0.182, 2.000), '
+      + '(0,2) read (0.000, 0.884, 2.200) want (0.000, 0.804, 2.000), (2,2) read (0.545, 0.537, 1.266) want (0.496, 0.488, 1.151)');
   });
 });
 
@@ -550,9 +551,12 @@ function modelEngine(defect: Defect = 'none', opts: { modeA?: boolean; productio
         shadow = crosses(p, defect === 'reversedMarch' ? away : defect === 'overshoot' ? past : [h.x, h.y]) ? 0 : 1;
       }
       if (h.light!.blend === 'mix' && defect !== 'mixAsAdd') {
-        const [cr, cg, cb, ca] = cookieTexel(i, j).map((x) => x / 255);
-        const w = (defect === 'mixAlphaIgnored' ? 1 : ca) * shadow;
-        c = [c[0] * (1 - w) + ENERGY * cr * w, c[1] * (1 - w) + ENERGY * cg * w, c[2] * (1 - w) + ENERGY * cb * w];
+        const [cr, cg, cb, ca] = cookieTexel(i, j);
+        const lr = srgbToLinear(cr / 255);
+        const lg = srgbToLinear(cg / 255);
+        const lb = srgbToLinear(cb / 255);
+        const w = (defect === 'mixAlphaIgnored' ? 1 : ca / 255) * shadow;
+        c = [c[0] * (1 - w) + ENERGY * lr * w, c[1] * (1 - w) + ENERGY * lg * w, c[2] * (1 - w) + ENERGY * lb * w];
       } else {
         c = sum(c, blockLight(i, j, ENERGY * shadow));
       }

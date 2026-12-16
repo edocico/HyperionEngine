@@ -180,4 +180,30 @@ describe('BasisTranscoder.transcode()', () => {
     expect(result.data).toBeInstanceOf(Uint8Array);
     expect(result.data.length).toBe(256);
   });
+
+  it('C3.4: supports etc2 target and transcodeAllMips across every mip level', () => {
+    expect((BasisTranscoder.mapTargetToGPUFormat as (t: string) => GPUTextureFormat)('etc2')).toBe('etc2-rgba8unorm');
+    expect((BasisTranscoder.mapTargetToBasisFormat as (t: string) => number)('etc2')).toBe(1);
+    expect((BasisTranscoder.blockBytesPerRow as (w: number, t: string) => number)(64, 'etc2')).toBe(256);
+
+    const mockFile = createMockKTX2File({
+      getWidth: vi.fn().mockReturnValue(64),
+      getHeight: vi.fn().mockReturnValue(32),
+      getLevels: vi.fn().mockReturnValue(3),
+      getImageTranscodedSizeInBytes: vi.fn((lvl: number) => 64 >> lvl),
+    });
+    const transcoder = createTranscoderWithMock(mockFile);
+    const mips = (transcoder as unknown as {
+      transcodeAllMips(d: Uint8Array, t: string): Array<{ level: number; width: number; height: number; data: Uint8Array; format: GPUTextureFormat }>;
+    }).transcodeAllMips(new Uint8Array(100), 'etc2');
+
+    expect(mips).toHaveLength(3);
+    expect(mips.map((m) => [m.level, m.width, m.height, m.format])).toEqual([
+      [0, 64, 32, 'etc2-rgba8unorm'],
+      [1, 32, 16, 'etc2-rgba8unorm'],
+      [2, 16, 8, 'etc2-rgba8unorm'],
+    ]);
+    expect(mockFile.close).toHaveBeenCalledOnce();
+    expect(mockFile.delete).toHaveBeenCalledOnce();
+  });
 });

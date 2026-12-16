@@ -85,6 +85,7 @@ export function detectCompressedFormat(
 ): GPUTextureFormat | null {
   if (adapterFeatures.has('texture-compression-bc')) return 'bc7-rgba-unorm';
   if (adapterFeatures.has('texture-compression-astc')) return 'astc-4x4-unorm';
+  if (adapterFeatures.has('texture-compression-etc2')) return 'etc2-rgba8unorm';
   return null;
 }
 
@@ -251,6 +252,7 @@ export function selectDeviceFeatures(
   const features: GPUFeatureName[] = [];
   if (compressedFormat === 'bc7-rgba-unorm') features.push('texture-compression-bc');
   else if (compressedFormat === 'astc-4x4-unorm') features.push('texture-compression-astc');
+  else if (compressedFormat === 'etc2-rgba8unorm') features.push('texture-compression-etc2');
   if (subgroupsSupported) features.push('subgroups' as GPUFeatureName);
   // GPU timing. Optional everywhere: absent on some mobile drivers, and the
   // device request must still succeed without it. See render/gpu-profiler.ts.

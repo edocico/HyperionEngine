@@ -15,6 +15,8 @@ export interface KTX2Container {
   levels: Array<{ offset: number; length: number }>;
   data: ArrayBuffer;
   orientation?: string;
+  isSRGB: boolean;
+  isPremultiplied: boolean;
 }
 
 /** Well-known Vulkan format values used by KTX2. */
@@ -24,11 +26,41 @@ export const VK_FORMAT = {
   R8G8B8A8_SRGB: 43,
   BC7_UNORM_BLOCK: 145,
   BC7_SRGB_BLOCK: 146,
+  ETC2_R8G8B8A8_UNORM_BLOCK: 151,
+  ETC2_R8G8B8A8_SRGB_BLOCK: 152,
   ASTC_4x4_UNORM_BLOCK: 157,
   ASTC_4x4_SRGB_BLOCK: 158,
 } as const;
 
 const HEADER_SIZE = 80;
+
+function parseDFDMetadata(
+  buffer: ArrayBuffer,
+  view: DataView,
+  dfdByteOffset: number,
+  dfdByteLength: number,
+  vkFormat: number,
+): { isSRGB: boolean; isPremultiplied: boolean } {
+  if (
+    dfdByteLength >= 16 &&
+    dfdByteOffset >= HEADER_SIZE &&
+    dfdByteOffset + dfdByteLength <= buffer.byteLength
+  ) {
+    const transferFunction = view.getUint8(dfdByteOffset + 14);
+    const flags = view.getUint8(dfdByteOffset + 15);
+    return {
+      isSRGB: transferFunction === 2,
+      isPremultiplied: (flags & 1) !== 0,
+    };
+  }
+  const srgbFromFormat =
+    vkFormat === VK_FORMAT.R8G8B8A8_SRGB ||
+    vkFormat === VK_FORMAT.BC7_SRGB_BLOCK ||
+    vkFormat === VK_FORMAT.ETC2_R8G8B8A8_SRGB_BLOCK ||
+    vkFormat === VK_FORMAT.ASTC_4x4_SRGB_BLOCK ||
+    vkFormat === VK_FORMAT.UNDEFINED;
+  return { isSRGB: srgbFromFormat, isPremultiplied: false };
+}
 const LEVEL_INDEX_ENTRY_SIZE = 24;
 const textDecoder = new TextDecoder('utf-8');
 
@@ -92,6 +124,8 @@ export function parseKTX2(buffer: ArrayBuffer): KTX2Container {
   const faceCount = view.getUint32(36, true);
   const levelCount = view.getUint32(40, true);
   const supercompressionScheme = view.getUint32(44, true);
+  const dfdByteOffset = view.getUint32(48, true);
+  const dfdByteLength = view.getUint32(52, true);
   const kvdByteOffset = view.getUint32(56, true);
   const kvdByteLength = view.getUint32(60, true);
 
@@ -124,6 +158,7 @@ export function parseKTX2(buffer: ArrayBuffer): KTX2Container {
   }
 
   const orientation = parseKVDOrientation(buffer, view, kvdByteOffset, kvdByteLength);
+  const dfd = parseDFDMetadata(buffer, view, dfdByteOffset, dfdByteLength, vkFormat);
   if (
     orientation !== undefined &&
     (orientation.length >= 2 ? orientation[1] === 'u' : orientation === 'u') &&
@@ -143,6 +178,8 @@ export function parseKTX2(buffer: ArrayBuffer): KTX2Container {
     levels,
     data: buffer,
     ...(orientation !== undefined ? { orientation } : {}),
+    isSRGB: dfd.isSRGB,
+    isPremultiplied: dfd.isPremultiplied,
   };
 }
 

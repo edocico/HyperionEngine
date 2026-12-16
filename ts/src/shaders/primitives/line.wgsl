@@ -116,7 +116,7 @@ fn line_shade(in: VertexOutput) -> vec4f {
     // Read color from texture (with overflow support); packed index 0 is
     // white (sampleTierOrWhite). Only the colour is replaced here — the
     // stroke's coverage below still applies.
-    var color = sampleTierOrWhite(in);
+    var color = adjustSampledTexel(sampleTierOrWhite(applyNearestWrap(in)), in);
 
     // SDF dash pattern (if dashLen > 0)
     if (dashLen > 0.0) {
@@ -136,9 +136,10 @@ fn line_shade(in: VertexOutput) -> vec4f {
     // Centred on the edge: alpha is 0.5 exactly there, so the stroke keeps its
     // full width and every fragment of the quad has alpha >= 0.5 (the occluder
     // seed then covers the whole stroke).
-    color.a *= (1.0 - smoothstep(1.0 - edgeAA * 0.5, 1.0 + edgeAA * 0.5, edge)) * entityAlpha(in.entityIdx);
+    let coverage = (1.0 - smoothstep(1.0 - edgeAA * 0.5, 1.0 + edgeAA * 0.5, edge)) * entityAlpha(in.entityIdx);
+    let rgb = color.rgb * select(1.0, coverage, in.transparent != 0u);
 
-    return color;
+    return vec4f(rgb, color.a * coverage);
 }
 
 fn line_fs(in: VertexOutput) -> vec4f {
