@@ -23,15 +23,20 @@ fn quad_shade(in: VertexOutput) -> vec4f {
     let v1 = primParams[base + 3u];
     let hasRect = (u0 != 0.0) || (v0 != 0.0) || (u1 != 0.0) || (v1 != 0.0);
 
-    let texSize = f32(64u << min(in.texTier, 3u));
+    let res = resolveTexEntry(in.texPacked);
+    let texSize = select(
+        vec2f(f32(64u << min(res.physTier, 3u))),
+        vec2f(f32(max(res.width, 1u)), f32(max(res.height, 1u))),
+        res.physTier == TEX_STANDALONE_TIER,
+    );
     let spanU = select(1.0, abs(u1 - u0), hasRect);
     let spanV = select(1.0, abs(v1 - v0), hasRect);
-    let dxTex = duv_dx * vec2f(spanU * texSize, spanV * texSize);
-    let dyTex = duv_dy * vec2f(spanU * texSize, spanV * texSize);
+    let dxTex = duv_dx * vec2f(spanU * texSize.x, spanV * texSize.y);
+    let dyTex = duv_dy * vec2f(spanU * texSize.x, spanV * texSize.y);
     let rhoSq = max(dot(dxTex, dxTex), dot(dyTex, dyTex));
     var lod = select(0.0, max(0.0, 0.5 * log2(max(rhoSq, 1e-12))), in.isNearest == 0u);
     if (hasRect) {
-        let maxSubLod = max(0.0, floor(log2(max(min(spanU, spanV) * texSize, 1.0))));
+        let maxSubLod = max(0.0, floor(log2(max(min(spanU * texSize.x, spanV * texSize.y), 1.0))));
         lod = min(lod, maxSubLod);
     }
 
@@ -43,13 +48,13 @@ fn quad_shade(in: VertexOutput) -> vec4f {
 
         if (in.isNearest == 0u) {
             let halfTexel = 0.5 * exp2(lod) / texSize;
-            let loU = min(u0, u1) + halfTexel;
-            let hiU = max(u0, u1) - halfTexel;
+            let loU = min(u0, u1) + halfTexel.x;
+            let hiU = max(u0, u1) - halfTexel.x;
             if (hiU > loU) {
                 mappedU = clamp(mappedU, loU, hiU);
             }
-            let loV = min(v0, v1) + halfTexel;
-            let hiV = max(v0, v1) - halfTexel;
+            let loV = min(v0, v1) + halfTexel.y;
+            let hiV = max(v0, v1) - halfTexel.y;
             if (hiV > loV) {
                 mappedVTop = clamp(mappedVTop, loV, hiV);
             }

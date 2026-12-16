@@ -20,6 +20,7 @@ import {
   TEX_HANDLE_LAYER_MASK,
   TEX_HANDLE_NEAREST_BIT,
   TEX_HANDLE_OVERFLOW_BIT,
+  TEX_HANDLE_STANDALONE_TIER,
   TEX_HANDLE_TIER_MASK,
   TEX_HANDLE_TIER_SHIFT,
 } from './protocol.generated';
@@ -29,6 +30,12 @@ export const TIER_SIZES = [64, 128, 256, 512] as const;
 export const NUM_TIERS = TIER_SIZES.length;
 export const MAX_LAYERS_PER_TIER = 256;
 const OVERFLOW_TIER_FORMAT: GPUTextureFormat = 'rgba8unorm-srgb';
+
+const TEX_TABLE_BUCKETS = 9; // 0..3 primary, 4..7 overflow, 8 standalone
+const TEX_TABLE_ENTRY_WORDS = 4; // 16 bytes per TexTableEntry
+const TEX_TABLE_TOTAL_ENTRIES = TEX_TABLE_BUCKETS * MAX_LAYERS_PER_TIER; // 2304
+const TEX_TABLE_BYTES = TEX_TABLE_TOTAL_ENTRIES * TEX_TABLE_ENTRY_WORDS * 4; // 36,864 B
+const TEX_FLAG_TRACKED = 0x80000000;
 
 const GENERATION_MASK = TEX_HANDLE_GENERATION_MASK;
 const NEAREST_BIT = TEX_HANDLE_NEAREST_BIT;
@@ -321,9 +328,10 @@ interface SlotRecord {
   uvRect: UvRect;
   mipCount: number;
   baseHandle: TextureHandle;
+  samplerMode?: number;
 }
 
-/** Per-tier state for lazy allocation, generational free-list reuse, and mipmaps. */
+/** Per-tier state for lazy allocation, generational free-list reuse, defragmentation, and mipmaps. */
 interface TierState {
   size: number;
   format: GPUTextureFormat;
@@ -337,7 +345,12 @@ interface TierState {
   freeList: number[];
   generations: Uint16Array;
   slots: Array<SlotRecord | null>;
-  // Overflow (rgba8unorm for PNG/JPEG on compressed-primary devices)
+  logicalToPhysical: Int16Array;
+  physicalToLogical: Int16Array;
+  physicalNextFreeLayer: number;
+  physicalHighWaterLayer: number;
+  physicalFreeList: number[];
+  // Overflow (rgba8unorm-srgb for PNG/JPEG on compressed-primary devices)
   overflowTexture: GPUTexture | null;
   overflowView: GPUTextureView | null;
   overflowMipCount: number;
@@ -348,6 +361,11 @@ interface TierState {
   overflowFreeList: number[];
   overflowGenerations: Uint16Array;
   overflowSlots: Array<SlotRecord | null>;
+  overflowLogicalToPhysical: Int16Array;
+  overflowPhysicalToLogical: Int16Array;
+  overflowPhysicalNextFreeLayer: number;
+  overflowPhysicalHighWaterLayer: number;
+  overflowPhysicalFreeList: number[];
 }
 
 function normalizeOptions(
@@ -410,6 +428,8 @@ export class TextureManager {
   private readonly bitmapCache = new Map<string, ImageBitmap>();
   private readonly zeroBuffers = new Map<number, Uint8Array<ArrayBuffer>>();
   private readonly standaloneTextures = new Set<StandaloneTexture>();
+  private readonly texTableData = new Uint32Array(TEX_TABLE_TOTAL_ENTRIES * TEX_TABLE_ENTRY_WORDS);
+  private texTableBuffer: GPUBuffer | null = null;
   private loaded = 0;
   private total = 0;
   private _stateSeq = 0;
@@ -472,6 +492,11 @@ export class TextureManager {
         freeList: [],
         generations: new Uint16Array(MAX_LAYERS_PER_TIER),
         slots: new Array<SlotRecord | null>(MAX_LAYERS_PER_TIER).fill(null),
+        logicalToPhysical: new Int16Array(MAX_LAYERS_PER_TIER).fill(-1),
+        physicalToLogical: new Int16Array(MAX_LAYERS_PER_TIER).fill(-1),
+        physicalNextFreeLayer: 0,
+        physicalHighWaterLayer: 0,
+        physicalFreeList: [],
         overflowTexture: null,
         overflowView: null,
         overflowMipCount: overflowMips,
@@ -482,7 +507,74 @@ export class TextureManager {
         overflowFreeList: [],
         overflowGenerations: new Uint16Array(MAX_LAYERS_PER_TIER),
         overflowSlots: new Array<SlotRecord | null>(MAX_LAYERS_PER_TIER).fill(null),
+        overflowLogicalToPhysical: new Int16Array(MAX_LAYERS_PER_TIER).fill(-1),
+        overflowPhysicalToLogical: new Int16Array(MAX_LAYERS_PER_TIER).fill(-1),
+        overflowPhysicalNextFreeLayer: 0,
+        overflowPhysicalHighWaterLayer: 0,
+        overflowPhysicalFreeList: [],
       });
+    }
+
+    if (typeof device.createBuffer === 'function' && typeof device.queue?.writeBuffer === 'function') {
+      const storageUsage = typeof GPUBufferUsage !== 'undefined'
+        ? (GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST)
+        : (0x80 | 0x08);
+      this.texTableBuffer = device.createBuffer({
+        label: 'tex-table',
+        size: TEX_TABLE_BYTES,
+        usage: storageUsage,
+      });
+      device.queue.writeBuffer(this.texTableBuffer, 0, this.texTableData);
+    }
+  }
+
+  /** Returns the GPU storage buffer backing the 2304-entry `texTable`, or `null` in minimal mocks. */
+  getTexTableBuffer(): GPUBuffer | null {
+    return this.texTableBuffer;
+  }
+
+  private texTableBucket(tier: number, overflow: boolean): number {
+    if (tier === TEX_HANDLE_STANDALONE_TIER) return 8;
+    return overflow ? 4 + tier : tier;
+  }
+
+  private writeTexTableEntry(
+    bucket: number,
+    slot: number,
+    opts: {
+      physLayer: number;
+      physTier: number;
+      overflow: boolean;
+      samplerMode: number;
+      linear: boolean;
+      generation: number;
+      standaloneSlot: number;
+      width: number;
+      height: number;
+      tracked: boolean;
+    },
+  ): void {
+    const wordOff = (bucket * MAX_LAYERS_PER_TIER + (slot & 0xFF)) * TEX_TABLE_ENTRY_WORDS;
+    const flags =
+      ((opts.tracked ? TEX_FLAG_TRACKED : 0)
+        | ((opts.standaloneSlot & 0x1F) << 19)
+        | ((opts.generation & GENERATION_MASK) << 8)
+        | ((opts.linear ? 1 : 0) << 7)
+        | ((opts.samplerMode & 0x7) << 4)
+        | ((opts.overflow ? 1 : 0) << 3)
+        | (opts.physTier & 0x7)) >>> 0;
+    this.texTableData[wordOff] = opts.physLayer >>> 0;
+    this.texTableData[wordOff + 1] = flags;
+    this.texTableData[wordOff + 2] = opts.width >>> 0;
+    this.texTableData[wordOff + 3] = opts.height >>> 0;
+    if (this.texTableBuffer && typeof this.device.queue?.writeBuffer === 'function') {
+      this.device.queue.writeBuffer(
+        this.texTableBuffer,
+        wordOff * 4,
+        this.texTableData,
+        wordOff,
+        TEX_TABLE_ENTRY_WORDS,
+      );
     }
   }
 
@@ -627,7 +719,7 @@ export class TextureManager {
         (isCompressed ? 0 : GPUTextureUsage.RENDER_ATTACHMENT),
     });
 
-    const highWater = Math.max(1, overflow ? state.overflowNextFreeLayer : state.nextFreeLayer);
+    const highWater = Math.max(1, overflow ? state.overflowPhysicalNextFreeLayer : state.physicalNextFreeLayer);
     const layersToCopy = Math.min(highWater, allocated);
     const encoder = this.device.createCommandEncoder();
     for (let mip = 0; mip < currentMips; mip++) {
@@ -644,10 +736,12 @@ export class TextureManager {
       gen.beginBatch();
       gen.generateLayer(encoder, newTexture, 0, targetMips, size, size, size, size, format);
       const slots = overflow ? state.overflowSlots : state.slots;
-      for (let layer = 1; layer < highWater; layer++) {
-        const rec = slots[layer];
+      const p2l = overflow ? state.overflowPhysicalToLogical : state.physicalToLogical;
+      for (let physLayer = 1; physLayer < highWater; physLayer++) {
+        const logical = p2l[physLayer];
+        const rec = logical >= 0 ? slots[logical] : null;
         if (rec) {
-          gen.generateLayer(encoder, newTexture, layer, targetMips, rec.width, rec.height, size, size, format);
+          gen.generateLayer(encoder, newTexture, physLayer, targetMips, rec.width, rec.height, size, size, format);
           rec.mipCount = targetMips;
         }
       }
@@ -668,47 +762,75 @@ export class TextureManager {
   }
 
   /**
-   * Allocate a reusable layer slot in primary or overflow array of `tierIdx`.
-   * Reuses entries from `freeList` before bumping `nextFreeLayer` and growing capacity.
+   * Allocate a logical slot (`layer` encoded in caller TextureHandle) and a physical
+   * GPU array slice (`physLayer`, movable during defragmentation).
    */
-  private allocateLayer(tierIdx: number, overflow: boolean): { layer: number; reused: boolean } {
+  private allocateLayer(
+    tierIdx: number,
+    overflow: boolean,
+  ): { layer: number; physLayer: number; reused: boolean } {
     const state = this.tiers[tierIdx];
     const freeList = overflow ? state.overflowFreeList : state.freeList;
-    if (freeList.length > 0) {
-      const reusedLayer = freeList.pop()!;
-      if (overflow) {
-        state.overflowActiveLayers++;
-      } else {
-        state.activeLayers++;
-      }
-      return { layer: reusedLayer, reused: true };
-    }
+    const physFreeList = overflow ? state.overflowPhysicalFreeList : state.physicalFreeList;
+    const l2p = overflow ? state.overflowLogicalToPhysical : state.logicalToPhysical;
+    const p2l = overflow ? state.overflowPhysicalToLogical : state.physicalToLogical;
 
-    if (overflow) {
+    let logicalSlot: number;
+    if (freeList.length > 0) {
+      logicalSlot = freeList.pop()!;
+    } else if (overflow) {
       this.ensureOverflowCapacity(tierIdx, state.overflowNextFreeLayer + 1);
-      const layer = state.overflowNextFreeLayer;
-      if (layer >= MAX_LAYERS_PER_TIER) {
+      logicalSlot = state.overflowNextFreeLayer;
+      if (logicalSlot >= MAX_LAYERS_PER_TIER) {
         throw new Error(`Overflow tier ${tierIdx} (${state.size}px) is full`);
       }
       state.overflowNextFreeLayer++;
-      state.overflowActiveLayers++;
-      const reused = layer < state.overflowHighWaterLayer;
-      if (!reused) state.overflowHighWaterLayer = layer + 1;
-      return { layer, reused };
+      if (logicalSlot >= state.overflowHighWaterLayer) state.overflowHighWaterLayer = logicalSlot + 1;
+    } else {
+      this.ensureTierCapacity(tierIdx, state.nextFreeLayer + 1);
+      logicalSlot = state.nextFreeLayer;
+      if (logicalSlot >= MAX_LAYERS_PER_TIER) {
+        throw new Error(
+          `Tier ${tierIdx} (${state.size}px) is full — max ${MAX_LAYERS_PER_TIER} layers`,
+        );
+      }
+      state.nextFreeLayer++;
+      if (logicalSlot >= state.highWaterLayer) state.highWaterLayer = logicalSlot + 1;
     }
 
-    this.ensureTierCapacity(tierIdx, state.nextFreeLayer + 1);
-    const layer = state.nextFreeLayer;
-    if (layer >= MAX_LAYERS_PER_TIER) {
-      throw new Error(
-        `Tier ${tierIdx} (${state.size}px) is full — max ${MAX_LAYERS_PER_TIER} layers`,
-      );
+    let physLayer: number;
+    let reused: boolean;
+    if (physFreeList.length > 0) {
+      physLayer = physFreeList.pop()!;
+      reused = true;
+    } else if (overflow) {
+      this.ensureOverflowCapacity(tierIdx, state.overflowPhysicalNextFreeLayer + 1);
+      physLayer = state.overflowPhysicalNextFreeLayer;
+      if (physLayer >= MAX_LAYERS_PER_TIER) {
+        throw new Error(`Overflow tier ${tierIdx} (${state.size}px) physical storage is full`);
+      }
+      state.overflowPhysicalNextFreeLayer++;
+      reused = physLayer < state.overflowPhysicalHighWaterLayer;
+      if (!reused) state.overflowPhysicalHighWaterLayer = physLayer + 1;
+    } else {
+      this.ensureTierCapacity(tierIdx, state.physicalNextFreeLayer + 1);
+      physLayer = state.physicalNextFreeLayer;
+      if (physLayer >= MAX_LAYERS_PER_TIER) {
+        throw new Error(`Tier ${tierIdx} (${state.size}px) physical storage is full`);
+      }
+      state.physicalNextFreeLayer++;
+      reused = physLayer < state.physicalHighWaterLayer;
+      if (!reused) state.physicalHighWaterLayer = physLayer + 1;
     }
-    state.nextFreeLayer++;
-    state.activeLayers++;
-    const reused = layer < state.highWaterLayer;
-    if (!reused) state.highWaterLayer = layer + 1;
-    return { layer, reused };
+
+    if (overflow) {
+      state.overflowActiveLayers++;
+    } else {
+      state.activeLayers++;
+    }
+    l2p[logicalSlot] = physLayer;
+    p2l[physLayer] = logicalSlot;
+    return { layer: logicalSlot, physLayer, reused };
   }
 
   /**
@@ -756,9 +878,9 @@ export class TextureManager {
     return this._nearestSampler;
   }
 
-  /** High-water mark of layers in a tier (including reserved layer 0). */
+  /** High-water mark of physical layers in a tier (including reserved layer 0). */
   getLayerCount(tier: number): number {
-    return this.tiers[tier].nextFreeLayer;
+    return this.tiers[tier].physicalNextFreeLayer;
   }
 
   /** Number of currently active (loaded, non-unloaded) layers in a tier (excluding layer 0). */
@@ -771,9 +893,9 @@ export class TextureManager {
     return this.tiers[tierIdx].allocatedLayers;
   }
 
-  /** High-water mark of layers in a tier's overflow array (including reserved layer 0). */
+  /** High-water mark of physical layers in a tier's overflow array (including reserved layer 0). */
   getOverflowLayerCount(tier: number): number {
-    return this.tiers[tier].overflowNextFreeLayer;
+    return this.tiers[tier].overflowPhysicalNextFreeLayer;
   }
 
   /** Number of currently active layers in a tier's overflow array (excluding layer 0). */
@@ -892,6 +1014,10 @@ export class TextureManager {
         state.overflowNextFreeLayer = 1;
         state.overflowHighWaterLayer = 1;
       }
+      if (state.overflowPhysicalNextFreeLayer === 0) {
+        state.overflowPhysicalNextFreeLayer = 1;
+        state.overflowPhysicalHighWaterLayer = 1;
+      }
     } else if (oldTexture !== null && oldAllocatedLayers > 0) {
       const encoder = this.device.createCommandEncoder();
       for (let mip = 0; mip < mips; mip++) {
@@ -961,6 +1087,10 @@ export class TextureManager {
         state.nextFreeLayer = 1;
         state.highWaterLayer = 1;
       }
+      if (state.physicalNextFreeLayer === 0) {
+        state.physicalNextFreeLayer = 1;
+        state.physicalHighWaterLayer = 1;
+      }
     } else if (oldTexture !== null && oldAllocatedLayers > 0) {
       const encoder = this.device.createCommandEncoder();
       for (let mip = 0; mip < mips; mip++) {
@@ -1013,7 +1143,29 @@ export class TextureManager {
     }
 
     slots[layer] = null;
-    gens[layer] = (gens[layer] + 1) & GENERATION_MASK;
+    const nextGen = (gens[layer] + 1) & GENERATION_MASK;
+    gens[layer] = nextGen;
+
+    const l2p = overflow ? state.overflowLogicalToPhysical : state.logicalToPhysical;
+    const p2l = overflow ? state.overflowPhysicalToLogical : state.physicalToLogical;
+    const physLayer = l2p[layer];
+    l2p[layer] = -1;
+    if (physLayer >= 1) {
+      p2l[physLayer] = -1;
+    }
+
+    this.writeTexTableEntry(this.texTableBucket(tier, overflow), layer, {
+      physLayer: 0,
+      physTier: tier,
+      overflow,
+      samplerMode: 0,
+      linear: false,
+      generation: nextGen,
+      standaloneSlot: 0,
+      width: 0,
+      height: 0,
+      tracked: true,
+    });
 
     if (overflow) {
       state.overflowActiveLayers = Math.max(0, state.overflowActiveLayers - 1);
@@ -1024,6 +1176,17 @@ export class TextureManager {
       if (state.overflowFreeList.length > 0) {
         state.overflowFreeList = state.overflowFreeList.filter((l) => l < state.overflowNextFreeLayer);
       }
+      if (physLayer >= 1) {
+        state.overflowPhysicalFreeList.push(physLayer);
+        while (state.overflowPhysicalNextFreeLayer > 1 && state.overflowPhysicalToLogical[state.overflowPhysicalNextFreeLayer - 1] === -1) {
+          state.overflowPhysicalNextFreeLayer--;
+        }
+        if (state.overflowPhysicalFreeList.length > 0) {
+          state.overflowPhysicalFreeList = state.overflowPhysicalFreeList.filter(
+            (p) => p < state.overflowPhysicalNextFreeLayer,
+          );
+        }
+      }
     } else {
       state.activeLayers = Math.max(0, state.activeLayers - 1);
       state.freeList.push(layer);
@@ -1033,9 +1196,98 @@ export class TextureManager {
       if (state.freeList.length > 0) {
         state.freeList = state.freeList.filter((l) => l < state.nextFreeLayer);
       }
+      if (physLayer >= 1) {
+        state.physicalFreeList.push(physLayer);
+        while (state.physicalNextFreeLayer > 1 && state.physicalToLogical[state.physicalNextFreeLayer - 1] === -1) {
+          state.physicalNextFreeLayer--;
+        }
+        if (state.physicalFreeList.length > 0) {
+          state.physicalFreeList = state.physicalFreeList.filter((p) => p < state.physicalNextFreeLayer);
+        }
+      }
     }
     this._stateSeq++;
     return true;
+  }
+
+  /**
+   * Compact sparse physical layers `[1 .. physicalNextFreeLayer - 1]` down into
+   * dense `[1 .. activeLayers]` inside the current array texture and update
+   * `texTable[logicalSlot].physLayer` so caller handles stay immutable.
+   */
+  private compactPhysicalLayers(tierIdx: number, overflow: boolean): boolean {
+    const state = this.tiers[tierIdx];
+    const active = overflow ? state.overflowActiveLayers : state.activeLayers;
+    const texture = overflow ? state.overflowTexture : state.texture;
+    const highWater = overflow ? state.overflowPhysicalNextFreeLayer : state.physicalNextFreeLayer;
+    if (active <= 0 || texture === null || highWater <= active + 1) return false;
+
+    const l2p = overflow ? state.overflowLogicalToPhysical : state.logicalToPhysical;
+    const p2l = overflow ? state.overflowPhysicalToLogical : state.physicalToLogical;
+    const slots = overflow ? state.overflowSlots : state.slots;
+    const gens = overflow ? state.overflowGenerations : state.generations;
+    const format = overflow ? OVERFLOW_TIER_FORMAT : state.format;
+    const isCompressed = isCompressedFormat(format);
+    const mips = overflow ? state.overflowMipCount : state.mipCount;
+    const size = state.size;
+    const bucket = this.texTableBucket(tierIdx, overflow);
+
+    const moves: Array<{ dst: number; src: number; logical: number }> = [];
+    let dst = 1;
+    let src = highWater - 1;
+    while (dst < src) {
+      while (dst < src && p2l[dst] !== -1) dst++;
+      while (dst < src && p2l[src] === -1) src--;
+      if (dst >= src) break;
+      const logical = p2l[src];
+      l2p[logical] = dst;
+      p2l[dst] = logical;
+      p2l[src] = -1;
+      moves.push({ dst, src, logical });
+      dst++;
+      src--;
+    }
+
+    if (moves.length > 0) {
+      const encoder = this.device.createCommandEncoder();
+      for (const m of moves) {
+        for (let mip = 0; mip < mips; mip++) {
+          const mipSize = mipCopyExtent(size, mip, isCompressed);
+          encoder.copyTextureToTexture(
+            { texture, mipLevel: mip, origin: { x: 0, y: 0, z: m.src } },
+            { texture, mipLevel: mip, origin: { x: 0, y: 0, z: m.dst } },
+            { width: mipSize, height: mipSize, depthOrArrayLayers: 1 },
+          );
+        }
+        const rec = slots[m.logical];
+        if (rec) {
+          this.writeTexTableEntry(bucket, m.logical, {
+            physLayer: m.dst,
+            physTier: tierIdx,
+            overflow,
+            samplerMode: rec.samplerMode ?? 0,
+            linear: false,
+            generation: gens[m.logical],
+            standaloneSlot: 0,
+            width: rec.width,
+            height: rec.height,
+            tracked: true,
+          });
+        }
+      }
+      this.device.queue.submit([encoder.finish()]);
+    }
+
+    if (overflow) {
+      state.overflowPhysicalNextFreeLayer = active + 1;
+      state.overflowPhysicalHighWaterLayer = active + 1;
+      state.overflowPhysicalFreeList.length = 0;
+    } else {
+      state.physicalNextFreeLayer = active + 1;
+      state.physicalHighWaterLayer = active + 1;
+      state.physicalFreeList.length = 0;
+    }
+    return moves.length > 0;
   }
 
   /**
@@ -1064,9 +1316,15 @@ export class TextureManager {
           state.nextFreeLayer = 0;
           state.highWaterLayer = 0;
           state.freeList.length = 0;
+          state.logicalToPhysical.fill(-1);
+          state.physicalToLogical.fill(-1);
+          state.physicalNextFreeLayer = 0;
+          state.physicalHighWaterLayer = 0;
+          state.physicalFreeList.length = 0;
           changed++;
         } else {
-          const targetAlloc = smallestGrowthStep(state.nextFreeLayer);
+          const defragged = this.compactPhysicalLayers(tierIdx, false);
+          const targetAlloc = smallestGrowthStep(state.physicalNextFreeLayer);
           if (targetAlloc < state.allocatedLayers && state.texture !== null) {
             const oldTexture = state.texture;
             const mips = state.mipCount;
@@ -1086,7 +1344,7 @@ export class TextureManager {
               encoder.copyTextureToTexture(
                 { texture: oldTexture, mipLevel: mip, origin: { x: 0, y: 0, z: 0 } },
                 { texture: newTexture, mipLevel: mip, origin: { x: 0, y: 0, z: 0 } },
-                { width: mipSize, height: mipSize, depthOrArrayLayers: state.nextFreeLayer },
+                { width: mipSize, height: mipSize, depthOrArrayLayers: state.physicalNextFreeLayer },
               );
             }
             this.device.queue.submit([encoder.finish()]);
@@ -1094,6 +1352,8 @@ export class TextureManager {
             state.texture = newTexture;
             state.view = newTexture.createView({ dimension: '2d-array' });
             state.allocatedLayers = targetAlloc;
+            changed++;
+          } else if (defragged) {
             changed++;
           }
         }
@@ -1109,9 +1369,15 @@ export class TextureManager {
           state.overflowNextFreeLayer = 0;
           state.overflowHighWaterLayer = 0;
           state.overflowFreeList.length = 0;
+          state.overflowLogicalToPhysical.fill(-1);
+          state.overflowPhysicalToLogical.fill(-1);
+          state.overflowPhysicalNextFreeLayer = 0;
+          state.overflowPhysicalHighWaterLayer = 0;
+          state.overflowPhysicalFreeList.length = 0;
           changed++;
         } else {
-          const targetAlloc = smallestGrowthStep(state.overflowNextFreeLayer);
+          const defragged = this.compactPhysicalLayers(tierIdx, true);
+          const targetAlloc = smallestGrowthStep(state.overflowPhysicalNextFreeLayer);
           if (targetAlloc < state.overflowAllocatedLayers && state.overflowTexture !== null) {
             const oldTexture = state.overflowTexture;
             const mips = state.overflowMipCount;
@@ -1131,7 +1397,7 @@ export class TextureManager {
               encoder.copyTextureToTexture(
                 { texture: oldTexture, mipLevel: mip, origin: { x: 0, y: 0, z: 0 } },
                 { texture: newTexture, mipLevel: mip, origin: { x: 0, y: 0, z: 0 } },
-                { width: mipSize, height: mipSize, depthOrArrayLayers: state.overflowNextFreeLayer },
+                { width: mipSize, height: mipSize, depthOrArrayLayers: state.overflowPhysicalNextFreeLayer },
               );
             }
             this.device.queue.submit([encoder.finish()]);
@@ -1139,6 +1405,8 @@ export class TextureManager {
             state.overflowTexture = newTexture;
             state.overflowView = newTexture.createView({ dimension: '2d-array' });
             state.overflowAllocatedLayers = targetAlloc;
+            changed++;
+          } else if (defragged) {
             changed++;
           }
         }
@@ -1432,7 +1700,7 @@ export class TextureManager {
       if (cell.sw <= 0 || cell.sh <= 0 || cell.sw > tierSize || cell.sh > tierSize) {
         throw new Error(`Invalid tile dimensions (${cell.sw}x${cell.sh}) for tier ${tierIdx} (${tierSize}px)`);
       }
-      const { layer, reused } = this.allocateLayer(tierIdx, useOverflow);
+      const { layer, physLayer, reused } = this.allocateLayer(tierIdx, useOverflow);
       const state = this.tiers[tierIdx];
       const targetTex = useOverflow ? state.overflowTexture! : state.texture!;
       const format = useOverflow ? OVERFLOW_TIER_FORMAT : state.format;
@@ -1440,16 +1708,17 @@ export class TextureManager {
       const slots = useOverflow ? state.overflowSlots : state.slots;
       const mips = useOverflow ? state.overflowMipCount : state.mipCount;
 
-      this.clearLayerIfPartialReuse(targetTex, format, tierSize, layer, reused, cell.sw, cell.sh);
+      this.clearLayerIfPartialReuse(targetTex, format, tierSize, physLayer, reused, cell.sw, cell.sh);
 
       this.device.queue.copyExternalImageToTexture(
         { source: crop },
-        { texture: targetTex, origin: { x: 0, y: 0, z: layer } },
+        { texture: targetTex, origin: { x: 0, y: 0, z: physLayer } },
         { width: cell.sw, height: cell.sh },
       );
 
-      this.premultiplyAndGenerateMips(targetTex, format, tierSize, layer, cell.sw, cell.sh, mips, true);
+      this.premultiplyAndGenerateMips(targetTex, format, tierSize, physLayer, cell.sw, cell.sh, mips, true);
 
+      const samplerMode = opts?.filter === 'nearest' ? 1 : 0;
       const handle = packTextureIndex(
         tierIdx,
         layer,
@@ -1467,7 +1736,20 @@ export class TextureManager {
         uvRect: cell.uvRect,
         mipCount: mips,
         baseHandle: handle,
+        samplerMode,
       };
+      this.writeTexTableEntry(this.texTableBucket(tierIdx, useOverflow), layer, {
+        physLayer,
+        physTier: tierIdx,
+        overflow: useOverflow,
+        samplerMode,
+        linear: false,
+        generation: gens[layer],
+        standaloneSlot: 0,
+        width: cell.sw,
+        height: cell.sh,
+        tracked: true,
+      });
       this._stateSeq++;
       return {
         handle,
@@ -1827,9 +2109,10 @@ export class TextureManager {
     }
 
     let layer: number;
+    let physLayer: number;
     let reused: boolean;
     try {
-      ({ layer, reused } = this.allocateLayer(actualTier, isOverflow));
+      ({ layer, physLayer, reused } = this.allocateLayer(actualTier, isOverflow));
     } catch (err) {
       bitmap.close();
       throw err;
@@ -1846,7 +2129,7 @@ export class TextureManager {
       targetTexture,
       format,
       state.size,
-      layer,
+      physLayer,
       reused,
       bitmap.width,
       bitmap.height,
@@ -1854,7 +2137,7 @@ export class TextureManager {
 
     this.device.queue.copyExternalImageToTexture(
       { source: bitmap },
-      { texture: targetTexture, origin: { x: 0, y: 0, z: layer } },
+      { texture: targetTexture, origin: { x: 0, y: 0, z: physLayer } },
       { width: bitmap.width, height: bitmap.height },
     );
 
@@ -1862,7 +2145,7 @@ export class TextureManager {
       targetTexture,
       format,
       state.size,
-      layer,
+      physLayer,
       bitmap.width,
       bitmap.height,
       mips,
@@ -1876,6 +2159,7 @@ export class TextureManager {
     }
 
     const generation = gens[layer];
+    const samplerMode = options.filter === 'nearest' ? 1 : 0;
     const baseHandle = packTextureIndex(actualTier, layer, isOverflow, false, generation);
     slots[layer] = {
       cacheKey: options.cacheKey,
@@ -1886,7 +2170,20 @@ export class TextureManager {
       uvRect,
       mipCount: mips,
       baseHandle,
+      samplerMode,
     };
+    this.writeTexTableEntry(this.texTableBucket(actualTier, isOverflow), layer, {
+      physLayer,
+      physTier: actualTier,
+      overflow: isOverflow,
+      samplerMode,
+      linear: false,
+      generation,
+      standaloneSlot: 0,
+      width: uploadedWidth,
+      height: uploadedHeight,
+      tracked: true,
+    });
 
     this.cache.set(options.cacheKey, baseHandle);
     this._stateSeq++;
@@ -1921,6 +2218,7 @@ export class TextureManager {
     job: FetchJob,
     actualTier: number,
     layer: number,
+    physLayer: number,
     isOverflow: boolean,
     width: number,
     height: number,
@@ -1935,6 +2233,7 @@ export class TextureManager {
       ? [0, 0, width / tierSize, height / tierSize]
       : [0, 0, 1, 1];
     const generation = gens[layer];
+    const samplerMode = options.filter === 'nearest' ? 1 : 0;
     const baseHandle = packTextureIndex(actualTier, layer, isOverflow, false, generation);
     slots[layer] = {
       cacheKey: options.cacheKey,
@@ -1945,7 +2244,20 @@ export class TextureManager {
       uvRect,
       mipCount,
       baseHandle,
+      samplerMode,
     };
+    this.writeTexTableEntry(this.texTableBucket(actualTier, isOverflow), layer, {
+      physLayer,
+      physTier: actualTier,
+      overflow: isOverflow,
+      samplerMode,
+      linear: false,
+      generation,
+      standaloneSlot: 0,
+      width,
+      height,
+      tracked: true,
+    });
     this.cache.set(options.cacheKey, baseHandle);
     this._stateSeq++;
     this.loaded++;
@@ -1983,29 +2295,29 @@ export class TextureManager {
       if (target === 'rgba8' && options.mipmaps) {
         this.enableTierMipmaps(actualTier, false);
       }
-      const { layer, reused } = this.allocateLayer(actualTier, false);
+      const { layer, physLayer, reused } = this.allocateLayer(actualTier, false);
       this.clearLayerIfPartialReuse(
         state.texture!,
         state.format,
         state.size,
-        layer,
+        physLayer,
         reused,
         result.width,
         result.height,
       );
-      this.writeKtx2Level(state.texture!, layer, 0, result.width, result.height, target, result.data);
+      this.writeKtx2Level(state.texture!, physLayer, 0, result.width, result.height, target, result.data);
 
       let reportedMipCount = 1;
       if (target === 'rgba8' && state.mipCount > 1) {
         const encoder = this.device.createCommandEncoder();
         const gen = this.getMipmapGenerator();
         gen.beginBatch();
-        gen.generateLayer(encoder, state.texture!, layer, state.mipCount, result.width, result.height, state.size, state.size, state.format);
+        gen.generateLayer(encoder, state.texture!, physLayer, state.mipCount, result.width, result.height, state.size, state.size, state.format);
         this.device.queue.submit([encoder.finish()]);
         reportedMipCount = state.mipCount;
       }
 
-      this.finalizeKtx2Upload(job, actualTier, layer, false, result.width, result.height, reportedMipCount);
+      this.finalizeKtx2Upload(job, actualTier, layer, physLayer, false, result.width, result.height, reportedMipCount);
       return;
     }
 
@@ -2051,7 +2363,7 @@ export class TextureManager {
       this.enableTierMipmaps(actualTier, isOverflow);
     }
 
-    const { layer, reused } = this.allocateLayer(actualTier, isOverflow);
+    const { layer, physLayer, reused } = this.allocateLayer(actualTier, isOverflow);
     const targetTexture = isOverflow ? state.overflowTexture! : state.texture!;
     const tierMips = isOverflow ? state.overflowMipCount : state.mipCount;
 
@@ -2059,7 +2371,7 @@ export class TextureManager {
       targetTexture,
       targetFormat,
       state.size,
-      layer,
+      physLayer,
       reused,
       container.pixelWidth,
       container.pixelHeight,
@@ -2071,7 +2383,7 @@ export class TextureManager {
       const levelData = new Uint8Array(arrayBuffer, level.offset, level.length);
       this.writeKtx2Level(
         targetTexture,
-        layer,
+        physLayer,
         mip,
         container.pixelWidth,
         container.pixelHeight,
@@ -2085,7 +2397,7 @@ export class TextureManager {
       const encoder = this.device.createCommandEncoder();
       const gen = this.getMipmapGenerator();
       gen.beginBatch();
-      gen.generateLayer(encoder, targetTexture, layer, tierMips, container.pixelWidth, container.pixelHeight, state.size, state.size, targetFormat);
+      gen.generateLayer(encoder, targetTexture, physLayer, tierMips, container.pixelWidth, container.pixelHeight, state.size, state.size, targetFormat);
       this.device.queue.submit([encoder.finish()]);
       reportedMipCount = tierMips;
     }
@@ -2094,6 +2406,7 @@ export class TextureManager {
       job,
       actualTier,
       layer,
+      physLayer,
       isOverflow,
       container.pixelWidth,
       container.pixelHeight,
@@ -2118,7 +2431,15 @@ export class TextureManager {
       state.overflowSlots.fill(null);
       state.freeList.length = 0;
       state.overflowFreeList.length = 0;
+      state.logicalToPhysical.fill(-1);
+      state.physicalToLogical.fill(-1);
+      state.physicalFreeList.length = 0;
+      state.overflowLogicalToPhysical.fill(-1);
+      state.overflowPhysicalToLogical.fill(-1);
+      state.overflowPhysicalFreeList.length = 0;
     }
+    this.texTableBuffer?.destroy();
+    this.texTableBuffer = null;
     for (const tex of this.standaloneTextures) {
       tex.texture.destroy();
     }

@@ -28,25 +28,34 @@ export function primitiveGroup0LayoutEntries(): GPUBindGroupLayoutEntry[] {
 /** The pool buffers group 0 binds after the camera uniform, in binding order. */
 export const PRIMITIVE_GROUP0_BUFFERS = ['entity-transforms', 'visible-indices', 'tex-indices', 'render-meta', 'prim-params'] as const;
 
-/** Group-1 resources the prelude declares, in binding order: tier0-3, linear sampler, ovf0-3, nearest sampler. */
+/** Group-1 resources the prelude declares, in binding order: tier0-3, linear sampler, ovf0-3, nearest sampler, texTable. */
 const GROUP1 = [
   'tier0', 'tier1', 'tier2', 'tier3', 'texSampler',
   'ovf0', 'ovf1', 'ovf2', 'ovf3', 'texSamplerNearest',
+  'tex-table',
 ] as const;
 
 const isSamplerEntry = (name: (typeof GROUP1)[number]): boolean =>
   name === 'texSampler' || name === 'texSamplerNearest';
 
+const isBufferEntry = (name: (typeof GROUP1)[number]): boolean =>
+  name === 'tex-table';
+
 /**
  * The group-1 layout the prelude declares: four texture tiers, the linear
- * sampler, four overflow tiers, and the nearest sampler. All primitive pipelines
- * share it, whether or not the shader samples a texture, and so does
- * LightAccumStage's light pipeline (round step 8: a sprite light's cookie).
+ * sampler, four overflow tiers, the nearest sampler, and the texTable indirection
+ * storage buffer. All primitive pipelines share it, and so does LightAccumStage.
  */
 export function textureTierLayoutEntries(): GPUBindGroupLayoutEntry[] {
-  return GROUP1.map((name, binding): GPUBindGroupLayoutEntry => isSamplerEntry(name)
-    ? { binding, visibility: GPUShaderStage.FRAGMENT, sampler: {} }
-    : { binding, visibility: GPUShaderStage.FRAGMENT, texture: { viewDimension: '2d-array' } });
+  return GROUP1.map((name, binding): GPUBindGroupLayoutEntry => {
+    if (isSamplerEntry(name)) {
+      return { binding, visibility: GPUShaderStage.FRAGMENT, sampler: {} };
+    }
+    if (isBufferEntry(name)) {
+      return { binding, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } };
+    }
+    return { binding, visibility: GPUShaderStage.FRAGMENT, texture: { viewDimension: '2d-array' } };
+  });
 }
 
 /**
@@ -61,24 +70,30 @@ export function textureTierLayoutEntries(): GPUBindGroupLayoutEntry[] {
  */
 export class TextureTierBinding {
   private group: GPUBindGroup | null = null;
-  private builtFrom: Array<GPUTextureView | GPUSampler> = [];
+  private builtFrom: Array<GPUTextureView | GPUSampler | GPUBuffer> = [];
 
   constructor(private readonly layout: GPUBindGroupLayout) {}
 
   /**
-   * The bind group for the pool's current views: null only until a call finds
-   * all ten at once; after that, while any is missing, the last group built.
+   * The bind group for the pool's current views/buffers: null only until a call
+   * finds all Group 1 entries at once; after that, while any is missing, the last group built.
    */
   current(device: GPUDevice, resources: ResourcePool): GPUBindGroup | null {
-    const views = GROUP1.map((name) =>
-      isSamplerEntry(name) ? resources.getSampler(name) : resources.getTextureView(name));
-    if (views.some((v) => !v)) return this.group;
-    const resolved = views as Array<GPUTextureView | GPUSampler>;
+    const resolvedOrNull = GROUP1.map((name): GPUTextureView | GPUSampler | GPUBuffer | undefined => {
+      if (isSamplerEntry(name)) return resources.getSampler(name);
+      if (isBufferEntry(name)) return resources.getBuffer(name);
+      return resources.getTextureView(name);
+    });
+    if (resolvedOrNull.some((v) => !v)) return this.group;
+    const resolved = resolvedOrNull as Array<GPUTextureView | GPUSampler | GPUBuffer>;
     if (this.group && resolved.every((v, i) => v === this.builtFrom[i])) return this.group;
 
     this.group = device.createBindGroup({
       layout: this.layout,
-      entries: resolved.map((resource, binding) => ({ binding, resource })),
+      entries: resolved.map((resource, binding) => ({
+        binding,
+        resource: isBufferEntry(GROUP1[binding]) ? { buffer: resource as GPUBuffer } : (resource as GPUTextureView | GPUSampler),
+      })),
     });
     this.builtFrom = resolved;
     return this.group;

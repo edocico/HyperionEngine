@@ -32,12 +32,19 @@ struct CameraUniform {
 @group(1) @binding(2) var tier2Tex: texture_2d_array<f32>;
 @group(1) @binding(3) var tier3Tex: texture_2d_array<f32>;
 @group(1) @binding(4) var texSampler: sampler;
-// Overflow tiers (rgba8unorm, for mixed-mode dev)
+// Overflow tiers (rgba8unorm-srgb, for mixed-mode / uncompressed assets)
 @group(1) @binding(5) var ovf0Tex: texture_2d_array<f32>;
 @group(1) @binding(6) var ovf1Tex: texture_2d_array<f32>;
 @group(1) @binding(7) var ovf2Tex: texture_2d_array<f32>;
 @group(1) @binding(8) var ovf3Tex: texture_2d_array<f32>;
 @group(1) @binding(9) var texSamplerNearest: sampler;
+struct TexTableEntry {
+    physLayer: u32,
+    physTierAndFlags: u32,
+    width: u32,
+    height: u32,
+};
+@group(1) @binding(10) var<storage, read> texTable: array<TexTableEntry>;
 
 // Set to true only by the occluder pipelines (OccluderSeedStage), which run the
 // per-type modules with the fs_occluder entry point. The ForwardPass pipelines
@@ -60,6 +67,9 @@ const TEX_NEAREST_SHIFT: u32 = 30u;
 const TEX_TIER_SHIFT: u32 = 16u;
 const TEX_TIER_MASK: u32 = 0x7u;
 const TEX_LAYER_MASK: u32 = 0xFFFFu;
+const TEX_GENERATION_SHIFT: u32 = 19u;
+const TEX_GENERATION_MASK: u32 = 0x7FFu;
+const TEX_STANDALONE_TIER: u32 = 4u;
 // @protocol-end
 // Whether an entity is in the occluder set being seeded: it is visible, it
 // casts, and its mask (renderMeta bits 16-31, 0 = every layer) meets the set's layers.
@@ -119,6 +129,8 @@ struct VertexOutput {
     @location(8) @interpolate(flat) primType: u32,
     // P7: nearest sampler selector decoded from packed texture handle bit 30.
     @location(9) @interpolate(flat) isNearest: u32,
+    // C3.2: raw packed handle carried to fragment stage for texTable indirection + generation validation.
+    @location(10) @interpolate(flat) texPacked: u32,
 };
 
 // A vertex that rasterises nothing: every vertex of the triangle lands on the
@@ -150,6 +162,7 @@ fn finishVertex(clip: vec4f, uv: vec2f, entityIdx: u32) -> VertexOutput {
     out.texLayer = layer;
     out.isOverflow = isOverflow;
     out.isNearest = isNearest;
+    out.texPacked = packed;
     out.transparent = select(0u, 1u, (renderMeta[entityIdx * 2u + 1u] & TRANSPARENT_BIT) != 0u);
 
     return out;
@@ -167,38 +180,101 @@ fn unitQuadVertex(position: vec3f, entityIdx: u32, uv: vec2f) -> VertexOutput {
 // primitive's local uv over first; msdf passes its atlas rect).
 // textureSampleLevel with explicit LOD 0 avoids the uniform-control-flow
 // requirement of textureSample (texTier/isOverflow vary per-instance).
+struct ResolvedTex {
+    valid: u32,
+    physTier: u32,
+    physLayer: u32,
+    isOverflow: u32,
+    samplerMode: u32,
+    standaloneSlot: u32,
+    isLinear: u32,
+    width: u32,
+    height: u32,
+};
+
+fn resolveTexEntry(packed: u32) -> ResolvedTex {
+    var out: ResolvedTex;
+    let handleOverflow = (packed >> TEX_OVERFLOW_SHIFT) & 1u;
+    let handleNearest = (packed >> TEX_NEAREST_SHIFT) & 1u;
+    let handleGen = (packed >> TEX_GENERATION_SHIFT) & TEX_GENERATION_MASK;
+    let handleTier = (packed >> TEX_TIER_SHIFT) & TEX_TIER_MASK;
+    let handleSlot = packed & TEX_LAYER_MASK;
+    if (handleOverflow == 0u && handleTier == 0u && handleSlot == 0u) {
+        out.valid = 1u;
+        out.width = 64u;
+        out.height = 64u;
+        return out;
+    }
+    let bucket = select(select(handleTier, 4u + handleTier, handleOverflow != 0u), 8u, handleTier == TEX_STANDALONE_TIER);
+    let tableIdx = bucket * 256u + (handleSlot & 0xFFu);
+    if (tableIdx < arrayLength(&texTable)) {
+        let entry = texTable[tableIdx];
+        if ((entry.physTierAndFlags & 0x80000000u) != 0u) {
+            let entryGen = (entry.physTierAndFlags >> 8u) & TEX_GENERATION_MASK;
+            if (entryGen != handleGen || entry.width == 0u || entry.height == 0u) {
+                out.valid = 0u;
+                return out;
+            }
+            out.valid = 1u;
+            out.physTier = entry.physTierAndFlags & 0x7u;
+            out.isOverflow = (entry.physTierAndFlags >> 3u) & 1u;
+            let tableSampler = (entry.physTierAndFlags >> 4u) & 0x7u;
+            out.samplerMode = select(tableSampler, 1u, tableSampler == 0u && handleNearest != 0u);
+            out.isLinear = (entry.physTierAndFlags >> 7u) & 1u;
+            out.standaloneSlot = (entry.physTierAndFlags >> 19u) & 0x1Fu;
+            out.physLayer = entry.physLayer;
+            out.width = entry.width;
+            out.height = entry.height;
+            return out;
+        }
+    }
+    out.valid = 1u;
+    out.physTier = handleTier;
+    out.physLayer = handleSlot;
+    out.isOverflow = handleOverflow;
+    out.samplerMode = handleNearest;
+    let fallbackSize = 64u << min(handleTier, 3u);
+    out.width = fallbackSize;
+    out.height = fallbackSize;
+    return out;
+}
+
 fn sampleTierLod(in: VertexOutput, lod: f32) -> vec4f {
+    let res = resolveTexEntry(in.texPacked);
+    if (res.valid == 0u) {
+        return vec4f(0.0);
+    }
     var texColor: vec4f;
-    if (in.isNearest == 0u) {
-        if (in.isOverflow == 0u) {
-            switch in.texTier {
-                case 1u: { texColor = textureSampleLevel(tier1Tex, texSampler, in.uv, in.texLayer, lod); }
-                case 2u: { texColor = textureSampleLevel(tier2Tex, texSampler, in.uv, in.texLayer, lod); }
-                case 3u: { texColor = textureSampleLevel(tier3Tex, texSampler, in.uv, in.texLayer, lod); }
-                default: { texColor = textureSampleLevel(tier0Tex, texSampler, in.uv, in.texLayer, lod); }
+    if (res.samplerMode == 0u) {
+        if (res.isOverflow == 0u) {
+            switch res.physTier {
+                case 1u: { texColor = textureSampleLevel(tier1Tex, texSampler, in.uv, res.physLayer, lod); }
+                case 2u: { texColor = textureSampleLevel(tier2Tex, texSampler, in.uv, res.physLayer, lod); }
+                case 3u: { texColor = textureSampleLevel(tier3Tex, texSampler, in.uv, res.physLayer, lod); }
+                default: { texColor = textureSampleLevel(tier0Tex, texSampler, in.uv, res.physLayer, lod); }
             }
         } else {
-            switch in.texTier {
-                case 1u: { texColor = textureSampleLevel(ovf1Tex, texSampler, in.uv, in.texLayer, lod); }
-                case 2u: { texColor = textureSampleLevel(ovf2Tex, texSampler, in.uv, in.texLayer, lod); }
-                case 3u: { texColor = textureSampleLevel(ovf3Tex, texSampler, in.uv, in.texLayer, lod); }
-                default: { texColor = textureSampleLevel(ovf0Tex, texSampler, in.uv, in.texLayer, lod); }
+            switch res.physTier {
+                case 1u: { texColor = textureSampleLevel(ovf1Tex, texSampler, in.uv, res.physLayer, lod); }
+                case 2u: { texColor = textureSampleLevel(ovf2Tex, texSampler, in.uv, res.physLayer, lod); }
+                case 3u: { texColor = textureSampleLevel(ovf3Tex, texSampler, in.uv, res.physLayer, lod); }
+                default: { texColor = textureSampleLevel(ovf0Tex, texSampler, in.uv, res.physLayer, lod); }
             }
         }
     } else {
-        if (in.isOverflow == 0u) {
-            switch in.texTier {
-                case 1u: { texColor = textureSampleLevel(tier1Tex, texSamplerNearest, in.uv, in.texLayer, 0.0); }
-                case 2u: { texColor = textureSampleLevel(tier2Tex, texSamplerNearest, in.uv, in.texLayer, 0.0); }
-                case 3u: { texColor = textureSampleLevel(tier3Tex, texSamplerNearest, in.uv, in.texLayer, 0.0); }
-                default: { texColor = textureSampleLevel(tier0Tex, texSamplerNearest, in.uv, in.texLayer, 0.0); }
+        if (res.isOverflow == 0u) {
+            switch res.physTier {
+                case 1u: { texColor = textureSampleLevel(tier1Tex, texSamplerNearest, in.uv, res.physLayer, 0.0); }
+                case 2u: { texColor = textureSampleLevel(tier2Tex, texSamplerNearest, in.uv, res.physLayer, 0.0); }
+                case 3u: { texColor = textureSampleLevel(tier3Tex, texSamplerNearest, in.uv, res.physLayer, 0.0); }
+                default: { texColor = textureSampleLevel(tier0Tex, texSamplerNearest, in.uv, res.physLayer, 0.0); }
             }
         } else {
-            switch in.texTier {
-                case 1u: { texColor = textureSampleLevel(ovf1Tex, texSamplerNearest, in.uv, in.texLayer, 0.0); }
-                case 2u: { texColor = textureSampleLevel(ovf2Tex, texSamplerNearest, in.uv, in.texLayer, 0.0); }
-                case 3u: { texColor = textureSampleLevel(ovf3Tex, texSamplerNearest, in.uv, in.texLayer, 0.0); }
-                default: { texColor = textureSampleLevel(ovf0Tex, texSamplerNearest, in.uv, in.texLayer, 0.0); }
+            switch res.physTier {
+                case 1u: { texColor = textureSampleLevel(ovf1Tex, texSamplerNearest, in.uv, res.physLayer, 0.0); }
+                case 2u: { texColor = textureSampleLevel(ovf2Tex, texSamplerNearest, in.uv, res.physLayer, 0.0); }
+                case 3u: { texColor = textureSampleLevel(ovf3Tex, texSamplerNearest, in.uv, res.physLayer, 0.0); }
+                default: { texColor = textureSampleLevel(ovf0Tex, texSamplerNearest, in.uv, res.physLayer, 0.0); }
             }
         }
     }

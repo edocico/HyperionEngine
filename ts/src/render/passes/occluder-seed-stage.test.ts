@@ -59,6 +59,7 @@ function setUp(sources: Record<number, string>) {
   }
   pool.setSampler('texSampler', {} as GPUSampler);
   pool.setSampler('texSamplerNearest', {} as GPUSampler);
+  pool.setBuffer('tex-table', { name: 'tex-table' } as unknown as GPUBuffer);
 
   const stage = new OccluderSeedStage(sources);
   stage.setup(device, pool);

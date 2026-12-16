@@ -151,7 +151,8 @@
     "generationShift": 19,
     "generationBits": 11,
     "nearestBit": 30,
-    "overflowBit": 31
+    "overflowBit": 31,
+    "standaloneTier": 4
   },
   "wasmExports": [
     { "name": "engine_create", "arity": 0, "params": [], "returnType": "number", "group": "coreOptional", "handleBound": false },
@@ -257,6 +258,8 @@
       "unload-texture",
       "load-tiled-texture",
       "unload-tiled-texture",
+      "create-dynamic-texture",
+      "update-texture",
       "compact-textures",
       "particle-create",
       "particle-destroy",

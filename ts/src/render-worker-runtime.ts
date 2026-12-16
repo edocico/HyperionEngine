@@ -738,6 +738,20 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
           }
           return Promise.resolve();
         }
+        case 'create-dynamic-texture': {
+          // Wired cleanly in C3.3 once dynamic textures land in TextureManager.
+          deps.post({
+            type: 'texture-result',
+            requestId: msg.requestId,
+            ok: false,
+            error: 'Dynamic textures pending C3.3 wiring',
+          });
+          return Promise.resolve();
+        }
+        case 'update-texture': {
+          msg.bitmap?.close?.();
+          return Promise.resolve();
+        }
         case 'compact-textures': {
           if (msg.clientSeq !== undefined && msg.clientSeq > lastClientSeq) {
             lastClientSeq = msg.clientSeq;

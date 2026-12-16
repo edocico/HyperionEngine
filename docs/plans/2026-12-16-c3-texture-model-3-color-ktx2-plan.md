@@ -40,9 +40,9 @@
 - [x] **Verify & Commit (`C3.1`):** `scripts/preflight.sh`, commit `feat(c3): pipeline colore sRGB/lineare, premultiplied alpha e mipmap generator senza bleed`.
 
 ### `C3.2` — GPU `texTable` Indirection, Generation Guard & Deframmentazione VRAM
-- [ ] **RED:** test per protocollo `standaloneTier = 4`, `texTable` generation mismatch, dimensione nativa e deframmentazione tier (`shrinkUnusedTiers` compatta layer sparsi mantenendo validi gli handle).
-- [ ] **GREEN:** aggiornare `protocol/protocol.json` + `gen-protocol.mjs`, `texture-manager.ts`, `primitive-bindings.ts`, `prelude.wgsl`, `light-accum.wgsl`, `quad.wgsl`, `renderer.ts`.
-- [ ] **Verify & Commit (`C3.2`):** `scripts/preflight.sh`, commit `feat(c3): tabella indirection GPU texTable, validazione generation e deframmentazione VRAM reale`.
+- [x] **RED:** test per protocollo `standaloneTier = 4`, `texTable` generation mismatch, dimensione nativa e deframmentazione tier (`shrinkUnusedTiers` compatta layer sparsi mantenendo validi gli handle).
+- [x] **GREEN:** aggiornare `protocol/protocol.json` + `gen-protocol.mjs`, `texture-manager.ts`, `primitive-bindings.ts`, `prelude.wgsl`, `light-accum.wgsl`, `quad.wgsl`, `renderer.ts`.
+- [x] **Verify & Commit (`C3.2`):** `scripts/preflight.sh`, commit `feat(c3): tabella indirection GPU texTable, validazione generation e deframmentazione VRAM reale`.
 
 ### `C3.3` — Corsie Ibride >512 px / Standalone, Wrap/Aniso, Texture Dinamiche & `gpuTextureBytes`
 - [ ] **RED:** test per >512 px auto-standalone, `StandaloneTexture.handle`, `Binding Array` prelude patching, `addressModeU/V` + `maxAnisotropy`, `createDynamicTexture`/`updateTexture` (A/B/C) e `memoryStats.gpuTextureBytes`.

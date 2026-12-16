@@ -108,6 +108,22 @@ export type RenderWorkerInMessage =
       readonly tiledBitmaps?: TiledTextureBitmapData;
     }
   | { readonly type: 'unload-tiled-texture'; readonly handles: readonly TextureHandle[]; readonly clientSeq?: number }
+  | {
+      readonly type: 'create-dynamic-texture';
+      readonly requestId: number;
+      readonly width: number;
+      readonly height: number;
+      readonly opts?: LoadTextureOptions;
+    }
+  | {
+      readonly type: 'update-texture';
+      readonly handle: TextureHandle;
+      readonly width: number;
+      readonly height: number;
+      readonly data?: ArrayBuffer;
+      readonly bitmap?: ImageBitmap;
+      readonly region?: { readonly x: number; readonly y: number; readonly width?: number; readonly height?: number };
+    }
   | { readonly type: 'compact-textures'; readonly clientSeq?: number }
   | {
       readonly type: 'particle-create';

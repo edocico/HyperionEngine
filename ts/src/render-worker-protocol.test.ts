@@ -74,7 +74,9 @@ describe('render-worker-protocol (P8b)', () => {
     expect(RENDER_WORKER_COMMANDS).toContain(reqRenderCmd.type);
     expect(RENDER_WORKER_COMMANDS).toContain(shutdownCmd.type);
     expect(RENDER_WORKER_EVENTS).toContain(evt.type);
-    expect(RENDER_WORKER_COMMANDS).toHaveLength(28);
+    expect(RENDER_WORKER_COMMANDS).toContain('create-dynamic-texture');
+    expect(RENDER_WORKER_COMMANDS).toContain('update-texture');
+    expect(RENDER_WORKER_COMMANDS).toHaveLength(30);
     expect(RENDER_WORKER_EVENTS).toHaveLength(13);
   });
 });

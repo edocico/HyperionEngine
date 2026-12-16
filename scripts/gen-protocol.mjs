@@ -389,6 +389,7 @@ export function renderRustProtocol(schema) {
     `pub const TEX_HANDLE_GENERATION_MASK: u32 = 0x${generationMask.toString(16).toUpperCase()};`,
     `pub const TEX_HANDLE_NEAREST_BIT: u32 = ${rustHex32(nearestBit)};`,
     `pub const TEX_HANDLE_OVERFLOW_BIT: u32 = ${rustHex32(overflowBit)};`,
+    `pub const TEX_HANDLE_STANDALONE_TIER: u32 = ${textureHandle.standaloneTier ?? 4};`,
     '',
   ];
   return lines.join('\n');
@@ -552,6 +553,7 @@ export function renderTsProtocol(schema) {
     `export const TEX_HANDLE_NEAREST_BIT = ${hex32(nearestBit)};`,
     `export const TEX_HANDLE_OVERFLOW_SHIFT = ${textureHandle.overflowBit};`,
     `export const TEX_HANDLE_OVERFLOW_BIT = ${hex32(overflowBit)};`,
+    `export const TEX_HANDLE_STANDALONE_TIER = ${textureHandle.standaloneTier ?? 4};`,
     '',
     'export interface CoreWasmExports {',
     '  readonly memory: WebAssembly.Memory;',
@@ -690,6 +692,8 @@ export function renderWgslSection(section, schema) {
   const lightMaskMask = `0x${maskOf(renderMeta.lightMaskBits).toString(16).toUpperCase()}u`;
   const texLayerMask = `0x${maskOf(textureHandle.layerBits).toString(16).toUpperCase()}u`;
   const texTierMask = `0x${maskOf(textureHandle.tierBits).toString(16).toUpperCase()}u`;
+  const texGenMask = `0x${maskOf(textureHandle.generationBits).toString(16).toUpperCase()}u`;
+  const texStandaloneTier = `${textureHandle.standaloneTier ?? 4}u`;
   const gatherRegions = drawablePrim * buckets;
 
   switch (section) {
@@ -730,6 +734,9 @@ export function renderWgslSection(section, schema) {
         `const TEX_TIER_SHIFT: u32 = ${textureHandle.tierShift}u;`,
         `const TEX_TIER_MASK: u32 = ${texTierMask};`,
         `const TEX_LAYER_MASK: u32 = ${texLayerMask};`,
+        `const TEX_GENERATION_SHIFT: u32 = ${textureHandle.generationShift}u;`,
+        `const TEX_GENERATION_MASK: u32 = ${texGenMask};`,
+        `const TEX_STANDALONE_TIER: u32 = ${texStandaloneTier};`,
       ].join('\n');
     case 'light-accum':
       return [
@@ -746,6 +753,9 @@ export function renderWgslSection(section, schema) {
         `const TEX_TIER_SHIFT: u32 = ${textureHandle.tierShift}u;`,
         `const TEX_TIER_MASK: u32 = ${texTierMask};`,
         `const TEX_LAYER_MASK: u32 = ${texLayerMask};`,
+        `const TEX_GENERATION_SHIFT: u32 = ${textureHandle.generationShift}u;`,
+        `const TEX_GENERATION_MASK: u32 = ${texGenMask};`,
+        `const TEX_STANDALONE_TIER: u32 = ${texStandaloneTier};`,
       ].join('\n');
     case 'selection-seed':
       return [

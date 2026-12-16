@@ -60,6 +60,7 @@ function setUp() {
   }
   pool.setSampler('texSampler', {} as GPUSampler);
   pool.setSampler('texSamplerNearest', {} as GPUSampler);
+  pool.setBuffer('tex-table', {} as GPUBuffer);
 
   const pass = new LightGroupsPass({ 0: OCCLUDER }, { sdfSource: sdfShaderSource, accumSource: lightShaderSource });
   pass.setup(device, pool);
@@ -198,12 +199,12 @@ describe('LightGroupsPass', () => {
     // texture, so every group of the next frame must bind the new one.
     const { frame, label, passes, pool } = setUp();
     const lg = groups([[1, 0], [2, -1], [4, 0]], [5], [3]);
-    const names = (tiers: GPUBindGroupEntry[] | undefined) => tiers?.map((e) => (e.resource as unknown as { name?: string }).name ?? 'sampler');
+    const names = (tiers: GPUBindGroupEntry[] | undefined) => tiers?.map((e) => (e.resource as unknown as { name?: string; buffer?: unknown }).buffer ? 'tex-table' : (e.resource as unknown as { name?: string }).name ?? 'sampler');
     const accum = (events: ReturnType<typeof frame>) => passes(events).filter((e) => label(e.target).startsWith('light-buffer'));
     const first = accum(frame(lg));
     expect(first).toHaveLength(3);
     for (const e of first) {
-      expect(names(e.tiers), label(e.target)).toEqual(['tier0', 'tier1', 'tier2', 'tier3', 'sampler', 'ovf0', 'ovf1', 'ovf2', 'ovf3', 'sampler']);
+      expect(names(e.tiers), label(e.target)).toEqual(['tier0', 'tier1', 'tier2', 'tier3', 'sampler', 'ovf0', 'ovf1', 'ovf2', 'ovf3', 'sampler', 'tex-table']);
     }
     pool.setTextureView('ovf0', { name: 'ovf0 grown' } as unknown as GPUTextureView);
     // Each frame's accumulations are counted first: a frame that records none

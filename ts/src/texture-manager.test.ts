@@ -2,6 +2,8 @@ import { describe, it, expect, beforeAll, afterEach, vi } from "vitest";
 import { selectTier, TIER_SIZES, packTextureIndex, unpackTextureIndex, TextureManager, mipLevelCount, mipCopyExtent } from "./texture-manager";
 import { KTX2_MAGIC, VK_FORMAT } from './ktx2-parser';
 import { BasisTranscoder } from './basis-transcoder';
+import { TEX_HANDLE_STANDALONE_TIER } from './protocol.generated';
+import type { TextureHandle } from './types';
 
 // Polyfill GPUTextureUsage for Node/vitest environment (browser global)
 beforeAll(() => {
@@ -1748,5 +1750,152 @@ describe("Task 21: KTX2 direct upload (compressed mips, rgba8 overflow, NPOT 4x4
     ]);
     // Slice 0 premultiply flag = 1 written to MipParams uniform buffer
     expect(uniformWrites.some((u) => u[4] === 1)).toBe(true);
+  });
+});
+
+describe("C3.2: texTable indirection, 11-bit generation validation, and real tier defragmentation", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  function createTexTableTrackingDevice() {
+    const bufferWrites: Array<{ buffer: any; offset: number; words: Uint32Array }> = [];
+    const createdBuffers: Array<{ desc: any; data: Uint32Array; destroyed: boolean }> = [];
+    const layerCopies: Array<{ srcLayer: number; dstLayer: number; count: number; mip: number; sameTexture: boolean }> = [];
+    const device = {
+      createSampler: () => ({}),
+      createShaderModule: () => ({}),
+      createBuffer: (desc: any) => {
+        const entry = { desc, data: new Uint32Array(Math.ceil((desc.size ?? 16) / 4)), destroyed: false, destroy() { this.destroyed = true; } };
+        createdBuffers.push(entry);
+        return entry;
+      },
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+      createBindGroup: () => ({}),
+      createTexture: (desc: any) => ({
+        desc,
+        createView: () => ({}),
+        destroy() {},
+      }),
+      queue: {
+        writeTexture: () => {},
+        copyExternalImageToTexture: () => {},
+        writeBuffer: (buf: any, offset: number, data: ArrayBufferView | ArrayBuffer, dataOffset = 0, byteLen?: number) => {
+          const src = data instanceof ArrayBuffer
+            ? new Uint8Array(data)
+            : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+          const elementBytes = ArrayBuffer.isView(data) && !(data instanceof DataView) ? (data as Uint8Array).BYTES_PER_ELEMENT ?? 1 : 1;
+          const startByte = data instanceof ArrayBuffer ? dataOffset : dataOffset * elementBytes;
+          const byteCount = byteLen !== undefined ? (data instanceof ArrayBuffer ? byteLen : byteLen * elementBytes) : (src.byteLength - startByte);
+          const slice = src.slice(startByte, startByte + byteCount);
+          const words = new Uint32Array(slice.buffer);
+          if (buf.data && offset >= 0) {
+            buf.data.set(words, offset >>> 2);
+          }
+          bufferWrites.push({ buffer: buf, offset, words });
+        },
+        submit: () => {},
+      },
+      createCommandEncoder: () => ({
+        copyTextureToTexture: (src: any, dst: any, size: any) => {
+          layerCopies.push({
+            srcLayer: src.origin?.z ?? 0,
+            dstLayer: dst.origin?.z ?? 0,
+            count: size.depthOrArrayLayers ?? 1,
+            mip: src.mipLevel ?? 0,
+            sameTexture: src.texture === dst.texture,
+          });
+        },
+        beginRenderPass: () => ({
+          setPipeline() {},
+          setBindGroup() {},
+          setScissorRect() {},
+          draw() {},
+          end() {},
+        }),
+        finish: () => ({}),
+      }),
+    } as unknown as GPUDevice;
+    return { device, createdBuffers, bufferWrites, layerCopies };
+  }
+
+  it("exports TEX_HANDLE_STANDALONE_TIER = 4 from protocol SSOT", () => {
+    expect(TEX_HANDLE_STANDALONE_TIER).toBe(4);
+  });
+
+  it("maintains 36,864 B texTable entries on load/unload with native width/height and bumps generation to invalidate stale handles", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) })));
+    vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: 96, height: 48, close: vi.fn() })));
+
+    const { device, createdBuffers } = createTexTableTrackingDevice();
+    const tm = new TextureManager(device);
+    const texTableBuf = (tm as any).getTexTableBuffer() as { desc: any; data: Uint32Array } | null;
+    expect(texTableBuf).not.toBeNull();
+    expect(createdBuffers.some((b) => b.desc.size === 2304 * 16)).toBe(true);
+
+    const h = await tm.loadTexture("sprite.png", { preserveAspect: true });
+    const u = unpackTextureIndex(h);
+    const entryWordOffset = (u.tier * 256 + u.layer) * 4;
+
+    expect(texTableBuf!.data[entryWordOffset + 0]).toBe(u.layer); // physLayer
+    const flags = texTableBuf!.data[entryWordOffset + 1];
+    expect((flags >>> 31) & 1).toBe(1); // TEX_FLAG_TRACKED
+    expect(flags & 0x7).toBe(u.tier);
+    expect((flags >>> 3) & 1).toBe(0); // not overflow
+    expect((flags >>> 8) & 0x7FF).toBe(u.generation);
+    expect(texTableBuf!.data[entryWordOffset + 2]).toBe(96);
+    expect(texTableBuf!.data[entryWordOffset + 3]).toBe(48);
+
+    expect(tm.unloadTexture(h)).toBe(true);
+    expect(texTableBuf!.data[entryWordOffset + 0]).toBe(0);
+    const clearedFlags = texTableBuf!.data[entryWordOffset + 1];
+    expect((clearedFlags >>> 31) & 1).toBe(1);
+    expect((clearedFlags >>> 8) & 0x7FF).toBe((u.generation + 1) & 0x7FF);
+    expect(texTableBuf!.data[entryWordOffset + 2]).toBe(0);
+    expect(texTableBuf!.data[entryWordOffset + 3]).toBe(0);
+  });
+
+  it("compacts fragmented head-unloaded layers in shrinkUnusedTiers() without changing caller handles", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) })));
+    vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: 64, height: 64, close: vi.fn() })));
+
+    const { device, layerCopies } = createTexTableTrackingDevice();
+    const tm = new TextureManager(device);
+    const texTableBuf = (tm as any).getTexTableBuffer() as { data: Uint32Array };
+
+    const handles: TextureHandle[] = [];
+    for (let i = 0; i < 20; i++) {
+      handles.push(await tm.loadTexture(`tex-${i}.png`));
+    }
+    expect(tm.getAllocatedLayers(0)).toBe(32);
+
+    // Unload the FIRST 15 textures -> only trailing 5 (layers 16..20) survive
+    for (let i = 0; i < 15; i++) {
+      expect(tm.unloadTexture(handles[i])).toBe(true);
+    }
+
+    layerCopies.length = 0;
+    const shrunk = tm.shrinkUnusedTiers();
+    expect(shrunk).toBeGreaterThanOrEqual(1);
+    // Physical defragmentation must have moved surviving layers into 1..5 and shrunk 32 -> 16
+    expect(tm.getAllocatedLayers(0)).toBe(16);
+    expect(layerCopies.some((c) => c.sameTexture && c.dstLayer >= 1 && c.dstLayer <= 5 && c.srcLayer >= 16)).toBe(true);
+
+    // All 5 surviving caller handles stay immutable & valid and map to dense physical layers 1..5
+    const seenPhys = new Set<number>();
+    for (let i = 15; i < 20; i++) {
+      const h = handles[i];
+      const u = unpackTextureIndex(h);
+      const phys = texTableBuf.data[(u.tier * 256 + u.layer) * 4];
+      seenPhys.add(phys);
+      expect(phys).toBeGreaterThanOrEqual(1);
+      expect(phys).toBeLessThanOrEqual(5);
+      expect(tm.getTextureInfo(h)).not.toBeNull();
+      expect(tm.unloadTexture(h)).toBe(true);
+    }
+    expect(seenPhys.size).toBe(5);
   });
 });

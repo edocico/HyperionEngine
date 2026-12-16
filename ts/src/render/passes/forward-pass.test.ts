@@ -47,6 +47,7 @@ function setUpOnPool(
   }
   pool.setSampler('texSampler', {} as GPUSampler);
   pool.setSampler('texSamplerNearest', {} as GPUSampler);
+  if (!omit.includes('tex-table')) pool.setBuffer('tex-table', { name: 'tex-table' } as unknown as GPUBuffer);
 
   const pass = new ForwardPass({ ...passOptions, shaderSources: sources, uberSource: uber });
   pass.setup(device, pool);
@@ -407,8 +408,8 @@ describe('packed index 0: white in every tier-sampling primitive, no light in li
   it('sampleTierLod is the one function that samples the tiers: all eight x 2 samplers, with textureSampleLevel', () => {
     const fn = body(prelude, 'sampleTierLod');
     for (const tier of TIERS) {
-      expect(fn).toMatch(new RegExp(`textureSampleLevel\\(\\s*${tier}\\s*,\\s*texSampler\\s*,\\s*in\\.uv\\s*,\\s*in\\.texLayer\\s*,\\s*lod\\s*\\)`));
-      expect(fn).toMatch(new RegExp(`textureSampleLevel\\(\\s*${tier}\\s*,\\s*texSamplerNearest\\s*,\\s*in\\.uv\\s*,\\s*in\\.texLayer\\s*,\\s*0\\.0\\s*\\)`));
+      expect(fn).toMatch(new RegExp(`textureSampleLevel\\(\\s*${tier}\\s*,\\s*texSampler\\s*,\\s*in\\.uv\\s*,\\s*res\\.physLayer\\s*,\\s*lod\\s*\\)`));
+      expect(fn).toMatch(new RegExp(`textureSampleLevel\\(\\s*${tier}\\s*,\\s*texSamplerNearest\\s*,\\s*in\\.uv\\s*,\\s*res\\.physLayer\\s*,\\s*0\\.0\\s*\\)`));
     }
     const samplers = [...callGraph(uber)].filter(([, refs]) => TIERS.some((t) => refs.has(t))).map(([name]) => name);
     expect(samplers).toEqual(['sampleTierLod']);
@@ -468,8 +469,8 @@ describe('packed index 0: white in every tier-sampling primitive, no light in li
     expect(reachableFrom(light, 'fs_main').has('cookieLayers')).toBe(true);
     expect(reachableFrom(light, 'vs_main').has('sampleTierLod')).toBe(false);
     for (const tier of TIERS) {
-      expect(body(light, 'sampleTierLod')).toMatch(new RegExp(`textureSampleLevel\\(\\s*${tier}\\s*,\\s*texSampler\\s*,\\s*in\\.uv\\s*,\\s*in\\.texLayer\\s*,\\s*lod\\s*\\)`));
-      expect(body(light, 'sampleTierLod')).toMatch(new RegExp(`textureSampleLevel\\(\\s*${tier}\\s*,\\s*texSamplerNearest\\s*,\\s*in\\.uv\\s*,\\s*in\\.texLayer\\s*,\\s*0\\.0\\s*\\)`));
+      expect(body(light, 'sampleTierLod')).toMatch(new RegExp(`textureSampleLevel\\(\\s*${tier}\\s*,\\s*texSampler\\s*,\\s*in\\.uv\\s*,\\s*res\\.physLayer\\s*,\\s*lod\\s*\\)`));
+      expect(body(light, 'sampleTierLod')).toMatch(new RegExp(`textureSampleLevel\\(\\s*${tier}\\s*,\\s*texSamplerNearest\\s*,\\s*in\\.uv\\s*,\\s*res\\.physLayer\\s*,\\s*0\\.0\\s*\\)`));
     }
   });
 });
