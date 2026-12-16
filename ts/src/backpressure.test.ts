@@ -245,19 +245,21 @@ describe('BackpressuredProducer', () => {
   it('keeps the 2D flag of a SpawnEntity queued under backpressure', () => {
     const { bp, sab } = createSmallProducer();
     const spawnsIn = (bytes: Uint8Array, into: Map<number, number>) => {
-      for (let off = 0; off < bytes.length;) {
+      const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      for (let off = 0; off + 8 <= bytes.length;) {
         const cmd = bytes[off] as CommandType;
-        const id = new DataView(bytes.buffer, bytes.byteOffset + off + 1, 4).getUint32(0, true);
-        if (cmd === CommandType.SpawnEntity) into.set(id, bytes[off + 5]);
-        off += 5 + PAYLOAD_SIZES[cmd];
+        const pLen = dv.getUint16(off + 2, true);
+        const id = dv.getUint32(off + 4, true);
+        if (cmd === CommandType.SpawnEntity) into.set(id, bytes[off + 8]);
+        off += 8 + ((pLen + 3) & ~3);
       }
     };
-    for (let i = 0; i < 20; i++) bp.setPosition(i, 1, 2, 3);
-    bp.flush(); // 3 positions fill 51 of the 64 bytes
+    for (let i = 0; i < 3; i++) bp.setDepth(i, 1);
+    bp.flush(); // 3 depths fill 36 of the 64 bytes
     bp.spawnEntity(100, true);
     bp.spawnEntity(101, false);
     bp.spawnEntity(102, true);
-    bp.flush(); // room for two 6-byte spawns: 102 waits a whole flush
+    bp.flush(); // room for two 12-byte spawns (24 <= 27): 102 waits a whole flush
 
     const first = new Map<number, number>();
     spawnsIn(extractUnread(sab).bytes, first);
@@ -354,8 +356,8 @@ describe('Command coalescing', () => {
     // Verify the actual written data contains the last value
     const { bytes } = extractUnread(sab);
     expect(bytes.length).toBeGreaterThan(0);
-    // Parse the command: 1 byte cmd + 4 bytes entityId + 12 bytes payload
-    const payloadView = new DataView(bytes.buffer, bytes.byteOffset + 5, 12);
+    // Parse the v2 command: 8 byte header + 12 bytes payload
+    const payloadView = new DataView(bytes.buffer, bytes.byteOffset + 8, 12);
     expect(payloadView.getFloat32(0, true)).toBe(3); // last x value
   });
 
@@ -567,8 +569,8 @@ describe('BackpressuredProducer convenience methods', () => {
     expect(producer.setVelocity(0, 1.0, 2.0, 3.0)).toBe(true);
     producer.flush();
     const { bytes } = extractUnread(sab);
-    // SetVelocity: 1 cmd + 4 entity_id + 12 payload (3 x f32) = 17 bytes
-    expect(bytes.length).toBe(17);
+    // SetVelocity: 8B header + 12 payload (3 x f32) = 20 bytes
+    expect(bytes.length).toBe(20);
     expect(bytes[0]).toBe(CommandType.SetVelocity);
   });
 
@@ -578,8 +580,8 @@ describe('BackpressuredProducer convenience methods', () => {
     expect(producer.setRotation(0, 0, 0, 0, 1)).toBe(true);
     producer.flush();
     const { bytes } = extractUnread(sab);
-    // SetRotation: 1 cmd + 4 entity_id + 16 payload (4 x f32) = 21 bytes
-    expect(bytes.length).toBe(21);
+    // SetRotation: 8B header + 16 payload (4 x f32) = 24 bytes
+    expect(bytes.length).toBe(24);
     expect(bytes[0]).toBe(CommandType.SetRotation);
   });
 
@@ -589,8 +591,8 @@ describe('BackpressuredProducer convenience methods', () => {
     expect(producer.setScale(0, 2.0, 2.0, 2.0)).toBe(true);
     producer.flush();
     const { bytes } = extractUnread(sab);
-    // SetScale: 1 cmd + 4 entity_id + 12 payload (3 x f32) = 17 bytes
-    expect(bytes.length).toBe(17);
+    // SetScale: 8B header + 12 payload (3 x f32) = 20 bytes
+    expect(bytes.length).toBe(20);
     expect(bytes[0]).toBe(CommandType.SetScale);
   });
 
@@ -600,8 +602,8 @@ describe('BackpressuredProducer convenience methods', () => {
     expect(producer.setParent(1, 0)).toBe(true);
     producer.flush();
     const { bytes } = extractUnread(sab);
-    // SetParent: 1 cmd + 4 entity_id + 4 payload (1 x u32) = 9 bytes
-    expect(bytes.length).toBe(9);
+    // SetParent: 8B header + 4 payload (1 x u32) = 12 bytes
+    expect(bytes.length).toBe(12);
     expect(bytes[0]).toBe(CommandType.SetParent);
   });
 
@@ -611,8 +613,8 @@ describe('BackpressuredProducer convenience methods', () => {
     expect(producer.setPrimParams0(1, 1.0, 2.0, 3.0, 4.0)).toBe(true);
     producer.flush();
     const { bytes } = extractUnread(sab);
-    // SetPrimParams0: 1 cmd + 4 entity_id + 16 payload (4 x f32) = 21 bytes
-    expect(bytes.length).toBe(21);
+    // SetPrimParams0: 8B header + 16 payload (4 x f32) = 24 bytes
+    expect(bytes.length).toBe(24);
     expect(bytes[0]).toBe(CommandType.SetPrimParams0);
   });
 
@@ -622,8 +624,8 @@ describe('BackpressuredProducer convenience methods', () => {
     expect(producer.setPrimParams1(1, 5.0, 6.0, 7.0, 8.0)).toBe(true);
     producer.flush();
     const { bytes } = extractUnread(sab);
-    // SetPrimParams1: 1 cmd + 4 entity_id + 16 payload (4 x f32) = 21 bytes
-    expect(bytes.length).toBe(21);
+    // SetPrimParams1: 8B header + 16 payload (4 x f32) = 24 bytes
+    expect(bytes.length).toBe(24);
     expect(bytes[0]).toBe(CommandType.SetPrimParams1);
   });
 });
@@ -642,10 +644,10 @@ describe('physics producer methods', () => {
     expect(bp.createRigidBody(1, 0)).toBe(true); // dynamic
     bp.flush();
     const { bytes } = extractUnread(sab);
-    // 1 cmd + 4 entity_id + 1 payload (bodyType u8) = 6 bytes
-    expect(bytes.length).toBe(6);
+    // 8B header + 1B payload padded to 4B = 12 bytes
+    expect(bytes.length).toBe(12);
     expect(bytes[0]).toBe(CommandType.CreateRigidBody);
-    expect(bytes[5]).toBe(0); // dynamic
+    expect(bytes[8]).toBe(0); // dynamic
   });
 
   it('should serialize destroyRigidBody', () => {
@@ -653,8 +655,8 @@ describe('physics producer methods', () => {
     expect(bp.destroyRigidBody(1)).toBe(true);
     bp.flush();
     const { bytes } = extractUnread(sab);
-    // 1 cmd + 4 entity_id + 0 payload = 5 bytes
-    expect(bytes.length).toBe(5);
+    // 8B header + 0 payload = 8 bytes
+    expect(bytes.length).toBe(8);
     expect(bytes[0]).toBe(CommandType.DestroyRigidBody);
   });
 
@@ -663,11 +665,11 @@ describe('physics producer methods', () => {
     expect(bp.createCollider(1, 0, 16.0)).toBe(true); // circle, radius 16
     bp.flush();
     const { bytes } = extractUnread(sab);
-    // 1 cmd + 4 entity_id + 16 payload = 21 bytes
-    expect(bytes.length).toBe(21);
+    // 8B header + 16 payload = 24 bytes
+    expect(bytes.length).toBe(24);
     expect(bytes[0]).toBe(CommandType.CreateCollider);
-    expect(bytes[5]).toBe(0); // shapeType = circle
-    const dv = new DataView(bytes.buffer, bytes.byteOffset + 6, 4);
+    expect(bytes[8]).toBe(0); // shapeType = circle
+    const dv = new DataView(bytes.buffer, bytes.byteOffset + 9, 4);
     expect(dv.getFloat32(0, true)).toBeCloseTo(16.0);
   });
 
@@ -676,7 +678,7 @@ describe('physics producer methods', () => {
     expect(bp.destroyCollider(1)).toBe(true);
     bp.flush();
     const { bytes } = extractUnread(sab);
-    expect(bytes.length).toBe(5);
+    expect(bytes.length).toBe(8);
     expect(bytes[0]).toBe(CommandType.DestroyCollider);
   });
 
@@ -685,10 +687,10 @@ describe('physics producer methods', () => {
     expect(bp.setLinearDamping(1, 0.5)).toBe(true);
     bp.flush();
     const { bytes } = extractUnread(sab);
-    // 1 cmd + 4 entity_id + 4 payload (1 x f32) = 9 bytes
-    expect(bytes.length).toBe(9);
+    // 8B header + 4 payload (1 x f32) = 12 bytes
+    expect(bytes.length).toBe(12);
     expect(bytes[0]).toBe(CommandType.SetLinearDamping);
-    const dv = new DataView(bytes.buffer, bytes.byteOffset + 5, 4);
+    const dv = new DataView(bytes.buffer, bytes.byteOffset + 8, 4);
     expect(dv.getFloat32(0, true)).toBeCloseTo(0.5);
   });
 
@@ -697,7 +699,7 @@ describe('physics producer methods', () => {
     expect(bp.setAngularDamping(1, 0.3)).toBe(true);
     bp.flush();
     const { bytes } = extractUnread(sab);
-    expect(bytes.length).toBe(9);
+    expect(bytes.length).toBe(12);
     expect(bytes[0]).toBe(CommandType.SetAngularDamping);
   });
 
@@ -706,9 +708,9 @@ describe('physics producer methods', () => {
     expect(bp.setGravityScale(1, 2.0)).toBe(true);
     bp.flush();
     const { bytes } = extractUnread(sab);
-    expect(bytes.length).toBe(9);
+    expect(bytes.length).toBe(12);
     expect(bytes[0]).toBe(CommandType.SetGravityScale);
-    const dv = new DataView(bytes.buffer, bytes.byteOffset + 5, 4);
+    const dv = new DataView(bytes.buffer, bytes.byteOffset + 8, 4);
     expect(dv.getFloat32(0, true)).toBeCloseTo(2.0);
   });
 
@@ -717,10 +719,10 @@ describe('physics producer methods', () => {
     expect(bp.setCCDEnabled(1, true)).toBe(true);
     bp.flush();
     const { bytes } = extractUnread(sab);
-    // 1 cmd + 4 entity_id + 1 payload (u8) = 6 bytes
-    expect(bytes.length).toBe(6);
+    // 8B header + 1B payload padded to 4B = 12 bytes
+    expect(bytes.length).toBe(12);
     expect(bytes[0]).toBe(CommandType.SetCCDEnabled);
-    expect(bytes[5]).toBe(1); // enabled
+    expect(bytes[8]).toBe(1); // enabled
   });
 
   it('should serialize applyForce', () => {
@@ -730,10 +732,10 @@ describe('physics producer methods', () => {
     expect(bp.pendingCount).toBe(2); // NOT coalesced (additive)
     bp.flush();
     const { bytes } = extractUnread(sab);
-    // Two commands: 2 * (1 cmd + 4 entity_id + 8 payload) = 2 * 13 = 26 bytes
-    expect(bytes.length).toBe(26);
+    // Two commands: 2 * (8B header + 8B payload) = 32 bytes
+    expect(bytes.length).toBe(32);
     expect(bytes[0]).toBe(CommandType.ApplyForce);
-    expect(bytes[13]).toBe(CommandType.ApplyForce);
+    expect(bytes[16]).toBe(CommandType.ApplyForce);
   });
 
   it('should serialize applyImpulse', () => {
@@ -741,8 +743,8 @@ describe('physics producer methods', () => {
     expect(bp.applyImpulse(1, 10, 20)).toBe(true);
     bp.flush();
     const { bytes } = extractUnread(sab);
-    // 1 cmd + 4 entity_id + 8 payload (2 x f32) = 13 bytes
-    expect(bytes.length).toBe(13);
+    // 8B header + 8B payload (2 x f32) = 16 bytes
+    expect(bytes.length).toBe(16);
     expect(bytes[0]).toBe(CommandType.ApplyImpulse);
   });
 
@@ -751,8 +753,8 @@ describe('physics producer methods', () => {
     expect(bp.applyTorque(1, 5.0)).toBe(true);
     bp.flush();
     const { bytes } = extractUnread(sab);
-    // 1 cmd + 4 entity_id + 4 payload (1 x f32) = 9 bytes
-    expect(bytes.length).toBe(9);
+    // 8B header + 4 payload (1 x f32) = 12 bytes
+    expect(bytes.length).toBe(12);
     expect(bytes[0]).toBe(CommandType.ApplyTorque);
   });
 
@@ -764,14 +766,14 @@ describe('physics producer methods', () => {
     expect(bp.applyTorqueImpulse(3, 2.25)).toBe(true);
     bp.flush();
     const { bytes } = extractUnread(sab);
-    // ApplyForce(13) + ResetForces(5) + AddTorque(9) + ApplyTorque(9) = 36 bytes
-    expect(bytes.length).toBe(36);
+    // ApplyForce(16) + ResetForces(8) + AddTorque(12) + ApplyTorque(12) = 48 bytes
+    expect(bytes.length).toBe(48);
     expect(bytes[0]).toBe(CommandType.ApplyForce);
-    expect(bytes[13]).toBe(CommandType.ResetForces);
-    expect(bytes[18]).toBe(CommandType.AddTorque);
-    expect(new DataView(bytes.buffer, bytes.byteOffset + 23, 4).getFloat32(0, true)).toBeCloseTo(5.5);
-    expect(bytes[27]).toBe(CommandType.ApplyTorque);
-    expect(new DataView(bytes.buffer, bytes.byteOffset + 32, 4).getFloat32(0, true)).toBeCloseTo(2.25);
+    expect(bytes[16]).toBe(CommandType.ResetForces);
+    expect(bytes[24]).toBe(CommandType.AddTorque);
+    expect(new DataView(bytes.buffer, bytes.byteOffset + 32, 4).getFloat32(0, true)).toBeCloseTo(5.5);
+    expect(bytes[36]).toBe(CommandType.ApplyTorque);
+    expect(new DataView(bytes.buffer, bytes.byteOffset + 44, 4).getFloat32(0, true)).toBeCloseTo(2.25);
   });
 
   it('should serialize setColliderSensor', () => {
@@ -779,9 +781,9 @@ describe('physics producer methods', () => {
     expect(bp.setColliderSensor(1, true)).toBe(true);
     bp.flush();
     const { bytes } = extractUnread(sab);
-    expect(bytes.length).toBe(6);
+    expect(bytes.length).toBe(12);
     expect(bytes[0]).toBe(CommandType.SetColliderSensor);
-    expect(bytes[5]).toBe(1);
+    expect(bytes[8]).toBe(1);
   });
 
   it('should serialize setColliderDensity', () => {
@@ -789,7 +791,7 @@ describe('physics producer methods', () => {
     expect(bp.setColliderDensity(1, 2.5)).toBe(true);
     bp.flush();
     const { bytes } = extractUnread(sab);
-    expect(bytes.length).toBe(9);
+    expect(bytes.length).toBe(12);
     expect(bytes[0]).toBe(CommandType.SetColliderDensity);
   });
 
@@ -798,7 +800,7 @@ describe('physics producer methods', () => {
     expect(bp.setColliderRestitution(1, 0.8)).toBe(true);
     bp.flush();
     const { bytes } = extractUnread(sab);
-    expect(bytes.length).toBe(9);
+    expect(bytes.length).toBe(12);
     expect(bytes[0]).toBe(CommandType.SetColliderRestitution);
   });
 
@@ -807,7 +809,7 @@ describe('physics producer methods', () => {
     expect(bp.setColliderFriction(1, 0.4)).toBe(true);
     bp.flush();
     const { bytes } = extractUnread(sab);
-    expect(bytes.length).toBe(9);
+    expect(bytes.length).toBe(12);
     expect(bytes[0]).toBe(CommandType.SetColliderFriction);
   });
 
@@ -816,10 +818,10 @@ describe('physics producer methods', () => {
     expect(bp.setCollisionGroups(1, 0x0001, 0xFFFF)).toBe(true);
     bp.flush();
     const { bytes } = extractUnread(sab);
-    // 1 cmd + 4 entity_id + 4 payload (2 x u16) = 9 bytes
-    expect(bytes.length).toBe(9);
+    // 8B header + 4 payload (2 x u16) = 12 bytes
+    expect(bytes.length).toBe(12);
     expect(bytes[0]).toBe(CommandType.SetCollisionGroups);
-    const dv = new DataView(bytes.buffer, bytes.byteOffset + 5, 4);
+    const dv = new DataView(bytes.buffer, bytes.byteOffset + 8, 4);
     expect(dv.getUint16(0, true)).toBe(0x0001); // membership
     expect(dv.getUint16(2, true)).toBe(0xFFFF); // filter
   });
@@ -847,16 +849,16 @@ describe('physics producer methods', () => {
     const joint = bp.createRevoluteJoint(10, 20, 1.5, 2.5);
     bp.flush();
     const { bytes } = extractUnread(sab);
-    // 1 cmd + 4 entity_id + 16 payload = 21 bytes
-    expect(bytes.length).toBe(21);
+    // 8B header + 16 payload = 24 bytes
+    expect(bytes.length).toBe(24);
     expect(bytes[0]).toBe(CommandType.CreateRevoluteJoint);
-    const dv = new DataView(bytes.buffer, bytes.byteOffset + 5, 16);
+    const dv = new DataView(bytes.buffer, bytes.byteOffset + 8, 16);
     expect(dv.getUint32(0, true)).toBe(joint._jointId);
     expect(dv.getUint32(4, true)).toBe(20); // entityB
     expect(dv.getFloat32(8, true)).toBeCloseTo(1.5);
     expect(dv.getFloat32(12, true)).toBeCloseTo(2.5);
     // entity_id in header is entityA
-    const headerDv = new DataView(bytes.buffer, bytes.byteOffset + 1, 4);
+    const headerDv = new DataView(bytes.buffer, bytes.byteOffset + 4, 4);
     expect(headerDv.getUint32(0, true)).toBe(10);
   });
 
@@ -865,10 +867,10 @@ describe('physics producer methods', () => {
     const joint = bp.createFixedJoint(5, 6);
     bp.flush();
     const { bytes } = extractUnread(sab);
-    // 1 cmd + 4 entity_id + 8 payload = 13 bytes
-    expect(bytes.length).toBe(13);
+    // 8B header + 8 payload = 16 bytes
+    expect(bytes.length).toBe(16);
     expect(bytes[0]).toBe(CommandType.CreateFixedJoint);
-    const dv = new DataView(bytes.buffer, bytes.byteOffset + 5, 8);
+    const dv = new DataView(bytes.buffer, bytes.byteOffset + 8, 8);
     expect(dv.getUint32(0, true)).toBe(joint._jointId);
     expect(dv.getUint32(4, true)).toBe(6); // entityB
   });
@@ -882,12 +884,12 @@ describe('physics producer methods', () => {
     bp.removeJoint(joint);
     bp.flush();
     const { bytes } = extractUnread(sab);
-    // 1 cmd + 4 entity_id + 4 payload = 9 bytes
-    expect(bytes.length).toBe(9);
+    // 8B header + 4 payload = 12 bytes
+    expect(bytes.length).toBe(12);
     expect(bytes[0]).toBe(CommandType.RemoveJoint);
-    const headerDv = new DataView(bytes.buffer, bytes.byteOffset + 1, 4);
+    const headerDv = new DataView(bytes.buffer, bytes.byteOffset + 4, 4);
     expect(headerDv.getUint32(0, true)).toBe(10); // entityA from joint
-    const dv = new DataView(bytes.buffer, bytes.byteOffset + 5, 4);
+    const dv = new DataView(bytes.buffer, bytes.byteOffset + 8, 4);
     expect(dv.getUint32(0, true)).toBe(joint._jointId);
   });
 
@@ -899,10 +901,10 @@ describe('physics producer methods', () => {
     bp.setJointMotor(joint, 3.14, 100.0);
     bp.flush();
     const { bytes } = extractUnread(sab);
-    // 1 cmd + 4 entity_id + 12 payload = 17 bytes
-    expect(bytes.length).toBe(17);
+    // 8B header + 12 payload = 20 bytes
+    expect(bytes.length).toBe(20);
     expect(bytes[0]).toBe(CommandType.SetJointMotor);
-    const dv = new DataView(bytes.buffer, bytes.byteOffset + 5, 12);
+    const dv = new DataView(bytes.buffer, bytes.byteOffset + 8, 12);
     expect(dv.getUint32(0, true)).toBe(joint._jointId);
     expect(dv.getFloat32(4, true)).toBeCloseTo(3.14);
     expect(dv.getFloat32(8, true)).toBeCloseTo(100.0);
@@ -949,9 +951,9 @@ describe('character controller commands', () => {
     expect(stats.writtenCount).toBe(1);
 
     const { bytes } = extractUnread(sab);
-    expect(bytes.length).toBe(13);
+    expect(bytes.length).toBe(16);
     expect(bytes[0]).toBe(CommandType.MoveCharacter);
-    const dv = new DataView(bytes.buffer, bytes.byteOffset + 5, 8);
+    const dv = new DataView(bytes.buffer, bytes.byteOffset + 8, 8);
     expect(dv.getFloat32(0, true)).toBeCloseTo(2.0);
     expect(dv.getFloat32(4, true)).toBeCloseTo(1.5);
   });
@@ -966,7 +968,7 @@ describe('character controller commands', () => {
     expect(stats.writtenCount).toBe(1);
 
     const { bytes } = extractUnread(sab);
-    const dv = new DataView(bytes.buffer, bytes.byteOffset + 5, 8);
+    const dv = new DataView(bytes.buffer, bytes.byteOffset + 8, 8);
     expect(dv.getFloat32(0, true)).toBeCloseTo(3.0);
     expect(dv.getFloat32(4, true)).toBeCloseTo(-1.0);
 
@@ -984,8 +986,8 @@ describe('character controller commands', () => {
     bp.flush();
 
     const { bytes: afterDestroy } = extractUnread(sab);
-    // Only DestroyCharacterController remains (1 cmd + 4 entity_id = 5 bytes)
-    expect(afterDestroy.length).toBe(5);
+    // Only DestroyCharacterController remains (8B header + 0 payload = 8 bytes)
+    expect(afterDestroy.length).toBe(8);
     expect(afterDestroy[0]).toBe(CommandType.DestroyCharacterController);
 
     // Same-frame create -> config -> move keeps all three in critical-then-overwrite order
@@ -1026,7 +1028,7 @@ describe('character controller commands', () => {
     expect(stats.coalescedCount).toBe(2);
 
     const { bytes } = extractUnread(sab);
-    const dv = new DataView(bytes.buffer, bytes.byteOffset + 5, 8);
+    const dv = new DataView(bytes.buffer, bytes.byteOffset + 8, 8);
     expect(dv.getFloat32(0, true)).toBe(expectedX);
     expect(dv.getFloat32(4, true)).toBe(expectedY);
   });
@@ -1036,10 +1038,10 @@ describe('character controller commands', () => {
     bp.createCharacterController(1);
     bp.flush();
     const { bytes } = extractUnread(sab);
-    // 1 cmd + 4 entity_id + 1 payload = 6 bytes
-    expect(bytes.length).toBe(6);
+    // 8B header + 1B payload padded to 4B = 12 bytes
+    expect(bytes.length).toBe(12);
     expect(bytes[0]).toBe(CommandType.CreateCharacterController);
-    expect(bytes[5]).toBe(0);
+    expect(bytes[8]).toBe(0);
   });
 
   it('setCharacterConfig serializes 16B payload and writes correct command type', () => {
@@ -1047,11 +1049,11 @@ describe('character controller commands', () => {
     bp.setCharacterConfig(1, { slide: true });
     bp.flush();
     const { bytes } = extractUnread(sab);
-    // 1 cmd + 4 entity_id + 16 payload = 21 bytes
-    expect(bytes.length).toBe(21);
+    // 8B header + 16 payload = 24 bytes
+    expect(bytes.length).toBe(24);
     expect(bytes[0]).toBe(CommandType.SetCharacterConfig);
     // slide=true sets bit 0x01 in flags byte
-    expect(bytes[5] & 0x01).toBe(1);
+    expect(bytes[8] & 0x01).toBe(1);
   });
 
   it('setCharacterConfig slide=false clears the slide flag', () => {
@@ -1060,7 +1062,7 @@ describe('character controller commands', () => {
     bp.flush();
     const { bytes } = extractUnread(sab);
     expect(bytes[0]).toBe(CommandType.SetCharacterConfig);
-    expect(bytes[5] & 0x01).toBe(0);
+    expect(bytes[8] & 0x01).toBe(0);
   });
 
   it('moveCharacter serializes dx/dy as two f32 (8B payload)', () => {
@@ -1068,10 +1070,10 @@ describe('character controller commands', () => {
     bp.moveCharacter(1, 1.5, -2.5);
     bp.flush();
     const { bytes } = extractUnread(sab);
-    // 1 cmd + 4 entity_id + 8 payload (2 x f32) = 13 bytes
-    expect(bytes.length).toBe(13);
+    // 8B header + 8 payload (2 x f32) = 16 bytes
+    expect(bytes.length).toBe(16);
     expect(bytes[0]).toBe(CommandType.MoveCharacter);
-    const dv = new DataView(bytes.buffer, bytes.byteOffset + 5, 8);
+    const dv = new DataView(bytes.buffer, bytes.byteOffset + 8, 8);
     expect(dv.getFloat32(0, true)).toBeCloseTo(1.5);
     expect(dv.getFloat32(4, true)).toBeCloseTo(-2.5);
   });
@@ -1100,10 +1102,10 @@ describe('physics debug render command (Phase 16)', () => {
     bp.setPhysicsDebugRender(true);
     bp.flush();
     const { bytes } = extractUnread(sab);
-    // 1 cmd + 4 entity_id + 1 payload = 6 bytes
-    expect(bytes.length).toBe(6);
+    // 8B header + 1B payload padded to 4B = 12 bytes
+    expect(bytes.length).toBe(12);
     expect(bytes[0]).toBe(CommandType.SetPhysicsDebugRender);
-    expect(bytes[5]).toBe(1);
+    expect(bytes[8]).toBe(1);
   });
 
   it('setPhysicsDebugRender(false) writes 0', () => {
@@ -1111,7 +1113,7 @@ describe('physics debug render command (Phase 16)', () => {
     bp.setPhysicsDebugRender(false);
     bp.flush();
     const { bytes } = extractUnread(sab);
-    expect(bytes[5]).toBe(0);
+    expect(bytes[8]).toBe(0);
   });
 
   it('PAYLOAD_SIZES covers CommandType 47 with 1 byte', () => {
@@ -1148,13 +1150,13 @@ describe('phase 17 lighting commands (53-56)', () => {
     bp.setLightFlags(7, 0b001, 0b10, 0xbeef);
     bp.flush();
     const { bytes } = extractUnread(sab);
-    // 1 cmd + 4 entity_id + 4 payload = 9 bytes
-    expect(bytes.length).toBe(9);
+    // 8B header + 4 payload = 12 bytes
+    expect(bytes.length).toBe(12);
     expect(bytes[0]).toBe(CommandType.SetLightFlags);
-    expect(bytes[5]).toBe(0b001);      // lightType
-    expect(bytes[6]).toBe(0b10);       // blendMode
-    expect(bytes[7]).toBe(0xef);       // mask low byte first
-    expect(bytes[8]).toBe(0xbe);
+    expect(bytes[8]).toBe(0b001);      // lightType
+    expect(bytes[9]).toBe(0b10);       // blendMode
+    expect(bytes[10]).toBe(0xef);      // mask low byte first
+    expect(bytes[11]).toBe(0xbe);
   });
 
   it('setLightFlags masks lightType to 3 bits and blendMode to 2', () => {
@@ -1164,10 +1166,10 @@ describe('phase 17 lighting commands (53-56)', () => {
     bp.setLightFlags(1, 0x7f, 0x7f, 0xffff);
     bp.flush();
     const { bytes } = extractUnread(sab);
-    expect(bytes[5]).toBe(0b111);
-    expect(bytes[6]).toBe(0b11);
-    expect(bytes[7]).toBe(0xff);
-    expect(bytes[8]).toBe(0xff);
+    expect(bytes[8]).toBe(0b111);
+    expect(bytes[9]).toBe(0b11);
+    expect(bytes[10]).toBe(0xff);
+    expect(bytes[11]).toBe(0xff);
   });
 
   it('setLightFlags encodes null as the preserve bit', () => {
@@ -1175,9 +1177,9 @@ describe('phase 17 lighting commands (53-56)', () => {
     bp.setLightFlags(1, null, null, 0x00ff);
     bp.flush();
     const { bytes } = extractUnread(sab);
-    expect(bytes[5]).toBe(0x80);
-    expect(bytes[6]).toBe(0x80);
-    expect(bytes[7] | (bytes[8] << 8)).toBe(0x00ff);
+    expect(bytes[8]).toBe(0x80);
+    expect(bytes[9]).toBe(0x80);
+    expect(bytes[10] | (bytes[11] << 8)).toBe(0x00ff);
   });
 
   it('setLightingFlags encodes null as the preserve bit', () => {
@@ -1186,7 +1188,7 @@ describe('phase 17 lighting commands (53-56)', () => {
     bp.flush();
     const { bytes } = extractUnread(sab);
     // value bit0 set, preserve bit3 set for receivesLight
-    expect(bytes[5]).toBe(0b1001);
+    expect(bytes[8]).toBe(0b1001);
   });
 
   it('setLightFlags round-trips all 16 mask bits', () => {
@@ -1195,7 +1197,7 @@ describe('phase 17 lighting commands (53-56)', () => {
       bp.setLightFlags(1, 0, 0, mask);
       bp.flush();
       const { bytes } = extractUnread(sab);
-      expect(bytes[7] | (bytes[8] << 8), `mask 0x${mask.toString(16)}`).toBe(mask);
+      expect(bytes[10] | (bytes[11] << 8), `mask 0x${mask.toString(16)}`).toBe(mask);
     }
   });
 
@@ -1211,9 +1213,9 @@ describe('phase 17 lighting commands (53-56)', () => {
       bp.setLightingFlags(3, casts, receives);
       bp.flush();
       const { bytes } = extractUnread(sab);
-      expect(bytes.length).toBe(6);
+      expect(bytes.length).toBe(12);
       expect(bytes[0]).toBe(CommandType.SetLightingFlags);
-      expect(bytes[5], `casts=${casts} receives=${receives}`).toBe(expected);
+      expect(bytes[8], `casts=${casts} receives=${receives}`).toBe(expected);
     }
   });
 
@@ -1222,15 +1224,15 @@ describe('phase 17 lighting commands (53-56)', () => {
     bp.setAmbientLight(0.25, 0.5, 0.75, 2);
     bp.flush();
     const { bytes } = extractUnread(sab);
-    // 1 cmd + 4 entity_id + 16 payload = 21 bytes
-    expect(bytes.length).toBe(21);
+    // 8B header + 16 payload = 24 bytes
+    expect(bytes.length).toBe(24);
     expect(bytes[0]).toBe(CommandType.SetAmbientLight);
     const dv = new DataView(bytes.buffer, bytes.byteOffset);
-    expect(dv.getUint32(1, true)).toBe(0); // engine-level sentinel
-    expect(dv.getFloat32(5, true)).toBeCloseTo(0.25);
-    expect(dv.getFloat32(9, true)).toBeCloseTo(0.5);
-    expect(dv.getFloat32(13, true)).toBeCloseTo(0.75);
-    expect(dv.getFloat32(17, true)).toBeCloseTo(2);
+    expect(dv.getUint32(4, true)).toBe(0); // engine-level sentinel
+    expect(dv.getFloat32(8, true)).toBeCloseTo(0.25);
+    expect(dv.getFloat32(12, true)).toBeCloseTo(0.5);
+    expect(dv.getFloat32(16, true)).toBeCloseTo(0.75);
+    expect(dv.getFloat32(20, true)).toBeCloseTo(2);
   });
 
   it('setAmbientLight defaults intensity to 1', () => {
@@ -1239,7 +1241,7 @@ describe('phase 17 lighting commands (53-56)', () => {
     bp.flush();
     const { bytes } = extractUnread(sab);
     const dv = new DataView(bytes.buffer, bytes.byteOffset);
-    expect(dv.getFloat32(17, true)).toBeCloseTo(1);
+    expect(dv.getFloat32(20, true)).toBeCloseTo(1);
   });
 
   it('setLightingBackend writes the backend id against entity 0', () => {
@@ -1248,9 +1250,9 @@ describe('phase 17 lighting commands (53-56)', () => {
       bp.setLightingBackend(backend);
       bp.flush();
       const { bytes } = extractUnread(sab);
-      expect(bytes.length).toBe(6);
+      expect(bytes.length).toBe(12);
       expect(bytes[0]).toBe(CommandType.SetLightingBackend);
-      expect(bytes[5]).toBe(backend);
+      expect(bytes[8]).toBe(backend);
     }
   });
 
@@ -1290,30 +1292,22 @@ describe('phase 17 lighting commands (53-56)', () => {
     const { bytes } = extractUnread(sab);
     const seen: Array<{ cmd: number; id: number; gx?: number; gy?: number }> = [];
     let off = 0;
-    while (off < bytes.length) {
+    while (off + 8 <= bytes.length) {
       const cmd = bytes[off] as CommandType;
       const dv = new DataView(bytes.buffer, bytes.byteOffset + off);
-      const id = dv.getUint32(1, true);
+      const pLen = dv.getUint16(2, true);
+      const id = dv.getUint32(4, true);
       if (cmd === CommandType.SetGravity) {
-        seen.push({ cmd, id, gx: dv.getFloat32(5, true), gy: dv.getFloat32(9, true) });
+        seen.push({ cmd, id, gx: dv.getFloat32(8, true), gy: dv.getFloat32(12, true) });
       } else {
         seen.push({ cmd, id });
       }
-      off += 5 + PAYLOAD_SIZES[cmd];
+      off += 8 + ((pLen + 3) & ~3);
     }
 
     const gravs = seen.filter((e) => e.cmd === CommandType.SetGravity);
     expect(gravs).toEqual([{ cmd: CommandType.SetGravity, id: 0, gx: 0, gy: -30 }]);
   });
-
-  // ── Partial updates through the real queue ──────────────────────────
-  //
-  // 53 and 54 carry "preserve" bits: a field marked preserved must keep what an
-  // earlier command in the same frame set. These tests drive the real
-  // BackpressuredProducer, read the bytes the ring buffer would hand to Rust,
-  // and fold them with the handlers' semantics (command_processor.rs,
-  // SetLightFlags / SetLightingFlags). They assert the final state, so they
-  // hold whether the queue merges the payloads or forwards every one in order.
 
   interface LightState { type: number; blend: number; mask: number; casts: boolean; receives: boolean }
 
@@ -1321,10 +1315,12 @@ describe('phase 17 lighting commands (53-56)', () => {
   function foldLighting(bytes: Uint8Array, entityId: number): LightState {
     const s: LightState = { type: 0, blend: 0, mask: 0, casts: false, receives: false };
     let off = 0;
-    while (off < bytes.length) {
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    while (off + 8 <= bytes.length) {
       const cmd = bytes[off] as CommandType;
-      const id = (bytes[off + 1] | (bytes[off + 2] << 8) | (bytes[off + 3] << 16) | (bytes[off + 4] << 24)) >>> 0;
-      const p = bytes.subarray(off + 5, off + 5 + PAYLOAD_SIZES[cmd]);
+      const pLen = dv.getUint16(off + 2, true);
+      const id = dv.getUint32(off + 4, true);
+      const p = bytes.subarray(off + 8, off + 8 + pLen);
       if (id === entityId && cmd === CommandType.SetLightFlags) {
         if (!(p[0] & 0x80)) s.type = p[0] & 0b111;
         if (!(p[1] & 0x80)) s.blend = p[1] & 0b11;
@@ -1333,7 +1329,7 @@ describe('phase 17 lighting commands (53-56)', () => {
         if (!(p[0] & 0b0100)) s.casts = (p[0] & 0b01) !== 0;
         if (!(p[0] & 0b1000)) s.receives = (p[0] & 0b10) !== 0;
       }
-      off += 5 + PAYLOAD_SIZES[cmd];
+      off += 8 + ((pLen + 3) & ~3);
     }
     return s;
   }
@@ -1564,13 +1560,13 @@ describe('PHYSICS_ONLY_COMMANDS and setAbsentPhysicsHook (P14)', () => {
     bp.flush();
     const { bytes } = extractUnread(sab);
     expect(bytes[0]).toBe(CommandType.CreateSegmentCollider);
-    expect(bytes.length).toBe(21);
+    expect(bytes.length).toBe(24);
     const dv = new DataView(bytes.buffer, bytes.byteOffset);
-    expect(dv.getUint32(1, true)).toBe(7);
-    expect(dv.getFloat32(5, true)).toBeCloseTo(-5.5);
-    expect(dv.getFloat32(9, true)).toBeCloseTo(1.25);
-    expect(dv.getFloat32(13, true)).toBeCloseTo(12.5);
-    expect(dv.getFloat32(17, true)).toBeCloseTo(-3.5);
+    expect(dv.getUint32(4, true)).toBe(7);
+    expect(dv.getFloat32(8, true)).toBeCloseTo(-5.5);
+    expect(dv.getFloat32(12, true)).toBeCloseTo(1.25);
+    expect(dv.getFloat32(16, true)).toBeCloseTo(12.5);
+    expect(dv.getFloat32(20, true)).toBeCloseTo(-3.5);
   });
 
   it('setVisible coalesces last-write-wins and purges on despawn (P7)', () => {
@@ -1582,9 +1578,9 @@ describe('PHYSICS_ONLY_COMMANDS and setAbsentPhysicsHook (P14)', () => {
     bp.flush();
 
     const { bytes } = extractUnread(sab);
-    expect(bytes.length).toBe(6);
+    expect(bytes.length).toBe(12);
     expect(bytes[0]).toBe(CommandType.SetVisible);
-    expect(bytes[5]).toBe(0);
+    expect(bytes[8]).toBe(0);
 
     // Purged when entity is despawned
     expect(bp.setVisible(12, true)).toBe(true);
@@ -1592,7 +1588,7 @@ describe('PHYSICS_ONLY_COMMANDS and setAbsentPhysicsHook (P14)', () => {
     bp.flush();
     const { bytes: afterDespawn } = extractUnread(sab);
     expect(afterDespawn[0]).toBe(CommandType.DespawnEntity);
-    expect(afterDespawn.length).toBe(5);
+    expect(afterDespawn.length).toBe(8);
   });
 
   it('drop mode drops unwritten overwrites, clears childrenOf, and preserves criticals (P5)', () => {
@@ -1602,7 +1598,7 @@ describe('PHYSICS_ONLY_COMMANDS and setAbsentPhysicsHook (P14)', () => {
     const rb = new RingBufferProducer(sab);
     const q = new PrioritizedCommandQueue();
 
-    // Entity 1 SetParent (9 bytes) + 4x SetPosition (17 bytes each) -> only some fit in 63 bytes.
+    // Entity 1 SetParent (12 bytes) + 4x SetPosition (20 bytes each) -> only some fit in 63 bytes.
     q.enqueue(CommandType.SetParent, 2, new Uint8Array(new Uint32Array([1]).buffer));
     for (let id = 10; id < 15; id++) {
       q.enqueue(CommandType.SetPosition, id, new Float32Array([id, 0, 0]));
@@ -1618,22 +1614,22 @@ describe('PHYSICS_ONLY_COMMANDS and setAbsentPhysicsHook (P14)', () => {
     // Criticals are NEVER dropped, even in 'drop' mode:
     const qCrit = new PrioritizedCommandQueue();
     extractUnread(sab); // reset space
-    // 14 SpawnEntity (6 bytes each = 84 bytes > 63 bytes usable) + 2 SetPosition overwrites
-    for (let id = 1; id <= 14; id++) {
+    // 8 SpawnEntity (12 bytes each = 96 bytes > 63 bytes usable) + 2 SetPosition overwrites
+    for (let id = 1; id <= 8; id++) {
       qCrit.enqueue(CommandType.SpawnEntity, id, new Uint8Array([1]));
     }
     qCrit.enqueue(CommandType.SetPosition, 1, new Float32Array([1, 2, 3]));
     qCrit.enqueue(CommandType.SetPosition, 2, new Float32Array([4, 5, 6]));
 
     const critStats = qCrit.drainTo(rb, null, null, 'drop');
-    expect(critStats.writtenCount).toBe(10); // 10 * 6 = 60 bytes <= 63 bytes
+    expect(critStats.writtenCount).toBe(5); // 5 * 12 = 60 bytes <= 63 bytes
     expect(critStats.droppedCount).toBe(2); // overwrites dropped while criticals wait
-    expect(qCrit.criticalCount).toBe(4);
+    expect(qCrit.criticalCount).toBe(3);
     expect(qCrit.overwriteCount).toBe(0);
 
     extractUnread(sab);
     const nextCritStats = qCrit.drainTo(rb, null, null, 'drop');
-    expect(nextCritStats.writtenCount).toBe(4);
+    expect(nextCritStats.writtenCount).toBe(3);
     expect(qCrit.criticalCount).toBe(0);
     expect(Atomics.load(header, OVERFLOW_COUNTER_OFFSET)).toBe(0);
   });
@@ -1684,5 +1680,53 @@ describe('PHYSICS_ONLY_COMMANDS and setAbsentPhysicsHook (P14)', () => {
     bpRetry.flush();
     expect(bpRetry.pendingCount).toBe(0);
     expect(bpRetry.overflowCount).toBe(0);
+  });
+
+  it('brackets atomic batch() writes with CMD_FLAG_BATCH_CONT on 0..N-2 and 0 on N-1, supporting nesting and rollback (C1.3)', () => {
+    const sab = new SharedArrayBuffer(32 + 1024);
+    const bp = new BackpressuredProducer(new RingBufferProducer(sab));
+
+    bp.batch(() => {
+      bp.spawnEntity(1, true);
+      bp.batch(() => {
+        bp.setPosition(1, 50, 60, 0);
+      });
+      bp.setScale(1, 2, 3, 1);
+    });
+    bp.flush();
+
+    const { bytes } = extractUnread(sab);
+    // 3 commands: Spawn(12B), SetPosition(20B), SetScale(20B) => 52B
+    expect(bytes.byteLength).toBe(52);
+    expect(bytes[0]).toBe(CommandType.SpawnEntity);
+    expect(bytes[1]).toBe(0x01);
+    expect(bytes[12]).toBe(CommandType.SetPosition);
+    expect(bytes[13]).toBe(0x01);
+    expect(bytes[32]).toBe(CommandType.SetScale);
+    expect(bytes[33]).toBe(0x00);
+
+    // Single-command batch has flags === 0
+    bp.batch(() => {
+      bp.despawnEntity(1);
+    });
+    bp.flush();
+    const single = extractUnread(sab).bytes;
+    expect(single.byteLength).toBe(8);
+    expect(single[0]).toBe(CommandType.DespawnEntity);
+    expect(single[1]).toBe(0x00);
+
+    // Exception inside batch() rolls back unflushed batch commands and leaves batch state clean
+    expect(() =>
+      bp.batch(() => {
+        bp.spawnEntity(2, true);
+        throw new Error('abort batch');
+      }),
+    ).toThrow('abort batch');
+    expect(bp.pendingCount).toBe(0);
+    bp.spawnEntity(3, true);
+    bp.flush();
+    const after = extractUnread(sab).bytes;
+    expect(after.byteLength).toBe(12);
+    expect(after[1]).toBe(0x00);
   });
 });

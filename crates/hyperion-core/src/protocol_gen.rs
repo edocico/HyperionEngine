@@ -7,9 +7,15 @@ pub const DEFAULT_PHYSICS_UNITS_PER_METER: f32 = 1.0;
 pub const DEFAULT_PHYSICS_GRAVITY_X: f32 = 0.0;
 pub const DEFAULT_PHYSICS_GRAVITY_Y: f32 = -9.81;
 
+pub const PROTOCOL_VERSION: u32 = 2;
 pub const RING_HEADER_SIZE: usize = 32;
-pub const RING_DEFAULT_CAPACITY: usize = 65536;
+pub const RING_DEFAULT_CAPACITY: usize = 2097152;
 pub const RING_MIN_CAPACITY: usize = 64;
+pub const CMD_HEADER_SIZE: usize = 8;
+pub const CMD_ALIGNMENT: usize = 4;
+pub const CMD_FLAG_BATCH_CONT: u8 = 0x01;
+pub const PLUGIN_OPCODE_MIN: u8 = 64;
+pub const PLUGIN_OPCODE_MAX: u8 = 127;
 
 pub const MAX_EXTERNAL_ID: u32 = 1_048_575;
 pub const MAX_GPU_ENTITIES: usize = 100_000;

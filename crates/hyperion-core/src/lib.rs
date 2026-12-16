@@ -283,11 +283,7 @@ pub extern "C" fn engine_cmd_scratch_reserve(handle: u32, min_bytes: u32) -> *mu
 pub extern "C" fn engine_process_cmd_scratch(handle: u32, byte_len: u32) {
     with_slot_mut(handle, (), |slot| {
         let len = (byte_len as usize).min(slot.cmd_scratch.len());
-        let parsed = ring_buffer::parse_commands_checked(&slot.cmd_scratch[..len]);
-        if parsed.dropped_bytes > 0 {
-            slot.engine.note_dropped_command_bytes(parsed.dropped_bytes);
-        }
-        slot.engine.process_commands(&parsed.commands);
+        slot.engine.process_command_bytes(&slot.cmd_scratch[..len]);
     });
 }
 
@@ -918,8 +914,8 @@ mod tests {
         let ptr = engine_cmd_scratch_ptr(h);
         assert!(!ptr.is_null());
 
-        // Write one SpawnEntity command: [type=1u8][entity_id=7u32 LE][is_2d=1u8]
-        let packet = [1u8, 7, 0, 0, 0, 1];
+        // Write one v2 SpawnEntity command: [type=1, flags=0, len=1 (u16 LE), entity_id=7 (u32 LE), is_2d=1, pad]
+        let packet = [1u8, 0, 1, 0, 7, 0, 0, 0, 1, 0, 0, 0];
         unsafe {
             std::ptr::copy_nonoverlapping(packet.as_ptr(), ptr, packet.len());
         }
@@ -933,7 +929,7 @@ mod tests {
         assert!(engine_cmd_scratch_cap(h) >= 131_072);
 
         // Passing byte_len > cap clamps cleanly without panic or OOB read.
-        let spawn_two = [1u8, 8, 0, 0, 0, 1];
+        let spawn_two = [1u8, 0, 1, 0, 8, 0, 0, 0, 1, 0, 0, 0];
         unsafe {
             std::ptr::copy_nonoverlapping(spawn_two.as_ptr(), grown_ptr, spawn_two.len());
         }
@@ -962,7 +958,7 @@ mod tests {
         let _guard = FFI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let h = engine_create();
         let ptr = engine_cmd_scratch_ptr(h);
-        let spawn = [1u8, 42, 0, 0, 0, 1];
+        let spawn = [1u8, 0, 1, 0, 42, 0, 0, 0, 1, 0, 0, 0];
         unsafe {
             std::ptr::copy_nonoverlapping(spawn.as_ptr(), ptr, spawn.len());
         }
@@ -1113,14 +1109,17 @@ mod tests {
         assert_ne!(h2, 0);
         assert_ne!(h1, h2);
 
-        // Spawn 2 entities in h1, 1 entity in h2
-        let pkt_a = [1u8, 10, 0, 0, 0, 1, 1u8, 11, 0, 0, 0, 1];
+        // Spawn 2 entities in h1, 1 entity in h2 (v2 12-byte aligned packets)
+        let pkt_a = [
+            1u8, 0, 1, 0, 10, 0, 0, 0, 1, 0, 0, 0,
+            1u8, 0, 1, 0, 11, 0, 0, 0, 1, 0, 0, 0,
+        ];
         let p1 = engine_cmd_scratch_ptr(h1);
         unsafe { std::ptr::copy_nonoverlapping(pkt_a.as_ptr(), p1, pkt_a.len()); }
         engine_process_cmd_scratch(h1, pkt_a.len() as u32);
         engine_update(h1, 1.0 / 60.0);
 
-        let pkt_b = [1u8, 20, 0, 0, 0, 1];
+        let pkt_b = [1u8, 0, 1, 0, 20, 0, 0, 0, 1, 0, 0, 0];
         let p2 = engine_cmd_scratch_ptr(h2);
         unsafe { std::ptr::copy_nonoverlapping(pkt_b.as_ptr(), p2, pkt_b.len()); }
         engine_process_cmd_scratch(h2, pkt_b.len() as u32);

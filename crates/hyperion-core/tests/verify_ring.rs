@@ -18,19 +18,24 @@ fn mkbuf(capacity: usize, write_head: u32, data: &[u8]) -> (Vec<u8>, usize) {
 // (audit 2026-07, P2-2).
 #[test]
 fn r1_drain_resyncs_after_an_unknown_opcode() {
-    let data = [200u8, 0, 0, 0, 0, 0, 0, 0, 0, 0]; // unknown opcode then a Noop
-    let (mut buf, cap) = mkbuf(64, 10, &data);
+    // v2 unknown opcode 200 (8B header + 4B payload = 12B) followed by Noop v2 (8B)
+    let data = [
+        200u8, 0, 4, 0, 0, 0, 0, 0, 1, 2, 3, 4,
+        0u8, 0, 0, 0, 0, 0, 0, 0,
+    ];
+    let (mut buf, cap) = mkbuf(64, 20, &data);
     let mut c = unsafe { RingBufferConsumer::new(buf.as_mut_ptr(), cap) };
     let a = c.drain().len();
     println!("R1 first drain: {a} commands, dropped {} bytes, available now {}",
         c.dropped_bytes(), c.available());
+    assert_eq!(a, 1, "v2 resync skips unknown opcode and delivers the trailing Noop");
     assert_eq!(c.available(), 0, "the consumer must resynchronise to write_head");
-    assert_eq!(c.dropped_bytes(), 10, "and report exactly what it discarded");
+    assert_eq!(c.dropped_bytes(), 12, "and report exactly what it discarded");
 
     // The stream keeps working afterwards.
-    let good = [0u8, 0, 0, 0, 0]; // Noop
-    buf[32 + 10..32 + 15].copy_from_slice(&good);
-    buf[0..4].copy_from_slice(&15u32.to_le_bytes()); // advance write_head
+    let good = [0u8, 0, 0, 0, 0, 0, 0, 0]; // Noop v2 (8B)
+    buf[32 + 20..32 + 28].copy_from_slice(&good);
+    buf[0..4].copy_from_slice(&28u32.to_le_bytes()); // advance write_head
     assert_eq!(c.drain().len(), 1, "later commands must still be delivered");
 }
 

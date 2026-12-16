@@ -464,12 +464,12 @@ describe('Task 7 build options, ready features, error classes, and physicsConfig
 
     // Lagging worker drains tick 1 up to tick1Msg.head, then tick 2 up to tick2Msg.head:
     const bytes1 = extractUnread(initB.commandBuffer, tick1Msg.head).bytes;
-    expect(bytes1.length).toBe(6);
-    expect(new DataView(bytes1.buffer, bytes1.byteOffset).getUint32(1, true)).toBe(10);
+    expect(bytes1.length).toBe(12);
+    expect(new DataView(bytes1.buffer, bytes1.byteOffset).getUint32(4, true)).toBe(10);
 
     const bytes2 = extractUnread(initB.commandBuffer, tick2Msg.head).bytes;
-    expect(bytes2.length).toBe(6);
-    expect(new DataView(bytes2.buffer, bytes2.byteOffset).getUint32(1, true)).toBe(20);
+    expect(bytes2.length).toBe(12);
+    expect(new DataView(bytes2.buffer, bytes2.byteOffset).getUint32(4, true)).toBe(20);
     bridgeB.destroy();
 
     // Mode A also stamps post-flush head on tick messages.
@@ -487,7 +487,7 @@ describe('Task 7 build options, ready features, error classes, and physicsConfig
     bridgeA.commandBuffer.spawnEntity(33);
     bridgeA.tick(1 / 60);
     const tickA = ecsWorker.postMessage.mock.calls.at(-1)![0] as { type: string; head?: number };
-    expect(tickA.head).toBe(6);
+    expect(tickA.head).toBe(12);
     bridgeA.destroy();
   });
 
@@ -498,8 +498,8 @@ describe('Task 7 build options, ready features, error classes, and physicsConfig
     const glue = {
       ...base.glue,
       engine_push_commands: (bytes: Uint8Array) => {
-        for (let off = 0; off + 6 <= bytes.length; off += 6) {
-          pushed.push(new DataView(bytes.buffer, bytes.byteOffset + off).getUint32(1, true));
+        for (let off = 0; off + 12 <= bytes.length; off += 12) {
+          pushed.push(new DataView(bytes.buffer, bytes.byteOffset + off).getUint32(4, true));
         }
       },
     };

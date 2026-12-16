@@ -73,6 +73,9 @@ export function validateSchema(schema) {
     throw new Error('Invalid simulation.defaultPhysicsGravity');
   }
 
+  if (!Number.isInteger(schema.version) || schema.version <= 0) {
+    throw new Error('Invalid schema.version');
+  }
   if (!ringBuffer || !Number.isInteger(ringBuffer.headerSize) || ringBuffer.headerSize <= 0) {
     throw new Error('Invalid ringBuffer.headerSize');
   }
@@ -81,6 +84,24 @@ export function validateSchema(schema) {
   }
   if (!Number.isInteger(ringBuffer.defaultCapacity) || ringBuffer.defaultCapacity < ringBuffer.minCapacity || ringBuffer.defaultCapacity % 4 !== 0) {
     throw new Error('Invalid ringBuffer.defaultCapacity');
+  }
+  const cmdHeaderSize = ringBuffer.commandHeaderSize ?? 8;
+  const cmdAlignment = ringBuffer.commandAlignment ?? 4;
+  const cmdFlagBatchCont = ringBuffer.cmdFlagBatchCont ?? 1;
+  const pluginOpcodeMin = ringBuffer.pluginOpcodeMin ?? 64;
+  const pluginOpcodeMax = ringBuffer.pluginOpcodeMax ?? 127;
+  if (!Number.isInteger(cmdHeaderSize) || cmdHeaderSize < 8 || cmdHeaderSize % 4 !== 0) {
+    throw new Error('Invalid ringBuffer.commandHeaderSize');
+  }
+  if (!Number.isInteger(cmdAlignment) || cmdAlignment !== 4) {
+    throw new Error('Invalid ringBuffer.commandAlignment');
+  }
+  if (!Number.isInteger(pluginOpcodeMin) || !Number.isInteger(pluginOpcodeMax) ||
+      pluginOpcodeMin < commands.length || pluginOpcodeMin > pluginOpcodeMax || pluginOpcodeMax > 255) {
+    throw new Error('Invalid ringBuffer plugin opcode range');
+  }
+  if (!Number.isInteger(cmdFlagBatchCont) || cmdFlagBatchCont <= 0 || cmdFlagBatchCont > 255) {
+    throw new Error('Invalid ringBuffer.cmdFlagBatchCont');
   }
 
   if (!limits || !Number.isInteger(limits.MAX_EXTERNAL_ID) || limits.MAX_EXTERNAL_ID <= 0 ||
@@ -228,9 +249,15 @@ export function renderRustProtocol(schema) {
     `pub const DEFAULT_PHYSICS_GRAVITY_X: f32 = ${rustFloat(simulation.defaultPhysicsGravity[0])};`,
     `pub const DEFAULT_PHYSICS_GRAVITY_Y: f32 = ${rustFloat(simulation.defaultPhysicsGravity[1])};`,
     '',
+    `pub const PROTOCOL_VERSION: u32 = ${schema.version};`,
     `pub const RING_HEADER_SIZE: usize = ${ringBuffer.headerSize};`,
     `pub const RING_DEFAULT_CAPACITY: usize = ${ringBuffer.defaultCapacity};`,
     `pub const RING_MIN_CAPACITY: usize = ${ringBuffer.minCapacity};`,
+    `pub const CMD_HEADER_SIZE: usize = ${ringBuffer.commandHeaderSize ?? 8};`,
+    `pub const CMD_ALIGNMENT: usize = ${ringBuffer.commandAlignment ?? 4};`,
+    `pub const CMD_FLAG_BATCH_CONT: u8 = 0x${(ringBuffer.cmdFlagBatchCont ?? 1).toString(16).toUpperCase().padStart(2, '0')};`,
+    `pub const PLUGIN_OPCODE_MIN: u8 = ${ringBuffer.pluginOpcodeMin ?? 64};`,
+    `pub const PLUGIN_OPCODE_MAX: u8 = ${ringBuffer.pluginOpcodeMax ?? 127};`,
     '',
     `pub const MAX_EXTERNAL_ID: u32 = ${limits.MAX_EXTERNAL_ID.toLocaleString('en-US').replace(/,/g, '_')};`,
     `pub const MAX_GPU_ENTITIES: usize = ${limits.MAX_GPU_ENTITIES.toLocaleString('en-US').replace(/,/g, '_')};`,
@@ -380,13 +407,27 @@ export function renderTsProtocol(schema) {
     `export const DEFAULT_PHYSICS_GRAVITY_X = ${simulation.defaultPhysicsGravity[0]};`,
     `export const DEFAULT_PHYSICS_GRAVITY_Y = ${simulation.defaultPhysicsGravity[1]};`,
     '',
+    `export const PROTOCOL_VERSION = ${schema.version};`,
     `export const RING_HEADER_SIZE = ${ringBuffer.headerSize};`,
     `export const RING_DEFAULT_CAPACITY = ${ringBuffer.defaultCapacity};`,
     `export const RING_MIN_CAPACITY = ${ringBuffer.minCapacity};`,
+    `export const CMD_HEADER_SIZE = ${ringBuffer.commandHeaderSize ?? 8};`,
+    `export const CMD_ALIGNMENT = ${ringBuffer.commandAlignment ?? 4};`,
+    `export const CMD_FLAG_BATCH_CONT = 0x${(ringBuffer.cmdFlagBatchCont ?? 1).toString(16).toUpperCase().padStart(2, '0')};`,
+    `export const PLUGIN_OPCODE_MIN = ${ringBuffer.pluginOpcodeMin ?? 64};`,
+    `export const PLUGIN_OPCODE_MAX = ${ringBuffer.pluginOpcodeMax ?? 127};`,
     `export const HEARTBEAT_W1_OFFSET = ${ringBuffer.headerOffsetsI32.heartbeatW1};`,
     `export const HEARTBEAT_W2_OFFSET = ${ringBuffer.headerOffsetsI32.heartbeatW2};`,
     `export const SUPERVISOR_FLAGS_OFFSET = ${ringBuffer.headerOffsetsI32.supervisorFlags};`,
     `export const OVERFLOW_COUNTER_OFFSET = ${ringBuffer.headerOffsetsI32.overflowCounter};`,
+    '',
+    'export function alignedPayloadSize(payloadLen: number): number {',
+    '  return (payloadLen + 3) & ~3;',
+    '}',
+    '',
+    'export function alignedMessageSize(payloadLen: number): number {',
+    `  return ${ringBuffer.commandHeaderSize ?? 8} + ((payloadLen + 3) & ~3);`,
+    '}',
     '',
     `export const MAX_EXTERNAL_ID = ${limits.MAX_EXTERNAL_ID.toLocaleString('en-US').replace(/,/g, '_')};`,
     `export const MAX_GPU_ENTITIES = ${limits.MAX_GPU_ENTITIES.toLocaleString('en-US').replace(/,/g, '_')};`,

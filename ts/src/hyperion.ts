@@ -485,7 +485,7 @@ export class Hyperion implements Disposable {
           wasmFeatures: features,
           ...(features.physics2d ? { physicsConfig: self.config.physicsConfig } : {}),
         });
-        self.bridge.commandBuffer.setRecordingTap((type, entityId, payload) => {
+        self.bridge.commandBuffer.setRecordingTap((type, entityId, payload, flags) => {
           const tick = self.bridge.latestRenderState?.tickCount ?? 0;
           self.recorder?.record({
             tick,
@@ -493,6 +493,7 @@ export class Hyperion implements Disposable {
             type,
             entityId,
             payload: new Uint8Array(payload),
+            ...(flags ? { flags } : {}),
           });
         });
       },
@@ -1003,7 +1004,12 @@ export class Hyperion implements Disposable {
    */
   batch(fn: () => void): void {
     this.checkDestroyed();
-    fn();
+    const cb = this.bridge.commandBuffer as { batch?: (fn: () => void) => void };
+    if (typeof cb.batch === 'function') {
+      cb.batch(fn);
+    } else {
+      fn();
+    }
   }
 
   /**

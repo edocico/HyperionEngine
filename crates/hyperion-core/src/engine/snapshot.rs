@@ -681,6 +681,7 @@ impl Engine {
             self.debug_lines.clear();
         }
         self.dropped_command_bytes = 0;
+        self.batch_staging.clear();
         self.accumulator = accumulator;
         self.tick_count = tick;
         self.listener_pos = listener_pos;

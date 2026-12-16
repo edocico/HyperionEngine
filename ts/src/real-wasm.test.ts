@@ -319,26 +319,27 @@ describe.skipIf(!runRealTests)('real core vs physics SoA parity (step 8b, L2, P9
       expect(WebAssembly.Module.imports(mod)).toEqual([]);
     }
 
-    // 1. > 64 KB command packet (~12,000 SpawnEntity packets = 72,000 B > 65,536 B INITIAL_CMD_SCRATCH_CAP)
+    // 1. > 64 KB command packet (12,000 v2 SpawnEntity packets = 144,000 B > 65,536 B INITIAL_CMD_SCRATCH_CAP)
     const { glue: coreGlue } = await loadNodeRealWasm('core');
     const engine = coreGlue as unknown as DirectWasmEngine;
     engine.engine_init();
     const spawnCount = 12_000;
-    const packet = new Uint8Array(spawnCount * 6);
+    const packet = new Uint8Array(spawnCount * 12);
     const dv = new DataView(packet.buffer);
     for (let i = 0; i < spawnCount; i++) {
-      const off = i * 6;
+      const off = i * 12;
       packet[off] = 1; // CommandType.SpawnEntity
-      dv.setUint32(off + 1, i + 1, true);
-      packet[off + 5] = 1; // 2D
+      dv.setUint16(off + 2, 1, true);
+      dv.setUint32(off + 4, i + 1, true);
+      packet[off + 8] = 1; // 2D
     }
-    expect(packet.byteLength).toBe(72_000);
+    expect(packet.byteLength).toBe(144_000);
     engine.engine_push_commands(packet);
     engine.engine_update(1 / 60);
     expect(engine.engine_dropped_command_bytes?.()).toBe(0);
     expect(engine.engine_rejected_command_count?.()).toBe(0);
     expect(engine.engine_gpu_entity_count()).toBe(spawnCount);
-    expect(engine.engine_cmd_scratch_cap?.()).toBeGreaterThanOrEqual(72_000);
+    expect(engine.engine_cmd_scratch_cap?.()).toBeGreaterThanOrEqual(144_000);
 
     // 2. engine_physics_configure returns real JS boolean false (not numeric 0) on invalid inputs
     const { glue: physGlue } = await loadNodeRealWasm('physics');
@@ -366,13 +367,14 @@ describe.skipIf(!runRealTests)('real core vs physics SoA parity (step 8b, L2, P9
     const eng2 = bindWasmEngineHandle(raw, h2) as unknown as DirectWasmEngine;
 
     const makeSpawns = (count: number, idOffset: number): Uint8Array => {
-      const buf = new Uint8Array(count * 6);
+      const buf = new Uint8Array(count * 12);
       const dv = new DataView(buf.buffer);
       for (let i = 0; i < count; i++) {
-        const off = i * 6;
+        const off = i * 12;
         buf[off] = 1; // SpawnEntity
-        dv.setUint32(off + 1, idOffset + i + 1, true);
-        buf[off + 5] = 1; // 2D
+        dv.setUint16(off + 2, 1, true);
+        dv.setUint32(off + 4, idOffset + i + 1, true);
+        buf[off + 8] = 1; // 2D
       }
       return buf;
     };

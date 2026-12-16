@@ -5,13 +5,27 @@ export const DEFAULT_PHYSICS_UNITS_PER_METER = 1;
 export const DEFAULT_PHYSICS_GRAVITY_X = 0;
 export const DEFAULT_PHYSICS_GRAVITY_Y = -9.81;
 
+export const PROTOCOL_VERSION = 2;
 export const RING_HEADER_SIZE = 32;
-export const RING_DEFAULT_CAPACITY = 65536;
+export const RING_DEFAULT_CAPACITY = 2097152;
 export const RING_MIN_CAPACITY = 64;
+export const CMD_HEADER_SIZE = 8;
+export const CMD_ALIGNMENT = 4;
+export const CMD_FLAG_BATCH_CONT = 0x01;
+export const PLUGIN_OPCODE_MIN = 64;
+export const PLUGIN_OPCODE_MAX = 127;
 export const HEARTBEAT_W1_OFFSET = 4;
 export const HEARTBEAT_W2_OFFSET = 5;
 export const SUPERVISOR_FLAGS_OFFSET = 6;
 export const OVERFLOW_COUNTER_OFFSET = 7;
+
+export function alignedPayloadSize(payloadLen: number): number {
+  return (payloadLen + 3) & ~3;
+}
+
+export function alignedMessageSize(payloadLen: number): number {
+  return 8 + ((payloadLen + 3) & ~3);
+}
 
 export const MAX_EXTERNAL_ID = 1_048_575;
 export const MAX_GPU_ENTITIES = 100_000;

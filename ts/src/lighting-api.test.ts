@@ -36,15 +36,15 @@ describe('LightingAPI — backend', () => {
     t.api.setBackend('lit');
     const bytes = t.flush();
     expect(bytes[0]).toBe(CommandType.SetLightingBackend);
-    expect(new DataView(bytes.buffer, bytes.byteOffset).getUint32(1, true)).toBe(0);
-    expect(bytes[5]).toBe(1);
+    expect(new DataView(bytes.buffer, bytes.byteOffset).getUint32(4, true)).toBe(0);
+    expect(bytes[8]).toBe(1);
   });
 
   it('maps every backend name to its wire id', () => {
     for (const [name, id] of [['off', 0], ['lit', 1], ['gi', 2]] as const) {
       const s = setup();
       s.api.setBackend(name);
-      expect(s.flush()[5], name).toBe(id);
+      expect(s.flush()[8], name).toBe(id);
     }
   });
 
@@ -77,10 +77,10 @@ describe('LightingAPI — ambient', () => {
     const bytes = t.flush();
     expect(bytes[0]).toBe(CommandType.SetAmbientLight);
     const dv = new DataView(bytes.buffer, bytes.byteOffset);
-    expect(dv.getFloat32(5, true)).toBeCloseTo(0x40 / 255, 5);
-    expect(dv.getFloat32(9, true)).toBeCloseTo(0x80 / 255, 5);
-    expect(dv.getFloat32(13, true)).toBeCloseTo(0xc0 / 255, 5);
-    expect(dv.getFloat32(17, true)).toBeCloseTo(2);
+    expect(dv.getFloat32(8, true)).toBeCloseTo(0x40 / 255, 5);
+    expect(dv.getFloat32(12, true)).toBeCloseTo(0x80 / 255, 5);
+    expect(dv.getFloat32(16, true)).toBeCloseTo(0xc0 / 255, 5);
+    expect(dv.getFloat32(20, true)).toBeCloseTo(2);
   });
 
   it('accepts 3-digit hex, 6-digit hex and a numeric triple alike', () => {
@@ -89,16 +89,16 @@ describe('LightingAPI — ambient', () => {
       s.api.setAmbient(c);
       const bytes = s.flush();
       const dv = new DataView(bytes.buffer, bytes.byteOffset);
-      expect(dv.getFloat32(5, true), String(c)).toBeCloseTo(1);
-      expect(dv.getFloat32(9, true), String(c)).toBeCloseTo(0);
-      expect(dv.getFloat32(13, true), String(c)).toBeCloseTo(0);
+      expect(dv.getFloat32(8, true), String(c)).toBeCloseTo(1);
+      expect(dv.getFloat32(12, true), String(c)).toBeCloseTo(0);
+      expect(dv.getFloat32(16, true), String(c)).toBeCloseTo(0);
     }
   });
 
   it('defaults intensity to 1', () => {
     t.api.setAmbient('#ffffff');
     const bytes = t.flush();
-    expect(new DataView(bytes.buffer, bytes.byteOffset).getFloat32(17, true)).toBeCloseTo(1);
+    expect(new DataView(bytes.buffer, bytes.byteOffset).getFloat32(20, true)).toBeCloseTo(1);
   });
 
   it('rejects a malformed colour rather than emitting garbage', () => {

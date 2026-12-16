@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "simulation": {
     "fixedTimestepHz": 60,
     "defaultPhysicsUnitsPerMeter": 1,
@@ -7,8 +7,13 @@
   },
   "ringBuffer": {
     "headerSize": 32,
-    "defaultCapacity": 65536,
+    "defaultCapacity": 2097152,
     "minCapacity": 64,
+    "commandHeaderSize": 8,
+    "commandAlignment": 4,
+    "cmdFlagBatchCont": 1,
+    "pluginOpcodeMin": 64,
+    "pluginOpcodeMax": 127,
     "headerOffsetsI32": {
       "writeHead": 0,
       "readHead": 1,

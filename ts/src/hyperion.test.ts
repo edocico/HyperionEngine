@@ -1437,7 +1437,7 @@ describe('debug API', () => {
     engine.spawn();
     const tape = engine.debug!.stopRecording();
     expect(tape).toBeDefined();
-    expect(tape!.version).toBe(1);
+    expect(tape!.version).toBe(2);
     expect(tape!.entries.length).toBeGreaterThanOrEqual(1);
     engine.destroy();
   });
@@ -3111,23 +3111,22 @@ describe('Hyperion.compact() WASM + shadow wiring (Task 18)', () => {
         engine_push_commands: (bytes: Uint8Array) => {
           const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
           let off = 0;
-          while (off < bytes.byteLength) {
+          while (off + 8 <= bytes.byteLength) {
             const cmd = bytes[off];
-            const id = dv.getUint32(off + 1, true);
-            if (cmd === 1) { // SpawnEntity (1B payload)
+            const payloadLen = dv.getUint16(off + 2, true);
+            const id = dv.getUint32(off + 4, true);
+            const msgSize = 8 + ((payloadLen + 3) & ~3);
+            if (cmd === 1) { // SpawnEntity
               liveIds.push(id);
               if (id + 1 > entityMapCap) {
                 let p = 1;
                 while (p < id + 1) p *= 2;
                 entityMapCap = p;
               }
-              off += 6;
-            } else if (cmd === 2) { // DespawnEntity (0B payload)
+            } else if (cmd === 2) { // DespawnEntity
               liveIds = liveIds.filter((x) => x !== id);
-              off += 5;
-            } else {
-              break;
             }
+            off += msgSize;
           }
           entityCount = liveIds.length;
           new Uint32Array(memory.buffer, idsPtr, entityCount).set(liveIds);

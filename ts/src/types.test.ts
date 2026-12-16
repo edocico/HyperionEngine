@@ -16,7 +16,7 @@ describe('validateConfig', () => {
     const cfg = validateConfig({ canvas });
     expect(cfg.canvas).toBe(canvas);
     expect(cfg.maxEntities).toBe(100_000);
-    expect(cfg.commandBufferSize).toBe(64 * 1024);
+    expect(cfg.commandBufferSize).toBe(2 * 1024 * 1024);
     expect(cfg.backpressure).toBe('retry-queue');
     expect(cfg.preferredMode).toBe('auto');
     expect(cfg.scatterThreshold).toBe(0.3);

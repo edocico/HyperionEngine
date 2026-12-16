@@ -136,12 +136,25 @@ const C = {
 const SIZES = { 1: 1, 3: 12, 17: 1, 19: 16, 24: 1, 26: 8, 30: 4, 31: 4 };
 
 const cmds = [];
+const useV2 = typeof mod.engine_create === 'function';
 function push(type, entityId, fill) {
-  const buf = Buffer.alloc(5 + SIZES[type]);
-  buf.writeUInt8(type, 0);
-  buf.writeUInt32LE(entityId, 1);
-  if (fill) fill(buf, 5);
-  cmds.push(buf);
+  const pLen = SIZES[type];
+  if (useV2) {
+    const alignedPayload = (pLen + 3) & ~3;
+    const buf = Buffer.alloc(8 + alignedPayload);
+    buf.writeUInt8(type, 0);
+    buf.writeUInt8(0, 1);
+    buf.writeUInt16LE(pLen, 2);
+    buf.writeUInt32LE(entityId, 4);
+    if (fill) fill(buf, 8);
+    cmds.push(buf);
+  } else {
+    const buf = Buffer.alloc(5 + pLen);
+    buf.writeUInt8(type, 0);
+    buf.writeUInt32LE(entityId, 1);
+    if (fill) fill(buf, 5);
+    cmds.push(buf);
+  }
 }
 const flush = () => {
   if (!cmds.length) return;

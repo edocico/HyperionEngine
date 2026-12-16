@@ -1,7 +1,16 @@
 import {
+  PROTOCOL_VERSION,
   CommandType,
   PAYLOAD_SIZES,
   RING_HEADER_SIZE as HEADER_SIZE,
+  RING_DEFAULT_CAPACITY,
+  CMD_HEADER_SIZE,
+  CMD_ALIGNMENT,
+  CMD_FLAG_BATCH_CONT,
+  PLUGIN_OPCODE_MIN,
+  PLUGIN_OPCODE_MAX,
+  alignedPayloadSize,
+  alignedMessageSize,
   HEARTBEAT_W1_OFFSET,
   HEARTBEAT_W2_OFFSET,
   SUPERVISOR_FLAGS_OFFSET,
@@ -16,8 +25,17 @@ export const IS_LITTLE_ENDIAN =
   new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
 
 export {
+  PROTOCOL_VERSION,
   CommandType,
   PAYLOAD_SIZES,
+  RING_DEFAULT_CAPACITY,
+  CMD_HEADER_SIZE,
+  CMD_ALIGNMENT,
+  CMD_FLAG_BATCH_CONT,
+  PLUGIN_OPCODE_MIN,
+  PLUGIN_OPCODE_MAX,
+  alignedPayloadSize,
+  alignedMessageSize,
   HEARTBEAT_W1_OFFSET,
   HEARTBEAT_W2_OFFSET,
   SUPERVISOR_FLAGS_OFFSET,
@@ -88,47 +106,63 @@ export class RingBufferProducer {
   }
 
   /**
-   * Writes one command, or nothing when it does not fit: then it returns false
-   * and logs nothing, because what a full buffer means is the caller's call.
-   * `BackpressuredProducer`, which every bridge uses, keeps the command queued
-   * for its next flush: for it a full buffer only defers the command.
+   * Writes one v2 8-byte aligned command, or nothing when it does not fit:
+   * returns false and logs nothing (`BackpressuredProducer` queues and retries).
    */
-  tryWriteCommand(cmd: CommandType, entityId: number, payload?: Float32Array | Uint8Array): boolean {
-    const payloadSize = PAYLOAD_SIZES[cmd];
-    const msgSize = 1 + 4 + payloadSize;
+  tryWriteCommand(
+    cmd: CommandType | number,
+    entityId: number,
+    payload?: Float32Array | Uint8Array,
+    flags = 0,
+  ): boolean {
+    const payloadSize = payload ? (payload.byteLength & 0xFFFF) : 0;
+    const alignedPayload = (payloadSize + 3) & ~3;
+    const msgSize = CMD_HEADER_SIZE + alignedPayload;
 
     if (this.freeSpace < msgSize) return false;
 
     let pos = this.writeHead;
+    const cmdByte = cmd & 0xFF;
+    const flagsByte = flags & 0xFF;
+    const idVal = entityId >>> 0;
 
-    // Write command type (1 byte)
-    this.u8View[pos % this.capacity] = cmd;
-    pos++;
-
-    // Write entity ID (4 bytes, little-endian)
-    const idPos = pos % this.capacity;
-    if (IS_LITTLE_ENDIAN && (idPos & 3) === 0) {
-      this.u32View[idPos >> 2] = entityId;
-    } else if (idPos + 4 <= this.capacity) {
-      this.data.setUint32(idPos, entityId, true);
+    // Write 8-byte aligned v2 header: [cmd:u8][flags:u8][payload_len:u16 LE][entity_id:u32 LE]
+    const h0Pos = pos % this.capacity;
+    if (IS_LITTLE_ENDIAN && (h0Pos & 3) === 0) {
+      this.u32View[h0Pos >> 2] = (cmdByte | (flagsByte << 8) | (payloadSize << 16)) >>> 0;
+    } else if (h0Pos + 4 <= this.capacity) {
+      this.data.setUint32(h0Pos, (cmdByte | (flagsByte << 8) | (payloadSize << 16)) >>> 0, true);
     } else {
-      // Field straddles wrap boundary — write byte-by-byte LE
-      this.u8View[idPos % this.capacity]       =  entityId         & 0xFF;
-      this.u8View[(idPos + 1) % this.capacity] = (entityId >>  8)  & 0xFF;
-      this.u8View[(idPos + 2) % this.capacity] = (entityId >> 16)  & 0xFF;
-      this.u8View[(idPos + 3) % this.capacity] = (entityId >> 24)  & 0xFF;
+      this.u8View[h0Pos] = cmdByte;
+      this.u8View[(h0Pos + 1) % this.capacity] = flagsByte;
+      this.u8View[(h0Pos + 2) % this.capacity] = payloadSize & 0xFF;
+      this.u8View[(h0Pos + 3) % this.capacity] = (payloadSize >> 8) & 0xFF;
     }
     pos += 4;
 
-    // Write payload
+    const idPos = pos % this.capacity;
+    if (IS_LITTLE_ENDIAN && (idPos & 3) === 0) {
+      this.u32View[idPos >> 2] = idVal;
+    } else if (idPos + 4 <= this.capacity) {
+      this.data.setUint32(idPos, idVal, true);
+    } else {
+      this.u8View[idPos] = idVal & 0xFF;
+      this.u8View[(idPos + 1) % this.capacity] = (idVal >> 8) & 0xFF;
+      this.u8View[(idPos + 2) % this.capacity] = (idVal >> 16) & 0xFF;
+      this.u8View[(idPos + 3) % this.capacity] = (idVal >> 24) & 0xFF;
+    }
+    pos += 4;
+
+    // Write payload + explicit 4-byte zero padding
     if (payload && payloadSize > 0) {
       if (payload instanceof Uint8Array) {
-        // Byte-level payload (e.g. SetTransparent: 1 byte)
         for (let i = 0; i < payloadSize; i++) {
           this.u8View[(pos + i) % this.capacity] = payload[i];
         }
+        for (let i = payloadSize; i < alignedPayload; i++) {
+          this.u8View[(pos + i) % this.capacity] = 0;
+        }
       } else {
-        // f32-level payload (standard path)
         const scratch = RingBufferProducer._scratch;
         if (IS_LITTLE_ENDIAN) {
           for (let i = 0; i < payload.length; i++) {
@@ -138,7 +172,6 @@ export class RingBufferProducer {
             } else if (p + 4 <= this.capacity) {
               this.data.setFloat32(p, payload[i], true);
             } else {
-              // Float straddles wrap boundary — write byte-by-byte LE
               scratch.setFloat32(0, payload[i], true);
               for (let b = 0; b < 4; b++) {
                 this.u8View[(p + b) % this.capacity] = scratch.getUint8(b);
@@ -151,7 +184,6 @@ export class RingBufferProducer {
             if (p + 4 <= this.capacity) {
               this.data.setFloat32(p, payload[i], true);
             } else {
-              // Float straddles wrap boundary — write byte-by-byte LE
               scratch.setFloat32(0, payload[i], true);
               for (let b = 0; b < 4; b++) {
                 this.u8View[(p + b) % this.capacity] = scratch.getUint8(b);
@@ -160,7 +192,7 @@ export class RingBufferProducer {
           }
         }
       }
-      pos += payloadSize;
+      pos += alignedPayload;
     }
 
     // Commit write head
@@ -172,10 +204,28 @@ export class RingBufferProducer {
    * `tryWriteCommand` for a caller with no queue of its own: a command that
    * does not fit is lost, and this says so.
    */
-  writeCommand(cmd: CommandType, entityId: number, payload?: Float32Array | Uint8Array): boolean {
-    if (this.tryWriteCommand(cmd, entityId, payload)) return true;
+  writeCommand(
+    cmd: CommandType | number,
+    entityId: number,
+    payload?: Float32Array | Uint8Array,
+    flags = 0,
+  ): boolean {
+    if (this.tryWriteCommand(cmd, entityId, payload, flags)) return true;
     console.warn(`[Hyperion] Ring buffer full: command ${cmd} for entity ${entityId} dropped (this producer has no backpressure queue)`);
     return false;
+  }
+
+  /** Write a plugin-reserved opcode (`64..127`) using v2 8-byte aligned framing. */
+  writePluginCommand(
+    opcode: number,
+    entityId: number,
+    payload?: Uint8Array,
+    flags = 0,
+  ): boolean {
+    if (!Number.isInteger(opcode) || opcode < PLUGIN_OPCODE_MIN || opcode > PLUGIN_OPCODE_MAX) {
+      throw new RangeError(`Plugin opcode must be in [${PLUGIN_OPCODE_MIN}, ${PLUGIN_OPCODE_MAX}], got ${opcode}`);
+    }
+    return this.writeCommand(opcode, entityId, payload, flags);
   }
 
   setPosition(entityId: number, x: number, y: number, z: number): boolean {

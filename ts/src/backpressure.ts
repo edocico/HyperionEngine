@@ -1,4 +1,4 @@
-import { RingBufferProducer, CommandType } from './ring-buffer';
+import { RingBufferProducer, CommandType, CMD_FLAG_BATCH_CONT } from './ring-buffer';
 import type { JointHandle, CharacterControllerConfig } from './physics-api';
 import {
   MAX_COMMAND_TYPE,
@@ -167,6 +167,12 @@ function parentOf(payload: Float32Array | Uint8Array | undefined): number {
 export class PrioritizedCommandQueue {
   private critical: QueuedCommand[] = [];
   private overwrites = new Map<number, QueuedCommand>(); // key = entityId * 256 + cmd
+  /** Committed atomic batches, drained contiguously with `CMD_FLAG_BATCH_CONT`. */
+  private committedBatches: QueuedCommand[][] = [];
+  private batchDepth = 0;
+  private batchStarts: number[] = [];
+  private activeBatch: QueuedCommand[] = [];
+  private activeOverwriteIdx = new Map<number, number>();
   /**
    * Pending SetParent overwrites by the parent they point at, so despawning a
    * parent can drop them: otherwise one that waits out the id's quarantine
@@ -176,13 +182,56 @@ export class PrioritizedCommandQueue {
   private _coalescedCount = 0;
   private _purgedByDespawn = 0;
 
-  get criticalCount(): number { return this.critical.length; }
+  get criticalCount(): number {
+    let n = this.critical.length;
+    for (let i = 0; i < this.committedBatches.length; i++) {
+      n += this.committedBatches[i].length;
+    }
+    return n;
+  }
   get overwriteCount(): number { return this.overwrites.size; }
+
+  beginBatch(): void {
+    this.batchStarts.push(this.activeBatch.length);
+    this.batchDepth++;
+  }
+
+  endBatch(rollback = false): void {
+    if (this.batchDepth === 0) return;
+    this.batchDepth--;
+    const startIdx = this.batchStarts.pop() ?? 0;
+    if (rollback) {
+      if (this.batchDepth === 0) {
+        this.activeBatch.length = 0;
+        this.activeOverwriteIdx.clear();
+      } else {
+        this.activeBatch.length = startIdx;
+        // Rebuild intra-batch overwrite index up to `startIdx`
+        this.activeOverwriteIdx.clear();
+        for (let i = 0; i < startIdx; i++) {
+          const item = this.activeBatch[i];
+          if (!isNonCoalescable(item.cmd)) {
+            this.activeOverwriteIdx.set(item.entityId * 256 + item.cmd, i);
+          }
+        }
+      }
+      return;
+    }
+    if (this.batchDepth === 0 && this.activeBatch.length > 0) {
+      this.committedBatches.push(this.activeBatch);
+      this.activeBatch = [];
+      this.activeOverwriteIdx.clear();
+    }
+  }
 
   enqueue(cmd: CommandType, entityId: number, payload?: Float32Array | Uint8Array): void {
     if (cmd === CommandType.MoveCharacter && payload && payload.byteLength >= 8) {
       const [dx, dy] = readMoveDelta(asBytes(payload));
       if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
+    }
+    if (this.batchDepth > 0) {
+      this.enqueueInActiveBatch(cmd, entityId, payload);
+      return;
     }
     for (const older of SUPERSEDES[cmd] ?? []) {
       if (this.deleteOverwrite(entityId * 256 + older)) this._coalescedCount++;
@@ -210,6 +259,45 @@ export class PrioritizedCommandQueue {
       this.overwrites.set(key, { cmd, entityId, payload });
       if (cmd === SET_PARENT) this.indexParent(key, payload);
     }
+  }
+
+  private enqueueInActiveBatch(
+    cmd: CommandType,
+    entityId: number,
+    payload?: Float32Array | Uint8Array,
+  ): void {
+    const startIdx = this.batchStarts[this.batchStarts.length - 1] ?? 0;
+    const key = entityId * 256 + cmd;
+    if (isNonCoalescable(cmd)) {
+      // Do not allow an earlier standalone/batch overwrite on the outer batch to remain
+      // after a critical lifecycle mutation inside the same atomic batch.
+      if (cmd === CommandType.DespawnEntity) {
+        for (const older of SUPERSEDES[cmd] ?? []) {
+          this.activeOverwriteIdx.delete(entityId * 256 + older);
+        }
+      }
+      for (const older of SUPERSEDES[cmd] ?? []) {
+        this.activeOverwriteIdx.delete(entityId * 256 + older);
+      }
+      this.activeBatch.push({ cmd, entityId, payload });
+      return;
+    }
+    const existingIdx = this.activeOverwriteIdx.get(key);
+    if (existingIdx !== undefined && existingIdx >= startIdx) {
+      const prev = this.activeBatch[existingIdx];
+      this._coalescedCount++;
+      let merged = payload;
+      if (isPartialUpdate(cmd) && prev.payload && payload) {
+        merged = mergePartialPayload(cmd, asBytes(prev.payload), asBytes(payload));
+      } else if (isAdditiveUpdate(cmd) && prev.payload && payload) {
+        merged = mergeAdditiveMovePayload(asBytes(prev.payload), asBytes(payload));
+      }
+      this.activeBatch[existingIdx] = { cmd, entityId, payload: merged };
+      return;
+    }
+    const idx = this.activeBatch.length;
+    this.activeBatch.push({ cmd, entityId, payload });
+    this.activeOverwriteIdx.set(key, idx);
   }
 
   /** Deletes an overwrite, keeping the parent index in step. */
@@ -277,7 +365,7 @@ export class PrioritizedCommandQueue {
    */
   drainTo(
     rb: RingBufferProducer,
-    tap?: ((type: number, entityId: number, payload: Uint8Array) => void) | null,
+    tap?: ((type: number, entityId: number, payload: Uint8Array, flags?: number) => void) | null,
     onDespawnWritten?: ((entityId: number) => void) | null,
     mode: BackpressureMode = 'retry-queue',
   ): FlushStats {
@@ -306,7 +394,7 @@ export class PrioritizedCommandQueue {
     }
     this.critical.splice(0, i);
 
-    // Do not attempt overwrites if any criticals remain unwritten.
+    // Do not attempt overwrites or batches if any standalone criticals remain unwritten.
     if (this.critical.length > 0) {
       if (mode === 'drop' && this.overwrites.size > 0) {
         stats.droppedCount = this.overwrites.size;
@@ -340,10 +428,47 @@ export class PrioritizedCommandQueue {
       stats.droppedCount = this.overwrites.size - toDelete.length;
       this.overwrites.clear();
       this.childrenOf.clear();
-    } else {
-      for (const key of toDelete) {
-        this.overwrites.delete(key);
+      return stats;
+    }
+    for (const key of toDelete) {
+      this.overwrites.delete(key);
+    }
+    if (overflowed) {
+      return stats;
+    }
+
+    // Atomic committed batches (commands 0..n-2 have CMD_FLAG_BATCH_CONT, n-1 has 0).
+    let b = 0;
+    while (b < this.committedBatches.length) {
+      const batch = this.committedBatches[b];
+      let j = 0;
+      for (; j < batch.length; j++) {
+        const c = batch[j];
+        const flags = j < batch.length - 1 ? CMD_FLAG_BATCH_CONT : 0;
+        if (!rb.tryWriteCommand(c.cmd, c.entityId, c.payload, flags)) break;
+        stats.writtenCount++;
+        if (tap) {
+          const bytes = c.payload
+            ? new Uint8Array(c.payload.buffer, c.payload.byteOffset, c.payload.byteLength)
+            : new Uint8Array(0);
+          if (flags !== 0) {
+            tap(c.cmd, c.entityId, bytes, flags);
+          } else {
+            tap(c.cmd, c.entityId, bytes);
+          }
+        }
+        if (c.cmd === DESPAWN) onDespawnWritten?.(c.entityId);
       }
+      if (j < batch.length) {
+        if (j > 0) {
+          this.committedBatches[b] = batch.slice(j);
+        }
+        break;
+      }
+      b++;
+    }
+    if (b > 0) {
+      this.committedBatches.splice(0, b);
     }
 
     return stats;
@@ -352,6 +477,11 @@ export class PrioritizedCommandQueue {
   clear(): void {
     this.critical.length = 0;
     this.overwrites.clear();
+    this.committedBatches.length = 0;
+    this.batchDepth = 0;
+    this.batchStarts.length = 0;
+    this.activeBatch.length = 0;
+    this.activeOverwriteIdx.clear();
     this.childrenOf.clear();
     this._coalescedCount = 0;
     this._purgedByDespawn = 0;
@@ -373,7 +503,7 @@ export class BackpressuredProducer {
   private readonly mode: BackpressureMode;
   private readonly onOverflow?: (count: number) => void;
   private _totalDroppedCount = 0;
-  private recordingTap: ((type: number, entityId: number, payload: Uint8Array) => void) | null = null;
+  private recordingTap: ((type: number, entityId: number, payload: Uint8Array, flags?: number) => void) | null = null;
   private despawnWritten: ((entityId: number) => void) | null = null;
   private referenceGuard: ((entityId: number) => boolean) | null = null;
   private absentPhysicsHook: (() => void) | null = null;
@@ -386,8 +516,25 @@ export class BackpressuredProducer {
     this.onOverflow = options.onOverflow;
   }
 
-  setRecordingTap(tap: ((type: number, entityId: number, payload: Uint8Array) => void) | null): void {
+  setRecordingTap(tap: ((type: number, entityId: number, payload: Uint8Array, flags?: number) => void) | null): void {
     this.recordingTap = tap;
+  }
+
+  /**
+   * Execute `fn` as an atomic batch: commands enqueued inside are transmitted
+   * contiguously with `CMD_FLAG_BATCH_CONT` so Rust applies them together.
+   * Nested `batch()` calls coalesce cleanly; thrown exceptions roll back the
+   * unflushed batch scope.
+   */
+  batch(fn: () => void): void {
+    this.queue.beginBatch();
+    let failed = true;
+    try {
+      fn();
+      failed = false;
+    } finally {
+      this.queue.endBatch(failed);
+    }
   }
 
   /**

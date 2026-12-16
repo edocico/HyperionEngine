@@ -35,6 +35,7 @@ pub struct Engine {
     pub(crate) accumulator: f32,
     pub(crate) tick_count: u64,
     pub(crate) dropped_command_bytes: u32,
+    pub(crate) batch_staging: Vec<Command>,
     pub(crate) listener_pos: [f32; 3],
     pub(crate) listener_prev_pos: [f32; 3],
     pub(crate) listener_vel: [f32; 3],
@@ -67,6 +68,7 @@ impl Engine {
             accumulator: 0.0,
             tick_count: 0,
             dropped_command_bytes: 0,
+            batch_staging: Vec::new(),
             listener_pos: [0.0; 3],
             listener_prev_pos: [0.0; 3],
             listener_vel: [0.0; 3],
@@ -76,6 +78,45 @@ impl Engine {
             lighting_backend: 0,
             ids_generation: 0,
             lighting_generation: 0,
+        }
+    }
+
+    /// Parse and execute v2 wire bytes, honoring `CMD_FLAG_BATCH_CONT` so
+    /// multi-command atomic batches commit together even across push/tick splits.
+    pub fn process_command_bytes(&mut self, bytes: &[u8]) {
+        use crate::protocol_gen::CMD_FLAG_BATCH_CONT;
+
+        let parsed = crate::ring_buffer::parse_commands_checked(bytes);
+        if parsed.dropped_bytes > 0 {
+            self.note_dropped_command_bytes(parsed.dropped_bytes);
+        }
+        for _ in 0..parsed.rejected_count {
+            self.store.entity_map.note_rejected_id();
+        }
+
+        let mut immediate: Vec<Command> = Vec::new();
+        for (opt_cmd, flags) in parsed.frames {
+            let cont = (flags & CMD_FLAG_BATCH_CONT) != 0;
+            if cont || !self.batch_staging.is_empty() {
+                if !immediate.is_empty() {
+                    self.process_commands(&immediate);
+                    immediate.clear();
+                }
+                if let Some(cmd) = opt_cmd {
+                    self.batch_staging.push(cmd);
+                }
+                if !cont && !self.batch_staging.is_empty() {
+                    let mut batch = std::mem::take(&mut self.batch_staging);
+                    self.process_commands(&batch);
+                    batch.clear();
+                    self.batch_staging = batch;
+                }
+            } else if let Some(cmd) = opt_cmd {
+                immediate.push(cmd);
+            }
+        }
+        if !immediate.is_empty() {
+            self.process_commands(&immediate);
         }
     }
 
@@ -419,6 +460,7 @@ impl Engine {
         self.accumulator = 0.0;
         self.tick_count = 0;
         self.dropped_command_bytes = 0;
+        self.batch_staging.clear();
         self.listener_pos = [0.0; 3];
         self.listener_prev_pos = [0.0; 3];
         self.listener_vel = [0.0; 3];
@@ -808,14 +850,21 @@ mod tests {
 
     #[test]
     fn set_gravity_before_spawn_keeps_the_batch_intact_in_every_build() {
+        let push_v2 = |out: &mut Vec<u8>, cmd: u8, entity_id: u32, payload: &[u8]| {
+            out.push(cmd);
+            out.push(0);
+            out.extend_from_slice(&(payload.len() as u16).to_le_bytes());
+            out.extend_from_slice(&entity_id.to_le_bytes());
+            out.extend_from_slice(payload);
+            let pad = (4 - (payload.len() & 3)) & 3;
+            out.resize(out.len() + pad, 0);
+        };
         let mut bytes = Vec::new();
-        bytes.push(CommandType::SetGravity as u8);
-        bytes.extend_from_slice(&0u32.to_le_bytes());
-        bytes.extend_from_slice(&0.0f32.to_le_bytes());
-        bytes.extend_from_slice(&(-20.0f32).to_le_bytes());
-        bytes.push(CommandType::SpawnEntity as u8);
-        bytes.extend_from_slice(&1u32.to_le_bytes());
-        bytes.push(1);
+        let mut grav = [0u8; 8];
+        grav[0..4].copy_from_slice(&0.0f32.to_le_bytes());
+        grav[4..8].copy_from_slice(&(-20.0f32).to_le_bytes());
+        push_v2(&mut bytes, CommandType::SetGravity as u8, 0, &grav);
+        push_v2(&mut bytes, CommandType::SpawnEntity as u8, 1, &[1]);
 
         let parsed = crate::ring_buffer::parse_commands_checked(&bytes);
         assert_eq!(parsed.dropped_bytes, 0);
@@ -1257,5 +1306,49 @@ mod tests {
                 assert!(!engine.debug_render_enabled);
             }
         }
+    }
+
+    #[test]
+    fn c13_batch_cont_stages_split_batch_atomically_until_terminator() {
+        use crate::protocol_gen::CMD_FLAG_BATCH_CONT;
+        let push_v2 = |out: &mut Vec<u8>, cmd: u8, flags: u8, entity_id: u32, payload: &[u8]| {
+            out.push(cmd);
+            out.push(flags);
+            out.extend_from_slice(&(payload.len() as u16).to_le_bytes());
+            out.extend_from_slice(&entity_id.to_le_bytes());
+            out.extend_from_slice(payload);
+            let pad = (4 - (payload.len() & 3)) & 3;
+            out.resize(out.len() + pad, 0);
+        };
+
+        let mut engine = Engine::new();
+        let mut part1 = Vec::new();
+        push_v2(&mut part1, CommandType::SpawnEntity as u8, CMD_FLAG_BATCH_CONT, 42, &[1]);
+        let mut pos = [0u8; 12];
+        pos[0..4].copy_from_slice(&50.0f32.to_le_bytes());
+        pos[4..8].copy_from_slice(&60.0f32.to_le_bytes());
+        push_v2(&mut part1, CommandType::SetPosition as u8, CMD_FLAG_BATCH_CONT, 42, &pos);
+
+        engine.process_command_bytes(&part1);
+        engine.update(FIXED_DT);
+        assert_eq!(engine.store.gpu_entity_count(), 0, "incomplete BATCH_CONT must not spawn at origin");
+        assert!(engine.store.slot_of(42).is_none());
+
+        let mut part2 = Vec::new();
+        let mut scale = [0u8; 12];
+        scale[0..4].copy_from_slice(&2.0f32.to_le_bytes());
+        scale[4..8].copy_from_slice(&3.0f32.to_le_bytes());
+        scale[8..12].copy_from_slice(&1.0f32.to_le_bytes());
+        push_v2(&mut part2, CommandType::SetScale as u8, 0, 42, &scale);
+
+        engine.process_command_bytes(&part2);
+        engine.update(FIXED_DT);
+        assert_eq!(engine.store.gpu_entity_count(), 1);
+        let slot = engine.store.slot_of(42).unwrap();
+        let m = &engine.store.gpu_transforms()[slot * 16..slot * 16 + 16];
+        assert_eq!(m[12], 50.0);
+        assert_eq!(m[13], 60.0);
+        assert_eq!(m[0], 2.0);
+        assert_eq!(m[5], 3.0);
     }
 }
