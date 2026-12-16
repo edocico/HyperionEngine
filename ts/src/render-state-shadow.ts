@@ -115,6 +115,95 @@ export class RenderStateShadow {
     this.cachedState = null;
   }
 
+  /**
+   * Release excess CPU shadow capacity when `capacity` significantly exceeds
+   * live entity count (`>= 4x` or `aggressive`, or when `liveCount === 0`),
+   * never shrinking below `this.entityCount`. Returns `true` if reallocated.
+   */
+  compact(liveCount = this.entityCount, aggressive = false): boolean {
+    const needed = Math.max(this.entityCount, Math.max(0, liveCount | 0));
+    const minCap = needed === 0 ? 0 : nextCap(0, needed);
+
+    if (this.pendingDirtyCount === 0 && this.pendingIndicesBuf.length > 0) {
+      if (minCap === 0 || aggressive || this.pendingIndicesBuf.length >= Math.max(128, needed * 4)) {
+        this.pendingStagingBuf = EMPTY_U32;
+        this.pendingIndicesBuf = EMPTY_U32;
+      }
+    }
+
+    if (this.entityCount === 0 && minCap === 0) {
+      this.debugLinesCache = null;
+      if (this.lightSlotsCache.length === 0) this.lightSlotsCache = EMPTY_U32;
+      if (this.occluderSlotsCache.length === 0) this.occluderSlotsCache = EMPTY_U32;
+      if (this.receiverSlotsCache.length === 0) this.receiverSlotsCache = EMPTY_U32;
+    }
+
+    const shouldShrink = minCap < this.capacity && (
+      minCap === 0
+      || aggressive
+      || this.capacity >= needed * 4
+    );
+    if (!shouldShrink) {
+      return false;
+    }
+
+    if (minCap === 0) {
+      this.transformsBuf = EMPTY_F32;
+      this.transformsBits = EMPTY_U32;
+      this.boundsBuf = EMPTY_F32;
+      this.boundsBits = EMPTY_U32;
+      this.renderMetaBuf = EMPTY_U32;
+      this.texIndicesBuf = EMPTY_U32;
+      this.primParamsBuf = EMPTY_F32;
+      this.primParamsBits = EMPTY_U32;
+      this.entityIdsBuf = EMPTY_U32;
+      this.transformsLen = 0;
+      this.boundsLen = 0;
+      this.renderMetaLen = 0;
+      this.texIndicesLen = 0;
+      this.primParamsLen = 0;
+      this.entityIdsLen = 0;
+      this.capacity = 0;
+      this.hasBaseline = false;
+      this.viewCount = -1;
+      this.cachedState = null;
+      return true;
+    }
+
+    const copyColF32 = (oldArr: Float32Array, stride: number, len: number): Float32Array<ArrayBuffer> => {
+      const next = new Float32Array(minCap * stride);
+      if (len > 0) next.set(oldArr.subarray(0, len));
+      return next;
+    };
+    const copyColU32 = (oldArr: Uint32Array, stride: number, len: number): Uint32Array<ArrayBuffer> => {
+      const next = new Uint32Array(minCap * stride);
+      if (len > 0) next.set(oldArr.subarray(0, len));
+      return next;
+    };
+
+    this.transformsLen = Math.min(this.transformsLen, this.entityCount * 16);
+    this.boundsLen = Math.min(this.boundsLen, this.entityCount * 4);
+    this.renderMetaLen = Math.min(this.renderMetaLen, this.entityCount * 2);
+    this.texIndicesLen = Math.min(this.texIndicesLen, this.entityCount);
+    this.primParamsLen = Math.min(this.primParamsLen, this.entityCount * 8);
+    this.entityIdsLen = Math.min(this.entityIdsLen, this.entityCount);
+
+    this.transformsBuf = copyColF32(this.transformsBuf, 16, this.transformsLen);
+    this.transformsBits = new Uint32Array(this.transformsBuf.buffer);
+    this.boundsBuf = copyColF32(this.boundsBuf, 4, this.boundsLen);
+    this.boundsBits = new Uint32Array(this.boundsBuf.buffer);
+    this.renderMetaBuf = copyColU32(this.renderMetaBuf, 2, this.renderMetaLen);
+    this.texIndicesBuf = copyColU32(this.texIndicesBuf, 1, this.texIndicesLen);
+    this.primParamsBuf = copyColF32(this.primParamsBuf, 8, this.primParamsLen);
+    this.primParamsBits = new Uint32Array(this.primParamsBuf.buffer);
+    this.entityIdsBuf = copyColU32(this.entityIdsBuf, 1, this.entityIdsLen);
+
+    this.capacity = minCap;
+    this.viewCount = -1;
+    this.cachedState = null;
+    return true;
+  }
+
   /** Apply an incoming `WorkerRenderState` (full, scatter delta, or unchanged). */
   applyWorkerState(rs: WorkerRenderState, tickCount = rs.tickCount ?? 0): void {
     this.hasFrame = true;

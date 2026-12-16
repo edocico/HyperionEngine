@@ -234,6 +234,7 @@ export interface MemoryStats {
   wasmHeapBytes: number;
   gpuBufferBytes: number;
   entityMapUtilization: number;
+  entityMapCapacity: number;
   tierUtilization: number[];
 }
 

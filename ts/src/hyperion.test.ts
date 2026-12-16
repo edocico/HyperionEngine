@@ -950,7 +950,16 @@ describe('Hyperion memoryStats', () => {
     expect(mem.wasmHeapBytes).toBe(0);
     expect(mem.gpuBufferBytes).toBe(0);
     expect(mem.entityMapUtilization).toBeGreaterThanOrEqual(0);
+    expect(mem.entityMapCapacity).toBe(0);
     expect(mem.tierUtilization).toEqual([]);
+  });
+
+  it('memoryStats exposes bridge.entityMapCapacity', () => {
+    const bridge = mockBridge();
+    Object.defineProperty(bridge, 'entityMapCapacity', { get: () => 2048 });
+    const engine = Hyperion.fromParts(defaultConfig(), bridge, null);
+    expect(engine.memoryStats.entityMapCapacity).toBe(2048);
+    engine.destroy();
   });
 });
 
@@ -2959,5 +2968,138 @@ describe('Hyperion GameLoop wiring & pause input reset (Task 13)', () => {
     expect(engine.input.scrollDeltaY).toBe(0);
     expect(globalThis.cancelAnimationFrame).toHaveBeenCalledWith(1);
     engine.destroy();
+  });
+});
+
+describe('Hyperion.compact() WASM + shadow wiring (Task 18)', () => {
+  it('routes entityMap and renderState flags to bridge.compactWasm without invoking texture compaction when textures=false', () => {
+    const compactWasm = vi.fn();
+    const compactTextures = vi.fn();
+    const shrinkUnusedTiers = vi.fn();
+    const bridge: EngineBridge = {
+      ...mockBridge(),
+      compactWasm,
+      compactTextures,
+    };
+    const renderer = mockRenderer();
+    (renderer.textureManager as unknown as { shrinkUnusedTiers: () => void }).shrinkUnusedTiers = shrinkUnusedTiers;
+    const engine = Hyperion.fromParts(defaultConfig(), bridge, renderer);
+
+    engine.compact();
+    expect(compactWasm).toHaveBeenNthCalledWith(1, { entityMap: true, renderState: true });
+    expect(shrinkUnusedTiers).toHaveBeenCalledTimes(1);
+
+    engine.compact({ entityMap: true, renderState: false, textures: false });
+    expect(compactWasm).toHaveBeenNthCalledWith(2, { entityMap: true, renderState: false });
+    expect(shrinkUnusedTiers).toHaveBeenCalledTimes(1);
+
+    engine.compact({ entityMap: false, renderState: false, textures: true });
+    expect(compactWasm).toHaveBeenCalledTimes(2);
+    expect(shrinkUnusedTiers).toHaveBeenCalledTimes(2);
+    engine.destroy();
+  });
+
+  it('shrinks entityMapCapacity and RenderStateShadow through createDirectBridge after 2000 -> 10 despawns', async () => {
+    vi.stubGlobal('crossOriginIsolated', true);
+    try {
+      const memory = new WebAssembly.Memory({ initial: 5 });
+      let entityCount = 0;
+      let entityMapCap = 0;
+      let compactMapCalls = 0;
+      let compactStateCalls = 0;
+      let liveIds: number[] = [];
+      const tPtr = 4096;
+      const bPtr = tPtr + 2048 * 64;
+      const rmPtr = bPtr + 2048 * 16;
+      const tiPtr = rmPtr + 2048 * 8;
+      const ppPtr = tiPtr + 2048 * 4;
+      const idsPtr = ppPtr + 2048 * 32;
+
+      const glue: Record<string, unknown> = {
+        memory,
+        engine_init: () => {},
+        engine_push_commands: (bytes: Uint8Array) => {
+          const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+          let off = 0;
+          while (off < bytes.byteLength) {
+            const cmd = bytes[off];
+            const id = dv.getUint32(off + 1, true);
+            if (cmd === 1) { // SpawnEntity (1B payload)
+              liveIds.push(id);
+              if (id + 1 > entityMapCap) {
+                let p = 1;
+                while (p < id + 1) p *= 2;
+                entityMapCap = p;
+              }
+              off += 6;
+            } else if (cmd === 2) { // DespawnEntity (0B payload)
+              liveIds = liveIds.filter((x) => x !== id);
+              off += 5;
+            } else {
+              break;
+            }
+          }
+          entityCount = liveIds.length;
+          new Uint32Array(memory.buffer, idsPtr, entityCount).set(liveIds);
+        },
+        engine_update: () => {},
+        engine_tick_count: () => 1n,
+        engine_gpu_entity_count: () => entityCount,
+        engine_gpu_transforms_ptr: () => tPtr,
+        engine_gpu_transforms_f32_len: () => entityCount * 16,
+        engine_gpu_bounds_ptr: () => bPtr,
+        engine_gpu_bounds_f32_len: () => entityCount * 4,
+        engine_gpu_render_meta_ptr: () => rmPtr,
+        engine_gpu_render_meta_len: () => entityCount * 2,
+        engine_gpu_tex_indices_ptr: () => tiPtr,
+        engine_gpu_tex_indices_len: () => entityCount,
+        engine_gpu_prim_params_ptr: () => ppPtr,
+        engine_gpu_prim_params_f32_len: () => entityCount * 8,
+        engine_gpu_entity_ids_ptr: () => idsPtr,
+        engine_gpu_entity_ids_len: () => entityCount,
+        engine_listener_x: () => 0,
+        engine_listener_y: () => 0,
+        engine_listener_z: () => 0,
+        engine_dirty_count: () => 0,
+        engine_dirty_ratio: () => 0,
+        engine_staging_ptr: () => 0,
+        engine_staging_u32_len: () => 0,
+        engine_staging_indices_ptr: () => 0,
+        engine_staging_indices_len: () => 0,
+        engine_entity_map_capacity: () => entityMapCap,
+        engine_compact_entity_map: () => {
+          compactMapCalls++;
+          entityMapCap = liveIds.length === 0 ? 0 : Math.max(...liveIds) + 1;
+        },
+        engine_compact_render_state: () => {
+          compactStateCalls++;
+        },
+      };
+
+      const bridge = await createDirectBridge(async () => ({ glue, output: {} }));
+      const engine = Hyperion.fromParts(defaultConfig(), bridge, null);
+      const handles = Array.from({ length: 2000 }, () => engine.spawn({ mode: '2d' }));
+      expect(handles[1999].id).toBe(1999);
+      bridge.tick(1 / 60);
+
+      expect(engine.memoryStats.entityMapCapacity).toBe(2048);
+      expect(bridge.latestRenderState!.transforms.buffer.byteLength).toBe(2048 * 16 * 4);
+
+      for (let i = 10; i < 2000; i++) handles[i].destroy();
+      bridge.tick(1 / 60);
+      expect(bridge.latestRenderState!.entityCount).toBe(10);
+      expect(engine.memoryStats.entityMapCapacity).toBe(2048);
+
+      engine.compact({ entityMap: true, renderState: true, textures: false });
+      expect(compactMapCalls).toBe(1);
+      expect(compactStateCalls).toBe(1);
+      expect(engine.memoryStats.entityMapCapacity).toBe(10);
+      expect(bridge.latestRenderState!.transforms.buffer.byteLength).toBe(64 * 16 * 4);
+
+      for (let i = 0; i < 10; i++) handles[i].destroy();
+      engine.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

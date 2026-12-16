@@ -524,6 +524,8 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
               if (recyclable.length > 0 && typeof msg.ecsPort.postMessage === 'function') {
                 msg.ecsPort.postMessage({ type: 'recycle', buffers: recyclable }, recyclable);
               }
+            } else if (e.data && e.data.type === 'compact-shadow') {
+              shadow.compact(e.data.liveCount, e.data.aggressive === true);
             }
           };
 

@@ -64,6 +64,12 @@ export type EngineWorkerInMessage =
   | {
       readonly type: 'state-hash';
       readonly requestId: number;
+    }
+  | {
+      readonly type: 'compact';
+      readonly entityMap: boolean;
+      readonly renderState: boolean;
+      readonly aggressive?: boolean;
     };
 
 /** Canonical outbound messages posted by the Engine Worker runtime (P12). */
@@ -71,6 +77,7 @@ export type EngineWorkerOutMessage =
   | {
       readonly type: 'ready';
       readonly features: WasmFeatures;
+      readonly entityMapCapacity?: number;
     }
   | {
       readonly type: 'error';
@@ -87,6 +94,7 @@ export type EngineWorkerOutMessage =
       readonly seq?: number;
       readonly tickCount: number;
       readonly wasmHeapBytes?: number;
+      readonly entityMapCapacity?: number;
       /** Omitted in Mode A (P8b) when renderState flows directly over `renderPort`. */
       readonly renderState?: WorkerRenderState;
       /** Emitted when SharedRenderState SAB grew for a larger entityCount (Mode A). */
@@ -109,6 +117,13 @@ export type EngineWorkerOutMessage =
       readonly type: 'state-hash-result';
       readonly requestId: number;
       readonly hash: string | null;
+    }
+  | {
+      readonly type: 'compact-done';
+      readonly entityMapCapacity?: number;
+      readonly wasmHeapBytes?: number;
+      readonly sharedStateSab?: SharedArrayBuffer;
+      readonly sharedStateCapacity?: number;
     };
 
 export interface EngineWorkerRuntimeDeps {
@@ -187,7 +202,12 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
                   msg.maxEntities ?? MAX_GPU_ENTITIES,
                 )
               : null;
-            deps.post({ type: 'ready', features });
+            const hasEntityMapCap = typeof instance.engine_entity_map_capacity === 'function';
+            deps.post({
+              type: 'ready',
+              features,
+              ...(hasEntityMapCap ? { entityMapCapacity: instance.engine_entity_map_capacity!() >>> 0 } : {}),
+            });
           } catch (e) {
             wasm = null;
             features = EMPTY_WASM_FEATURES;
@@ -284,6 +304,10 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
               }
             }
 
+            const entityMapCapacity = typeof wasm.engine_entity_map_capacity === 'function'
+              ? (wasm.engine_entity_map_capacity() >>> 0)
+              : undefined;
+
             if (renderPort) {
               // Mode A direct transport (P8b): ship WorkerRenderState directly to
               // Render Worker over MessageChannel and publish Main Thread's view
@@ -313,6 +337,7 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
                   seq: msg.seq,
                   tickCount,
                   wasmHeapBytes: wasm.memory.buffer.byteLength,
+                  ...(entityMapCapacity !== undefined ? { entityMapCapacity } : {}),
                   ...(physics ? { physics } : {}),
                   ...(resized ? { sharedStateSab: resized.resizedSab, sharedStateCapacity: resized.capacity } : {}),
                   ...(dbgCopy ? { physicsDebugLines: dbgCopy, physicsDebugLinesLen: dbgLen } : {}),
@@ -322,12 +347,54 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
             } else {
               const allTransfer: Transferable[] = [...transfer, ...mainTransfer];
               deps.post(
-                physics
-                  ? { type: 'tick-done', dt: msg.dt, seq: msg.seq, tickCount, wasmHeapBytes: wasm.memory.buffer.byteLength, renderState, physics }
-                  : { type: 'tick-done', dt: msg.dt, seq: msg.seq, tickCount, wasmHeapBytes: wasm.memory.buffer.byteLength, renderState },
+                {
+                  type: 'tick-done',
+                  dt: msg.dt,
+                  seq: msg.seq,
+                  tickCount,
+                  wasmHeapBytes: wasm.memory.buffer.byteLength,
+                  ...(entityMapCapacity !== undefined ? { entityMapCapacity } : {}),
+                  renderState,
+                  ...(physics ? { physics } : {}),
+                },
                 allTransfer,
               );
             }
+          } catch (e) {
+            deps.post({ type: 'error', error: e instanceof Error ? e.message : String(e) });
+          }
+          break;
+        }
+
+        case 'compact': {
+          if (!wasm) return;
+          try {
+            if (msg.entityMap) {
+              wasm.engine_compact_entity_map?.();
+            }
+            if (msg.renderState) {
+              wasm.engine_compact_render_state?.();
+              bufferPool.clear();
+            }
+            const tickCount = Number(wasm.engine_tick_count());
+            const resized = msg.renderState
+              ? (sharedWriter?.compact(wasm, tickCount, msg.aggressive === true) ?? null)
+              : null;
+            if (msg.renderState && renderPort) {
+              const liveCount = wasm.engine_gpu_entity_count() >>> 0;
+              renderPort.postMessage({
+                type: 'compact-shadow',
+                liveCount,
+                ...(msg.aggressive !== undefined ? { aggressive: msg.aggressive } : {}),
+              });
+            }
+            const hasEntityMapCap = typeof wasm.engine_entity_map_capacity === 'function';
+            deps.post({
+              type: 'compact-done',
+              wasmHeapBytes: wasm.memory.buffer.byteLength,
+              ...(hasEntityMapCap ? { entityMapCapacity: wasm.engine_entity_map_capacity!() >>> 0 } : {}),
+              ...(resized ? { sharedStateSab: resized.resizedSab, sharedStateCapacity: resized.capacity } : {}),
+            });
           } catch (e) {
             deps.post({ type: 'error', error: e instanceof Error ? e.message : String(e) });
           }

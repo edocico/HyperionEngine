@@ -230,8 +230,12 @@ export interface EngineBridge {
   takePhysicsFrames?(): PhysicsFrame[];
   /** Execute a spatial physics query against the simulation thread. */
   physicsQuery?(query: PhysicsQueryRequest): Promise<PhysicsQueryResponse>;
+  /** Compact WASM allocations (`entityMap` / `renderState`) and CPU shadow/SAB buffers. */
+  compactWasm?(opts: { entityMap: boolean; renderState: boolean; aggressive?: boolean }): void;
   /** Current WASM linear memory size in bytes (Modes A, B, C). */
   readonly wasmHeapBytes?: number;
+  /** Current WASM EntityMap slot capacity (Modes A, B, C). */
+  readonly entityMapCapacity?: number;
   /** Latest GPU entity/sort/scatter buffer allocation in Mode A's render worker. */
   readonly gpuBufferBytes?: number;
 }
@@ -344,6 +348,7 @@ export function createWorkerBridge(
   let wasmFeatures: WasmFeatures = EMPTY_WASM_FEATURES;
   let latestRenderState: GPURenderState | null = null;
   let wasmHeapBytesB = 0;
+  let entityMapCapacityB = 0;
 
   const shadowB = new RenderStateShadow();
 
@@ -372,16 +377,21 @@ export function createWorkerBridge(
     if (msg.type === "tick-done") {
       ticks.ack(msg.seq, msg.tickCount);
       if (typeof msg.wasmHeapBytes === "number") wasmHeapBytesB = msg.wasmHeapBytes;
+      if (typeof msg.entityMapCapacity === "number") entityMapCapacityB = msg.entityMapCapacity;
       if (wasmFeatures.physics2d) {
         physicsFrames.push((msg.physics as PhysicsFrame | undefined) ?? EMPTY_PHYSICS_FRAME);
       }
     }
     if (msg.type === "ready") {
       wasmFeatures = (msg.features as WasmFeatures | undefined) ?? EMPTY_WASM_FEATURES;
+      if (typeof msg.entityMapCapacity === "number") entityMapCapacityB = msg.entityMapCapacity;
       if (!settled) {
         settled = true;
         readyResolve();
       }
+    } else if (msg.type === "compact-done") {
+      if (typeof msg.entityMapCapacity === "number") entityMapCapacityB = msg.entityMapCapacity;
+      if (typeof msg.wasmHeapBytes === "number") wasmHeapBytesB = msg.wasmHeapBytes;
     } else if (msg.type === "error") {
       console.error("Engine Worker error:", msg.error);
       if (msg.stage === "wasm-load") {
@@ -459,6 +469,26 @@ export function createWorkerBridge(
     },
     get wasmHeapBytes() {
       return wasmHeapBytesB;
+    },
+    get entityMapCapacity() {
+      return entityMapCapacityB;
+    },
+    compactWasm(opts: { entityMap: boolean; renderState: boolean; aggressive?: boolean }) {
+      if (destroyed) return;
+      if (opts.renderState) {
+        const live = latestRenderState?.entityCount ?? 0;
+        if (shadowB.compact(live, opts.aggressive === true) && latestRenderState !== null) {
+          latestRenderState = shadowB.toGPURenderState();
+        }
+      }
+      if (opts.entityMap || opts.renderState) {
+        worker.postMessage({
+          type: "compact",
+          entityMap: opts.entityMap,
+          renderState: opts.renderState,
+          ...(opts.aggressive !== undefined ? { aggressive: opts.aggressive } : {}),
+        });
+      }
     },
     takePhysicsFrames() {
       return physicsFrames.splice(0);
@@ -644,6 +674,7 @@ export function createFullIsolationBridge(
   }
 
   let wasmHeapBytesA = 0;
+  let entityMapCapacityA = 0;
   let gpuBufferBytesA = 0;
 
   ecsWorker.onerror = (event) => {
@@ -673,6 +704,7 @@ export function createFullIsolationBridge(
     if (msg.type === "tick-done") {
       ticksA.ack(msg.seq, msg.tickCount);
       if (typeof msg.wasmHeapBytes === "number") wasmHeapBytesA = msg.wasmHeapBytes;
+      if (typeof msg.entityMapCapacity === "number") entityMapCapacityA = msg.entityMapCapacity;
       if (msg.sharedStateSab instanceof SharedArrayBuffer && typeof msg.sharedStateCapacity === "number") {
         sharedReader.attach(msg.sharedStateSab, msg.sharedStateCapacity);
       }
@@ -687,6 +719,7 @@ export function createFullIsolationBridge(
     }
     if (msg.type === "ready") {
       wasmFeaturesA = (msg.features as WasmFeatures | undefined) ?? EMPTY_WASM_FEATURES;
+      if (typeof msg.entityMapCapacity === "number") entityMapCapacityA = msg.entityMapCapacity;
       if (build === "physics" && !wasmFeaturesA.physics2d) {
         failWorkerA(new WasmBuildError({
           build: "physics",
@@ -698,6 +731,12 @@ export function createFullIsolationBridge(
       }
       ecsReady = true;
       tryAttachCanvas();
+    } else if (msg.type === "compact-done") {
+      if (typeof msg.entityMapCapacity === "number") entityMapCapacityA = msg.entityMapCapacity;
+      if (typeof msg.wasmHeapBytes === "number") wasmHeapBytesA = msg.wasmHeapBytes;
+      if (msg.sharedStateSab instanceof SharedArrayBuffer && typeof msg.sharedStateCapacity === "number") {
+        sharedReader.attach(msg.sharedStateSab, msg.sharedStateCapacity);
+      }
     } else if (msg.type === "error") {
       console.error("ECS Worker error:", msg.error);
       if (msg.stage === "wasm-load") {
@@ -986,8 +1025,22 @@ export function createFullIsolationBridge(
     get wasmHeapBytes() {
       return wasmHeapBytesA;
     },
+    get entityMapCapacity() {
+      return entityMapCapacityA;
+    },
     get gpuBufferBytes() {
       return gpuBufferBytesA;
+    },
+    compactWasm(opts: { entityMap: boolean; renderState: boolean; aggressive?: boolean }) {
+      if (destroyedA) return;
+      if (opts.entityMap || opts.renderState) {
+        ecsWorker.postMessage({
+          type: "compact",
+          entityMap: opts.entityMap,
+          renderState: opts.renderState,
+          ...(opts.aggressive !== undefined ? { aggressive: opts.aggressive } : {}),
+        });
+      }
     },
     resize(width: number, height: number) {
       renderWorker.postMessage({ type: "resize", width, height });
@@ -1357,6 +1410,21 @@ export async function createDirectBridge(
     },
     get wasmHeapBytes() {
       return engine.memory.buffer.byteLength;
+    },
+    get entityMapCapacity() {
+      return (engine.engine_entity_map_capacity?.() ?? 0) >>> 0;
+    },
+    compactWasm(opts: { entityMap: boolean; renderState: boolean; aggressive?: boolean }) {
+      if (opts.entityMap) {
+        engine.engine_compact_entity_map?.();
+      }
+      if (opts.renderState) {
+        engine.engine_compact_render_state?.();
+        const live = engine.engine_gpu_entity_count() >>> 0;
+        if (shadowC.compact(live, opts.aggressive === true) && latestRenderState !== null) {
+          latestRenderState = shadowC.toGPURenderState();
+        }
+      }
     },
     get nextTickSeq() {
       return ticksC.nextSeq;

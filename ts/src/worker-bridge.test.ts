@@ -1771,4 +1771,99 @@ describe('P8b Mode A RenderWorker Command Channel, SAB growth, RPC lifecycle, an
       vi.useRealTimers();
     }
   });
+
+  it('Task 18: Mode B & Mode A compactWasm posts compact to ecsWorker, updates entityMapCapacity, and re-attaches shrunk SAB / shadow', async () => {
+    vi.stubGlobal('Worker', FakeWorker);
+    vi.stubGlobal('MessageChannel', FakeChannel);
+    vi.stubGlobal('crossOriginIsolated', true);
+    vi.stubGlobal('window', { devicePixelRatio: 1 });
+    vi.stubGlobal('location', { href: 'http://localhost:5173/app/' });
+
+    // Mode B
+    const bridgeB = createWorkerBridge();
+    const wB = FakeWorker.all.at(-1)!;
+    wB.deliver({ type: 'ready', features: { physics2d: false, devTools: false, physicsDebug: false }, entityMapCapacity: 0 });
+    await bridgeB.ready();
+
+    // Grow shadowB to 256 then shrink entityCount to 4
+    wB.deliver({
+      type: 'tick-done', seq: 1, tickCount: 1, entityMapCapacity: 256,
+      renderState: {
+        kind: 'full', entityCount: 200,
+        transforms: new Float32Array(200 * 16).buffer,
+        bounds: new Float32Array(200 * 4).buffer,
+        renderMeta: new Uint32Array(200 * 2).buffer,
+        texIndices: new Uint32Array(200).buffer,
+        primParams: new Float32Array(200 * 8).buffer,
+        entityIds: new Uint32Array(200).buffer,
+        listenerX: 0, listenerY: 0, listenerZ: 0,
+        ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0,
+        transparentCount: 0, entityIdsGeneration: 1,
+      },
+    });
+    expect(bridgeB.entityMapCapacity).toBe(256);
+    expect(bridgeB.latestRenderState!.transforms.buffer.byteLength).toBe(256 * 16 * 4);
+
+    wB.deliver({
+      type: 'tick-done', seq: 2, tickCount: 2, entityMapCapacity: 256,
+      renderState: {
+        kind: 'unchanged', entityCount: 4,
+        listenerX: 0, listenerY: 0, listenerZ: 0,
+        ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0,
+        transparentCount: 0, entityIdsGeneration: 2,
+      },
+    });
+
+    bridgeB.compactWasm?.({ entityMap: true, renderState: true });
+    expect(wB.postMessage).toHaveBeenLastCalledWith({ type: 'compact', entityMap: true, renderState: true });
+    expect(bridgeB.latestRenderState!.transforms.buffer.byteLength).toBe(64 * 16 * 4);
+    wB.deliver({ type: 'compact-done', entityMapCapacity: 4, wasmHeapBytes: 131_072 });
+    expect(bridgeB.entityMapCapacity).toBe(4);
+    expect(bridgeB.wasmHeapBytes).toBe(131_072);
+    bridgeB.destroy();
+
+    // Mode A
+    FakeWorker.all = [];
+    const canvas = { clientWidth: 800, clientHeight: 600, transferControlToOffscreen: () => ({}) } as unknown as HTMLCanvasElement;
+    const bridgeA = createFullIsolationBridge(canvas);
+    const ecsA = FakeWorker.all.find((w) => w.url.href.includes('engine-worker'))!;
+    const renderA = FakeWorker.all.find((w) => w.url.href.includes('render-worker'))!;
+    ecsA.deliver({ type: 'ready', features: { physics2d: false, devTools: false, physicsDebug: false }, entityMapCapacity: 256 });
+    renderA.deliver({ type: 'prepared' });
+    renderA.deliver({ type: 'ready' });
+    await bridgeA.ready();
+    expect(bridgeA.entityMapCapacity).toBe(256);
+
+    bridgeA.compactWasm?.({ entityMap: true, renderState: true });
+    expect(ecsA.postMessage).toHaveBeenLastCalledWith({ type: 'compact', entityMap: true, renderState: true });
+
+    const { computeSharedRenderStateByteLength } = await import('./shared-render-state');
+    const shrunkSab = new SharedArrayBuffer(computeSharedRenderStateByteLength(64));
+    const shrunkWriter = new SharedRenderStateWriter(shrunkSab, 64, 1024);
+    const mem = new WebAssembly.Memory({ initial: 1 });
+    const mockWasm = {
+      memory: mem,
+      engine_gpu_entity_count: () => 4,
+      engine_gpu_transforms_ptr: () => 4096,
+      engine_gpu_transforms_f32_len: () => 64,
+      engine_gpu_bounds_ptr: () => 4096,
+      engine_gpu_bounds_f32_len: () => 16,
+      engine_gpu_render_meta_ptr: () => 4096,
+      engine_gpu_render_meta_len: () => 8,
+      engine_gpu_tex_indices_ptr: () => 4096,
+      engine_gpu_tex_indices_len: () => 4,
+      engine_gpu_prim_params_ptr: () => 4096,
+      engine_gpu_prim_params_f32_len: () => 32,
+      engine_gpu_entity_ids_ptr: () => 4096,
+      engine_gpu_entity_ids_len: () => 4,
+      engine_listener_x: () => 0, engine_listener_y: () => 0, engine_listener_z: () => 0,
+    } as unknown as WasmEngine;
+    shrunkWriter.writeFromWasm(mockWasm, 'full', 9);
+    ecsA.deliver({ type: 'compact-done', entityMapCapacity: 4, wasmHeapBytes: 65_536, sharedStateSab: shrunkSab, sharedStateCapacity: 64 });
+    expect(bridgeA.entityMapCapacity).toBe(4);
+    expect(bridgeA.latestRenderState?.entityCount).toBe(4);
+    expect(bridgeA.latestRenderState?.tickCount).toBe(9);
+    expect(bridgeA.latestRenderState?.transforms.buffer.byteLength).toBe(shrunkSab.byteLength);
+    bridgeA.destroy();
+  });
 });

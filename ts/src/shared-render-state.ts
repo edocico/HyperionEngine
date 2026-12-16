@@ -184,6 +184,7 @@ export interface SharedRenderStateResizeResult {
  */
 export class SharedRenderStateWriter {
   private capacity!: number;
+  private readonly initialCapacity: number;
   private readonly maxEntities: number;
   private header!: Int32Array;
   private banks!: [BankViews, BankViews, BankViews];
@@ -207,6 +208,7 @@ export class SharedRenderStateWriter {
   private bankLastCount: [number, number, number] = [0, 0, 0];
 
   constructor(sab: SharedArrayBuffer, capacity: number, maxEntities: number) {
+    this.initialCapacity = Math.max(1, capacity | 0);
     this.maxEntities = Math.max(1, maxEntities | 0);
     this.attachBuffer(sab, capacity, false);
   }
@@ -245,6 +247,46 @@ export class SharedRenderStateWriter {
     const resizedSab = new SharedArrayBuffer(computeSharedRenderStateByteLength(nextCap));
     this.attachBuffer(resizedSab, nextCap, true);
     return { resizedSab, capacity: nextCap };
+  }
+
+  /**
+   * Release oversized per-bank scratch and, when `capacity` significantly
+   * exceeds live WASM entity count (or `aggressive` is true), reallocate a
+   * smaller triple-buffered SAB, mark the previous SAB `HDR_FLAG_SUPERSEDED`,
+   * and publish the latest WASM snapshot so `HDR_SEQ > 0` immediately.
+   */
+  compact(
+    wasm: WasmEngine,
+    tickCount: number,
+    aggressive = false,
+  ): SharedRenderStateResizeResult | null {
+    this.curDirtyBuf = EMPTY_U32;
+    for (let b = 0; b < NUM_BANKS; b++) {
+      if (this.bankPendingLen[b] === 0 && this.bankPendingBufs[b].length > 0) {
+        this.bankPendingBufs[b] = EMPTY_U32;
+      }
+    }
+
+    const count = wasm.engine_gpu_entity_count() >>> 0;
+    const floorCap = Math.min(this.initialCapacity, 64);
+    let targetCap = Math.max(floorCap, 1);
+    while (targetCap < count) targetCap *= 2;
+    const capCeiling = Math.max(this.maxEntities, count);
+    if (targetCap > capCeiling) targetCap = capCeiling;
+
+    const shouldShrink =
+      targetCap < this.capacity
+      && (aggressive || this.capacity >= Math.max(targetCap * 2, count * 4));
+    if (!shouldShrink) {
+      return null;
+    }
+
+    Atomics.or(this.header, HDR_FLAGS, HDR_FLAG_SUPERSEDED);
+    const resizedSab = new SharedArrayBuffer(computeSharedRenderStateByteLength(targetCap));
+    this.attachBuffer(resizedSab, targetCap, true);
+    this.bankPendingBufs = [EMPTY_U32, EMPTY_U32, EMPTY_U32];
+    this.writeFromWasm(wasm, 'full', tickCount);
+    return { resizedSab, capacity: targetCap };
   }
 
   private pickNextBank(): BankIndex {

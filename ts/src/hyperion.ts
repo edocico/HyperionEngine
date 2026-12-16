@@ -692,6 +692,7 @@ export class Hyperion implements Disposable {
       wasmHeapBytes: this.bridge.wasmHeapBytes ?? 0,
       gpuBufferBytes: this.renderer?.gpuBufferBytes ?? this.bridge.gpuBufferBytes ?? 0,
       entityMapUtilization: this.entityCount / this.config.maxEntities,
+      entityMapCapacity: this.bridge.entityMapCapacity ?? 0,
       tierUtilization: this.renderer?.textureManager?.getTierUtilization?.() ?? this.bridge.tierUtilization ?? [],
     };
   }
@@ -1004,7 +1005,19 @@ export class Hyperion implements Disposable {
    */
   compact(opts?: CompactOptions): void {
     this.checkDestroyed();
-    if (opts?.textures !== false) {
+    const entityMap = opts?.entityMap !== false;
+    const renderState = opts?.renderState !== false;
+    const textures = opts?.textures !== false;
+    const aggressive = opts?.aggressive === true;
+
+    if (entityMap || renderState) {
+      this.bridge.compactWasm?.({
+        entityMap,
+        renderState,
+        ...(aggressive ? { aggressive: true } : {}),
+      });
+    }
+    if (textures) {
       if (this.renderer?.textureManager?.shrinkUnusedTiers) {
         this.renderer.textureManager.shrinkUnusedTiers();
       } else {

@@ -519,4 +519,88 @@ describe('engine-worker-runtime', () => {
     await runtime.onMessage({ type: 'tick', dt: 1 / 60, seq: 3, head: 0 });
     expect(renderPosted[2].msg.renderState.transforms).toBe(firstTransformsBuf);
   });
+
+  it('handles compact message: calls WASM compact exports, shrinks SharedRenderState SAB, forwards compact-shadow on renderPort, and posts compact-done', async () => {
+    const mem = new WebAssembly.Memory({ initial: 4 });
+    let count = 200;
+    let entityMapCap = 256;
+    const compactMap = vi.fn(() => { entityMapCap = count; });
+    const compactState = vi.fn();
+
+    const glue = {
+      engine_init: () => {},
+      engine_push_commands: () => {},
+      engine_update: () => {},
+      engine_tick_count: () => 5n,
+      engine_gpu_entity_count: () => count,
+      engine_gpu_transforms_ptr: () => 4096,
+      engine_gpu_transforms_f32_len: () => count * 16,
+      engine_gpu_bounds_ptr: () => 4096 + 256 * 64,
+      engine_gpu_bounds_f32_len: () => count * 4,
+      engine_gpu_render_meta_ptr: () => 4096 + 256 * 80,
+      engine_gpu_render_meta_len: () => count * 2,
+      engine_gpu_tex_indices_ptr: () => 4096 + 256 * 88,
+      engine_gpu_tex_indices_len: () => count,
+      engine_gpu_prim_params_ptr: () => 4096 + 256 * 92,
+      engine_gpu_prim_params_f32_len: () => count * 8,
+      engine_gpu_entity_ids_ptr: () => 4096 + 256 * 124,
+      engine_gpu_entity_ids_len: () => count,
+      engine_entity_map_capacity: () => entityMapCap,
+      engine_compact_entity_map: compactMap,
+      engine_compact_render_state: compactState,
+      engine_listener_x: () => 0,
+      engine_listener_y: () => 0,
+      engine_listener_z: () => 0,
+      memory: mem,
+    };
+
+    const mainPosted: Array<{ msg: any }> = [];
+    const renderPosted: Array<{ msg: any }> = [];
+    const renderPort = {
+      onmessage: null as ((e: { data: any }) => void) | null,
+      postMessage: vi.fn((msg: any) => renderPosted.push({ msg })),
+    };
+
+    const runtime = createEngineWorkerRuntime({
+      post: (msg) => mainPosted.push({ msg }),
+      loadWasm: async () => ({ glue, output: {} }),
+    });
+
+    const sab = new SharedArrayBuffer(HEADER_SIZE + 128);
+    const sharedCap = 16;
+    const sharedStateSab = new SharedArrayBuffer(computeSharedRenderStateByteLength(sharedCap));
+    const reader = new SharedRenderStateReader(sharedStateSab, sharedCap);
+
+    await runtime.onMessage({
+      type: 'init',
+      commandBuffer: sab,
+      build: 'core',
+      renderPort: renderPort as unknown as MessagePort,
+      sharedStateSab,
+      sharedStateCapacity: sharedCap,
+      maxEntities: 1024,
+    });
+
+    // Tick 1 grows SharedRenderState SAB to 256
+    await runtime.onMessage({ type: 'tick', dt: 1 / 60, seq: 1, head: 0 });
+    const tick1 = mainPosted.find((p) => p.msg.type === 'tick-done')!.msg;
+    expect(tick1.sharedStateCapacity).toBe(256);
+    reader.attach(tick1.sharedStateSab, tick1.sharedStateCapacity);
+
+    // Despawn down to 4 entities and send compact
+    count = 4;
+    await runtime.onMessage({ type: 'tick', dt: 1 / 60, seq: 2, head: 0 });
+    await runtime.onMessage({ type: 'compact', entityMap: true, renderState: true });
+
+    expect(compactMap).toHaveBeenCalledTimes(1);
+    expect(compactState).toHaveBeenCalledTimes(1);
+    const compactDone = mainPosted.find((p) => p.msg.type === 'compact-done')!.msg;
+    expect(compactDone.entityMapCapacity).toBe(4);
+    expect(compactDone.sharedStateCapacity).toBe(16);
+    expect(compactDone.sharedStateSab).toBeInstanceOf(SharedArrayBuffer);
+    expect(renderPosted.at(-1)!.msg).toEqual({ type: 'compact-shadow', liveCount: 4 });
+
+    reader.attach(compactDone.sharedStateSab, compactDone.sharedStateCapacity);
+    expect(reader.read()!.entityCount).toBe(4);
+  });
 });

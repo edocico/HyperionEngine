@@ -788,4 +788,56 @@ describe('SharedRenderState triple-buffered SAB (P8b / C0.3)', () => {
       await worker.terminate();
     }
   });
+
+  it('shrinks oversized SAB via compact(), preserves HDR_FLAG_SUPERSEDED + triple-buffer seqlock invariants, and publishes valid live snapshot', () => {
+    const m = createMockWasm(2048);
+    m.entityCount = 2000;
+    for (let i = 0; i < 2000; i++) setSlot(m, i, i, i * 2, -i);
+
+    const initSab = new SharedArrayBuffer(computeSharedRenderStateByteLength(16));
+    const writer = new SharedRenderStateWriter(initSab, 16, 4096);
+    const reader = new SharedRenderStateReader(initSab, 16);
+
+    const grown = writer.writeFromWasm(m.wasm, 'full', 1)!;
+    expect(grown).not.toBeNull();
+    expect(grown.capacity).toBe(2048);
+    reader.attach(grown.resizedSab, grown.capacity);
+    expect(reader.read()!.entityCount).toBe(2000);
+
+    // Despawn down to 10 entities
+    m.entityCount = 10;
+    writer.writeFromWasm(m.wasm, 'full', 2);
+    expect(reader.read()!.entityCount).toBe(10);
+
+    // Compact shrinks 2048 -> 16, marks 2048 SAB SUPERSEDED, and publishes tick 2 onto new SAB (HDR_SEQ > 0)
+    const shrunk = writer.compact(m.wasm, 2)!;
+    expect(shrunk).not.toBeNull();
+    expect(shrunk.capacity).toBe(16);
+    expect(shrunk.resizedSab.byteLength).toBe(computeSharedRenderStateByteLength(16));
+
+    // Stale reader still on 2048 SAB sees HDR_FLAG_SUPERSEDED and returns null
+    expect(reader.superseded).toBe(true);
+    expect(reader.read()).toBeNull();
+
+    // Attaching new shrunk SAB yields immediate valid snapshot without waiting for another tick
+    reader.attach(shrunk.resizedSab, shrunk.capacity);
+    expect(reader.superseded).toBe(false);
+    const snap = reader.read()!;
+    expect(snap).not.toBeNull();
+    expect(snap.entityCount).toBe(10);
+    expect(snap.tickCount).toBe(2);
+    expect(snap.transforms[9 * 16 + 12]).toBe(18);
+    expect(snap.entityIds[9]).toBe(9);
+
+    // Idempotent when already compact, and handles 0-entity compact cleanly
+    expect(writer.compact(m.wasm, 2)).toBeNull();
+    m.entityCount = 0;
+    const emptyResized = writer.compact(m.wasm, 3, true);
+    if (emptyResized) {
+      reader.attach(emptyResized.resizedSab, emptyResized.capacity);
+    } else {
+      writer.writeFromWasm(m.wasm, 'full', 3);
+    }
+    expect(reader.read()!.entityCount).toBe(0);
+  });
 });

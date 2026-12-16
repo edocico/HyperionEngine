@@ -79,7 +79,7 @@ function makeHarness(overrides?: {
 
   const postedPort: Array<{ msg: any; transfer: any }> = [];
   const ecsPort = {
-    onmessage: null as ((ev: { data: { renderState?: unknown } }) => void) | null,
+    onmessage: null as ((ev: { data: { renderState?: unknown; type?: string; liveCount?: number; aggressive?: boolean } }) => void) | null,
     postMessage: vi.fn((msg: any, transfer?: any) => {
       postedPort.push({ msg, transfer });
     }),
@@ -1126,5 +1126,57 @@ describe('createRenderWorkerRuntime (Step 10)', () => {
     expect(lateRenderer.destroy).toHaveBeenCalledTimes(1);
     expect(h2.posted.some((m) => m.type === 'ready')).toBe(false);
     void rafQueue;
+  });
+
+  it('Task 18: handles compact-shadow over ecsPort to shrink RenderWorker shadow buffers', async () => {
+    const h = makeHarness();
+    await h.runtime.onMessage({ type: 'prepare' });
+    await h.runtime.onMessage({
+      type: 'attach-canvas',
+      canvas: { width: 800, height: 600 } as unknown as OffscreenCanvas,
+      width: 800,
+      height: 600,
+      ecsPort: h.ecsPort as unknown as MessagePort,
+    });
+
+    h.ecsPort.onmessage?.({
+      data: {
+        renderState: {
+          kind: 'full',
+          entityCount: 200,
+          transforms: new Float32Array(200 * 16).buffer,
+          bounds: new Float32Array(200 * 4).buffer,
+          renderMeta: new Uint32Array(200 * 2).buffer,
+          texIndices: new Uint32Array(200).buffer,
+          primParams: new Float32Array(200 * 8).buffer,
+          entityIds: new Uint32Array(200).buffer,
+          listenerX: 0, listenerY: 0, listenerZ: 0,
+          ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0,
+          transparentCount: 0, entityIdsGeneration: 1,
+        },
+      },
+    });
+    h.flushFrame();
+    const firstState = (h.renderer.render as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0];
+    expect(firstState.transforms.buffer.byteLength).toBe(256 * 16 * 4);
+
+    h.ecsPort.onmessage?.({
+      data: {
+        renderState: {
+          kind: 'unchanged',
+          entityCount: 4,
+          listenerX: 0, listenerY: 0, listenerZ: 0,
+          ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0,
+          transparentCount: 0, entityIdsGeneration: 2,
+        },
+      },
+    });
+    h.ecsPort.onmessage?.({
+      data: { type: 'compact-shadow', liveCount: 4 },
+    });
+    h.flushFrame();
+    const afterState = (h.renderer.render as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0];
+    expect(afterState.entityCount).toBe(4);
+    expect(afterState.transforms.buffer.byteLength).toBe(64 * 16 * 4);
   });
 });
