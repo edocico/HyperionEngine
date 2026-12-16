@@ -59,7 +59,7 @@ ONDATA 5 (Ecosistema & Kit)      C12 Prefab/Scene/Assets ──▶ C13 Game Kit 
 
 | ID | Ondata | Titolo | Ambito principale | Stato | Prerequisiti |
 |---:|---|---|---|---|---|
-| **C0** | 1 | Bonifica Bug Live Critici & Hygiene Immediata | WGSL, Camera/DPR, Input, Mode A/SAB, Loop, Rust/Fisica, Texture/KTX2, Audio, `__DEV__`, Docs | `[ ]` Da iniziare | Nessuno |
+| **C0** | 1 | Bonifica Bug Live Critici & Hygiene Immediata | WGSL, Camera/DPR, Input, Mode A/SAB, Loop, Rust/Fisica, Texture/KTX2, Audio, `__DEV__`, Docs | `[x]` Completato (`master @ e69eeca`) | Nessuno |
 | **C1** | 1 | Multi-Instance Pulito, Protocollo v2 & Trasporto Zero-Alloc | Rimozione statici pass, C-ABI handle, Ring v2 8 B + 2 MB, zero-alloc producer/parser, `ImmediateState` 2.0 | `[ ]` Da iniziare | `C0` |
 | **C2** | 1 | Loop, Interpolazione >60 Hz, ECS Readback & Lifecycle Produzione | Interpolazione, `timeScale`, on-demand render, `spawn` `'2d'` default, `clear()`, cascade despawn, `RawAPI` parità | `[ ]` Da iniziare | `C1` |
 | **C3** | 2 | Texture Model 3.0, Color Pipeline sRGB/Lineare & KTX2/Basis | Pipeline sRGB↔lineare, premultiplied alpha, Binding Arrays + Standalone, wrap/aniso, texture dinamiche, KTX2 worker pool | `[ ]` Da iniziare | `C1` |
@@ -80,7 +80,7 @@ ONDATA 5 (Ecosistema & Kit)      C12 Prefab/Scene/Assets ──▶ C13 Game Kit 
 ## Schede Operative (`C0`–`C14`)
 
 ### `C0` — Bonifica Bug Live Critici & Hygiene Immediata *(Ondata 1)*
-- [ ] **Stato:** Da iniziare — piano esecutivo pronto in [`docs/plans/2026-12-15-c0-live-bugs-hygiene-plan.md`](2026-12-15-c0-live-bugs-hygiene-plan.md)
+- [x] **Stato:** **Completato** (`master @ e69eeca`, verificato su Apple GPU / Metal in [`docs/plans/assets/2026-12-16-c0-live-bugs-hygiene/README.md`](assets/2026-12-16-c0-live-bugs-hygiene/README.md)) — piano esecutivo in [`docs/plans/2026-12-15-c0-live-bugs-hygiene-plan.md`](2026-12-15-c0-live-bugs-hygiene-plan.md)
 - **Prerequisiti:** nessuno.
 - **Ambito:** chiusura chirurgica di tutti i 25 bug live e delle derive documentali/igiene verificati dall'audit senza cambiare ancora l'ABI del ring buffer v1:
   - *Shader & Rendering:* `line.wgsl:163` (`occluderSeed` su `'r8unorm'`), `box-shadow.wgsl:31-43` (integrale rounded-box sfocato + AA ramo nitido), `msdf-text.wgsl:46-52` (`unitRange` + guard `avgScreenTexSize`), `quad.wgsl:64-67` (`tint(0,0,0,0)`).
