@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
+import { srgbToLinear as srgbToLinearScalar } from '../color';
 import {
   PRIMITIVE_LIBRARIES, UBER_DIRECTIVE, pieceMarker, composeTypeModule, composeTypeModules, composeUberModule,
   type PrimitivePieces,
@@ -768,10 +769,26 @@ function evalWgslMsdfShade(
     .replace(/dpdx\(vIn\.uv\.x\)/g, String(opts.dpdxUv[0]))
     .replace(/dpdy\(vIn\.uv\.x\)/g, String(opts.dpdyUv[0]))
     .replace(/dpdx\(vIn\.uv\.y\)/g, String(opts.dpdxUv[1]))
-    .replace(/dpdy\(vIn\.uv\.y\)/g, String(opts.dpdyUv[1]));
+    .replace(/dpdy\(vIn\.uv\.y\)/g, String(opts.dpdyUv[1]))
+    .replace(
+      /return vec4f\(linRgb \* (select\([^)]+\)), ([^)]+)\);/,
+      'const _s = $1; return [linRgb[0] * _s, linRgb[1] * _s, linRgb[2] * _s, $2];',
+    );
 
   const vec2f = (x: number, y = x): { x: number; y: number } => ({ x, y });
-  const vec4f = (r: number, g: number, b: number, a: number): [number, number, number, number] => [r, g, b, a];
+  const vec3f = (r: number, g = r, b = r): [number, number, number] => [r, g, b];
+  const vec4f = (rgbOrR: number | [number, number, number], gOrA?: number, b?: number, a?: number): [number, number, number, number] => {
+    if (Array.isArray(rgbOrR)) {
+      return [rgbOrR[0], rgbOrR[1], rgbOrR[2], gOrA ?? 1];
+    }
+    return [rgbOrR, gOrA ?? rgbOrR, b ?? rgbOrR, a ?? rgbOrR];
+  };
+  const select = <T>(falseVal: T, trueVal: T, cond: boolean): T => (cond ? trueVal : falseVal);
+  const srgbToLinear = (c: [number, number, number]): [number, number, number] => [
+    srgbToLinearScalar(c[0]),
+    srgbToLinearScalar(c[1]),
+    srgbToLinearScalar(c[2]),
+  ];
   const length = (v: { x: number; y: number }) => Math.hypot(v.x, v.y);
   const clamp = (x: number, lo: number, hi: number) => Math.min(Math.max(x, lo), hi);
   const sampleTier = () => ({ r: opts.msdf[0], g: opts.msdf[1], b: opts.msdf[2] });
@@ -779,6 +796,7 @@ function evalWgslMsdfShade(
   const msdf_median3 = evalMedian;
   const inVertex = {
     entityIdx: 0,
+    transparent: 0,
     uv: { x: opts.dpdxUv[0], y: opts.dpdxUv[1] },
   };
 
@@ -789,7 +807,10 @@ function evalWgslMsdfShade(
     'entityAlpha',
     'msdf_median3',
     'vec2f',
+    'vec3f',
     'vec4f',
+    'select',
+    'srgbToLinear',
     'length',
     'max',
     'min',
@@ -802,7 +823,10 @@ function evalWgslMsdfShade(
     ea: typeof entityAlpha,
     m3: typeof msdf_median3,
     v2: typeof vec2f,
+    v3: typeof vec3f,
     v4: typeof vec4f,
+    sel: typeof select,
+    s2l: typeof srgbToLinear,
     len: typeof length,
     mx: typeof Math.max,
     mn: typeof Math.min,
@@ -816,7 +840,10 @@ function evalWgslMsdfShade(
     entityAlpha,
     msdf_median3,
     vec2f,
+    vec3f,
     vec4f,
+    select,
+    srgbToLinear,
     length,
     Math.max,
     Math.min,
@@ -869,8 +896,9 @@ describe('msdf_shade', () => {
 function evalWgslQuadTint(src: string, tintSlots: [number, number, number, number]): [number, number, number, number] {
   const shadeBody = stripComments(functionBody(src, 'quad_shade')!);
   const start = shadeBody.indexOf('let tintR');
-  const colorIdx = shadeBody.indexOf('let color', start);
-  const end = colorIdx >= 0 ? colorIdx : shadeBody.indexOf('return ', start);
+  const tintLinIdx = shadeBody.indexOf('let tintLin', start);
+  const colorIdx = shadeBody.indexOf('let texColor', start);
+  const end = tintLinIdx >= 0 ? tintLinIdx : (colorIdx >= 0 ? colorIdx : shadeBody.indexOf('return ', start));
   expect(start).toBeGreaterThanOrEqual(0);
   expect(end).toBeGreaterThan(start);
   const tintSnippet = shadeBody

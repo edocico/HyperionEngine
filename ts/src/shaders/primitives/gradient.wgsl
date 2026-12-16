@@ -29,8 +29,8 @@ fn gradient_shade(in: VertexOutput) -> vec4f {
     let angle = primParams[base + 1u];
     let stop0Pos = primParams[base + 2u];
     let stop1Pos = primParams[base + 3u];
-    let stop0 = gradient_unpackRgb24(primParams[base + 4u]);
-    let stop1 = gradient_unpackRgb24(primParams[base + 5u]);
+    let stop0 = srgbToLinear(gradient_unpackRgb24(primParams[base + 4u]));
+    let stop1 = srgbToLinear(gradient_unpackRgb24(primParams[base + 5u]));
     let rawA0 = primParams[base + 6u];
     let rawA1 = primParams[base + 7u];
     let hasAlpha = (rawA0 != 0.0) || (rawA1 != 0.0);
@@ -55,7 +55,9 @@ fn gradient_shade(in: VertexOutput) -> vec4f {
     }
 
     let s = clamp((t - stop0Pos) / max(stop1Pos - stop0Pos, 0.001), 0.0, 1.0);
-    return vec4f(mix(stop0, stop1, s), mix(a0, a1, s) * entityAlpha(in.entityIdx));
+    let outAlpha = mix(a0, a1, s) * entityAlpha(in.entityIdx);
+    let outRgb = mix(stop0, stop1, s) * select(1.0, outAlpha, in.transparent != 0u);
+    return vec4f(outRgb, outAlpha);
 }
 
 fn gradient_fs(in: VertexOutput) -> vec4f {

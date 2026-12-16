@@ -145,3 +145,16 @@ export type { PhysicsFrame, PhysicsQueryOptions, PhysicsQueryRequest, PhysicsQue
 export { LightingAPI, DEFAULT_LIGHTING_QUALITY } from './lighting-api';
 export type { LightingBackend, LightingQuality } from './lighting-api';
 export type { LightOptions, LightType, LightBlendMode } from './entity-handle';
+
+// Color space & texture format helpers (C3.1)
+export {
+  srgbToLinear,
+  linearToSrgb,
+  srgbRgbToLinear,
+  linearRgbToSrgb,
+  premultiplyRgba8Srgb,
+  premultiplyRgba8Linear,
+  SCENE_CLEAR_SRGB,
+  SCENE_CLEAR_LINEAR,
+} from './color';
+export { toSrgbFormat, toUnormFormat, isCompressedFormat } from './render/formats';

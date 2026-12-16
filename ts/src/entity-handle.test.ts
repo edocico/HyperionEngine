@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
+import { srgbToLinear } from './color';
 import { EntityHandle } from './entity-handle';
 import { ImmediateState } from './immediate-state';
 import type { BackpressuredProducer } from './backpressure';
@@ -740,22 +741,23 @@ describe('EntityHandle — lighting (Phase 17)', () => {
     expect(p.setRenderPrimitive).toHaveBeenCalledWith(7, 6);
     // Energy is premultiplied at the wire boundary, not held in the API.
     const [, r, g, b, range] = (p.setPrimParams0 as any).mock.calls[0];
-    expect(r).toBeCloseTo((0xff / 255) * 2, 5);
-    expect(g).toBeCloseTo((0x80 / 255) * 2, 5);
+    expect(r).toBeCloseTo(srgbToLinear(0xff / 255) * 2, 5);
+    expect(g).toBeCloseTo(srgbToLinear(0x80 / 255) * 2, 5);
     expect(b).toBeCloseTo(0, 5);
     expect(range).toBe(300);
   });
 
   it('keeps colour and energy separate in the API surface', () => {
-    // Same product, two different (colour, energy) pairs — the API must accept
-    // both and only collapse them on the way out. Premultiplying in the API
-    // would make "which colour at what intensity" unrecoverable for an editor.
+    // Same product in linear radiance: linearize sRGB colour first, then scale by energy.
     const a = mockProducer();
     new EntityHandle(1, a).light({ color: [0.5, 0.5, 0.5], energy: 2 });
     const b = mockProducer();
-    new EntityHandle(1, b).light({ color: [1, 1, 1], energy: 1 });
-    expect((a.setPrimParams0 as any).mock.calls[0].slice(1, 4))
-      .toEqual((b.setPrimParams0 as any).mock.calls[0].slice(1, 4));
+    new EntityHandle(1, b).light({ color: [1, 1, 1], energy: srgbToLinear(0.5) * 2 });
+    const wireA = (a.setPrimParams0 as any).mock.calls[0].slice(1, 4) as number[];
+    const wireB = (b.setPrimParams0 as any).mock.calls[0].slice(1, 4) as number[];
+    expect(wireA[0]).toBeCloseTo(wireB[0], 6);
+    expect(wireA[1]).toBeCloseTo(wireB[1], 6);
+    expect(wireA[2]).toBeCloseTo(wireB[2], 6);
   });
 
   it('converts spot cone angles to cosines, and gives a point light -1', () => {
@@ -811,7 +813,9 @@ describe('EntityHandle — lighting (Phase 17)', () => {
       const [, r, g, b, wire] = (p.setPrimParams0 as any).mock.calls[0];
       expect(wire, `range ${range}`).toBe(F32_MAX);
       expect(Number.isFinite(Math.fround(wire)), `range ${range} as an f32`).toBe(true);
-      expect([r, g, b]).toEqual([2, 1, 0.5]);
+      expect(r).toBeCloseTo(2, 6);
+      expect(g).toBeCloseTo(srgbToLinear(0.5) * 2, 6);
+      expect(b).toBeCloseTo(srgbToLinear(0.25) * 2, 6);
     }
   });
 
@@ -827,7 +831,9 @@ describe('EntityHandle — lighting (Phase 17)', () => {
       const [, r, g, b, wire] = (p.setPrimParams0 as any).mock.calls[0];
       expect(wire, `range ${range}`).toBe(sent);
       expect(Number.isFinite(Math.fround(wire)), `range ${range} as an f32`).toBe(true);
-      expect([r, g, b]).toEqual([2, 1, 0.5]);
+      expect(r).toBeCloseTo(2, 6);
+      expect(g).toBeCloseTo(srgbToLinear(0.5) * 2, 6);
+      expect(b).toBeCloseTo(srgbToLinear(0.25) * 2, 6);
     }
   });
 

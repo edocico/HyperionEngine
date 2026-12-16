@@ -787,7 +787,7 @@ describe('ForwardPass: the uber draw of the sorted transparents', () => {
     expect(d.fragment!.entryPoint).toBe('fs_main');
     expect([...d.fragment!.targets][0]!.format).toBe(SCENE_HDR_FORMAT);
     expect([...d.fragment!.targets][0]!.blend).toEqual({
-      color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+      color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
       alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
     });
     expect(d.depthStencil).toEqual({ format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' });

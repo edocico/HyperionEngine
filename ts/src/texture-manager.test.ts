@@ -322,10 +322,10 @@ describe("TextureManager with compressed format", () => {
     } as unknown as GPUDevice;
     const tm = new TextureManager(device, { compressedFormat: "bc7-rgba-unorm" as GPUTextureFormat });
     tm.ensureTierCapacity(0, 1);
-    expect(textures[0].desc.format).toBe("bc7-rgba-unorm");
+    expect(textures[0].desc.format).toBe("bc7-rgba-unorm-srgb");
   });
 
-  it("should create primary tier with rgba8unorm when no compressed format", () => {
+  it("should create primary tier with rgba8unorm-srgb when no compressed format", () => {
     const textures: any[] = [];
     const device = {
       ...createMockDevice(),
@@ -337,7 +337,7 @@ describe("TextureManager with compressed format", () => {
     } as unknown as GPUDevice;
     const tm = new TextureManager(device);
     tm.ensureTierCapacity(0, 1);
-    expect(textures[0].desc.format).toBe("rgba8unorm");
+    expect(textures[0].desc.format).toBe("rgba8unorm-srgb");
   });
 
   it("should not call writeTexture for compressed primary tier on first allocation", () => {
@@ -374,7 +374,7 @@ describe("TextureManager with compressed format", () => {
     expect(view).toBeTruthy();
   });
 
-  it("ensureOverflowCapacity creates rgba8unorm texture", () => {
+  it("ensureOverflowCapacity creates rgba8unorm-srgb texture", () => {
     const textures: any[] = [];
     const device = {
       ...createMockDevice(),
@@ -386,7 +386,7 @@ describe("TextureManager with compressed format", () => {
     } as unknown as GPUDevice;
     const tm = new TextureManager(device, { compressedFormat: "bc7-rgba-unorm" as GPUTextureFormat });
     tm.ensureOverflowCapacity(0, 1);
-    const overflowTex = textures.find((t) => t.desc.format === "rgba8unorm");
+    const overflowTex = textures.find((t) => t.desc.format === "rgba8unorm-srgb");
     expect(overflowTex).toBeTruthy();
   });
 
@@ -431,10 +431,10 @@ describe("TextureManager with compressed format", () => {
     } as unknown as GPUDevice;
     const tm = new TextureManager(device, { compressedFormat: "astc-4x4-unorm" as GPUTextureFormat });
     tm.getTierView(0);
-    expect(textures[0].desc.format).toBe("astc-4x4-unorm");
+    expect(textures[0].desc.format).toBe("astc-4x4-unorm-srgb");
   });
 
-  it("getOverflowTierView always uses rgba8unorm", () => {
+  it("getOverflowTierView always uses rgba8unorm-srgb", () => {
     const textures: any[] = [];
     const device = {
       ...createMockDevice(),
@@ -446,7 +446,7 @@ describe("TextureManager with compressed format", () => {
     } as unknown as GPUDevice;
     const tm = new TextureManager(device, { compressedFormat: "bc7-rgba-unorm" as GPUTextureFormat });
     tm.getOverflowTierView(0);
-    expect(textures[0].desc.format).toBe("rgba8unorm");
+    expect(textures[0].desc.format).toBe("rgba8unorm-srgb");
   });
 
   it("destroy cleans up overflow textures", () => {
@@ -560,7 +560,7 @@ describe("mipmap support", () => {
     } as unknown as GPUDevice;
     const tm = new TextureManager(device, { compressedFormat: "bc7-rgba-unorm" as GPUTextureFormat });
     tm.ensureOverflowCapacity(0, 1);
-    const overflowTex = textures.find((t) => t.desc.format === "rgba8unorm");
+    const overflowTex = textures.find((t) => t.desc.format === "rgba8unorm-srgb");
     expect(overflowTex!.desc.mipLevelCount).toBe(1);
   });
 
@@ -1447,7 +1447,7 @@ describe("Task 21: KTX2 direct upload (compressed mips, rgba8 overflow, NPOT 4x4
     const h = await tm.loadTexture("bc7-4mips.ktx2");
     const info = tm.getTextureInfo(h)!;
     expect(info.mipCount).toBe(4);
-    expect(createdTextures[0].desc.format).toBe("bc7-rgba-unorm");
+    expect(createdTextures[0].desc.format).toBe("bc7-rgba-unorm-srgb");
     expect(createdTextures[0].desc.mipLevelCount).toBe(mipLevelCount(64));
 
     expect(writes).toHaveLength(4);
@@ -1592,7 +1592,7 @@ describe("Task 21: KTX2 direct upload (compressed mips, rgba8 overflow, NPOT 4x4
     expect(tm.getTextureInfo(h1)!.overflow).toBe(true);
     // Overflow upload write (after layer 0 white placeholder) must use rgba8unorm bytesPerRow = 64 * 4 = 256
     const uploadWrite = writes.find((w) => w.layer === 1)!;
-    expect(uploadWrite.textureDesc.format).toBe("rgba8unorm");
+    expect(uploadWrite.textureDesc.format).toBe("rgba8unorm-srgb");
     expect(uploadWrite.bytesPerRow).toBe(256);
     expect(uploadWrite.rowsPerImage).toBe(64);
 
@@ -1663,7 +1663,7 @@ describe("Task 21: KTX2 direct upload (compressed mips, rgba8 overflow, NPOT 4x4
     const hRgba = await tm.loadTexture("rgba-3mips.ktx2");
     expect(tm.getTextureInfo(hRgba)!.overflow).toBe(true);
     expect(tm.getTextureInfo(hRgba)!.mipCount).toBe(3);
-    const overflowWrites = writes.filter((w) => w.layer === 1 && w.textureDesc.format === "rgba8unorm");
+    const overflowWrites = writes.filter((w) => w.layer === 1 && w.textureDesc.format === "rgba8unorm-srgb");
     expect(overflowWrites.map((w) => ({ mip: w.mipLevel, w: w.width, h: w.height }))).toEqual([
       { mip: 0, w: 64, h: 64 },
       { mip: 1, w: 32, h: 32 },
@@ -1689,5 +1689,64 @@ describe("Task 21: KTX2 direct upload (compressed mips, rgba8 overflow, NPOT 4x4
     // 1024x1024 KTX2 exceeds max tier 512px -> rejects cleanly without allocating
     await expect(tm.loadTexture("too-large.ktx2")).rejects.toThrow(/exceed tier/i);
     expect(tm.getLayerCount(3)).toBe(0);
+  });
+
+  it("C3.1: runs linear GPU premultiply scratch pass on uncompressed sRGB bitmap uploads when uniform support exists", async () => {
+    const copiesToScratch: Array<{ srcLayer: number; label: string; width: number; height: number }> = [];
+    const uniformWrites: Uint32Array[] = [];
+    const device = {
+      createSampler: () => ({}),
+      createShaderModule: () => ({}),
+      createBuffer: () => ({ destroy() {} }),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+      createBindGroup: () => ({}),
+      createTexture: (desc: any) => ({
+        desc,
+        createView: () => ({}),
+        destroy() {},
+      }),
+      queue: {
+        writeTexture: () => {},
+        copyExternalImageToTexture: () => {},
+        writeBuffer: (_b: any, _o: number, data: ArrayBuffer) => {
+          uniformWrites.push(new Uint32Array(data.slice(0)));
+        },
+        submit: () => {},
+      },
+      createCommandEncoder: () => ({
+        copyTextureToTexture: (src: any, dst: any, size: any) => {
+          if (dst.texture.desc.label?.startsWith("premul-scratch-")) {
+            copiesToScratch.push({
+              srcLayer: src.origin.z,
+              label: dst.texture.desc.label,
+              width: size.width,
+              height: size.height,
+            });
+          }
+        },
+        beginRenderPass: () => ({
+          setPipeline() {},
+          setBindGroup() {},
+          setScissorRect() {},
+          draw() {},
+          end() {},
+        }),
+        finish: () => ({}),
+      }),
+    } as unknown as GPUDevice;
+
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) })));
+    vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: 48, height: 32, close: vi.fn() })));
+
+    const tm = new TextureManager(device);
+    await tm.loadTexture("sprite.png", { preserveAspect: true });
+
+    expect(copiesToScratch).toEqual([
+      { srcLayer: 1, label: "premul-scratch-64:rgba8unorm-srgb", width: 48, height: 32 },
+    ]);
+    // Slice 0 premultiply flag = 1 written to MipParams uniform buffer
+    expect(uniformWrites.some((u) => u[4] === 1)).toBe(true);
   });
 });

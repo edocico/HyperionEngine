@@ -4,6 +4,7 @@ import { DEFAULT_LIGHTING_QUALITY } from '../lighting-api';
 import type { DemoSection, TestReporter } from './types';
 import type { EntityHandle } from '../entity-handle';
 import type { HookFn } from '../game-loop';
+import { srgbToLinear } from '../color';
 import { pixelCheck, fmt, fitView, frames, luminance } from './probe-checks';
 import { checkDirectional } from './lighting-directional';
 import { checkMix } from './lighting-mix';
@@ -226,7 +227,7 @@ const section: DemoSection = {
     // ── 6. A directional light's shadow, on a sub-scene far from this one ──
     // (round step 6): the sun is never culled, so it must not light this scene
     // or its checks. The view comes back before the lights start moving.
-    const floor = AMBIENT.map((c, i) => c + GLOBAL_LIGHT.color[i] * GLOBAL_LIGHT.energy) as [number, number, number];
+    const floor = AMBIENT.map((c, i) => srgbToLinear(c) + srgbToLinear(GLOBAL_LIGHT.color[i]) * GLOBAL_LIGHT.energy) as [number, number, number];
     await checkDirectional(engine, reporter, entities, floor, () => fitView(engine, 0, 0, SCENE_HALF_WIDTH));
 
     // ── 7. The light list and the mix blend, on a sub-scene below this one ──

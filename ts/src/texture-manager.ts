@@ -1,6 +1,7 @@
 import { isKTX2, parseKTX2, VK_FORMAT } from './ktx2-parser';
 import { BasisTranscoder } from './basis-transcoder';
 import { GpuMipmapGenerator } from './render/mipmap-generator';
+import { isCompressedFormat, toSrgbFormat, toUnormFormat } from './render/formats';
 import type { RemoteTextureStateSnapshot, TiledTextureBitmapData } from './render-worker-protocol';
 import { tileGridLayout, type UvRect } from './sprite-atlas';
 import type {
@@ -27,6 +28,7 @@ import {
 export const TIER_SIZES = [64, 128, 256, 512] as const;
 export const NUM_TIERS = TIER_SIZES.length;
 export const MAX_LAYERS_PER_TIER = 256;
+const OVERFLOW_TIER_FORMAT: GPUTextureFormat = 'rgba8unorm-srgb';
 
 const GENERATION_MASK = TEX_HANDLE_GENERATION_MASK;
 const NEAREST_BIT = TEX_HANDLE_NEAREST_BIT;
@@ -397,6 +399,7 @@ export class TextureManager {
   private readonly _sampler: GPUSampler;
   private readonly _nearestSampler: GPUSampler;
   private mipmapGenerator: GpuMipmapGenerator | null = null;
+  private readonly premultiplyScratch = new Map<string, GPUTexture>();
   private activeFetches = 0;
   private readonly fetchQueue: FetchJob[] = [];
   private readonly priorityQueue = new TexturePriorityQueue();
@@ -453,8 +456,8 @@ export class TextureManager {
     this.tiers = [];
     for (let tier = 0; tier < NUM_TIERS; tier++) {
       const size = TIER_SIZES[tier];
-      const primaryFormat = this.compressedFormat ?? 'rgba8unorm';
-      const primaryMips = defaultMips && primaryFormat === 'rgba8unorm' ? mipLevelCount(size) : 1;
+      const primaryFormat = toSrgbFormat(this.compressedFormat ?? 'rgba8unorm');
+      const primaryMips = defaultMips && !isCompressedFormat(primaryFormat) ? mipLevelCount(size) : 1;
       const overflowMips = defaultMips ? mipLevelCount(size) : 1;
       this.tiers.push({
         size,
@@ -506,7 +509,7 @@ export class TextureManager {
     width: number,
     height: number,
   ): void {
-    if (!reused || format !== 'rgba8unorm') return;
+    if (!reused || isCompressedFormat(format)) return;
     if (width >= tierSize && height >= tierSize) return;
     this.device.queue.writeTexture(
       { texture, mipLevel: 0, origin: { x: 0, y: 0, z: layer } },
@@ -518,9 +521,58 @@ export class TextureManager {
 
   private getMipmapGenerator(): GpuMipmapGenerator {
     if (!this.mipmapGenerator) {
-      this.mipmapGenerator = new GpuMipmapGenerator(this.device, 'rgba8unorm');
+      this.mipmapGenerator = new GpuMipmapGenerator(this.device, OVERFLOW_TIER_FORMAT);
     }
     return this.mipmapGenerator;
+  }
+
+  private premultiplyAndGenerateMips(
+    targetTexture: GPUTexture,
+    format: GPUTextureFormat,
+    tierSize: number,
+    layer: number,
+    contentWidth: number,
+    contentHeight: number,
+    mips: number,
+    premultiply: boolean,
+  ): void {
+    const isUncompressed = !isCompressedFormat(format);
+    const canUniformPass =
+      typeof this.device.createBuffer === 'function'
+      && typeof this.device.createBindGroupLayout === 'function'
+      && typeof this.device.queue?.writeBuffer === 'function';
+    const needPremultiply = premultiply && isUncompressed && canUniformPass;
+    const needMips = mips > 1 && isUncompressed;
+    if (!needPremultiply && !needMips) return;
+
+    const gen = this.getMipmapGenerator();
+    gen.beginBatch();
+    const encoder = this.device.createCommandEncoder();
+
+    if (needPremultiply && typeof encoder.copyTextureToTexture === 'function') {
+      const scratchKey = `${tierSize}:${format}`;
+      let scratch = this.premultiplyScratch.get(scratchKey);
+      if (!scratch) {
+        scratch = this.device.createTexture({
+          label: `premul-scratch-${scratchKey}`,
+          size: { width: tierSize, height: tierSize, depthOrArrayLayers: 1 },
+          format,
+          usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
+        });
+        this.premultiplyScratch.set(scratchKey, scratch);
+      }
+      encoder.copyTextureToTexture(
+        { texture: targetTexture, mipLevel: 0, origin: { x: 0, y: 0, z: layer } },
+        { texture: scratch, mipLevel: 0, origin: { x: 0, y: 0, z: 0 } },
+        { width: contentWidth, height: contentHeight, depthOrArrayLayers: 1 },
+      );
+      gen.premultiplyIntoLayer(encoder, scratch, targetTexture, layer, contentWidth, contentHeight, format);
+    }
+
+    if (needMips) {
+      gen.generateLayer(encoder, targetTexture, layer, mips, contentWidth, contentHeight, tierSize, tierSize, format);
+    }
+    this.device.queue.submit([encoder.finish()]);
   }
 
   private slotRecord(tier: number, layer: number, overflow: boolean): SlotRecord | null {
@@ -537,20 +589,20 @@ export class TextureManager {
 
   private enableTierMipmaps(tierIdx: number, overflow: boolean): void {
     const state = this.tiers[tierIdx];
-    const format = overflow ? 'rgba8unorm' : state.format;
-    if (format !== 'rgba8unorm') return;
+    const format = overflow ? OVERFLOW_TIER_FORMAT : state.format;
+    if (isCompressedFormat(format)) return;
     this.upgradeTierMipCount(tierIdx, overflow);
   }
 
   /**
    * Expand a primary or overflow tier array from its current mipCount to the full
-   * mip chain (`mipLevelCount(state.size)`). For `rgba8unorm`, also generates GPU
+   * mip chain (`mipLevelCount(state.size)`). For uncompressed tiers, also generates GPU
    * mipmaps for existing layers; for compressed tiers, copies existing mips only.
    */
   private upgradeTierMipCount(tierIdx: number, overflow: boolean): void {
     const state = this.tiers[tierIdx];
-    const format = overflow ? 'rgba8unorm' : state.format;
-    const isCompressed = format !== 'rgba8unorm';
+    const format = overflow ? OVERFLOW_TIER_FORMAT : state.format;
+    const isCompressed = isCompressedFormat(format);
 
     const targetMips = mipLevelCount(state.size);
     const currentMips = overflow ? state.overflowMipCount : state.mipCount;
@@ -589,12 +641,13 @@ export class TextureManager {
 
     if (!isCompressed) {
       const gen = this.getMipmapGenerator();
-      gen.generateLayer(encoder, newTexture, 0, targetMips);
+      gen.beginBatch();
+      gen.generateLayer(encoder, newTexture, 0, targetMips, size, size, size, size, format);
       const slots = overflow ? state.overflowSlots : state.slots;
       for (let layer = 1; layer < highWater; layer++) {
         const rec = slots[layer];
         if (rec) {
-          gen.generateLayer(encoder, newTexture, layer, targetMips);
+          gen.generateLayer(encoder, newTexture, layer, targetMips, rec.width, rec.height, size, size, format);
           rec.mipCount = targetMips;
         }
       }
@@ -667,7 +720,7 @@ export class TextureManager {
     const state = this.tiers[tier];
     if (state.view === null) {
       const size = state.size;
-      const isCompressed = state.format !== 'rgba8unorm';
+      const isCompressed = isCompressedFormat(state.format);
       state.texture = this.device.createTexture({
         size: { width: size, height: size, depthOrArrayLayers: 1 },
         format: state.format,
@@ -678,7 +731,7 @@ export class TextureManager {
           GPUTextureUsage.COPY_SRC |
           (isCompressed ? 0 : GPUTextureUsage.RENDER_ATTACHMENT),
       });
-      if (state.format === 'rgba8unorm') {
+      if (!isCompressed) {
         const white = new Uint8Array(size * size * 4);
         white.fill(255);
         this.device.queue.writeTexture(
@@ -772,7 +825,7 @@ export class TextureManager {
       const size = state.size;
       state.overflowTexture = this.device.createTexture({
         size: { width: size, height: size, depthOrArrayLayers: 1 },
-        format: 'rgba8unorm',
+        format: OVERFLOW_TIER_FORMAT,
         mipLevelCount: 1,
         usage:
           GPUTextureUsage.TEXTURE_BINDING |
@@ -810,7 +863,7 @@ export class TextureManager {
 
     const newTexture = this.device.createTexture({
       size: { width: size, height: size, depthOrArrayLayers: newAllocation },
-      format: 'rgba8unorm',
+      format: OVERFLOW_TIER_FORMAT,
       mipLevelCount: mips,
       usage:
         GPUTextureUsage.TEXTURE_BINDING |
@@ -830,7 +883,9 @@ export class TextureManager {
       );
       if (mips > 1) {
         const enc = this.device.createCommandEncoder();
-        this.getMipmapGenerator().generateLayer(enc, newTexture, 0, mips);
+        const gen = this.getMipmapGenerator();
+        gen.beginBatch();
+        gen.generateLayer(enc, newTexture, 0, mips, size, size, size, size, OVERFLOW_TIER_FORMAT);
         this.device.queue.submit([enc.finish()]);
       }
       if (state.overflowNextFreeLayer === 0) {
@@ -870,7 +925,7 @@ export class TextureManager {
     const isFirstAllocation = state.allocatedLayers === 0;
     const oldTexture = state.texture;
     const oldAllocatedLayers = state.allocatedLayers;
-    const isCompressed = state.format !== 'rgba8unorm';
+    const isCompressed = isCompressedFormat(state.format);
     const mips = state.mipCount;
 
     const newTexture = this.device.createTexture({
@@ -885,7 +940,7 @@ export class TextureManager {
     });
 
     if (isFirstAllocation) {
-      if (state.format === 'rgba8unorm') {
+      if (!isCompressed) {
         const white = new Uint8Array(size * size * 4);
         white.fill(255);
         this.device.queue.writeTexture(
@@ -896,7 +951,9 @@ export class TextureManager {
         );
         if (mips > 1) {
           const enc = this.device.createCommandEncoder();
-          this.getMipmapGenerator().generateLayer(enc, newTexture, 0, mips);
+          const gen = this.getMipmapGenerator();
+          gen.beginBatch();
+          gen.generateLayer(enc, newTexture, 0, mips, size, size, size, size, state.format);
           this.device.queue.submit([enc.finish()]);
         }
       }
@@ -995,7 +1052,7 @@ export class TextureManager {
     for (let tierIdx = 0; tierIdx < NUM_TIERS; tierIdx++) {
       const state = this.tiers[tierIdx];
       const size = state.size;
-      const isCompressed = state.format !== 'rgba8unorm';
+      const isCompressed = isCompressedFormat(state.format);
 
       // Primary array
       if (state.allocatedLayers > 0) {
@@ -1060,7 +1117,7 @@ export class TextureManager {
             const mips = state.overflowMipCount;
             const newTexture = this.device.createTexture({
               size: { width: size, height: size, depthOrArrayLayers: targetAlloc },
-              format: 'rgba8unorm',
+              format: OVERFLOW_TIER_FORMAT,
               mipLevelCount: mips,
               usage:
                 GPUTextureUsage.TEXTURE_BINDING |
@@ -1190,6 +1247,7 @@ export class TextureManager {
             resizeWidth: uploadedWidth,
             resizeHeight: uploadedHeight,
             resizeQuality: 'high',
+            premultiplyAlpha: 'none',
           });
           orig.close();
           uvRect = [0, 0, uploadedWidth / tierSize, uploadedHeight / tierSize];
@@ -1212,6 +1270,7 @@ export class TextureManager {
           resizeWidth: tierSize,
           resizeHeight: tierSize,
           resizeQuality: 'high',
+          premultiplyAlpha: 'none',
         });
         orig.close();
         uploadedWidth = tierSize;
@@ -1376,7 +1435,7 @@ export class TextureManager {
       const { layer, reused } = this.allocateLayer(tierIdx, useOverflow);
       const state = this.tiers[tierIdx];
       const targetTex = useOverflow ? state.overflowTexture! : state.texture!;
-      const format = useOverflow ? 'rgba8unorm' : state.format;
+      const format = useOverflow ? OVERFLOW_TIER_FORMAT : state.format;
       const gens = useOverflow ? state.overflowGenerations : state.generations;
       const slots = useOverflow ? state.overflowSlots : state.slots;
       const mips = useOverflow ? state.overflowMipCount : state.mipCount;
@@ -1389,11 +1448,7 @@ export class TextureManager {
         { width: cell.sw, height: cell.sh },
       );
 
-      if (mips > 1) {
-        const enc = this.device.createCommandEncoder();
-        this.getMipmapGenerator().generateLayer(enc, targetTex, layer, mips);
-        this.device.queue.submit([enc.finish()]);
-      }
+      this.premultiplyAndGenerateMips(targetTex, format, tierSize, layer, cell.sw, cell.sh, mips, true);
 
       const handle = packTextureIndex(
         tierIdx,
@@ -1491,7 +1546,7 @@ export class TextureManager {
     let imgW: number;
     let imgH: number;
     try {
-      const orig = await createImageBitmap(blob);
+      const orig = await createImageBitmap(blob, { premultiplyAlpha: 'none' });
       imgW = orig.width;
       imgH = orig.height;
       orig.close();
@@ -1513,7 +1568,7 @@ export class TextureManager {
       for (const cell of layout.tiles) {
         let crop: ImageBitmap;
         try {
-          crop = await createImageBitmap(blob, cell.sx, cell.sy, cell.sw, cell.sh);
+          crop = await createImageBitmap(blob, cell.sx, cell.sy, cell.sw, cell.sh, { premultiplyAlpha: 'none' });
         } catch (err) {
           throw attachFetchedBytes(err, arrayBuffer);
         }
@@ -1562,18 +1617,19 @@ export class TextureManager {
     if (!response.ok) throw new Error(`Failed to fetch ${url}: ${response.status}`);
     const arrayBuffer = await response.arrayBuffer();
     const blob = new Blob([arrayBuffer]);
-    const bitmap = await createImageBitmap(blob);
+    const bitmap = await createImageBitmap(blob, { premultiplyAlpha: 'none' });
     const width = bitmap.width;
     const height = bitmap.height;
     const mipCount = opts?.mipmaps ? mipLevelCount(Math.max(width, height)) : 1;
 
     const texture = this.device.createTexture({
       size: { width, height, depthOrArrayLayers: 1 },
-      format: 'rgba8unorm',
+      format: OVERFLOW_TIER_FORMAT,
       mipLevelCount: mipCount,
       usage:
         GPUTextureUsage.TEXTURE_BINDING |
         GPUTextureUsage.COPY_DST |
+        GPUTextureUsage.COPY_SRC |
         GPUTextureUsage.RENDER_ATTACHMENT,
     });
     this.device.queue.copyExternalImageToTexture(
@@ -1583,9 +1639,36 @@ export class TextureManager {
     );
     bitmap.close();
 
-    if (mipCount > 1) {
+    const canUniformPass =
+      typeof this.device.createBuffer === 'function'
+      && typeof this.device.createBindGroupLayout === 'function'
+      && typeof this.device.queue?.writeBuffer === 'function';
+    if (canUniformPass || mipCount > 1) {
       const enc = this.device.createCommandEncoder();
-      this.getMipmapGenerator().generate2D(enc, texture, mipCount);
+      const gen = this.getMipmapGenerator();
+      gen.beginBatch();
+      if (canUniformPass && typeof enc.copyTextureToTexture === 'function') {
+        const scratchKey = `${width}x${height}:${OVERFLOW_TIER_FORMAT}`;
+        let scratch = this.premultiplyScratch.get(scratchKey);
+        if (!scratch) {
+          scratch = this.device.createTexture({
+            label: `premul-scratch-${scratchKey}`,
+            size: { width, height, depthOrArrayLayers: 1 },
+            format: OVERFLOW_TIER_FORMAT,
+            usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
+          });
+          this.premultiplyScratch.set(scratchKey, scratch);
+        }
+        enc.copyTextureToTexture(
+          { texture, mipLevel: 0, origin: { x: 0, y: 0, z: 0 } },
+          { texture: scratch, mipLevel: 0, origin: { x: 0, y: 0, z: 0 } },
+          { width, height, depthOrArrayLayers: 1 },
+        );
+        gen.premultiplyIntoLayer(enc, scratch, texture, 0, width, height, OVERFLOW_TIER_FORMAT);
+      }
+      if (mipCount > 1) {
+        gen.generate2D(enc, texture, mipCount, OVERFLOW_TIER_FORMAT);
+      }
       this.device.queue.submit([enc.finish()]);
     }
 
@@ -1675,7 +1758,7 @@ export class TextureManager {
 
     try {
       if (options.preserveAspect || options.tierOverride === -1) {
-        const orig = await createImageBitmap(blob);
+        const orig = await createImageBitmap(blob, { premultiplyAlpha: 'none' });
         try {
           const spec = computeBitmapTargetSpec(orig.width, orig.height, {
             ...(options.tierOverride !== -1 ? { tier: options.tierOverride } : {}),
@@ -1693,6 +1776,7 @@ export class TextureManager {
               resizeWidth: uploadedWidth,
               resizeHeight: uploadedHeight,
               resizeQuality: 'high',
+              premultiplyAlpha: 'none',
             });
           }
         } catch (err) {
@@ -1706,6 +1790,7 @@ export class TextureManager {
           resizeWidth: targetSize,
           resizeHeight: targetSize,
           resizeQuality: 'high',
+          premultiplyAlpha: 'none',
         });
         uploadedWidth = targetSize;
         uploadedHeight = targetSize;
@@ -1752,7 +1837,7 @@ export class TextureManager {
 
     const state = this.tiers[actualTier];
     const targetTexture = isOverflow ? state.overflowTexture! : state.texture!;
-    const format = isOverflow ? 'rgba8unorm' : state.format;
+    const format = isOverflow ? OVERFLOW_TIER_FORMAT : state.format;
     const mips = isOverflow ? state.overflowMipCount : state.mipCount;
     const gens = isOverflow ? state.overflowGenerations : state.generations;
     const slots = isOverflow ? state.overflowSlots : state.slots;
@@ -1773,11 +1858,16 @@ export class TextureManager {
       { width: bitmap.width, height: bitmap.height },
     );
 
-    if (mips > 1) {
-      const encoder = this.device.createCommandEncoder();
-      this.getMipmapGenerator().generateLayer(encoder, targetTexture, layer, mips);
-      this.device.queue.submit([encoder.finish()]);
-    }
+    this.premultiplyAndGenerateMips(
+      targetTexture,
+      format,
+      state.size,
+      layer,
+      bitmap.width,
+      bitmap.height,
+      mips,
+      true,
+    );
 
     if (this.retainBitmaps) {
       this.bitmapCache.set(options.cacheKey, bitmap);
@@ -1908,7 +1998,9 @@ export class TextureManager {
       let reportedMipCount = 1;
       if (target === 'rgba8' && state.mipCount > 1) {
         const encoder = this.device.createCommandEncoder();
-        this.getMipmapGenerator().generateLayer(encoder, state.texture!, layer, state.mipCount);
+        const gen = this.getMipmapGenerator();
+        gen.beginBatch();
+        gen.generateLayer(encoder, state.texture!, layer, state.mipCount, result.width, result.height, state.size, state.size, state.format);
         this.device.queue.submit([encoder.finish()]);
         reportedMipCount = state.mipCount;
       }
@@ -1929,11 +2021,12 @@ export class TextureManager {
       container.vkFormat === VK_FORMAT.R8G8B8A8_SRGB;
 
     const isOverflow = isRGBA8 && this.compressedFormat !== null;
-    const targetFormat: GPUTextureFormat = isOverflow ? 'rgba8unorm' : state.format;
+    const targetFormat: GPUTextureFormat = isOverflow ? OVERFLOW_TIER_FORMAT : state.format;
+    const baseFormat = toUnormFormat(targetFormat);
     const formatMatchesTier =
-      (targetFormat === 'bc7-rgba-unorm' && isBC7) ||
-      (targetFormat === 'astc-4x4-unorm' && isASTC) ||
-      (targetFormat === 'rgba8unorm' && isRGBA8);
+      (baseFormat === 'bc7-rgba-unorm' && isBC7) ||
+      (baseFormat === 'astc-4x4-unorm' && isASTC) ||
+      (baseFormat === 'rgba8unorm' && isRGBA8);
 
     if (!formatMatchesTier) {
       throw new Error(
@@ -1947,8 +2040,8 @@ export class TextureManager {
     }
 
     const target: 'bc7' | 'astc' | 'rgba8' =
-      targetFormat === 'bc7-rgba-unorm' ? 'bc7'
-        : targetFormat === 'astc-4x4-unorm' ? 'astc'
+      baseFormat === 'bc7-rgba-unorm' ? 'bc7'
+        : baseFormat === 'astc-4x4-unorm' ? 'astc'
           : 'rgba8';
     const isCompressed = target !== 'rgba8';
 
@@ -1990,7 +2083,9 @@ export class TextureManager {
     let reportedMipCount = maxUploadMips;
     if (!isCompressed && options.mipmaps && maxUploadMips === 1 && tierMips > 1) {
       const encoder = this.device.createCommandEncoder();
-      this.getMipmapGenerator().generateLayer(encoder, targetTexture, layer, tierMips);
+      const gen = this.getMipmapGenerator();
+      gen.beginBatch();
+      gen.generateLayer(encoder, targetTexture, layer, tierMips, container.pixelWidth, container.pixelHeight, state.size, state.size, targetFormat);
       this.device.queue.submit([encoder.finish()]);
       reportedMipCount = tierMips;
     }
@@ -2028,6 +2123,11 @@ export class TextureManager {
       tex.texture.destroy();
     }
     this.standaloneTextures.clear();
+    for (const tex of this.premultiplyScratch.values()) {
+      tex.destroy();
+    }
+    this.premultiplyScratch.clear();
+    this.mipmapGenerator?.destroy();
     for (const bm of this.bitmapCache.values()) bm.close();
     this.bitmapCache.clear();
   }

@@ -70,6 +70,21 @@ describe("detectCompressedFormat", () => {
     expect(detectCompressedFormat(features)).toBe('bc7-rgba-unorm');
   });
 
+  it("returns etc2-rgba8unorm when only texture-compression-etc2 is available", () => {
+    const features = new Set(['texture-compression-etc2']);
+    expect(detectCompressedFormat(features)).toBe('etc2-rgba8unorm');
+  });
+
+  it("prefers ASTC over ETC2 when both are available without BC", () => {
+    const features = new Set(['texture-compression-astc', 'texture-compression-etc2']);
+    expect(detectCompressedFormat(features)).toBe('astc-4x4-unorm');
+  });
+
+  it("requests texture-compression-etc2 in selectDeviceFeatures when etc2 is chosen", () => {
+    const features = selectDeviceFeatures(new Set(['texture-compression-etc2']), 'etc2-rgba8unorm', false);
+    expect(features).toContain('texture-compression-etc2');
+  });
+
   it("returns null when neither is available", () => {
     const features = new Set<string>();
     expect(detectCompressedFormat(features)).toBeNull();

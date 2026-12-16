@@ -111,7 +111,8 @@ struct VertexOutput {
     // the stroke's true edge. Perspective-interpolated, NOT flat: line's
     // half-open edge test compares its interpolated bits.
     @location(6) edgeScale: f32,
-    // Lines only: renderMeta bit 8, the entity draws in the alpha-blended pipeline.
+    // Entities with TRANSPARENT_BIT render through the premultiplied uber pass.
+    // Populated in finishVertex for every primitive library.
     @location(7) @interpolate(flat) transparent: u32,
     // The primitive type, set by the generated vs_main: the uber fs_main
     // switches on it.
@@ -149,6 +150,7 @@ fn finishVertex(clip: vec4f, uv: vec2f, entityIdx: u32) -> VertexOutput {
     out.texLayer = layer;
     out.isOverflow = isOverflow;
     out.isNearest = isNearest;
+    out.transparent = select(0u, 1u, (renderMeta[entityIdx * 2u + 1u] & TRANSPARENT_BIT) != 0u);
 
     return out;
 }
@@ -269,4 +271,18 @@ fn applyLighting(in: VertexOutput, color: vec4f) -> vec4f {
 fn entityAlpha(entityIdx: u32) -> f32 {
     let inv = (renderMeta[entityIdx * 2u] >> RENDER_META0_ALPHA_SHIFT) & RENDER_META0_ALPHA_MASK;
     return 1.0 - f32(inv) / 65535.0;
+}
+
+// IEC 61966-2-1 sRGB -> linear radiance conversion for user-facing color params (C3.1).
+fn srgbToLinearChannel(c: f32) -> f32 {
+    let clamped = max(c, 0.0);
+    return select(pow((clamped + 0.055) / 1.055, 2.4), clamped / 12.92, clamped <= 0.04045);
+}
+
+fn srgbToLinear(c: vec3f) -> vec3f {
+    return vec3f(
+        srgbToLinearChannel(c.r),
+        srgbToLinearChannel(c.g),
+        srgbToLinearChannel(c.b),
+    );
 }

@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
+import { srgbToLinear } from '../../color';
 import { LightAccumStage, LIGHT_BLEND, MIN_LIGHT_ORDER_CAPACITY, SLICE } from './light-accum-stage';
 import { ResourcePool } from '../resource-pool';
 import { SCENE_HDR_FORMAT } from '../formats';
@@ -196,7 +197,12 @@ describe('LightAccumStage', () => {
     const attachment = [...pass.desc.colorAttachments][0]!;
     expect(attachment.view).toBe(target);
     expect(attachment.loadOp).toBe('clear');
-    expect(attachment.clearValue).toEqual({ r: 0.1, g: 0.2, b: 0.3, a: 1 });
+    expect(attachment.clearValue).toEqual({
+      r: srgbToLinear(0.2) * 0.5,
+      g: srgbToLinear(0.4) * 0.5,
+      b: srgbToLinear(0.6) * 0.5,
+      a: 1,
+    });
     expect(pass.draws).toEqual([]);
     expect(pass.indexed.map(direct)).toEqual([[6, 3, 0, 0, 0]]);
   });
@@ -213,7 +219,12 @@ describe('LightAccumStage', () => {
     const { stage, device, frame, encode } = setUp();
     stage.prepare(device, frame(), groups3, NO_LIGHTS);
     const pass = encode(0, view('layer0'), view('sdf'), frame({ ambient: [0.2, 0.4, 0.6, 0.5] }));
-    expect([...pass.desc.colorAttachments][0]!.clearValue).toEqual({ r: 0.1, g: 0.2, b: 0.3, a: 1 });
+    expect([...pass.desc.colorAttachments][0]!.clearValue).toEqual({
+      r: srgbToLinear(0.2) * 0.5,
+      g: srgbToLinear(0.4) * 0.5,
+      b: srgbToLinear(0.6) * 0.5,
+      a: 1,
+    });
     expect(pass.indexed).toEqual([]);
     expect(pass.draws).toEqual([]);
   });
@@ -431,7 +442,12 @@ describe('LightAccumStage: the texture tiers, group 1 (round step 8)', () => {
     const { stage, device, frame, encode } = setUp(POOL_BUFFERS, { tiers: false });
     stage.prepare(device, frame(), groups3, lights(5, 9));
     const pass = encode(0, view('layer0'), view('sdf'), frame({ ambient: [0.2, 0.4, 0.6, 0.5] }));
-    expect([...pass.desc.colorAttachments][0]!.clearValue).toEqual({ r: 0.1, g: 0.2, b: 0.3, a: 1 });
+    expect([...pass.desc.colorAttachments][0]!.clearValue).toEqual({
+      r: srgbToLinear(0.2) * 0.5,
+      g: srgbToLinear(0.4) * 0.5,
+      b: srgbToLinear(0.6) * 0.5,
+      a: 1,
+    });
     expect(pass.indexed).toEqual([]);
     expect(groupAt(pass, 1)).toBeUndefined();
   });
@@ -656,12 +672,12 @@ describe('light-accum.wgsl: the light list and the blend modes (round step 7)', 
   it('fs_main returns (c, 0) for add and sub, and (color·w, w) for mix, w its intensity clamped to [0, 1]', () => {
     const fs = body('fs_main');
     const returns = [...fs.matchAll(/return\s+([^;]+);/g)].map((m) => m[1].replace(/\s+/g, ''));
-    expect(returns.sort()).toEqual(['vec4f(c,0.0)', 'vec4f(color*w,w)']);
+    expect(returns.sort()).toEqual(['vec4f(c,0.0)', 'vec4f(mc,w)']);
     expect(fs).toMatch(/let\s+w\s*=\s*clamp\(\s*intensity\s*,\s*0\.0\s*,\s*1\.0\s*\)\s*;/);
     expect(fs).toMatch(/if\s*\(\s*blend\s*==\s*BLEND_MIX\s*\)\s*\{/);
     expect(fs).toMatch(/if\s*\(\s*blend\s*==\s*BLEND_SUB\s*\)\s*\{\s*c\s*=\s*-c\s*;/);
-    // The add and sub arithmetic of before step 7: the over blend adds c whole.
-    expect(fs).toMatch(/var\s+c\s*=\s*color\s*\*\s*intensity\s*;/);
+    // The add and sub arithmetic: over blend adds c whole, selecting premultiplied cookie for sprite lights.
+    expect(fs).toMatch(/var\s+c\s*=\s*select\(\s*color\s*\*\s*intensity\s*,\s*color\s*\*\s*spritePremulRgb\s*,\s*isSpriteCookie\s*\)\s*;/);
     // The weight is the WHOLE intensity (decision 3: the attenuation × cone ×
     // shadow; a sprite light's, its cookie's alpha × shadow): the mix branch
     // comes after the last factor, never between two of them.
@@ -809,7 +825,7 @@ describe('light-accum.wgsl: the sprite light (round step 8)', () => {
     expect(fs).toMatch(/var color = vec3f\(primParams\[p\], primParams\[p \+ 1u\], primParams\[p \+ 2u\]\);/);
     expect(fs).toMatch(/if \(kind == POINT \|\| kind == SPOT \|\| kind == SPRITE\) \{/);
     const sprite = blockAfter(fs, 'if (kind == SPRITE) {');
-    expect(sprite).toMatch(/if \(in\.texLayer >= cookieLayers\(in\)\) \{\s*discard;\s*\}\s*var image = in;\s*image\.uv = vec2f\(in\.uv\.x, 1\.0 - in\.uv\.y\);\s*let cookie = sampleTier\(image\);\s*color \*= cookie\.rgb;\s*intensity = cookie\.a;/);
+    expect(sprite).toMatch(/if \(in\.texLayer >= cookieLayers\(in\)\) \{\s*discard;\s*\}\s*var image = in;\s*image\.uv = vec2f\(in\.uv\.x, 1\.0 - in\.uv\.y\);\s*let cookie = sampleTier\(image\);\s*isSpriteCookie = true;\s*spritePremulRgb = cookie\.rgb;\s*intensity = cookie\.a;/);
     // The bound's discard is the branch's only one: no range test, no falloff, no cone.
     expect(sprite.match(/\bdiscard\b/g)).toHaveLength(1);
     expect(sprite).not.toMatch(/\b(?:pow|distance|smoothstep|lightFacing)\b/);

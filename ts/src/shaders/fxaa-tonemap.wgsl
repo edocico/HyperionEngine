@@ -79,10 +79,24 @@ fn tonemap(color: vec3f) -> vec3f {
     return clamp(color, vec3f(0.0), vec3f(1.0));
 }
 
-// One FXAA tap, already in display space. Every sample the filter looks at must
-// go through here — see the note on fs_main.
+// Encode linear scene radiance back to IEC 61966-2-1 display sRGB (C3.1).
+fn linearToSrgbChannel(c: f32) -> f32 {
+    let clamped = clamp(c, 0.0, 1.0);
+    return select(1.055 * pow(clamped, 1.0 / 2.4) - 0.055, clamped * 12.92, clamped <= 0.0031308);
+}
+
+fn linearToSrgb(c: vec3f) -> vec3f {
+    return vec3f(
+        linearToSrgbChannel(c.r),
+        linearToSrgbChannel(c.g),
+        linearToSrgbChannel(c.b),
+    );
+}
+
+// One FXAA tap, already in display sRGB space. Every sample the filter looks at
+// must go through here — see the note on fs_main.
 fn resolveTexel(uv: vec2f) -> vec3f {
-    return tonemap(textureSampleLevel(inputTex, inputSampler, uv, 0.0).rgb);
+    return linearToSrgb(tonemap(textureSampleLevel(inputTex, inputSampler, uv, 0.0).rgb));
 }
 
 // FXAA runs on tonemapped output, not on raw HDR.

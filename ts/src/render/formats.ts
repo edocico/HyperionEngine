@@ -77,3 +77,39 @@ export const SDF_FORMAT: GPUTextureFormat = 'r32uint';
  * core WebGPU.
  */
 export const JFA_FORMAT: GPUTextureFormat = 'rgba16float';
+
+const SRGB_VARIANT_MAP: Partial<Record<GPUTextureFormat, GPUTextureFormat>> = {
+  'rgba8unorm': 'rgba8unorm-srgb',
+  'bgra8unorm': 'bgra8unorm-srgb',
+  'bc7-rgba-unorm': 'bc7-rgba-unorm-srgb',
+  'astc-4x4-unorm': 'astc-4x4-unorm-srgb',
+  'etc2-rgba8unorm': 'etc2-rgba8unorm-srgb',
+};
+
+const UNORM_VARIANT_MAP: Partial<Record<GPUTextureFormat, GPUTextureFormat>> = {
+  'rgba8unorm-srgb': 'rgba8unorm',
+  'bgra8unorm-srgb': 'bgra8unorm',
+  'bc7-rgba-unorm-srgb': 'bc7-rgba-unorm',
+  'astc-4x4-unorm-srgb': 'astc-4x4-unorm',
+  'etc2-rgba8unorm-srgb': 'etc2-rgba8unorm',
+};
+
+/** Return the hardware `-srgb` variant of a texture format when applicable. */
+export function toSrgbFormat(format: GPUTextureFormat): GPUTextureFormat {
+  return SRGB_VARIANT_MAP[format] ?? format;
+}
+
+/** Return the linear `-unorm` variant of a texture format when applicable. */
+export function toUnormFormat(format: GPUTextureFormat): GPUTextureFormat {
+  return UNORM_VARIANT_MAP[format] ?? format;
+}
+
+/** Whether a format uses 4x4 block compression (`bc7`, `astc-4x4`, `etc2`). */
+export function isCompressedFormat(format: GPUTextureFormat): boolean {
+  return (
+    format.startsWith('bc')
+    || format.startsWith('astc-')
+    || format.startsWith('etc2-')
+    || format.startsWith('eac-')
+  );
+}

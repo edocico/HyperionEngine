@@ -539,31 +539,22 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     let shadowStrength = select(0.0, clamp(primParams[p + 7u], 0.0, 1.0), shadowedLightType(kind));
 
     var intensity = 1.0;
+    var isSpriteCookie = false;
+    var spritePremulRgb = vec3f(1.0);
     if (kind == POINT || kind == SPOT || kind == SPRITE) {
         let m = transforms[e];
         let center = m[3].xy;
         let range = primParams[p + 3u];
         if (kind == SPRITE) {
-            // The cookie is the shape: no falloff, no cone. vs_main drew
-            // nothing for layer 0; a layer this renderer does not hold is
-            // discarded here, never clamped to the last one. The image is
-            // upright, as every tier image is: v is turned over before the
-            // sample, the two lines of the prelude's sampleTierOrWhite, copied
-            // (light-accum-stage.test.ts ties them). The texels hold
-            // straight alpha: copyExternalImageToTexture writes them
-            // unpremultiplied (its default); a browser that decodes
-            // premultiplied (Chrome's createImageBitmap default) has already
-            // rounded rgb * a to 8 bits, so color * rgb * a stays within about
-            // 1/255 of the image's, while rgb alone can be far off where a is
-            // small. The light is color * rgb * a, and for a mix light a is
-            // the weight and color * rgb the target.
             if (in.texLayer >= cookieLayers(in)) {
                 discard;
             }
             var image = in;
             image.uv = vec2f(in.uv.x, 1.0 - in.uv.y);
             let cookie = sampleTier(image);
-            color *= cookie.rgb;
+            isSpriteCookie = true;
+            // Tier arrays store linear premultiplied (rgb * a, a) since C3.1.
+            spritePremulRgb = cookie.rgb;
             intensity = cookie.a;
         } else {
             let d = distance(in.world, center);
@@ -606,7 +597,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
             let bufSize = vec2f(u.bufWidth, u.bufHeight);
             let edgeUV = toScreenUV(u.viewProjection * vec4f(center + vec2f(range, 0.0), 0.0, 1.0));
             let sourceRadius = max(1.0, distance(lightUV * bufSize, edgeUV * bufSize) * u.sourceFraction);
-            intensity *= mix(1.0, pointShadow(in.screenUV, lightUV, sourceRadius), shadowStrength);
+            let shadowFactor = mix(1.0, pointShadow(in.screenUV, lightUV, sourceRadius), shadowStrength);
+            intensity *= shadowFactor;
+            spritePremulRgb *= shadowFactor;
         }
     } else if (kind == DIRECTIONAL && shadowStrength > 0.0) {
         intensity *= mix(1.0, sunShadow(in.screenUV, in.sunRay), shadowStrength);
@@ -614,15 +607,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
 
     let blend = (renderMeta[e * 2u + 1u] >> LIGHT_BLEND_SHIFT) & LIGHT_BLEND_MASK;
     if (blend == BLEND_MIX) {
-        // Toward the light's colour by its intensity: dst * (1 - w) + color * w
-        // under the over blend. w is in [0, 1] by construction (the
-        // attenuation, the cone, a cookie's alpha and the shadow each are);
-        // the clamp keeps a pow that overshoots 1 from turning the blend into
-        // an extrapolation.
         let w = clamp(intensity, 0.0, 1.0);
-        return vec4f(color * w, w);
+        let mc = select(color * w, color * spritePremulRgb, isSpriteCookie);
+        return vec4f(mc, w);
     }
-    var c = color * intensity;
+    var c = select(color * intensity, color * spritePremulRgb, isSpriteCookie);
     if (blend == BLEND_SUB) {
         c = -c;
     }

@@ -21,6 +21,7 @@ import type { Hyperion } from '../hyperion';
 import type { TextureHandle } from '../types';
 import type { EntityHandle, LightOptions } from '../entity-handle';
 import type { TestReporter } from './types';
+import { linearToSrgb, srgbToLinear } from '../color';
 import { maxChannelDiff, over, straight, type Rgb } from './blend-expect';
 import { lightTexelsPerUnit } from './lighting-mix';
 import { halfResolution } from '../render/passes/occluder-seed-stage';
@@ -197,17 +198,21 @@ export function blockCentres(centre: Xy, theta: number, range: number): Array<{ 
   return out;
 }
 
-/** What a white `add` sprite light adds on block (i, j): energy × rgb × a. */
+/** What a white `add` sprite light adds on block (i, j): energy × linear(rgb) × a. */
 export function blockLight(i: number, j: number, energy: number): Rgb {
-  const [r, g, b, a] = cookieTexel(i, j).map((v) => v / 255);
-  return [energy * r * a, energy * g * a, energy * b * a];
+  const [r, g, b, a] = cookieTexel(i, j);
+  const [lr, lg, lb] = [srgbToLinear(r / 255), srgbToLinear(g / 255), srgbToLinear(b / 255)];
+  const alpha = a / 255;
+  return [energy * lr * alpha, energy * lg * alpha, energy * lb * alpha];
 }
 
-/** The block a read shows: alpha from blue, then i and j from red and green; null if unlit. */
+/** The block a read shows: alpha from blue, then i and j from red and green (decoded from linear -> sRGB); null if unlit. */
 export function decodeBlock(read: readonly number[], floor: readonly number[], energy: number): { i: number; j: number; a: number } | null {
   const a = (read[2] - floor[2]) / energy;
   if (a < 0.05) return null;
-  return { i: Math.round((3 * (read[0] - floor[0])) / (energy * a)), j: Math.round((3 * (read[1] - floor[1])) / (energy * a)), a };
+  const iLin = (read[0] - floor[0]) / (energy * a);
+  const jLin = (read[1] - floor[1]) / (energy * a);
+  return { i: Math.round(3 * linearToSrgb(iLin)), j: Math.round(3 * linearToSrgb(jLin)), a };
 }
 
 /** The turned square's y-interval on the line x = `x`, or null. */
@@ -374,10 +379,13 @@ export function cookieVerdict(reads: readonly CookieRead[], energy: number, plai
   return { ok, detail: [`blocks ${parts.join(', ')}`, ...causes].join('; ') };
 }
 
-/** A white mix sprite light over `floor` on block (i, j): floor·(1 − a) + energy × rgb·a. */
+/** A white mix sprite light over `floor` on block (i, j): floor·(1 − a) + energy × linear(rgb)·a. */
 export function blockMix(floor: readonly number[], i: number, j: number, energy: number): Rgb {
-  const [r, g, b, a] = cookieTexel(i, j).map((v) => v / 255);
-  return over([floor[0], floor[1], floor[2]], straight([energy * r, energy * g, energy * b], a));
+  const [r, g, b, a] = cookieTexel(i, j);
+  return over(
+    [floor[0], floor[1], floor[2]],
+    straight([energy * srgbToLinear(r / 255), energy * srgbToLinear(g / 255), energy * srgbToLinear(b / 255)], a / 255),
+  );
 }
 
 /** K in mix, unturned: blockMix at every centre; names a mix added like add, a weight blind to alpha, or up to four blocks off, each read and the value it wants. NaN-safe. */
@@ -387,7 +395,7 @@ export function mixVerdict(r: CookieRead, energy: number): Verdict {
   const detail = `mix ${r.label ?? deg(r.theta)} ${BLOCK_ORDER.length - off.length}/${BLOCK_ORDER.length}`;
   if (off.length === 0) return { ok: true, detail };
   const target = (i: number, j: number): Rgb => {
-    const [cr, cg, cb] = cookieTexel(i, j).map((v) => (energy * v) / 255);
+    const [cr, cg, cb] = cookieTexel(i, j).map((v) => energy * srgbToLinear(v / 255));
     return [cr, cg, cb];
   };
   const cause = BLOCK_ORDER.every(({ i, j }, n) => near(n, plus(r.floor, blockLight(i, j, energy))))

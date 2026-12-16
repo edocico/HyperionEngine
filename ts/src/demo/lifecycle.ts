@@ -6,12 +6,13 @@
 import type { Hyperion } from '../hyperion';
 import type { DemoSection, TestReporter } from './types';
 import type { EntityHandle } from '../entity-handle';
+import { SCENE_CLEAR_LINEAR } from '../color';
 import { pixelCheck, near, fmt, frames, fitView } from './probe-checks';
 
 const entities: EntityHandle[] = [];
 
-/** The clear colour of scene-hdr (ForwardPass). */
-const BACKGROUND = 0.067;
+/** The clear colour of scene-hdr (ForwardPass linear radiance). */
+const BACKGROUND = SCENE_CLEAR_LINEAR;
 const white = (p: number[]) => p[0] > 0.9;
 const clear = (p: number[]) => near(p[0], BACKGROUND, 0.01);
 

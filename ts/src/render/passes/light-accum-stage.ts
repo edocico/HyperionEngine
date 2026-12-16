@@ -2,6 +2,7 @@ import type { FrameState } from '../render-pass';
 import type { ResourcePool } from '../resource-pool';
 import type { LightGroup } from '../light-groups';
 import { SCENE_HDR_FORMAT } from '../formats';
+import { srgbToLinear } from '../../color';
 import { TextureTierBinding, textureTierLayoutEntries } from '../primitive-bindings';
 import { computeSdfRect, type SdfRect } from '../sdf-geometry';
 import { DEFAULT_LIGHTING_QUALITY } from '../../lighting-api';
@@ -255,7 +256,12 @@ export class LightAccumStage {
         view: target,
         loadOp: 'clear',
         storeOp: 'store',
-        clearValue: { r: r * intensity, g: gr * intensity, b: b * intensity, a: 1 },
+        clearValue: {
+          r: srgbToLinear(r) * intensity,
+          g: srgbToLinear(gr) * intensity,
+          b: srgbToLinear(b) * intensity,
+          a: 1,
+        },
       }],
     });
     pass.setPipeline(this.pipeline);

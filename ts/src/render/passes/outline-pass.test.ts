@@ -242,7 +242,7 @@ describe('OutlinePass', () => {
       const target = [...comp.pipeline!.fragment!.targets][0]!;
       expect(target.format).toBe(SCENE_HDR_FORMAT);
       expect(target.blend).toEqual({
-        color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+        color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
         alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
       });
     } finally {
