@@ -9,6 +9,7 @@ import type { EntityHandle } from '../entity-handle';
 import { SCENE_CLEAR_LINEAR, srgbToLinear } from '../color';
 import { pixelCheck, near, fmt, frames, fitView, type Rgba } from './probe-checks';
 import { runSpriteChecks } from './sprite-checks';
+import { runTexture3Checks } from './texture3-checks';
 
 const entities: EntityHandle[] = [];
 
@@ -327,6 +328,9 @@ const section: DemoSection = {
 
     // ── 7. P7 Sprite / Texture 2.0 / Visibility / Gradient checks ──────
     await runSpriteChecks(engine, reporter, () => fitView(engine, SCENE_CENTER_X, 0, SCENE_HALF_WIDTH));
+
+    // ── 8. C3 Texture Model 3.0, Color Pipeline & KTX2 checks ──────────
+    await runTexture3Checks(engine, reporter, () => fitView(engine, SCENE_CENTER_X, 0, SCENE_HALF_WIDTH));
   },
 
   teardown(engine: Hyperion) {

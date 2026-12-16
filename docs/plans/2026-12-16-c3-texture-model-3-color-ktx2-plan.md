@@ -55,9 +55,9 @@
 - [x] **Verify & Commit (`C3.4`):** `scripts/preflight.sh`, commit `feat(c3): Basis Worker pool, supporto ETC2, multi-mip KTX2, streaming reale e fixture .ktx2`.
 
 ### `C3.5` — Suite Integrazione `C3` & 7 Check GPU Live
-- [ ] Implementare `ts/src/c3-texture-color-ktx2.test.ts`.
-- [ ] Implementare `ts/src/demo/texture3-checks.ts` (7 check C3) e cablarlo in `ts/src/demo/primitives.ts`.
-- [ ] **Verify & Commit (`C3.5`):** `scripts/preflight.sh`, commit `test(c3): suite integrazione C3 e 7 check GPU live nell'harness`.
+- [x] Implementare `ts/src/c3-texture-color-ktx2.test.ts`.
+- [x] Implementare `ts/src/demo/texture3-checks.ts` (7 check C3) e cablarlo in `ts/src/demo/primitives.ts`.
+- [x] **Verify & Commit (`C3.5`):** `scripts/preflight.sh`, commit `test(c3): suite integrazione C3 e 7 check GPU live nell'harness`.
 
 ### `C3.6` — Verifica Completa (`--full` + Apple Metal-3 `/gpu-check`), Docs, Merge & Push
 - [ ] `caffeinate -dimsu bash scripts/preflight.sh --full` → `16/16` PASS (`naga`, `test:pack-smoke`, WASM budget, zero import).
