@@ -347,4 +347,54 @@ describe.skipIf(!runRealTests)('real core vs physics SoA parity (step 8b, L2, P9
     expect(physEngine.engine_physics_configure?.(0, Number.NaN, 100)).toBe(false);
     expect(physEngine.engine_physics_configure?.(0, -9.81, 100)).toBe(true);
   });
+
+  it('isolates multiple generational engine handles on a single real WebAssembly.Instance (C1.2)', async () => {
+    const { bindWasmEngineHandle } = await import('./wasm-loader');
+    const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
+    const mod = new WebAssembly.Module(readFileSync(join(repoRoot, 'ts/wasm/hyperion_core.wasm')));
+    const instance = await WebAssembly.instantiate(mod, {});
+    const raw = instance.exports as unknown as Record<string, unknown>;
+    const createHandle = raw.engine_create as () => number;
+
+    const h1 = createHandle() >>> 0;
+    const h2 = createHandle() >>> 0;
+    expect(h1).not.toBe(0);
+    expect(h2).not.toBe(0);
+    expect(h1).not.toBe(h2);
+
+    const eng1 = bindWasmEngineHandle(raw, h1) as unknown as DirectWasmEngine;
+    const eng2 = bindWasmEngineHandle(raw, h2) as unknown as DirectWasmEngine;
+
+    const makeSpawns = (count: number, idOffset: number): Uint8Array => {
+      const buf = new Uint8Array(count * 6);
+      const dv = new DataView(buf.buffer);
+      for (let i = 0; i < count; i++) {
+        const off = i * 6;
+        buf[off] = 1; // SpawnEntity
+        dv.setUint32(off + 1, idOffset + i + 1, true);
+        buf[off + 5] = 1; // 2D
+      }
+      return buf;
+    };
+
+    eng1.engine_push_commands(makeSpawns(3, 0));
+    eng1.engine_update(1 / 60);
+    eng2.engine_push_commands(makeSpawns(7, 100));
+    eng2.engine_update(1 / 60);
+
+    expect(eng1.engine_gpu_entity_count()).toBe(3);
+    expect(eng2.engine_gpu_entity_count()).toBe(7);
+
+    expect(eng1.engine_destroy?.()).toBe(true);
+    expect(eng1.engine_destroy?.()).toBe(false);
+    expect(eng1.engine_gpu_entity_count()).toBe(0);
+    expect(eng2.engine_gpu_entity_count()).toBe(7);
+
+    const h3 = createHandle() >>> 0;
+    expect(h3).not.toBe(h1); // generation incremented on slot reuse
+    const eng3 = bindWasmEngineHandle(raw, h3) as unknown as DirectWasmEngine;
+    expect(eng3.engine_gpu_entity_count()).toBe(0);
+    expect(eng2.engine_destroy?.()).toBe(true);
+    expect(eng3.engine_destroy?.()).toBe(true);
+  });
 });

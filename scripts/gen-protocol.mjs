@@ -158,6 +158,9 @@ export function validateSchema(schema) {
     if (!Number.isInteger(ex.arity) || ex.arity < 0 || !Array.isArray(ex.params) || ex.params.length !== ex.arity) {
       throw new Error(`wasmExport '${ex.name}' params length (${ex.params?.length}) does not match arity (${ex.arity})`);
     }
+    if (ex.handleBound !== undefined && typeof ex.handleBound !== 'boolean') {
+      throw new Error(`wasmExport '${ex.name}' handleBound must be boolean`);
+    }
   }
 
   // renderWorkerProtocol validation (P8b)
@@ -338,7 +341,7 @@ export function renderRustProtocol(schema) {
 }
 
 function formatTsMethod(ex, optional = false) {
-  const args = ex.params.map((p) => `${p.name}: ${p.tsType}`).join(', ');
+  const args = ex.params.map((p) => `${p.name}${p.tsOptional ? '?' : ''}: ${p.tsType}`).join(', ');
   const q = optional ? '?' : '';
   return `  ${ex.name}${q}(${args}): ${ex.returnType};`;
 }
@@ -477,6 +480,7 @@ export function renderTsProtocol(schema) {
     '',
     'export interface CoreWasmExports {',
     '  readonly memory: WebAssembly.Memory;',
+    '  engine_init(): void;',
     '  engine_push_commands(data: Uint8Array): void;',
     ...byGroup('core').map((ex) => formatTsMethod(ex, false)),
     '}',
@@ -557,6 +561,7 @@ export function renderPhysicsExportsTs(schema) {
   const physicsWiring = wasmExports.filter((e) => e.group === 'physicsWiring');
   const coreRequired = wasmExports.filter((e) =>
     e.group === 'core' || e.group === 'coreOptional' || e.group === 'cmdScratch' || e.group === 'staging' || e.group === 'compaction');
+  const handleBound = wasmExports.filter((e) => e.handleBound === true);
   const devTools = wasmExports.find((e) => e.name === 'engine_state_hash');
   const physicsDebug = wasmExports.find((e) => e.name === 'engine_physics_debug_ptr');
   if (!devTools || !physicsDebug) {
@@ -583,6 +588,10 @@ export function renderPhysicsExportsTs(schema) {
     '',
     'export const CORE_WASM_EXPORTS: readonly PhysicsExportSpec[] = [',
     ...coreRequired.map((e) => `  { name: '${e.name}', arity: ${e.arity} },`),
+    '];',
+    '',
+    'export const HANDLE_BOUND_WASM_EXPORTS: readonly PhysicsExportSpec[] = [',
+    ...handleBound.map((e) => `  { name: '${e.name}', arity: ${e.arity} },`),
     '];',
     '',
     `export const DEV_TOOLS_EXPORT = '${devTools.name}';`,
@@ -793,7 +802,7 @@ export function verifyProtocol(repoRoot = DEFAULT_REPO_ROOT, hooks = {}) {
     const libRs = readFile(GENERATED_PATHS.rustLib);
     const actualExports = parseRustWasmExports(libRs);
     const actualMap = new Map(actualExports.map((e) => [e.name, e.arity]));
-    const expectedMap = new Map(schema.wasmExports.map((e) => [e.name, e.arity]));
+    const expectedMap = new Map(schema.wasmExports.map((e) => [e.name, e.arity + (e.handleBound ? 1 : 0)]));
 
     for (const [name, arity] of expectedMap) {
       if (!actualMap.has(name)) {

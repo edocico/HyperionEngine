@@ -1619,6 +1619,7 @@ export async function createDirectBridge(
       // Already ready.
     },
     destroy() {
+      engine.engine_destroy?.();
       shadowC.reset();
       physicsFrames.length = 0;
     },

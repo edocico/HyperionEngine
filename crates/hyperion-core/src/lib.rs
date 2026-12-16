@@ -1,4 +1,6 @@
-use std::ptr::{addr_of, addr_of_mut};
+use std::fmt::Write as _;
+use std::ptr::addr_of_mut;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 pub mod command_processor;
 pub mod components;
@@ -22,702 +24,610 @@ pub mod systems;
 use engine::Engine;
 
 const INITIAL_CMD_SCRATCH_CAP: usize = 65_536;
+const PANIC_BUF_CAP: usize = 1024;
 
-static mut ENGINE: Option<Engine> = None;
-static mut CMD_SCRATCH: Vec<u8> = Vec::new();
-#[cfg(feature = "dev-tools")]
-static mut SNAPSHOT_BUF: Vec<u8> = Vec::new();
+static mut PANIC_BUF: [u8; PANIC_BUF_CAP] = [0; PANIC_BUF_CAP];
+static PANIC_LEN: AtomicU32 = AtomicU32::new(0);
+static PANIC_HOOK_INSTALLED: AtomicBool = AtomicBool::new(false);
 
-/// Initialize the engine and pre-allocate the 64 KB command scratch buffer.
-/// Called once from the Worker or direct bridge.
-#[unsafe(no_mangle)]
-pub extern "C" fn engine_init() {
-    // SAFETY: wasm32 is single-threaded; no concurrent access.
-    unsafe {
-        *addr_of_mut!(ENGINE) = Some(Engine::new());
-        let scratch = &mut *addr_of_mut!(CMD_SCRATCH);
-        if scratch.len() < INITIAL_CMD_SCRATCH_CAP {
-            scratch.resize(INITIAL_CMD_SCRATCH_CAP, 0);
+struct EngineSlot {
+    engine: Engine,
+    cmd_scratch: Vec<u8>,
+    #[cfg(feature = "dev-tools")]
+    snapshot_buf: Vec<u8>,
+}
+
+struct RegistryEntry {
+    generation: u16,
+    slot: Option<EngineSlot>,
+}
+
+static mut ENGINE_SLOTS: Vec<RegistryEntry> = Vec::new();
+
+struct PanicBufWriter<'a> {
+    buf: &'a mut [u8],
+    len: usize,
+}
+
+impl std::fmt::Write for PanicBufWriter<'_> {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        let avail = self.buf.len().saturating_sub(self.len);
+        if avail == 0 || s.is_empty() {
+            return Ok(());
         }
-        #[cfg(feature = "dev-tools")]
-        {
-            (*addr_of_mut!(SNAPSHOT_BUF)).clear();
+        let mut take = s.len().min(avail);
+        while take > 0 && !s.is_char_boundary(take) {
+            take -= 1;
         }
+        if take > 0 {
+            self.buf[self.len..self.len + take].copy_from_slice(&s.as_bytes()[..take]);
+            self.len += take;
+        }
+        Ok(())
     }
 }
 
-/// Pointer to the command scratch buffer in WASM linear memory.
-/// Returns null if `engine_init()` has not been called yet.
-#[unsafe(no_mangle)]
-pub extern "C" fn engine_cmd_scratch_ptr() -> *mut u8 {
-    // SAFETY: wasm32 is single-threaded; no concurrent access.
+#[cfg(test)]
+pub(crate) fn record_panic_message(msg: &str) {
+    // SAFETY: wasm32 is single-threaded; tests serialize FFI calls under FFI_TEST_LOCK.
     unsafe {
-        let scratch = &mut *addr_of_mut!(CMD_SCRATCH);
-        if scratch.is_empty() {
+        let buf = &mut *addr_of_mut!(PANIC_BUF);
+        let mut w = PanicBufWriter { buf, len: 0 };
+        let _ = w.write_str(msg);
+        PANIC_LEN.store(w.len as u32, Ordering::Release);
+    }
+}
+
+fn install_panic_hook() {
+    if PANIC_HOOK_INSTALLED
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        // SAFETY: wasm32 is single-threaded; zero heap allocations while writing panic info.
+        unsafe {
+            let buf = &mut *addr_of_mut!(PANIC_BUF);
+            let mut w = PanicBufWriter { buf, len: 0 };
+            let _ = w.write_str("panicked");
+            if let Some(loc) = info.location() {
+                let _ = write!(w, " at {}:{}:{}", loc.file(), loc.line(), loc.column());
+            }
+            if let Some(s) = info.payload().downcast_ref::<&str>() {
+                let _ = write!(w, ": {s}");
+            } else if let Some(s) = info.payload().downcast_ref::<String>() {
+                let _ = write!(w, ": {s}");
+            }
+            PANIC_LEN.store(w.len as u32, Ordering::Release);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        prev(info);
+        #[cfg(target_arch = "wasm32")]
+        let _ = &prev;
+    }));
+}
+
+#[inline]
+fn next_generation(g: u16) -> u16 {
+    if g == u16::MAX { 1 } else { g + 1 }
+}
+
+#[inline]
+fn encode_handle(index: usize, generation: u16) -> u32 {
+    ((generation as u32) << 16) | ((index as u32) + 1)
+}
+
+#[inline]
+fn decode_handle(handle: u32) -> Option<(usize, u16)> {
+    let low = (handle & 0xFFFF) as usize;
+    let generation = (handle >> 16) as u16;
+    if low == 0 || generation == 0 {
+        return None;
+    }
+    Some((low - 1, generation))
+}
+
+#[inline]
+fn with_slot<R>(handle: u32, default: R, f: impl FnOnce(&EngineSlot) -> R) -> R {
+    let Some((idx, generation)) = decode_handle(handle) else {
+        return default;
+    };
+    // SAFETY: wasm32 is single-threaded; closures only inspect state without creating/destroying handles.
+    unsafe {
+        let slots = &*addr_of_mut!(ENGINE_SLOTS);
+        let Some(entry) = slots.get(idx) else {
+            return default;
+        };
+        if entry.generation != generation {
+            return default;
+        }
+        entry.slot.as_ref().map_or(default, f)
+    }
+}
+
+#[inline]
+fn with_slot_mut<R>(handle: u32, default: R, f: impl FnOnce(&mut EngineSlot) -> R) -> R {
+    let Some((idx, generation)) = decode_handle(handle) else {
+        return default;
+    };
+    // SAFETY: wasm32 is single-threaded; closures only mutate the selected slot without touching ENGINE_SLOTS.
+    unsafe {
+        let slots = &mut *addr_of_mut!(ENGINE_SLOTS);
+        let Some(entry) = slots.get_mut(idx) else {
+            return default;
+        };
+        if entry.generation != generation {
+            return default;
+        }
+        entry.slot.as_mut().map_or(default, f)
+    }
+}
+
+/// Create a new isolated engine instance and return its generational C-ABI handle.
+/// Handle `0` is always invalid.
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_create() -> u32 {
+    install_panic_hook();
+    // SAFETY: wasm32 is single-threaded; no concurrent access to ENGINE_SLOTS.
+    unsafe {
+        let slots = &mut *addr_of_mut!(ENGINE_SLOTS);
+        let new_slot = EngineSlot {
+            engine: Engine::new(),
+            cmd_scratch: vec![0; INITIAL_CMD_SCRATCH_CAP],
+            #[cfg(feature = "dev-tools")]
+            snapshot_buf: Vec::new(),
+        };
+        for (idx, entry) in slots.iter_mut().enumerate() {
+            if entry.slot.is_none() {
+                entry.slot = Some(new_slot);
+                return encode_handle(idx, entry.generation);
+            }
+        }
+        if slots.len() >= 0xFFFE {
+            return 0;
+        }
+        let idx = slots.len();
+        let generation = 1u16;
+        slots.push(RegistryEntry {
+            generation,
+            slot: Some(new_slot),
+        });
+        encode_handle(idx, generation)
+    }
+}
+
+/// Destroy an engine instance by handle and advance its slot generation so stale
+/// handles remain inert. Returns `1` if destroyed, `0` if invalid/already freed.
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_destroy(handle: u32) -> u32 {
+    let Some((idx, generation)) = decode_handle(handle) else {
+        return 0;
+    };
+    // SAFETY: wasm32 is single-threaded; no concurrent access to ENGINE_SLOTS.
+    unsafe {
+        let slots = &mut *addr_of_mut!(ENGINE_SLOTS);
+        let Some(entry) = slots.get_mut(idx) else {
+            return 0;
+        };
+        if entry.generation != generation || entry.slot.is_none() {
+            return 0;
+        }
+        entry.slot = None;
+        entry.generation = next_generation(entry.generation);
+        1
+    }
+}
+
+/// Pointer to the zero-import UTF-8 panic diagnostic buffer in WASM linear memory.
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_last_panic_ptr() -> *const u8 {
+    // SAFETY: static PANIC_BUF has a fixed address in linear memory.
+    unsafe { (*addr_of_mut!(PANIC_BUF)).as_ptr() }
+}
+
+/// Byte length of the most recent panic diagnostic message, or `0` when clear.
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_last_panic_len() -> u32 {
+    PANIC_LEN.load(Ordering::Acquire).min(PANIC_BUF_CAP as u32)
+}
+
+/// Clear the last panic diagnostic length after host readback.
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_clear_panic() {
+    PANIC_LEN.store(0, Ordering::Release);
+}
+
+/// Pointer to the command scratch buffer in WASM linear memory.
+/// Returns null if `handle` is invalid.
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_cmd_scratch_ptr(handle: u32) -> *mut u8 {
+    with_slot_mut(handle, std::ptr::null_mut(), |slot| {
+        if slot.cmd_scratch.is_empty() {
             std::ptr::null_mut()
         } else {
-            scratch.as_mut_ptr()
+            slot.cmd_scratch.as_mut_ptr()
         }
-    }
+    })
 }
 
 /// Byte capacity of the command scratch buffer.
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_cmd_scratch_cap() -> u32 {
-    // SAFETY: wasm32 is single-threaded; no concurrent access.
-    unsafe { (*addr_of!(CMD_SCRATCH)).len() as u32 }
+pub extern "C" fn engine_cmd_scratch_cap(handle: u32) -> u32 {
+    with_slot(handle, 0, |slot| slot.cmd_scratch.len() as u32)
 }
 
 /// Ensure the command scratch buffer holds at least `min_bytes` bytes, growing
 /// it on demand, and return its linear-memory pointer (re-read `memory.buffer`
 /// in JS after calling this, since linear memory may have grown).
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_cmd_scratch_reserve(min_bytes: u32) -> *mut u8 {
-    // SAFETY: wasm32 is single-threaded; no concurrent access.
-    unsafe {
-        let scratch = &mut *addr_of_mut!(CMD_SCRATCH);
+pub extern "C" fn engine_cmd_scratch_reserve(handle: u32, min_bytes: u32) -> *mut u8 {
+    with_slot_mut(handle, std::ptr::null_mut(), |slot| {
         let needed = min_bytes as usize;
-        if needed > scratch.len() {
-            scratch.resize(needed, 0);
+        if needed > slot.cmd_scratch.len() {
+            slot.cmd_scratch.resize(needed, 0);
         }
-        if scratch.is_empty() {
+        if slot.cmd_scratch.is_empty() {
             std::ptr::null_mut()
         } else {
-            scratch.as_mut_ptr()
+            slot.cmd_scratch.as_mut_ptr()
         }
-    }
+    })
 }
 
-/// Parse and apply `byte_len` command bytes previously written into `CMD_SCRATCH`.
+/// Parse and apply `byte_len` command bytes previously written into the handle's scratch buffer.
 /// Out-of-bounds lengths are clamped to the current scratch buffer length.
 /// Call this BEFORE `engine_update()` each frame.
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_process_cmd_scratch(byte_len: u32) {
-    // SAFETY: wasm32 is single-threaded; parse from CMD_SCRATCH before borrowing ENGINE.
-    unsafe {
-        let parsed = {
-            let scratch = &*addr_of!(CMD_SCRATCH);
-            let len = (byte_len as usize).min(scratch.len());
-            ring_buffer::parse_commands_checked(&scratch[..len])
-        };
-        if let Some(ref mut engine) = *addr_of_mut!(ENGINE) {
-            if parsed.dropped_bytes > 0 {
-                engine.note_dropped_command_bytes(parsed.dropped_bytes);
-            }
-            engine.process_commands(&parsed.commands);
+pub extern "C" fn engine_process_cmd_scratch(handle: u32, byte_len: u32) {
+    with_slot_mut(handle, (), |slot| {
+        let len = (byte_len as usize).min(slot.cmd_scratch.len());
+        let parsed = ring_buffer::parse_commands_checked(&slot.cmd_scratch[..len]);
+        if parsed.dropped_bytes > 0 {
+            slot.engine.note_dropped_command_bytes(parsed.dropped_bytes);
         }
-    }
+        slot.engine.process_commands(&parsed.commands);
+    });
 }
 
 /// Total command bytes discarded because of an unknown opcode.
-///
-/// An unknown opcode cannot be framed, so the rest of that batch is lost —
-/// silently, before the 2026-07 audit. A non-zero value here almost always
-/// means the TypeScript `CommandType` table is ahead of the WASM build.
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_dropped_command_bytes() -> u32 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(0, |e| e.dropped_command_bytes())
-    }
+pub extern "C" fn engine_dropped_command_bytes(handle: u32) -> u32 {
+    with_slot(handle, 0, |slot| slot.engine.dropped_command_bytes())
 }
 
 /// Commands rejected because their external entity id, or the render
 /// primitive they set, was out of range.
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_rejected_command_count() -> u32 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(0, |e| e.rejected_command_count())
-    }
+pub extern "C" fn engine_rejected_command_count(handle: u32) -> u32 {
+    with_slot(handle, 0, |slot| slot.engine.rejected_command_count())
 }
 
 /// Run one frame update. `dt` is seconds since last frame.
-/// Runs physics ticks, recomputes transforms, and collects render state.
-///
-/// Call `engine_process_cmd_scratch()` first if there are commands to process.
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_update(dt: f32) {
-    // SAFETY: wasm32 is single-threaded; no concurrent access.
-    unsafe {
-        if let Some(ref mut engine) = *addr_of_mut!(ENGINE) {
-            engine.update(dt);
-        }
-    }
+pub extern "C" fn engine_update(handle: u32, dt: f32) {
+    with_slot_mut(handle, (), |slot| slot.engine.update(dt));
 }
 
 /// Returns the number of fixed ticks elapsed.
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_tick_count() -> u64 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe { (*addr_of_mut!(ENGINE)).as_ref().map_or(0, |e| e.tick_count()) }
+pub extern "C" fn engine_tick_count(handle: u32) -> u64 {
+    with_slot(handle, 0, |slot| slot.engine.tick_count())
 }
 
 /// Pointer to the transforms buffer (16 f32 per entity, mat4x4).
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_gpu_transforms_ptr() -> *const f32 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(std::ptr::null(), |e| e.store.gpu_transforms_ptr())
-    }
+pub extern "C" fn engine_gpu_transforms_ptr(handle: u32) -> *const f32 {
+    with_slot(handle, std::ptr::null(), |slot| slot.engine.store.gpu_transforms_ptr())
 }
 
 /// Number of f32 values in the transforms buffer.
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_gpu_transforms_f32_len() -> u32 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(0, |e| e.store.gpu_transforms_f32_len())
-    }
+pub extern "C" fn engine_gpu_transforms_f32_len(handle: u32) -> u32 {
+    with_slot(handle, 0, |slot| slot.engine.store.gpu_transforms_f32_len())
 }
 
 /// Pointer to the bounds buffer (4 f32 per entity: xyz + radius).
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_gpu_bounds_ptr() -> *const f32 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(std::ptr::null(), |e| e.store.gpu_bounds_ptr())
-    }
+pub extern "C" fn engine_gpu_bounds_ptr(handle: u32) -> *const f32 {
+    with_slot(handle, std::ptr::null(), |slot| slot.engine.store.gpu_bounds_ptr())
 }
 
 /// Number of f32 values in the bounds buffer.
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_gpu_bounds_f32_len() -> u32 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(0, |e| e.store.gpu_bounds_f32_len())
-    }
+pub extern "C" fn engine_gpu_bounds_f32_len(handle: u32) -> u32 {
+    with_slot(handle, 0, |slot| slot.engine.store.gpu_bounds_f32_len())
 }
 
 /// Pointer to the render meta buffer (2 u32 per entity: meshHandle + renderPrimitive).
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_gpu_render_meta_ptr() -> *const u32 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(std::ptr::null(), |e| e.store.gpu_render_meta_ptr())
-    }
+pub extern "C" fn engine_gpu_render_meta_ptr(handle: u32) -> *const u32 {
+    with_slot(handle, std::ptr::null(), |slot| slot.engine.store.gpu_render_meta_ptr())
 }
 
 /// Number of u32 values in the render meta buffer.
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_gpu_render_meta_len() -> u32 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(0, |e| e.store.gpu_render_meta_len())
-    }
+pub extern "C" fn engine_gpu_render_meta_len(handle: u32) -> u32 {
+    with_slot(handle, 0, |slot| slot.engine.store.gpu_render_meta_len())
 }
 
 /// Number of entities in the GPU data buffer.
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_gpu_entity_count() -> u32 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(0, |e| e.store.gpu_entity_count())
-    }
+pub extern "C" fn engine_gpu_entity_count(handle: u32) -> u32 {
+    with_slot(handle, 0, |slot| slot.engine.store.gpu_entity_count())
 }
 
 /// Pointer to the texture layer indices buffer (one u32 per entity).
-/// Indices are parallel to the other SoA GPU buffers — index i here
-/// corresponds to entity i in the transforms/bounds/renderMeta buffers.
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_gpu_tex_indices_ptr() -> *const u32 {
-    // SAFETY: wasm32 is single-threaded; only one caller at a time.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(std::ptr::null(), |e| e.store.gpu_tex_indices_ptr())
-    }
+pub extern "C" fn engine_gpu_tex_indices_ptr(handle: u32) -> *const u32 {
+    with_slot(handle, std::ptr::null(), |slot| slot.engine.store.gpu_tex_indices_ptr())
 }
 
 /// Number of u32 values in the texture indices buffer.
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_gpu_tex_indices_len() -> u32 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(0, |e| e.store.gpu_tex_indices_len())
-    }
+pub extern "C" fn engine_gpu_tex_indices_len(handle: u32) -> u32 {
+    with_slot(handle, 0, |slot| slot.engine.store.gpu_tex_indices_len())
 }
 
 /// Pointer to the prim params buffer (8 f32 per entity).
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_gpu_prim_params_ptr() -> *const f32 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(std::ptr::null(), |e| e.store.gpu_prim_params_ptr())
-    }
+pub extern "C" fn engine_gpu_prim_params_ptr(handle: u32) -> *const f32 {
+    with_slot(handle, std::ptr::null(), |slot| slot.engine.store.gpu_prim_params_ptr())
 }
 
 /// Number of f32 values in the prim params buffer.
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_gpu_prim_params_f32_len() -> u32 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(0, |e| e.store.gpu_prim_params_f32_len())
-    }
+pub extern "C" fn engine_gpu_prim_params_f32_len(handle: u32) -> u32 {
+    with_slot(handle, 0, |slot| slot.engine.store.gpu_prim_params_f32_len())
 }
 
 /// Pointer to the entity IDs buffer (one u32 per entity: external entity ID for picking).
-/// Indices are parallel to the other SoA GPU buffers — index i here
-/// corresponds to entity i in the transforms/bounds/renderMeta buffers.
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_gpu_entity_ids_ptr() -> *const u32 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(std::ptr::null(), |e| e.store.gpu_entity_ids_ptr())
-    }
+pub extern "C" fn engine_gpu_entity_ids_ptr(handle: u32) -> *const u32 {
+    with_slot(handle, std::ptr::null(), |slot| slot.engine.store.gpu_entity_ids_ptr())
 }
 
 /// Number of u32 values in the entity IDs buffer.
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_gpu_entity_ids_len() -> u32 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(0, |e| e.store.gpu_entity_ids_len())
-    }
+pub extern "C" fn engine_gpu_entity_ids_len(handle: u32) -> u32 {
+    with_slot(handle, 0, |slot| slot.engine.store.gpu_entity_ids_len())
 }
 
 /// Live rows whose render meta carries the Transparent bit (bit 8).
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_gpu_transparent_count() -> u32 {
-    // SAFETY: wasm32 is single-threaded; nothing else holds a reference to ENGINE.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(0, |e| e.store.transparent_count())
-    }
+pub extern "C" fn engine_gpu_transparent_count(handle: u32) -> u32 {
+    with_slot(handle, 0, |slot| slot.engine.store.transparent_count())
 }
 
-/// Generation of the slot -> external id mapping (phase 5b): it changes in
-/// every frame whose entity-ids column changed, so TS uploads the column only
-/// when it moves. Compare it for equality, never for order: it wraps.
+/// Generation of the slot -> external id mapping (phase 5b).
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_gpu_entity_ids_generation() -> u32 {
-    // SAFETY: wasm32 is single-threaded; nothing else holds a reference to ENGINE.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(0, |e| e.ids_generation())
-    }
+pub extern "C" fn engine_gpu_entity_ids_generation(handle: u32) -> u32 {
+    with_slot(handle, 0, |slot| slot.engine.ids_generation())
 }
 
-/// Pointer to the compact Light2D slot list (`u32` slot per active Light2D entity).
+/// Pointer to the compact Light2D slot list.
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_gpu_light_slots_ptr() -> *const u32 {
-    // SAFETY: wasm32 is single-threaded; nothing else holds a reference to ENGINE.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(std::ptr::null(), |e| e.store.gpu_light_slots_ptr())
-    }
+pub extern "C" fn engine_gpu_light_slots_ptr(handle: u32) -> *const u32 {
+    with_slot(handle, std::ptr::null(), |slot| slot.engine.store.gpu_light_slots_ptr())
 }
 
 /// Number of slots in the compact Light2D slot list.
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_gpu_light_slots_len() -> u32 {
-    // SAFETY: wasm32 is single-threaded; nothing else holds a reference to ENGINE.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(0, |e| e.store.gpu_light_slots_len())
-    }
+pub extern "C" fn engine_gpu_light_slots_len(handle: u32) -> u32 {
+    with_slot(handle, 0, |slot| slot.engine.store.gpu_light_slots_len())
 }
 
-/// Pointer to the compact occluder slot list (`u32` slot per non-light `CASTS_SHADOW` entity).
+/// Pointer to the compact occluder slot list.
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_gpu_occluder_slots_ptr() -> *const u32 {
-    // SAFETY: wasm32 is single-threaded; nothing else holds a reference to ENGINE.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(std::ptr::null(), |e| e.store.gpu_occluder_slots_ptr())
-    }
+pub extern "C" fn engine_gpu_occluder_slots_ptr(handle: u32) -> *const u32 {
+    with_slot(handle, std::ptr::null(), |slot| slot.engine.store.gpu_occluder_slots_ptr())
 }
 
 /// Number of slots in the compact occluder slot list.
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_gpu_occluder_slots_len() -> u32 {
-    // SAFETY: wasm32 is single-threaded; nothing else holds a reference to ENGINE.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(0, |e| e.store.gpu_occluder_slots_len())
-    }
+pub extern "C" fn engine_gpu_occluder_slots_len(handle: u32) -> u32 {
+    with_slot(handle, 0, |slot| slot.engine.store.gpu_occluder_slots_len())
 }
 
-/// Pointer to the compact receiver slot list (`u32` slot per non-light `RECEIVES_LIGHT` entity).
+/// Pointer to the compact receiver slot list.
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_gpu_receiver_slots_ptr() -> *const u32 {
-    // SAFETY: wasm32 is single-threaded; nothing else holds a reference to ENGINE.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(std::ptr::null(), |e| e.store.gpu_receiver_slots_ptr())
-    }
+pub extern "C" fn engine_gpu_receiver_slots_ptr(handle: u32) -> *const u32 {
+    with_slot(handle, std::ptr::null(), |slot| slot.engine.store.gpu_receiver_slots_ptr())
 }
 
 /// Number of slots in the compact receiver slot list.
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_gpu_receiver_slots_len() -> u32 {
-    // SAFETY: wasm32 is single-threaded; nothing else holds a reference to ENGINE.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(0, |e| e.store.gpu_receiver_slots_len())
-    }
+pub extern "C" fn engine_gpu_receiver_slots_len(handle: u32) -> u32 {
+    with_slot(handle, 0, |slot| slot.engine.store.gpu_receiver_slots_len())
 }
 
 /// Generation of the compact lighting slot lists (lights, occluders, receivers).
-/// Changes whenever any of the three lists adds, removes, or relocates a slot.
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_lighting_index_generation() -> u32 {
-    // SAFETY: wasm32 is single-threaded; nothing else holds a reference to ENGINE.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(0, |e| e.lighting_generation())
-    }
+pub extern "C" fn engine_lighting_index_generation(handle: u32) -> u32 {
+    with_slot(handle, 0, |slot| slot.engine.lighting_generation())
 }
 
 // ── Dirty staging WASM exports ──────────────────────────────────
 
 /// Returns the number of dirty entities from the last staging collection.
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_dirty_count() -> u32 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(0, |e| e.store.dirty_count())
-    }
+pub extern "C" fn engine_dirty_count(handle: u32) -> u32 {
+    with_slot(handle, 0, |slot| slot.engine.store.dirty_count())
 }
 
 /// Returns the dirty ratio (dirty / total) from the last staging collection.
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_dirty_ratio() -> f32 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(0.0, |e| e.store.dirty_ratio())
-    }
+pub extern "C" fn engine_dirty_ratio(handle: u32) -> f32 {
+    with_slot(handle, 0.0, |slot| slot.engine.store.dirty_ratio())
 }
 
 /// Pointer to the staging buffer (32 u32 per dirty entity).
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_staging_ptr() -> *const u32 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(std::ptr::null(), |e| e.store.staging_ptr())
-    }
+pub extern "C" fn engine_staging_ptr(handle: u32) -> *const u32 {
+    with_slot(handle, std::ptr::null(), |slot| slot.engine.store.staging_ptr())
 }
 
 /// Number of u32 values in the staging buffer.
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_staging_u32_len() -> u32 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(0, |e| e.store.staging_u32_len())
-    }
+pub extern "C" fn engine_staging_u32_len(handle: u32) -> u32 {
+    with_slot(handle, 0, |slot| slot.engine.store.staging_u32_len())
 }
 
 /// Pointer to the dirty indices buffer (one u32 per dirty entity: destination slot).
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_staging_indices_ptr() -> *const u32 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(std::ptr::null(), |e| e.store.staging_indices_ptr())
-    }
+pub extern "C" fn engine_staging_indices_ptr(handle: u32) -> *const u32 {
+    with_slot(handle, std::ptr::null(), |slot| slot.engine.store.staging_indices_ptr())
 }
 
 /// Number of u32 values in the dirty indices buffer.
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_staging_indices_len() -> u32 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(0, |e| e.store.staging_indices_len())
-    }
+pub extern "C" fn engine_staging_indices_len(handle: u32) -> u32 {
+    with_slot(handle, 0, |slot| slot.engine.store.staging_indices_len())
 }
 
 /// Compact the entity map by truncating trailing empty slots.
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_compact_entity_map() {
-    // SAFETY: wasm32 is single-threaded; no concurrent access.
-    unsafe {
-        if let Some(ref mut e) = *addr_of_mut!(ENGINE) {
-            e.store.entity_map.shrink_to_fit();
-        }
-    }
+pub extern "C" fn engine_compact_entity_map(handle: u32) {
+    with_slot_mut(handle, (), |slot| slot.engine.store.entity_map.shrink_to_fit());
 }
 
 /// Compact the render state / store by releasing excess buffer memory.
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_compact_render_state() {
-    // SAFETY: wasm32 is single-threaded; no concurrent access.
-    unsafe {
-        if let Some(ref mut e) = *addr_of_mut!(ENGINE) {
-            e.shrink_to_fit();
+pub extern "C" fn engine_compact_render_state(handle: u32) {
+    with_slot_mut(handle, (), |slot| {
+        slot.engine.shrink_to_fit();
+        if slot.cmd_scratch.len() > INITIAL_CMD_SCRATCH_CAP {
+            slot.cmd_scratch.truncate(INITIAL_CMD_SCRATCH_CAP);
         }
-        let scratch = &mut *addr_of_mut!(CMD_SCRATCH);
-        if scratch.len() > INITIAL_CMD_SCRATCH_CAP {
-            scratch.truncate(INITIAL_CMD_SCRATCH_CAP);
-        }
-        scratch.shrink_to_fit();
+        slot.cmd_scratch.shrink_to_fit();
         #[cfg(feature = "dev-tools")]
         {
-            let snap = &mut *addr_of_mut!(SNAPSHOT_BUF);
-            snap.clear();
-            snap.shrink_to_fit();
+            slot.snapshot_buf.clear();
+            slot.snapshot_buf.shrink_to_fit();
         }
-    }
+    });
 }
 
 /// Returns the current allocated capacity of the entity map.
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_entity_map_capacity() -> u32 {
-    // SAFETY: wasm32 is single-threaded; no concurrent access.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(0, |e| e.store.entity_map.capacity() as u32)
-    }
+pub extern "C" fn engine_entity_map_capacity(handle: u32) -> u32 {
+    with_slot(handle, 0, |slot| slot.engine.store.entity_map.capacity() as u32)
 }
 
 /// Returns the extrapolated listener X position.
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_listener_x() -> f32 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(0.0, |e| e.listener_x())
-    }
+pub extern "C" fn engine_listener_x(handle: u32) -> f32 {
+    with_slot(handle, 0.0, |slot| slot.engine.listener_x())
 }
 
 /// Returns the extrapolated listener Y position.
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_listener_y() -> f32 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(0.0, |e| e.listener_y())
-    }
+pub extern "C" fn engine_listener_y(handle: u32) -> f32 {
+    with_slot(handle, 0.0, |slot| slot.engine.listener_y())
 }
 
 /// Returns the extrapolated listener Z position.
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_listener_z() -> f32 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(0.0, |e| e.listener_z())
-    }
+pub extern "C" fn engine_listener_z(handle: u32) -> f32 {
+    with_slot(handle, 0.0, |slot| slot.engine.listener_z())
 }
-
-// ── Phase 17: lighting engine-level state ────────────────────────────────
-//
-// Returned as four scalars rather than a pointer: `ambient_light` is a fixed
-// array inside the `Engine` struct, not a `Vec`, so there is no stable
-// allocation to hand out — and taking the address of a field of a `static mut`
-// would be a pointer whose validity depends on the struct never moving.
 
 /// Ambient light red channel (CommandType 55).
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_ambient_r() -> f32 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(0.0, |e| e.ambient_light()[0])
-    }
+pub extern "C" fn engine_ambient_r(handle: u32) -> f32 {
+    with_slot(handle, 0.0, |slot| slot.engine.ambient_light()[0])
 }
 
 /// Ambient light green channel (CommandType 55).
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_ambient_g() -> f32 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(0.0, |e| e.ambient_light()[1])
-    }
+pub extern "C" fn engine_ambient_g(handle: u32) -> f32 {
+    with_slot(handle, 0.0, |slot| slot.engine.ambient_light()[1])
 }
 
 /// Ambient light blue channel (CommandType 55).
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_ambient_b() -> f32 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(0.0, |e| e.ambient_light()[2])
-    }
+pub extern "C" fn engine_ambient_b(handle: u32) -> f32 {
+    with_slot(handle, 0.0, |slot| slot.engine.ambient_light()[2])
 }
 
 /// Ambient light intensity multiplier (CommandType 55). Defaults to 1.0.
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_ambient_intensity() -> f32 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(1.0, |e| e.ambient_light()[3])
-    }
+pub extern "C" fn engine_ambient_intensity(handle: u32) -> f32 {
+    with_slot(handle, 1.0, |slot| slot.engine.ambient_light()[3])
 }
 
 /// Active lighting backend (CommandType 56): 0=off, 1=lit, 2=gi.
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_lighting_backend() -> u8 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(0, |e| e.lighting_backend())
-    }
+pub extern "C" fn engine_lighting_backend(handle: u32) -> u8 {
+    with_slot(handle, 0, |slot| slot.engine.lighting_backend())
 }
 
 // ── Physics WASM exports ────────────────────────────────────────
 
-/// Configure the physics world's gravity and scale (`Engine::configure_physics`):
-/// validated, applied, and kept as the base that a reset or a snapshot restore
-/// rebuilds from. Returns 1 on success, or 0 (changing nothing) on a non-finite
-/// gravity, on a `units_per_meter` that is not a finite number above 0, and
-/// before `engine_init()`.
+/// Configure the physics world's gravity and scale (`Engine::configure_physics`).
+/// Returns 1 on success, or 0 on invalid arguments or invalid handle.
 #[cfg(feature = "physics-2d")]
 #[unsafe(no_mangle)]
 pub extern "C" fn engine_physics_configure(
+    handle: u32,
     gravity_x: f32,
     gravity_y: f32,
     units_per_meter: f32,
 ) -> u32 {
-    // SAFETY: wasm32 is single-threaded; no concurrent access.
-    unsafe {
-        if let Some(ref mut engine) = *addr_of_mut!(ENGINE) {
-            u32::from(engine.configure_physics(physics::PhysicsConfig {
-                units_per_meter,
-                gravity: rapier2d::math::Vector::new(gravity_x, gravity_y),
-            }))
-        } else {
-            0
-        }
-    }
+    with_slot_mut(handle, 0, |slot| {
+        u32::from(slot.engine.configure_physics(physics::PhysicsConfig {
+            units_per_meter,
+            gravity: rapier2d::math::Vector::new(gravity_x, gravity_y),
+        }))
+    })
 }
 
 /// Returns the number of active rigid bodies in the physics world.
 #[cfg(feature = "physics-2d")]
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_physics_body_count() -> u32 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(0, |e| e.physics.body_count())
-    }
+pub extern "C" fn engine_physics_body_count(handle: u32) -> u32 {
+    with_slot(handle, 0, |slot| slot.engine.physics.body_count())
 }
 
 /// Pointer to the collision events buffer.
-/// Buffer layout: N × 12 bytes (HyperionCollisionEvent, #[repr(C)]).
-/// Valid from engine_update() return until next engine_update() call.
 #[cfg(feature = "physics-2d")]
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_collision_events_ptr() -> *const u8 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(std::ptr::null(), |e| {
-                e.physics.frame_collision_events.as_ptr() as *const u8
-            })
-    }
+pub extern "C" fn engine_collision_events_ptr(handle: u32) -> *const u8 {
+    with_slot(handle, std::ptr::null(), |slot| {
+        slot.engine.physics.frame_collision_events.as_ptr() as *const u8
+    })
 }
 
 /// Number of collision events in the current frame.
 #[cfg(feature = "physics-2d")]
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_collision_events_count() -> u32 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(0, |e| e.physics.frame_collision_events.len() as u32)
-    }
+pub extern "C" fn engine_collision_events_count(handle: u32) -> u32 {
+    with_slot(handle, 0, |slot| slot.engine.physics.frame_collision_events.len() as u32)
 }
 
 /// Pointer to the contact force events buffer.
-/// Buffer layout: N × 20 bytes (HyperionContactForceEvent, #[repr(C)]).
 #[cfg(feature = "physics-2d")]
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_contact_force_events_ptr() -> *const u8 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(std::ptr::null(), |e| {
-                e.physics.frame_contact_force_events.as_ptr() as *const u8
-            })
-    }
+pub extern "C" fn engine_contact_force_events_ptr(handle: u32) -> *const u8 {
+    with_slot(handle, std::ptr::null(), |slot| {
+        slot.engine.physics.frame_contact_force_events.as_ptr() as *const u8
+    })
 }
 
 /// Number of contact force events in the current frame.
 #[cfg(feature = "physics-2d")]
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_contact_force_events_count() -> u32 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(0, |e| e.physics.frame_contact_force_events.len() as u32)
-    }
+pub extern "C" fn engine_contact_force_events_count(handle: u32) -> u32 {
+    with_slot(handle, 0, |slot| slot.engine.physics.frame_contact_force_events.len() as u32)
 }
 
 /// Cast a solid ray and return the external entity ID of the closest hit, or -1.
-/// After a hit, read toi+normal from engine_physics_raycast_result_ptr().
-///
-/// Trailing filter arguments: `flags` (`bit 0 = exclude sensors`,
-/// `bit 1 = use groups`, `bit 2 = exclude body of entity exclude`), `groups`
-/// (`(filter << 16) | membership`, matching `SetCollisionGroups`), and `exclude`
-/// (external entity ID whose rigid body is skipped when `bit 2` is set).
 #[cfg(feature = "physics-2d")]
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub extern "C" fn engine_physics_raycast(
+    handle: u32,
     ox: f32,
     oy: f32,
     dx: f32,
@@ -727,34 +637,27 @@ pub extern "C" fn engine_physics_raycast(
     groups: u32,
     exclude: u32,
 ) -> i32 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_mut()
-            .map_or(-1, |e| e.physics_raycast(ox, oy, dx, dy, max_toi, flags, groups, exclude))
-    }
+    with_slot_mut(handle, -1, |slot| {
+        slot.engine
+            .physics_raycast(ox, oy, dx, dy, max_toi, flags, groups, exclude)
+    })
 }
 
 /// Pointer to the raycast result: 3 × f32 [toi, normal_x, normal_y].
-/// Only valid after a successful engine_physics_raycast() call.
 #[cfg(feature = "physics-2d")]
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_physics_raycast_result_ptr() -> *const f32 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(std::ptr::null(), |e| e.physics.raycast_result.as_ptr())
-    }
+pub extern "C" fn engine_physics_raycast_result_ptr(handle: u32) -> *const f32 {
+    with_slot(handle, std::ptr::null(), |slot| {
+        slot.engine.physics.raycast_result.as_ptr()
+    })
 }
 
-/// Find all entities whose colliders overlap the given AABB, filtered by
-/// `(flags, groups, exclude)`. Returns the count; read entity IDs from
-/// engine_physics_overlap_results_ptr().
+/// Find all entities whose colliders overlap the given AABB.
 #[cfg(feature = "physics-2d")]
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub extern "C" fn engine_physics_overlap_aabb(
+    handle: u32,
     min_x: f32,
     min_y: f32,
     max_x: f32,
@@ -763,20 +666,18 @@ pub extern "C" fn engine_physics_overlap_aabb(
     groups: u32,
     exclude: u32,
 ) -> u32 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_mut()
-            .map_or(0, |e| e.physics_overlap_aabb(min_x, min_y, max_x, max_y, flags, groups, exclude))
-    }
+    with_slot_mut(handle, 0, |slot| {
+        slot.engine
+            .physics_overlap_aabb(min_x, min_y, max_x, max_y, flags, groups, exclude)
+    })
 }
 
-/// Find all entities whose colliders overlap a circle at (cx, cy) with radius,
-/// filtered by `(flags, groups, exclude)`. Returns the count; read entity IDs
-/// from engine_physics_overlap_results_ptr().
+/// Find all entities whose colliders overlap a circle.
 #[cfg(feature = "physics-2d")]
 #[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
 pub extern "C" fn engine_physics_overlap_circle(
+    handle: u32,
     cx: f32,
     cy: f32,
     radius: f32,
@@ -784,82 +685,61 @@ pub extern "C" fn engine_physics_overlap_circle(
     groups: u32,
     exclude: u32,
 ) -> u32 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_mut()
-            .map_or(0, |e| e.physics_overlap_circle(cx, cy, radius, flags, groups, exclude))
-    }
+    with_slot_mut(handle, 0, |slot| {
+        slot.engine
+            .physics_overlap_circle(cx, cy, radius, flags, groups, exclude)
+    })
 }
 
 /// Pointer to the overlap results buffer (u32 entity IDs).
-/// Shared between overlap_aabb and overlap_circle — calling one invalidates the other.
 #[cfg(feature = "physics-2d")]
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_physics_overlap_results_ptr() -> *const u32 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(std::ptr::null(), |e| e.physics.overlap_results.as_ptr())
-    }
+pub extern "C" fn engine_physics_overlap_results_ptr(handle: u32) -> *const u32 {
+    with_slot(handle, std::ptr::null(), |slot| {
+        slot.engine.physics.overlap_results.as_ptr()
+    })
 }
 
 /// Query whether a character controller entity is currently grounded.
-/// Returns: 1=grounded, 0=airborne, 255=entity has no character controller.
 #[cfg(feature = "physics-2d")]
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_character_grounded(entity_id: u32) -> u8 {
-    // SAFETY: wasm32 is single-threaded.
-    let engine = unsafe { &*addr_of_mut!(ENGINE) }.as_ref();
-    match engine.map(|e| &e.physics) {
-        Some(p) => match p.character_map.get(&entity_id) {
+pub extern "C" fn engine_character_grounded(handle: u32, entity_id: u32) -> u8 {
+    with_slot(handle, 255, |slot| {
+        match slot.engine.physics.character_map.get(&entity_id) {
             Some(entry) => u8::from(entry.state.grounded),
             None => 255,
-        },
-        None => 255,
-    }
+        }
+    })
 }
 
 /// Query whether a character controller entity is currently sliding down a slope.
-/// Returns: 1=sliding, 0=not sliding, 255=entity has no character controller.
 #[cfg(feature = "physics-2d")]
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_character_sliding(entity_id: u32) -> u8 {
-    // SAFETY: wasm32 is single-threaded.
-    let engine = unsafe { &*addr_of_mut!(ENGINE) }.as_ref();
-    match engine.map(|e| &e.physics) {
-        Some(p) => match p.character_map.get(&entity_id) {
+pub extern "C" fn engine_character_sliding(handle: u32, entity_id: u32) -> u8 {
+    with_slot(handle, 255, |slot| {
+        match slot.engine.physics.character_map.get(&entity_id) {
             Some(entry) => u8::from(entry.state.is_sliding_down_slope),
             None => 255,
-        },
-        None => 255,
-    }
+        }
+    })
 }
 
 /// Number of `[entity_id, state_bits]` pairs in the sorted character controller table.
 #[cfg(feature = "physics-2d")]
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_character_states_count() -> u32 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(0, |e| (e.physics.frame_character_states.len() / 2) as u32)
-    }
+pub extern "C" fn engine_character_states_count(handle: u32) -> u32 {
+    with_slot(handle, 0, |slot| {
+        (slot.engine.physics.frame_character_states.len() / 2) as u32
+    })
 }
 
-/// Pointer to the sorted `[entity_id, grounded | (sliding << 1), ...]` u32 table
-/// refilled at the end of every `engine_update()`. Valid until the next `engine_update()`.
+/// Pointer to the sorted character states u32 table.
 #[cfg(feature = "physics-2d")]
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_character_states_ptr() -> *const u32 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(std::ptr::null(), |e| e.physics.frame_character_states.as_ptr())
-    }
+pub extern "C" fn engine_character_states_ptr(handle: u32) -> *const u32 {
+    with_slot(handle, std::ptr::null(), |slot| {
+        slot.engine.physics.frame_character_states.as_ptr()
+    })
 }
 
 // ── Dev-tools WASM exports ──────────────────────────────────────
@@ -867,62 +747,61 @@ pub extern "C" fn engine_character_states_ptr() -> *const u32 {
 /// Returns the number of active entities (dev-tools only).
 #[cfg(feature = "dev-tools")]
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_debug_entity_count() -> u32 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(0, |e| e.debug_entity_count())
-    }
+pub extern "C" fn engine_debug_entity_count(handle: u32) -> u32 {
+    with_slot(handle, 0, |slot| slot.engine.debug_entity_count())
 }
 
 /// Write mapped external entity IDs into a caller-provided buffer.
-/// `flags`: bit 0 = active_only. Returns the number of IDs written.
 #[cfg(feature = "dev-tools")]
 #[unsafe(no_mangle)]
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
-pub extern "C" fn engine_debug_list_entities(out_ptr: *mut u32, out_len: u32, flags: u32) -> u32 {
+pub extern "C" fn engine_debug_list_entities(
+    handle: u32,
+    out_ptr: *mut u32,
+    out_len: u32,
+    flags: u32,
+) -> u32 {
     if out_ptr.is_null() || out_len == 0 {
         return 0;
     }
-    // SAFETY: wasm32 is single-threaded; non-null pointer valid for `out_len` elements by caller contract.
-    unsafe {
-        let engine = match &mut *addr_of_mut!(ENGINE) {
-            Some(e) => e,
-            None => return 0,
-        };
-        let out = std::slice::from_raw_parts_mut(out_ptr, out_len as usize);
+    with_slot_mut(handle, 0, |slot| {
+        // SAFETY: non-null pointer valid for `out_len` elements by caller contract.
+        let out = unsafe { std::slice::from_raw_parts_mut(out_ptr, out_len as usize) };
         let active_only = (flags & 1) != 0;
-        engine.debug_list_entities(out, active_only)
-    }
+        slot.engine.debug_list_entities(out, active_only)
+    })
 }
 
 /// Serialize all components of the given entity into TLV format.
-/// Returns the number of bytes written into `out_ptr`.
 #[cfg(feature = "dev-tools")]
 #[unsafe(no_mangle)]
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
-pub extern "C" fn engine_debug_get_components(entity_id: u32, out_ptr: *mut u8, out_len: u32) -> u32 {
+pub extern "C" fn engine_debug_get_components(
+    handle: u32,
+    entity_id: u32,
+    out_ptr: *mut u8,
+    out_len: u32,
+) -> u32 {
     if out_ptr.is_null() || out_len == 0 {
         return 0;
     }
-    // SAFETY: wasm32 is single-threaded; non-null pointer valid for `out_len` bytes by caller contract.
-    unsafe {
-        let engine = match &mut *addr_of_mut!(ENGINE) {
-            Some(e) => e,
-            None => return 0,
-        };
-        let out = std::slice::from_raw_parts_mut(out_ptr, out_len as usize);
-        engine.debug_get_components(entity_id, out)
-    }
+    with_slot_mut(handle, 0, |slot| {
+        // SAFETY: non-null pointer valid for `out_len` bytes by caller contract.
+        let out = unsafe { std::slice::from_raw_parts_mut(out_ptr, out_len as usize) };
+        slot.engine.debug_get_components(entity_id, out)
+    })
 }
 
 /// Generate wireframe line vertices for bounding sphere visualization.
-/// Returns the number of vertices written.
 #[cfg(feature = "dev-tools")]
 #[unsafe(no_mangle)]
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
-pub extern "C" fn engine_debug_generate_lines(vert_ptr: *mut f32, color_ptr: *mut f32, max_verts: u32) -> u32 {
+pub extern "C" fn engine_debug_generate_lines(
+    handle: u32,
+    vert_ptr: *mut f32,
+    color_ptr: *mut f32,
+    max_verts: u32,
+) -> u32 {
     if vert_ptr.is_null() || color_ptr.is_null() || max_verts == 0 {
         return 0;
     }
@@ -932,150 +811,95 @@ pub extern "C" fn engine_debug_generate_lines(vert_ptr: *mut f32, color_ptr: *mu
     let Some(color_len) = (max_verts as usize).checked_mul(4) else {
         return 0;
     };
-    // SAFETY: wasm32 is single-threaded; non-null pointers valid for checked lengths by caller contract.
-    unsafe {
-        let engine = match &*addr_of_mut!(ENGINE) {
-            Some(e) => e,
-            None => return 0,
-        };
-        let verts = std::slice::from_raw_parts_mut(vert_ptr, vert_len);
-        let colors = std::slice::from_raw_parts_mut(color_ptr, color_len);
-        engine.debug_generate_lines(verts, colors, max_verts)
-    }
+    with_slot(handle, 0, |slot| {
+        // SAFETY: non-null pointers valid for checked lengths by caller contract.
+        let verts = unsafe { std::slice::from_raw_parts_mut(vert_ptr, vert_len) };
+        let colors = unsafe { std::slice::from_raw_parts_mut(color_ptr, color_len) };
+        slot.engine.debug_generate_lines(verts, colors, max_verts)
+    })
 }
 
 /// Reset the engine to its initial state (dev-tools only).
 #[cfg(feature = "dev-tools")]
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_reset() {
-    // SAFETY: wasm32 is single-threaded; no concurrent access.
-    unsafe {
-        if let Some(ref mut e) = *addr_of_mut!(ENGINE) {
-            e.reset();
-        }
-    }
+pub extern "C" fn engine_reset(handle: u32) {
+    with_slot_mut(handle, (), |slot| slot.engine.reset());
 }
 
-/// Create a binary snapshot of the current engine state into the internal
-/// `SNAPSHOT_BUF` and return its byte length (dev-tools only).
+/// Create a binary snapshot of the current engine state into the slot's snapshot buffer.
 #[cfg(feature = "dev-tools")]
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_snapshot_create() -> u32 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        let buf = &mut *addr_of_mut!(SNAPSHOT_BUF);
-        match (*addr_of!(ENGINE)).as_ref() {
-            Some(e) => {
-                *buf = e.snapshot_create();
-                buf.len() as u32
-            }
-            None => {
-                buf.clear();
-                0
-            }
-        }
-    }
+pub extern "C" fn engine_snapshot_create(handle: u32) -> u32 {
+    with_slot_mut(handle, 0, |slot| {
+        slot.snapshot_buf = slot.engine.snapshot_create();
+        slot.snapshot_buf.len() as u32
+    })
 }
 
-/// Pointer to the internal snapshot buffer after `engine_snapshot_create()` (dev-tools only).
+/// Pointer to the internal snapshot buffer after `engine_snapshot_create()`.
 #[cfg(feature = "dev-tools")]
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_snapshot_ptr() -> *const u8 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        let buf = &*addr_of!(SNAPSHOT_BUF);
-        if buf.is_empty() {
+pub extern "C" fn engine_snapshot_ptr(handle: u32) -> *const u8 {
+    with_slot(handle, std::ptr::null(), |slot| {
+        if slot.snapshot_buf.is_empty() {
             std::ptr::null()
         } else {
-            buf.as_ptr()
+            slot.snapshot_buf.as_ptr()
         }
-    }
+    })
 }
 
-/// Byte length of the current internal snapshot buffer (dev-tools only).
+/// Byte length of the current internal snapshot buffer.
 #[cfg(feature = "dev-tools")]
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_snapshot_len() -> u32 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe { (*addr_of!(SNAPSHOT_BUF)).len() as u32 }
+pub extern "C" fn engine_snapshot_len(handle: u32) -> u32 {
+    with_slot(handle, 0, |slot| slot.snapshot_buf.len() as u32)
 }
 
-/// Resize the internal snapshot buffer to `byte_len` bytes for JS upload
-/// and return its writable pointer (dev-tools only).
+/// Resize the internal snapshot buffer to `byte_len` bytes for JS upload.
 #[cfg(feature = "dev-tools")]
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_snapshot_alloc(byte_len: u32) -> *mut u8 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        let buf = &mut *addr_of_mut!(SNAPSHOT_BUF);
-        buf.resize(byte_len as usize, 0);
-        if buf.is_empty() {
+pub extern "C" fn engine_snapshot_alloc(handle: u32, byte_len: u32) -> *mut u8 {
+    with_slot_mut(handle, std::ptr::null_mut(), |slot| {
+        slot.snapshot_buf.resize(byte_len as usize, 0);
+        if slot.snapshot_buf.is_empty() {
             std::ptr::null_mut()
         } else {
-            buf.as_mut_ptr()
+            slot.snapshot_buf.as_mut_ptr()
         }
-    }
+    })
 }
 
-/// Restore engine state from the first `byte_len` bytes previously written into
-/// `SNAPSHOT_BUF` (dev-tools only). Returns 1 on success, 0 on invalid data.
+/// Restore engine state from the first `byte_len` bytes previously written into `snapshot_buf`.
 #[cfg(feature = "dev-tools")]
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_snapshot_restore(byte_len: u32) -> u32 {
-    // SAFETY: wasm32 is single-threaded; clone bytes before borrowing ENGINE mutably.
-    unsafe {
-        let data = {
-            let buf = &*addr_of!(SNAPSHOT_BUF);
-            let len = (byte_len as usize).min(buf.len());
-            buf[..len].to_vec()
-        };
-        if let Some(ref mut e) = *addr_of_mut!(ENGINE) {
-            u32::from(e.snapshot_restore(&data))
-        } else {
-            0
-        }
-    }
+pub extern "C" fn engine_snapshot_restore(handle: u32, byte_len: u32) -> u32 {
+    with_slot_mut(handle, 0, |slot| {
+        let len = (byte_len as usize).min(slot.snapshot_buf.len());
+        let data = slot.snapshot_buf[..len].to_vec();
+        u32::from(slot.engine.snapshot_restore(&data))
+    })
 }
 
 /// Pointer to the physics debug line buffer (physics-debug builds only).
-/// Layout: 8 f32 per line — [ax, ay, bx, by, r, g, b, a] (RGBA 0-1).
-/// Regenerated once per frame while enabled via CommandType 47.
 #[cfg(feature = "physics-debug")]
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_physics_debug_ptr() -> *const f32 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(std::ptr::null(), |e| e.debug_lines.as_ptr())
-    }
+pub extern "C" fn engine_physics_debug_ptr(handle: u32) -> *const f32 {
+    with_slot(handle, std::ptr::null(), |slot| slot.engine.debug_lines.as_ptr())
 }
 
-/// Length in f32 elements of the physics debug line buffer
-/// (= line_count * 8). 0 when disabled or no physics objects exist.
+/// Length in f32 elements of the physics debug line buffer.
 #[cfg(feature = "physics-debug")]
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_physics_debug_f32_len() -> u32 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(0, |e| e.debug_lines.len() as u32)
-    }
+pub extern "C" fn engine_physics_debug_f32_len(handle: u32) -> u32 {
+    with_slot(handle, 0, |slot| slot.engine.debug_lines.len() as u32)
 }
 
 /// Canonical FNV-1a 64 hash of the simulation state (dev-tools only).
-/// Determinism harness: identical command streams + tick counts must yield
-/// identical hashes. NOTE: u64 arrives as BigInt on the JS side.
 #[cfg(feature = "dev-tools")]
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_state_hash() -> u64 {
-    // SAFETY: wasm32 is single-threaded.
-    unsafe {
-        (*addr_of_mut!(ENGINE))
-            .as_ref()
-            .map_or(0, |e| e.state_hash())
-    }
+pub extern "C" fn engine_state_hash(handle: u32) -> u64 {
+    with_slot(handle, 0, |slot| slot.engine.state_hash())
 }
 
 #[cfg(test)]
@@ -1088,10 +912,10 @@ mod tests {
     #[test]
     fn cmd_scratch_initial_cap_reserve_and_clamped_process() {
         let _guard = FFI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        engine_init();
-        let initial_cap = engine_cmd_scratch_cap();
+        let h = engine_create();
+        let initial_cap = engine_cmd_scratch_cap(h);
         assert!(initial_cap >= 65_536);
-        let ptr = engine_cmd_scratch_ptr();
+        let ptr = engine_cmd_scratch_ptr(h);
         assert!(!ptr.is_null());
 
         // Write one SpawnEntity command: [type=1u8][entity_id=7u32 LE][is_2d=1u8]
@@ -1099,184 +923,174 @@ mod tests {
         unsafe {
             std::ptr::copy_nonoverlapping(packet.as_ptr(), ptr, packet.len());
         }
-        engine_process_cmd_scratch(packet.len() as u32);
-        engine_update(1.0 / 60.0);
-        assert_eq!(engine_gpu_entity_count(), 1);
+        engine_process_cmd_scratch(h, packet.len() as u32);
+        engine_update(h, 1.0 / 60.0);
+        assert_eq!(engine_gpu_entity_count(h), 1);
 
         // Grow scratch above 64 KB and verify reserve returns non-null pointer with updated cap.
-        let grown_ptr = engine_cmd_scratch_reserve(131_072);
+        let grown_ptr = engine_cmd_scratch_reserve(h, 131_072);
         assert!(!grown_ptr.is_null());
-        assert!(engine_cmd_scratch_cap() >= 131_072);
+        assert!(engine_cmd_scratch_cap(h) >= 131_072);
 
         // Passing byte_len > cap clamps cleanly without panic or OOB read.
         let spawn_two = [1u8, 8, 0, 0, 0, 1];
         unsafe {
             std::ptr::copy_nonoverlapping(spawn_two.as_ptr(), grown_ptr, spawn_two.len());
         }
-        engine_process_cmd_scratch(u32::MAX);
-        engine_update(1.0 / 60.0);
-        assert!(engine_gpu_entity_count() >= 1);
+        engine_process_cmd_scratch(h, u32::MAX);
+        engine_update(h, 1.0 / 60.0);
+        assert!(engine_gpu_entity_count(h) >= 1);
+        assert_eq!(engine_destroy(h), 1);
     }
 
     #[cfg(feature = "physics-2d")]
     #[test]
     fn physics_configure_returns_u32_one_or_zero() {
         let _guard = FFI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        engine_init();
-        let ok: u32 = engine_physics_configure(0.0, -9.81, 100.0);
+        let h = engine_create();
+        let ok: u32 = engine_physics_configure(h, 0.0, -9.81, 100.0);
         assert_eq!(ok, 1);
-        assert_eq!(engine_physics_configure(0.0, f32::NAN, 100.0), 0);
-        assert_eq!(engine_physics_configure(0.0, -9.81, 0.0), 0);
-        assert_eq!(engine_physics_configure(0.0, -9.81, -5.0), 0);
+        assert_eq!(engine_physics_configure(h, 0.0, f32::NAN, 100.0), 0);
+        assert_eq!(engine_physics_configure(h, 0.0, -9.81, 0.0), 0);
+        assert_eq!(engine_physics_configure(h, 0.0, -9.81, -5.0), 0);
+        assert_eq!(engine_destroy(h), 1);
     }
 
     #[cfg(feature = "dev-tools")]
     #[test]
     fn snapshot_c_abi_roundtrip() {
         let _guard = FFI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        engine_init();
-        let ptr = engine_cmd_scratch_ptr();
+        let h = engine_create();
+        let ptr = engine_cmd_scratch_ptr(h);
         let spawn = [1u8, 42, 0, 0, 0, 1];
         unsafe {
             std::ptr::copy_nonoverlapping(spawn.as_ptr(), ptr, spawn.len());
         }
-        engine_process_cmd_scratch(spawn.len() as u32);
-        engine_update(1.0 / 60.0);
-        assert_eq!(engine_gpu_entity_count(), 1);
+        engine_process_cmd_scratch(h, spawn.len() as u32);
+        engine_update(h, 1.0 / 60.0);
+        assert_eq!(engine_gpu_entity_count(h), 1);
 
-        let snap_len = engine_snapshot_create();
+        let snap_len = engine_snapshot_create(h);
         assert!(snap_len > 0);
-        assert_eq!(engine_snapshot_len(), snap_len);
-        let snap_ptr = engine_snapshot_ptr();
+        assert_eq!(engine_snapshot_len(h), snap_len);
+        let snap_ptr = engine_snapshot_ptr(h);
         assert!(!snap_ptr.is_null());
         let saved = unsafe { std::slice::from_raw_parts(snap_ptr, snap_len as usize) }.to_vec();
 
-        engine_reset();
-        engine_update(1.0 / 60.0);
-        assert_eq!(engine_gpu_entity_count(), 0);
+        engine_reset(h);
+        engine_update(h, 1.0 / 60.0);
+        assert_eq!(engine_gpu_entity_count(h), 0);
 
-        let alloc_ptr = engine_snapshot_alloc(saved.len() as u32);
+        let alloc_ptr = engine_snapshot_alloc(h, saved.len() as u32);
         assert!(!alloc_ptr.is_null());
         unsafe {
             std::ptr::copy_nonoverlapping(saved.as_ptr(), alloc_ptr, saved.len());
         }
-        let ok: u32 = engine_snapshot_restore(saved.len() as u32);
+        let ok: u32 = engine_snapshot_restore(h, saved.len() as u32);
         assert_eq!(ok, 1);
-        engine_update(1.0 / 60.0);
-        assert_eq!(engine_gpu_entity_count(), 1);
+        engine_update(h, 1.0 / 60.0);
+        assert_eq!(engine_gpu_entity_count(h), 1);
 
         // Corrupted payload must fail with 0.
         let bad = [0xffu8, 0x00, 0x01, 0x02];
-        let bad_ptr = engine_snapshot_alloc(bad.len() as u32);
+        let bad_ptr = engine_snapshot_alloc(h, bad.len() as u32);
         unsafe {
             std::ptr::copy_nonoverlapping(bad.as_ptr(), bad_ptr, bad.len());
         }
-        assert_eq!(engine_snapshot_restore(bad.len() as u32), 0);
+        assert_eq!(engine_snapshot_restore(h, bad.len() as u32), 0);
+        assert_eq!(engine_destroy(h), 1);
     }
 
     #[cfg(feature = "physics-2d")]
     #[test]
     fn missing_controller_returns_255_and_states_table_starts_empty() {
         let _guard = FFI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        engine_init();
-        assert_eq!(engine_character_grounded(999), 255);
-        assert_eq!(engine_character_sliding(999), 255);
-        assert_eq!(engine_character_states_count(), 0);
-        let _ptr = engine_character_states_ptr();
+        let h = engine_create();
+        assert_eq!(engine_character_grounded(h, 999), 255);
+        assert_eq!(engine_character_sliding(h, 999), 255);
+        assert_eq!(engine_character_states_count(h), 0);
+        let _ptr = engine_character_states_ptr(h);
+        assert_eq!(engine_destroy(h), 1);
     }
 
     #[cfg(feature = "dev-tools")]
     #[test]
     fn debug_ffi_exports_reject_null_and_overflow_inputs() {
         let _guard = FFI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        engine_init();
-        // Re-initializing replaces the previous Engine cleanly via ordinary assignment.
-        engine_init();
-        assert_eq!(engine_debug_list_entities(std::ptr::null_mut(), 16, 0), 0);
-        assert_eq!(engine_debug_get_components(1, std::ptr::null_mut(), 16), 0);
+        let h = engine_create();
+        assert_eq!(engine_debug_list_entities(h, std::ptr::null_mut(), 16, 0), 0);
+        assert_eq!(engine_debug_get_components(h, 1, std::ptr::null_mut(), 16), 0);
         let mut dummy = [0.0f32; 8];
         assert_eq!(
-            engine_debug_generate_lines(std::ptr::null_mut(), dummy.as_mut_ptr(), 4),
+            engine_debug_generate_lines(h, std::ptr::null_mut(), dummy.as_mut_ptr(), 4),
             0
         );
         assert_eq!(
-            engine_debug_generate_lines(dummy.as_mut_ptr(), std::ptr::null_mut(), 4),
+            engine_debug_generate_lines(h, dummy.as_mut_ptr(), std::ptr::null_mut(), 4),
             0
         );
         assert_eq!(
-            engine_debug_generate_lines(dummy.as_mut_ptr(), dummy.as_mut_ptr(), u32::MAX),
+            engine_debug_generate_lines(h, dummy.as_mut_ptr(), dummy.as_mut_ptr(), u32::MAX),
             0
         );
+        assert_eq!(engine_destroy(h), 1);
     }
 
     #[test]
     fn compact_render_state_shrinks_cmd_scratch_and_aux_buffers() {
         let _guard = FFI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        engine_init();
+        let h = engine_create();
 
-        let ptr = engine_cmd_scratch_reserve(262_144);
+        let ptr = engine_cmd_scratch_reserve(h, 262_144);
         assert!(!ptr.is_null());
-        assert!(engine_cmd_scratch_cap() >= 262_144);
+        assert!(engine_cmd_scratch_cap(h) >= 262_144);
 
         #[cfg(feature = "dev-tools")]
         {
-            let alloc_ptr = engine_snapshot_alloc(4096);
+            let alloc_ptr = engine_snapshot_alloc(h, 4096);
             assert!(!alloc_ptr.is_null());
-            assert_eq!(engine_snapshot_len(), 4096);
-            assert!(unsafe { (*addr_of!(SNAPSHOT_BUF)).capacity() } >= 4096);
+            assert_eq!(engine_snapshot_len(h), 4096);
+            with_slot(h, (), |s| assert!(s.snapshot_buf.capacity() >= 4096));
         }
 
         #[cfg(feature = "physics-debug")]
-        {
-            unsafe {
-                if let Some(ref mut e) = *addr_of_mut!(ENGINE) {
-                    e.debug_lines.resize(1024, 1.0);
-                    e.debug_render_enabled = false;
-                }
-            }
-        }
+        with_slot_mut(h, (), |s| {
+            s.engine.debug_lines.resize(1024, 1.0);
+            s.engine.debug_render_enabled = false;
+        });
 
         #[cfg(feature = "physics-2d")]
-        {
-            unsafe {
-                if let Some(ref mut e) = *addr_of_mut!(ENGINE) {
-                    e.physics.overlap_results.resize(512, 1);
-                    e.physics.frame_character_states.resize(512, 1);
-                    e.physics.frame_character_states.clear();
-                    e.physics.pending_moves.resize(256, (1, 0.0, 0.0));
-                    e.physics.pending_moves.clear();
-                    e.physics.removed_colliders.reserve(256);
-                    e.physics.collider_to_entity.reserve(256);
-                    e.physics.joint_map.reserve(256);
-                    e.physics.pending_joint_overrides.reserve(256);
-                    e.physics.character_map.reserve(256);
-                }
-            }
-        }
+        with_slot_mut(h, (), |s| {
+            let e = &mut s.engine;
+            e.physics.overlap_results.resize(512, 1);
+            e.physics.frame_character_states.resize(512, 1);
+            e.physics.frame_character_states.clear();
+            e.physics.pending_moves.resize(256, (1, 0.0, 0.0));
+            e.physics.pending_moves.clear();
+            e.physics.removed_colliders.reserve(256);
+            e.physics.collider_to_entity.reserve(256);
+            e.physics.joint_map.reserve(256);
+            e.physics.pending_joint_overrides.reserve(256);
+            e.physics.character_map.reserve(256);
+        });
 
-        engine_compact_render_state();
+        engine_compact_render_state(h);
 
-        assert_eq!(engine_cmd_scratch_cap(), INITIAL_CMD_SCRATCH_CAP as u32);
-        assert_eq!(
-            unsafe { (*addr_of!(CMD_SCRATCH)).capacity() },
-            INITIAL_CMD_SCRATCH_CAP
-        );
+        assert_eq!(engine_cmd_scratch_cap(h), INITIAL_CMD_SCRATCH_CAP as u32);
+        with_slot(h, (), |s| assert_eq!(s.cmd_scratch.capacity(), INITIAL_CMD_SCRATCH_CAP));
 
         #[cfg(feature = "dev-tools")]
         {
-            assert_eq!(engine_snapshot_len(), 0);
-            assert_eq!(unsafe { (*addr_of!(SNAPSHOT_BUF)).capacity() }, 0);
+            assert_eq!(engine_snapshot_len(h), 0);
+            with_slot(h, (), |s| assert_eq!(s.snapshot_buf.capacity(), 0));
         }
 
         #[cfg(feature = "physics-debug")]
-        {
-            let cap = unsafe { (*addr_of!(ENGINE)).as_ref().unwrap().debug_lines.capacity() };
-            assert_eq!(cap, 0);
-        }
+        with_slot(h, (), |s| assert_eq!(s.engine.debug_lines.capacity(), 0));
 
         #[cfg(feature = "physics-2d")]
-        {
-            let phys = unsafe { &(*addr_of!(ENGINE)).as_ref().unwrap().physics };
+        with_slot(h, (), |s| {
+            let phys = &s.engine.physics;
             assert_eq!(phys.overlap_results.capacity(), 0);
             assert_eq!(phys.frame_character_states.capacity(), 0);
             assert_eq!(phys.pending_moves.capacity(), 0);
@@ -1285,6 +1099,60 @@ mod tests {
             assert_eq!(phys.joint_map.capacity(), 0);
             assert_eq!(phys.pending_joint_overrides.capacity(), 0);
             assert_eq!(phys.character_map.capacity(), 0);
-        }
+        });
+
+        assert_eq!(engine_destroy(h), 1);
+    }
+
+    #[test]
+    fn c12_multi_handle_isolation_generational_reuse_and_panic_buffer() {
+        let _guard = FFI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let h1 = engine_create();
+        let h2 = engine_create();
+        assert_ne!(h1, 0);
+        assert_ne!(h2, 0);
+        assert_ne!(h1, h2);
+
+        // Spawn 2 entities in h1, 1 entity in h2
+        let pkt_a = [1u8, 10, 0, 0, 0, 1, 1u8, 11, 0, 0, 0, 1];
+        let p1 = engine_cmd_scratch_ptr(h1);
+        unsafe { std::ptr::copy_nonoverlapping(pkt_a.as_ptr(), p1, pkt_a.len()); }
+        engine_process_cmd_scratch(h1, pkt_a.len() as u32);
+        engine_update(h1, 1.0 / 60.0);
+
+        let pkt_b = [1u8, 20, 0, 0, 0, 1];
+        let p2 = engine_cmd_scratch_ptr(h2);
+        unsafe { std::ptr::copy_nonoverlapping(pkt_b.as_ptr(), p2, pkt_b.len()); }
+        engine_process_cmd_scratch(h2, pkt_b.len() as u32);
+        engine_update(h2, 1.0 / 60.0);
+
+        assert_eq!(engine_gpu_entity_count(h1), 2);
+        assert_eq!(engine_gpu_entity_count(h2), 1);
+
+        // Destroy h1: stale h1 becomes safe no-op/0, h2 stays intact, new handle gets bumped generation
+        assert_eq!(engine_destroy(h1), 1);
+        assert_eq!(engine_destroy(h1), 0);
+        assert_eq!(engine_gpu_entity_count(h1), 0);
+        assert_eq!(engine_gpu_entity_count(0), 0);
+        assert_eq!(engine_gpu_entity_count(h2), 1);
+
+        let h3 = engine_create();
+        assert_ne!(h3, 0);
+        assert_ne!(h3, h1);
+        assert_eq!(engine_destroy(h3), 1);
+        assert_eq!(engine_destroy(h2), 1);
+
+        // Zero-import panic diagnostic buffer test (including UTF-8 multi-byte truncation <= 1024 B)
+        engine_clear_panic();
+        assert_eq!(engine_last_panic_len(), 0);
+        let long_msg = "é".repeat(700); // 1400 bytes UTF-8
+        record_panic_message(&long_msg);
+        let len = engine_last_panic_len() as usize;
+        assert!(len > 0 && len <= PANIC_BUF_CAP);
+        let ptr = engine_last_panic_ptr();
+        let slice = unsafe { std::slice::from_raw_parts(ptr, len) };
+        assert!(std::str::from_utf8(slice).is_ok());
+        engine_clear_panic();
+        assert_eq!(engine_last_panic_len(), 0);
     }
 }

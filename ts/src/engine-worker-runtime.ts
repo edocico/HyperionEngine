@@ -166,6 +166,7 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
                 npmScript: BUILD_META.physics.npmScript,
               });
             }
+            wasm?.engine_destroy?.();
             const instance = glue as unknown as PhysicsWasmEngine;
 
             instance.engine_init();

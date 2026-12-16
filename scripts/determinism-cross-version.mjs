@@ -62,25 +62,59 @@ if (fs.existsSync(rawWasmPath)) {
   const { instance } = await WebAssembly.instantiate(bytes, {});
   const ex = instance.exports;
   const mem = ex.memory;
-  mod = {
-    ...ex,
-    engine_memory: () => mem,
-    engine_push_commands: (data) => {
-      if (!data.byteLength) return;
-      const cap = ex.engine_cmd_scratch_cap() >>> 0;
-      const ptr = (data.byteLength > cap
-        ? ex.engine_cmd_scratch_reserve(data.byteLength)
-        : ex.engine_cmd_scratch_ptr()) >>> 0;
-      new Uint8Array(mem.buffer, ptr, data.byteLength).set(data);
-      ex.engine_process_cmd_scratch(data.byteLength);
-    },
-    engine_snapshot_create: () => {
-      const len = ex.engine_snapshot_create() >>> 0;
-      if (len === 0) return new Uint8Array(0);
-      const ptr = ex.engine_snapshot_ptr() >>> 0;
-      return new Uint8Array(mem.buffer, ptr, len).slice();
-    },
-  };
+  let handle = 0;
+  const hasHandles = typeof ex.engine_create === 'function';
+  if (hasHandles) {
+    const bound = {};
+    for (const [k, v] of Object.entries(ex)) {
+      if (typeof v === 'function' && k.startsWith('engine_') && k !== 'engine_create' && k !== 'engine_last_panic_ptr' && k !== 'engine_last_panic_len' && k !== 'engine_clear_panic') {
+        bound[k] = (...args) => v(handle, ...args);
+      } else {
+        bound[k] = v;
+      }
+    }
+    mod = {
+      ...bound,
+      engine_init: () => { handle = ex.engine_create() >>> 0; },
+      engine_destroy: () => (handle ? ex.engine_destroy(handle) !== 0 : false),
+      engine_memory: () => mem,
+      engine_push_commands: (data) => {
+        if (!data.byteLength) return;
+        const cap = ex.engine_cmd_scratch_cap(handle) >>> 0;
+        const ptr = (data.byteLength > cap
+          ? ex.engine_cmd_scratch_reserve(handle, data.byteLength)
+          : ex.engine_cmd_scratch_ptr(handle)) >>> 0;
+        new Uint8Array(mem.buffer, ptr, data.byteLength).set(data);
+        ex.engine_process_cmd_scratch(handle, data.byteLength);
+      },
+      engine_snapshot_create: () => {
+        const len = ex.engine_snapshot_create(handle) >>> 0;
+        if (len === 0) return new Uint8Array(0);
+        const ptr = ex.engine_snapshot_ptr(handle) >>> 0;
+        return new Uint8Array(mem.buffer, ptr, len).slice();
+      },
+    };
+  } else {
+    mod = {
+      ...ex,
+      engine_memory: () => mem,
+      engine_push_commands: (data) => {
+        if (!data.byteLength) return;
+        const cap = ex.engine_cmd_scratch_cap() >>> 0;
+        const ptr = (data.byteLength > cap
+          ? ex.engine_cmd_scratch_reserve(data.byteLength)
+          : ex.engine_cmd_scratch_ptr()) >>> 0;
+        new Uint8Array(mem.buffer, ptr, data.byteLength).set(data);
+        ex.engine_process_cmd_scratch(data.byteLength);
+      },
+      engine_snapshot_create: () => {
+        const len = ex.engine_snapshot_create() >>> 0;
+        if (len === 0) return new Uint8Array(0);
+        const ptr = ex.engine_snapshot_ptr() >>> 0;
+        return new Uint8Array(mem.buffer, ptr, len).slice();
+      },
+    };
+  }
 } else {
   const jsGlue = await import(pathToFileURL(glueJsPath).href);
   const bytes = fs.readFileSync(bgWasmPath);

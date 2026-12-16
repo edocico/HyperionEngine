@@ -1,5 +1,6 @@
 import {
   PHYSICS_EXPORTS,
+  HANDLE_BOUND_WASM_EXPORTS,
   DEV_TOOLS_EXPORT,
   PHYSICS_DEBUG_EXPORT,
   type PhysicsExportSpec,
@@ -7,6 +8,7 @@ import {
 
 export {
   PHYSICS_EXPORTS,
+  HANDLE_BOUND_WASM_EXPORTS,
   DEV_TOOLS_EXPORT,
   PHYSICS_DEBUG_EXPORT,
   type PhysicsExportSpec,
@@ -118,27 +120,180 @@ export function featuresOf(exportsObj: unknown): WasmFeatures {
 }
 
 /**
- * Wrap raw `WebAssembly.Instance.exports` from our zero-import pure C-ABI module
- * into the typed TypeScript surface expected by `WasmEngine` / `DirectWasmEngine`.
+ * Thrown when a WASM C-ABI call traps and populated the module's zero-import
+ * linear-memory panic buffer (`engine_last_panic_ptr` / `engine_last_panic_len`).
  */
-export function wrapWasmExports(rawExports: Record<string, unknown>): Record<string, unknown> {
-  const memory = rawExports.memory;
-  if (!(memory instanceof WebAssembly.Memory)) {
-    throw new Error("WASM instance is missing native 'memory' export");
+export class WasmPanicError extends Error {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = 'WasmPanicError';
   }
+}
 
-  const wrapped: Record<string, unknown> = { ...rawExports, memory };
+const PANIC_TEXT_DECODER = typeof TextDecoder !== 'undefined' ? new TextDecoder() : null;
 
+function readAndClearWasmPanic(
+  rawExports: Record<string, unknown>,
+  memory: WebAssembly.Memory,
+): string | null {
+  const ptrFn = rawExports.engine_last_panic_ptr;
+  const lenFn = rawExports.engine_last_panic_len;
+  const clearFn = rawExports.engine_clear_panic;
+  if (typeof ptrFn !== 'function' || typeof lenFn !== 'function') {
+    return null;
+  }
+  let len = 0;
+  let ptr = 0;
+  try {
+    len = (lenFn as () => number)() >>> 0;
+    ptr = (ptrFn as () => number)() >>> 0;
+  } catch {
+    return null;
+  }
+  if (len === 0) {
+    return null;
+  }
+  const bytes = new Uint8Array(memory.buffer, ptr, len);
+  const message = PANIC_TEXT_DECODER
+    ? PANIC_TEXT_DECODER.decode(bytes)
+    : Array.from(bytes, (b) => String.fromCharCode(b)).join('');
+  if (typeof clearFn === 'function') {
+    try {
+      (clearFn as () => void)();
+    } catch {
+      // Ignore cleanup errors when already handling a trap.
+    }
+  }
+  return message.length > 0 ? message : null;
+}
+
+type RawHandleFn = (handle: number, ...args: number[]) => unknown;
+
+function wrapBoundExport(
+  rawFn: RawHandleFn,
+  arity: number,
+  getHandle: () => number,
+  rawExports: Record<string, unknown>,
+  memory: WebAssembly.Memory,
+): (...args: never[]) => unknown {
+  const rethrowWithPanic = (err: unknown): never => {
+    const panicMsg = readAndClearWasmPanic(rawExports, memory);
+    if (panicMsg !== null) {
+      throw new WasmPanicError(panicMsg, { cause: err });
+    }
+    throw err;
+  };
+
+  // Preserve exact `fn.length === arity` (required by `featuresOf()`) with zero rest-arg allocs.
+  switch (arity) {
+    case 0:
+      return () => {
+        try {
+          return rawFn(getHandle());
+        } catch (err) {
+          return rethrowWithPanic(err);
+        }
+      };
+    case 1:
+      return (a0: number) => {
+        try {
+          return rawFn(getHandle(), a0);
+        } catch (err) {
+          return rethrowWithPanic(err);
+        }
+      };
+    case 2:
+      return (a0: number, a1: number) => {
+        try {
+          return rawFn(getHandle(), a0, a1);
+        } catch (err) {
+          return rethrowWithPanic(err);
+        }
+      };
+    case 3:
+      return (a0: number, a1: number, a2: number) => {
+        try {
+          return rawFn(getHandle(), a0, a1, a2);
+        } catch (err) {
+          return rethrowWithPanic(err);
+        }
+      };
+    case 4:
+      return (a0: number, a1: number, a2: number, a3: number) => {
+        try {
+          return rawFn(getHandle(), a0, a1, a2, a3);
+        } catch (err) {
+          return rethrowWithPanic(err);
+        }
+      };
+    case 5:
+      return (a0: number, a1: number, a2: number, a3: number, a4: number) => {
+        try {
+          return rawFn(getHandle(), a0, a1, a2, a3, a4);
+        } catch (err) {
+          return rethrowWithPanic(err);
+        }
+      };
+    case 6:
+      return (a0: number, a1: number, a2: number, a3: number, a4: number, a5: number) => {
+        try {
+          return rawFn(getHandle(), a0, a1, a2, a3, a4, a5);
+        } catch (err) {
+          return rethrowWithPanic(err);
+        }
+      };
+    case 7:
+      return (
+        a0: number,
+        a1: number,
+        a2: number,
+        a3: number,
+        a4: number,
+        a5: number,
+        a6: number,
+      ) => {
+        try {
+          return rawFn(getHandle(), a0, a1, a2, a3, a4, a5, a6);
+        } catch (err) {
+          return rethrowWithPanic(err);
+        }
+      };
+    case 8:
+      return (
+        a0: number,
+        a1: number,
+        a2: number,
+        a3: number,
+        a4: number,
+        a5: number,
+        a6: number,
+        a7: number,
+      ) => {
+        try {
+          return rawFn(getHandle(), a0, a1, a2, a3, a4, a5, a6, a7);
+        } catch (err) {
+          return rethrowWithPanic(err);
+        }
+      };
+    default:
+      throw new Error(`Unsupported WASM export arity ${arity}`);
+  }
+}
+
+function attachConvenienceHelpers(
+  wrapped: Record<string, unknown>,
+  memory: WebAssembly.Memory,
+): void {
   if (
-    typeof rawExports.engine_cmd_scratch_ptr === 'function' &&
-    typeof rawExports.engine_cmd_scratch_cap === 'function' &&
-    typeof rawExports.engine_cmd_scratch_reserve === 'function' &&
-    typeof rawExports.engine_process_cmd_scratch === 'function'
+    typeof wrapped.engine_cmd_scratch_ptr === 'function' &&
+    typeof wrapped.engine_cmd_scratch_cap === 'function' &&
+    typeof wrapped.engine_cmd_scratch_reserve === 'function' &&
+    typeof wrapped.engine_process_cmd_scratch === 'function'
   ) {
-    const scratchPtr = rawExports.engine_cmd_scratch_ptr as () => number;
-    const scratchCap = rawExports.engine_cmd_scratch_cap as () => number;
-    const scratchReserve = rawExports.engine_cmd_scratch_reserve as (minBytes: number) => number;
-    const processScratch = rawExports.engine_process_cmd_scratch as (byteLen: number) => void;
+    const scratchPtr = wrapped.engine_cmd_scratch_ptr as () => number;
+    const scratchCap = wrapped.engine_cmd_scratch_cap as () => number;
+    const scratchReserve = wrapped.engine_cmd_scratch_reserve as (minBytes: number) => number;
+    const processScratch = wrapped.engine_process_cmd_scratch as (byteLen: number) => void;
 
     wrapped.engine_push_commands = (data: Uint8Array): void => {
       if (data.byteLength === 0) return;
@@ -151,31 +306,31 @@ export function wrapWasmExports(rawExports: Record<string, unknown>): Record<str
     };
   }
 
-  if (typeof rawExports.engine_physics_configure === 'function') {
-    const rawConfigure = rawExports.engine_physics_configure as (
+  if (typeof wrapped.engine_physics_configure === 'function') {
+    const rawConfigure = wrapped.engine_physics_configure as (
       gravityX: number,
       gravityY: number,
       unitsPerMeter: number,
-    ) => number;
+    ) => number | boolean;
     // Keep exact 3-parameter signature so fn.length === 3 passes featuresOf().
     wrapped.engine_physics_configure = (
       gravityX: number,
       gravityY: number,
       unitsPerMeter: number,
-    ): boolean => rawConfigure(gravityX, gravityY, unitsPerMeter) !== 0;
+    ): boolean => Boolean(rawConfigure(gravityX, gravityY, unitsPerMeter));
   }
 
   if (
-    typeof rawExports.engine_snapshot_create === 'function' &&
-    typeof rawExports.engine_snapshot_ptr === 'function' &&
-    typeof rawExports.engine_snapshot_len === 'function' &&
-    typeof rawExports.engine_snapshot_alloc === 'function' &&
-    typeof rawExports.engine_snapshot_restore === 'function'
+    typeof wrapped.engine_snapshot_create === 'function' &&
+    typeof wrapped.engine_snapshot_ptr === 'function' &&
+    typeof wrapped.engine_snapshot_len === 'function' &&
+    typeof wrapped.engine_snapshot_alloc === 'function' &&
+    typeof wrapped.engine_snapshot_restore === 'function'
   ) {
-    const snapCreate = rawExports.engine_snapshot_create as () => number;
-    const snapPtr = rawExports.engine_snapshot_ptr as () => number;
-    const snapAlloc = rawExports.engine_snapshot_alloc as (byteLen: number) => number;
-    const snapRestore = rawExports.engine_snapshot_restore as (byteLen: number) => number;
+    const snapCreate = wrapped.engine_snapshot_create as () => number;
+    const snapPtr = wrapped.engine_snapshot_ptr as () => number;
+    const snapAlloc = wrapped.engine_snapshot_alloc as (byteLen: number) => number;
+    const snapRestore = wrapped.engine_snapshot_restore as (byteLen: number) => number;
 
     wrapped.snapshotCreate = (): Uint8Array => {
       const len = snapCreate() >>> 0;
@@ -192,7 +347,102 @@ export function wrapWasmExports(rawExports: Record<string, unknown>): Record<str
       return snapRestore(len) !== 0;
     };
   }
+}
 
+function buildHandleBoundFacade(
+  rawExports: Record<string, unknown>,
+  memory: WebAssembly.Memory,
+  initialHandle: number,
+): Record<string, unknown> {
+  const createFn = rawExports.engine_create as () => number;
+  const destroyFn = rawExports.engine_destroy as ((handle: number) => number) | undefined;
+  let activeHandle = initialHandle >>> 0;
+
+  const wrapped: Record<string, unknown> = { ...rawExports, memory };
+  const getHandle = (): number => activeHandle;
+
+  for (const { name, arity } of HANDLE_BOUND_WASM_EXPORTS) {
+    const rawFn = rawExports[name];
+    if (typeof rawFn === 'function') {
+      wrapped[name] = wrapBoundExport(
+        rawFn as RawHandleFn,
+        arity,
+        getHandle,
+        rawExports,
+        memory,
+      );
+    }
+  }
+
+  wrapped.engine_init = (): void => {
+    if (activeHandle !== 0 && destroyFn) {
+      destroyFn(activeHandle);
+    }
+    try {
+      activeHandle = createFn() >>> 0;
+    } catch (err) {
+      const panicMsg = readAndClearWasmPanic(rawExports, memory);
+      if (panicMsg !== null) {
+        throw new WasmPanicError(panicMsg, { cause: err });
+      }
+      throw err;
+    }
+  };
+
+  wrapped.engine_destroy = (handleOverride?: number): boolean => {
+    if (handleOverride !== undefined) {
+      const target = handleOverride >>> 0;
+      if (target === 0) return false;
+      const ok = destroyFn ? destroyFn(target) !== 0 : true;
+      if (target === activeHandle) {
+        activeHandle = 0;
+      }
+      return ok;
+    }
+    const target = activeHandle;
+    if (target === 0) return false;
+    activeHandle = 0;
+    return destroyFn ? destroyFn(target) !== 0 : true;
+  };
+
+  attachConvenienceHelpers(wrapped, memory);
+  return wrapped;
+}
+
+/**
+ * Bind an explicit engine handle returned by `engine_create()` on a shared
+ * WASM module instance into the handle-less facade expected by `DirectWasmEngine`.
+ */
+export function bindWasmEngineHandle(
+  rawExports: Record<string, unknown>,
+  handle: number,
+): Record<string, unknown> {
+  const memory = rawExports.memory;
+  if (!(memory instanceof WebAssembly.Memory)) {
+    throw new Error("WASM instance is missing native 'memory' export");
+  }
+  if (typeof rawExports.engine_create !== 'function') {
+    throw new Error("WASM instance does not support handle-based 'engine_create'");
+  }
+  return buildHandleBoundFacade(rawExports, memory, handle);
+}
+
+/**
+ * Wrap raw `WebAssembly.Instance.exports` from our zero-import pure C-ABI module
+ * into the typed TypeScript surface expected by `WasmEngine` / `DirectWasmEngine`.
+ */
+export function wrapWasmExports(rawExports: Record<string, unknown>): Record<string, unknown> {
+  const memory = rawExports.memory;
+  if (!(memory instanceof WebAssembly.Memory)) {
+    throw new Error("WASM instance is missing native 'memory' export");
+  }
+
+  if (typeof rawExports.engine_create === 'function') {
+    return buildHandleBoundFacade(rawExports, memory, 0);
+  }
+
+  const wrapped: Record<string, unknown> = { ...rawExports, memory };
+  attachConvenienceHelpers(wrapped, memory);
   return wrapped;
 }
 

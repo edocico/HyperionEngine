@@ -312,8 +312,8 @@ export const TEX_HANDLE_OVERFLOW_BIT = 0x80000000;
 
 export interface CoreWasmExports {
   readonly memory: WebAssembly.Memory;
-  engine_push_commands(data: Uint8Array): void;
   engine_init(): void;
+  engine_push_commands(data: Uint8Array): void;
   engine_update(dt: number): void;
   engine_tick_count(): bigint;
   engine_gpu_transforms_ptr(): number;
@@ -335,6 +335,11 @@ export interface CoreWasmExports {
 }
 
 export interface OptionalCoreWasmExports {
+  engine_create?(): number;
+  engine_destroy?(handle?: number): boolean | number;
+  engine_last_panic_ptr?(): number;
+  engine_last_panic_len?(): number;
+  engine_clear_panic?(): void;
   engine_dropped_command_bytes?(): number;
   engine_rejected_command_count?(): number;
   engine_gpu_transparent_count?(): number;
