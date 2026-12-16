@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeAll } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { OutlinePass, jfaIterationsForDimension } from './outline-pass';
 import type { FrameState } from '../render-pass';
 import type { ResourcePool } from '../resource-pool';
@@ -116,7 +116,11 @@ function makeOutlineHarness() {
     getTextureView: (n: string) => (n === 'scene-hdr' ? sceneHdrView : null),
   } as unknown as ResourcePool;
 
-  const pass = new OutlinePass();
+  const pass = new OutlinePass({
+    seedSource: selectionSeedSource,
+    jfaSource: jfaShaderSource,
+    compositeSource: outlineCompositeSource,
+  });
   pass.outlineColor = [1, 0.5, 0, 1];
   pass.outlineWidth = 4;
   pass.setup(device, pool);
@@ -156,14 +160,13 @@ function makeOutlineHarness() {
 }
 
 describe('OutlinePass', () => {
-  beforeAll(() => {
-    OutlinePass.SEED_SHADER_SOURCE = selectionSeedSource;
-    OutlinePass.JFA_SHADER_SOURCE = jfaShaderSource;
-    OutlinePass.COMPOSITE_SHADER_SOURCE = outlineCompositeSource;
-  });
 
   it('declares optional RMW on scene-hdr and all primitive + transparent pool dependencies', () => {
-    const pass = new OutlinePass();
+    const pass = new OutlinePass({
+    seedSource: selectionSeedSource,
+    jfaSource: jfaShaderSource,
+    compositeSource: outlineCompositeSource,
+  });
     expect(pass.name).toBe('outline');
     expect(pass.optional).toBe(true);
     expect(pass.writes).toEqual(['scene-hdr']);

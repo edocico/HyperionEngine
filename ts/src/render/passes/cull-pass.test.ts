@@ -300,14 +300,8 @@ function makeCullDevice() {
 function setUpCullPass() {
   const { device, calls } = makeCullDevice();
   const resources = { getBuffer: () => ({ destroy() {} }) } as unknown as ResourcePool;
-  const saved = CullPass.SHADER_SOURCE;
-  CullPass.SHADER_SOURCE = cullShaderSource;
-  const pass = new CullPass();
-  try {
-    pass.setup(device, resources);
-  } finally {
-    CullPass.SHADER_SOURCE = saved;
-  }
+  const pass = new CullPass(undefined, { shaderSource: cullShaderSource });
+  pass.setup(device, resources);
   return { pass, device, calls };
 }
 

@@ -123,9 +123,7 @@ function makeBloomHarness() {
     getTextureView: (name: string) => (name === 'scene-hdr' ? sceneHdrView : null),
   } as unknown as ResourcePool;
 
-  const saved = BloomPass.SHADER_SOURCE;
-  BloomPass.SHADER_SOURCE = 'stub';
-  const pass = new BloomPass({ threshold: 0.7, intensity: 0.5 });
+  const pass = new BloomPass({ threshold: 0.7, intensity: 0.5 }, 'stub');
   pass.setup(device, pool);
 
   const runFrame = (width = 800, height = 600) => {
@@ -148,7 +146,6 @@ function makeBloomHarness() {
     setSceneView: (v: { label: string }) => { sceneHdrView = v; },
     cleanup: () => {
       pass.destroy();
-      BloomPass.SHADER_SOURCE = saved;
       vi.unstubAllGlobals();
     },
   };

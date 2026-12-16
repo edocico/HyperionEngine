@@ -35,9 +35,9 @@ const UBER_STUB = 'uber stub';
  * back, for identity checks); `omit` leaves the named ones out of the pool.
  */
 function setUpOnPool(
-  pass: ForwardPass, device: GPUDevice, sources: Record<number, string>, uber = UBER_STUB,
+  passOptions: { lit?: boolean }, device: GPUDevice, sources: Record<number, string>, uber = UBER_STUB,
   { omit = [] }: { omit?: string[] } = {},
-): ResourcePool {
+): { pass: ForwardPass; pool: ResourcePool } {
   const pool = new ResourcePool();
   for (const name of ['entity-transforms', 'visible-indices', 'tex-indices', 'indirect-args', 'render-meta', 'prim-params', 'transparent-order', 'transparent-args']) {
     if (!omit.includes(name)) pool.setBuffer(name, { name } as unknown as GPUBuffer);
@@ -48,21 +48,9 @@ function setUpOnPool(
   pool.setSampler('texSampler', {} as GPUSampler);
   pool.setSampler('texSamplerNearest', {} as GPUSampler);
 
-  const savedSources = { ...ForwardPass.SHADER_SOURCES };
-  const savedUber = ForwardPass.UBER_SOURCE;
-  const replaceSources = (next: Record<number, string>) => {
-    for (const key of Object.keys(ForwardPass.SHADER_SOURCES)) delete ForwardPass.SHADER_SOURCES[Number(key)];
-    Object.assign(ForwardPass.SHADER_SOURCES, next);
-  };
-  replaceSources(sources);
-  ForwardPass.UBER_SOURCE = uber;
-  try {
-    pass.setup(device, pool);
-  } finally {
-    replaceSources(savedSources);
-    ForwardPass.UBER_SOURCE = savedUber;
-  }
-  return pool;
+  const pass = new ForwardPass({ ...passOptions, shaderSources: sources, uberSource: uber });
+  pass.setup(device, pool);
+  return { pass, pool };
 }
 
 describe('ForwardPass', () => {
@@ -113,8 +101,7 @@ describe('ForwardPass group 1 follows the texture tiers', () => {
       queue: { writeBuffer() {}, writeTexture() {} },
     } as unknown as GPUDevice;
 
-    const pass = new ForwardPass();
-    const pool = setUpOnPool(pass, device, { 0: 'stub' });
+    const { pass, pool } = setUpOnPool({}, device, { 0: 'stub' });
 
     const frame = { canvasWidth: 64, canvasHeight: 64 } as FrameState;
     const group1Views = () => {
@@ -182,8 +169,7 @@ function setUpForward(options?: { lit?: boolean }, uberSource = UBER_STUB) {
     },
   } as unknown as GPUDevice;
 
-  const pass = new ForwardPass(options);
-  const pool = setUpOnPool(pass, device, { 0: 'stub', 1: 'stub', 4: 'stub' }, uberSource);
+  const { pass, pool } = setUpOnPool(options ?? {}, device, { 0: 'stub', 1: 'stub', 4: 'stub' }, uberSource);
 
   type Call = { op: string; index?: number; group?: { entries: GPUBindGroupEntry[] }; pipeline?: GPURenderPipelineDescriptor };
   const frame = { canvasWidth: 64, canvasHeight: 64, transparentCount: 1 } as FrameState;
@@ -321,7 +307,7 @@ describe('ForwardPass @group(2): the light buffer', () => {
 // to run without it, before it looks at the pool.
 describe('ForwardPass requires the uber module', () => {
   it('refuses to set up without an uber module: publishPrimitiveShaders() runs first', () => {
-    expect(() => setUpForward({}, '')).toThrow(/UBER_SOURCE/);
+    expect(() => setUpForward({}, '')).toThrow(/uber/i);
   });
 });
 
@@ -768,8 +754,7 @@ describe('ForwardPass: the uber draw of the sorted transparents', () => {
       queue: { writeBuffer() {}, writeTexture() {} },
     } as unknown as GPUDevice;
 
-    const pass = new ForwardPass();
-    const pool = setUpOnPool(pass, device, { 0: 'quad module', 1: 'line module', 4: 'gradient module' }, 'uber module', { omit });
+    const { pass, pool } = setUpOnPool({}, device, { 0: 'quad module', 1: 'line module', 4: 'gradient module' }, 'uber module', { omit });
     const buffer = (name: string): GPUBuffer => pool.getBuffer(name)!;
 
     const draw = (transparentCount: number): Call[] => {
@@ -887,8 +872,7 @@ describe('ForwardPass: the uber draw of the sorted transparents', () => {
       },
       queue: { writeBuffer() {}, writeTexture() {} },
     } as unknown as GPUDevice;
-    const pass = new ForwardPass();
-    const pool = setUpOnPool(pass, device, { 0: 'quad module', 1: 'line module', 4: 'gradient module' }, 'uber module');
+    const { pass, pool } = setUpOnPool({}, device, { 0: 'quad module', 1: 'line module', 4: 'gradient module' }, 'uber module');
     const encoder = {
       beginRenderPass: () => ({
         setPipeline() {}, setBindGroup() {}, setVertexBuffer() {}, setIndexBuffer() {},

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { LightAccumStage, LIGHT_BLEND, MIN_LIGHT_ORDER_CAPACITY, SLICE } from './light-accum-stage';
 import { ResourcePool } from '../resource-pool';
@@ -78,7 +78,7 @@ function setUp(poolBuffers = POOL_BUFFERS, { tiers = true }: { tiers?: boolean }
     pool.setSampler('texSampler', { name: 'texSampler' } as unknown as GPUSampler);
     pool.setSampler('texSamplerNearest', { name: 'texSamplerNearest' } as unknown as GPUSampler);
   }
-  const stage = new LightAccumStage();
+  const stage = new LightAccumStage(lightShaderSource);
   stage.setup(device, pool);
   const frame = (over: Partial<FrameState> = {}) =>
     ({ canvasWidth: 800, canvasHeight: 600, cameraViewProjection: new Float32Array(16), ...over }) as FrameState;
@@ -136,7 +136,6 @@ const view = (name: string) => ({ name }) as unknown as GPUTextureView;
 const groups3 = [{ layers: 0b001, sdfSet: 0 }, { layers: 0b010, sdfSet: 1 }, { layers: 0b100, sdfSet: -1 }];
 
 describe('LightAccumStage', () => {
-  beforeAll(() => { LightAccumStage.SHADER_SOURCE = lightShaderSource; });
 
   it('writes one 256-byte slice per group, once, with the group layers at byte 76', () => {
     const { stage, device, writes, uniform, frame } = setUp();
@@ -261,7 +260,7 @@ describe('LightAccumStage', () => {
     // the LIVE pool: a list buffer registered there, or shared, would die with it.
     const { stage, device, frame, pool, list, encode } = setUp();
     const own = list();
-    const probe = new LightAccumStage();
+    const probe = new LightAccumStage(lightShaderSource);
     probe.setup(device, pool);
     probe.destroy();
     stage.prepare(device, frame(), groups3, lights(5, 9, 2));
@@ -356,7 +355,6 @@ describe('LightAccumStage', () => {
 // pool in every encode(): a grown tier destroys its old texture) and binding 6,
 // the pool's tex-indices.
 describe('LightAccumStage: the texture tiers, group 1 (round step 8)', () => {
-  beforeAll(() => { LightAccumStage.SHADER_SOURCE = lightShaderSource; });
 
   it("builds its one pipeline on two groups: its own group 0 (bindings 0-6) and the prelude's texture-tier layout as group 1", () => {
     const { pipelines, pipelineLayouts, layouts } = setUp();
@@ -440,7 +438,7 @@ describe('LightAccumStage: the texture tiers, group 1 (round step 8)', () => {
 
   it("an HMR probe on the same pool destroys no pool buffer, tex-indices included, and the live stage still binds the pool's tier views", () => {
     const { stage, device, frame, pool, poolBuffer, encode } = setUp();
-    const probe = new LightAccumStage();
+    const probe = new LightAccumStage(lightShaderSource);
     probe.setup(device, pool);
     probe.destroy();
     for (const [name, b] of poolBuffer) expect(b.destroyed, name).toBe(false);
@@ -565,7 +563,6 @@ describe('light-accum.wgsl', () => {
   });
 
   it('every binding an entry point reaches is in its group of the pipeline layout, visible to its stage (sdf is fragment-only)', () => {
-    LightAccumStage.SHADER_SOURCE = lightShaderSource;
     const { pipelineLayouts } = setUp();
     const groups = [...pipelineLayouts[0].bindGroupLayouts].map((l) => descOf<GPUBindGroupLayoutDescriptor>(l));
     const visibility = (group: number, binding: number): number =>
@@ -721,7 +718,6 @@ describe('light-accum.wgsl: the sprite light (round step 8)', () => {
   });
 
   it("every entry of both layouts is a binding the shader declares in that group; binding 6 is texLayerIndices, a read-only array<u32>", () => {
-    LightAccumStage.SHADER_SOURCE = lightShaderSource;
     const { pipelineLayouts } = setUp();
     const groups = [...pipelineLayouts[0].bindGroupLayouts].map((l) => descOf<GPUBindGroupLayoutDescriptor>(l));
     const decls = bindingDecls(lightShaderSource);

@@ -25,7 +25,7 @@ export interface BloomConfig {
  * rebuilding only when input views or buffer sizes change.
  */
 export class BloomPass implements RenderPass {
-  static SHADER_SOURCE = '';
+  private readonly shaderSource: string;
 
   readonly name = 'bloom';
   readonly reads = ['scene-hdr'];
@@ -59,7 +59,8 @@ export class BloomPass implements RenderPass {
 
   private readonly bindGroups = new Map<number, { group: GPUBindGroup; input: GPUTextureView }>();
 
-  constructor(config?: BloomConfig) {
+  constructor(config?: BloomConfig, shaderSource: string = '') {
+    this.shaderSource = shaderSource;
     this.threshold = 0.7;
     this.intensity = 1.0;
     this.levels = 3;
@@ -80,11 +81,11 @@ export class BloomPass implements RenderPass {
     this.device = device;
     this.bindGroups.clear();
 
-    if (!BloomPass.SHADER_SOURCE) {
-      throw new Error('BloomPass.SHADER_SOURCE must be set before setup()');
+    if (!this.shaderSource) {
+      throw new Error('BloomPass shaderSource must be provided before setup()');
     }
 
-    const module = device.createShaderModule({ code: BloomPass.SHADER_SOURCE });
+    const module = device.createShaderModule({ code: this.shaderSource });
 
     this.bgl = device.createBindGroupLayout({
       entries: [

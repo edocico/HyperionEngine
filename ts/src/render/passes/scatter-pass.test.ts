@@ -5,7 +5,7 @@ import { STAGING_STRIDE } from '../../protocol.generated';
 
 describe('ScatterPass', () => {
   it('declares correct read/write resources', () => {
-    const pass = new ScatterPass();
+    const pass = new ScatterPass('@compute @workgroup_size(64) fn scatter() {}');
     expect(pass.name).toBe('scatter');
     // ScatterPass reads from its own staging buffer, not from pool resources
     expect(pass.reads).toHaveLength(0);
@@ -27,7 +27,6 @@ describe('ScatterPass', () => {
 
   it('caches source & dest GPUBindGroups across stable-size scatter frames and exposes gpuBufferBytes', () => {
     Object.assign(globalThis, { GPUBufferUsage: { STORAGE: 0x80, UNIFORM: 0x40, COPY_DST: 0x8 }, GPUShaderStage: { COMPUTE: 0x4 } });
-    ScatterPass.SHADER_SOURCE = '@compute @workgroup_size(64) fn scatter() {}';
     const createdBufs: Array<{ size: number; destroy: ReturnType<typeof vi.fn> }> = [];
     const createBindGroup = vi.fn(() => ({} as GPUBindGroup));
     const device = {
@@ -49,7 +48,7 @@ describe('ScatterPass', () => {
       pool.setBuffer(name, { label: name } as unknown as GPUBuffer);
     }
 
-    const pass = new ScatterPass();
+    const pass = new ScatterPass('@compute @workgroup_size(64) fn scatter() {}');
     pass.setup(device, pool);
     expect(pass.gpuBufferBytes).toBe(16); // uniformBuffer only
 

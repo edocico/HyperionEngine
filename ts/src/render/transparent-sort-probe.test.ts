@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeAll, afterEach, type Mock } from 'vitest';
+import { describe, it, expect, vi, beforeAll, type Mock } from 'vitest';
 import { TransparentSortProbe, type SortProbeSource } from './transparent-sort-probe';
 import { TransparentSortPass, SORT_READBACK_BYTES, type SortReadbackTarget } from './passes/transparent-sort-pass';
 import { ResourcePool } from './resource-pool';
@@ -337,18 +337,10 @@ describe('TransparentSortProbe', () => {
 });
 
 describe('TransparentSortPass with the probe (fake device)', () => {
-  const saved = { gather: TransparentSortPass.GATHER_SOURCE, sort: TransparentSortPass.SORT_SOURCE };
-  afterEach(() => {
-    TransparentSortPass.GATHER_SOURCE = saved.gather;
-    TransparentSortPass.SORT_SOURCE = saved.sort;
-  });
-
   type Call = { method: string; args: unknown[] };
 
   /** A device, the pool buffers the renderer creates (renderer.ts step 3), a recording encoder, a frame. */
   function rig(transparentCount: number) {
-    TransparentSortPass.GATHER_SOURCE = 'gather';
-    TransparentSortPass.SORT_SOURCE = 'sort';
     const { device, buffers } = mockDevice();
     const U = GPUBufferUsage;
     const pool = new ResourcePool();
@@ -380,7 +372,7 @@ describe('TransparentSortPass with the probe (fake device)', () => {
     const probe = new TransparentSortProbe(device);
     const take = vi.spyOn(probe, 'take');
     void probe.request();
-    const pass = new TransparentSortPass(probe);
+    const pass = new TransparentSortPass(probe, CAP, { gatherSource: 'gather', sortSource: 'sort' });
     pass.setup(device, pool);
     pass.prepare(device, frame);
     pass.execute(encoder, frame, pool);
@@ -402,7 +394,7 @@ describe('TransparentSortPass with the probe (fake device)', () => {
     const { device, buffers, pool, calls, encoder, frame } = rig(10);
     const probe = new TransparentSortProbe(device);
     void probe.request();
-    const pass = new TransparentSortPass();
+    const pass = new TransparentSortPass(null, CAP, { gatherSource: 'gather', sortSource: 'sort' });
     pass.setup(device, pool);
     pass.prepare(device, frame);
     pass.execute(encoder, frame, pool);
@@ -417,7 +409,7 @@ describe('TransparentSortPass with the probe (fake device)', () => {
     const probe = new TransparentSortProbe(device);
     const head = probe.request();
     void probe.request();
-    const pass = new TransparentSortPass(probe);
+    const pass = new TransparentSortPass(probe, CAP, { gatherSource: 'gather', sortSource: 'sort' });
     pass.setup(device, pool);
     pass.prepare(device, frame);
     pass.execute(encoder, frame, pool);

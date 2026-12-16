@@ -196,12 +196,14 @@ export function wrapWasmExports(rawExports: Record<string, unknown>): Record<str
   return wrapped;
 }
 
-/**
- * Instantiate a zero-import WASM binary from a `URL` (supporting `file:` under
- * Node 24 and `fetch` + `WebAssembly.instantiateStreaming` in browsers/workers).
- */
-export async function instantiateWasmUrl(url: URL): Promise<InitializedWasm> {
-  let instance: WebAssembly.Instance;
+const compiledModuleCache = new Map<string, Promise<WebAssembly.Module>>();
+
+/** Clear cached compiled `WebAssembly.Module` entries (intended for tests). */
+export function clearWasmModuleCache(): void {
+  compiledModuleCache.clear();
+}
+
+async function compileWasmModuleUncached(url: URL): Promise<WebAssembly.Module> {
   if (url.protocol === 'file:') {
     const fsModule = 'node:fs/promises';
     const { readFile } = (await import(/* @vite-ignore */ fsModule)) as {
@@ -214,29 +216,49 @@ export async function instantiateWasmUrl(url: URL): Promise<InitializedWasm> {
       raw.byteLength === raw.buffer.byteLength
         ? raw.buffer
         : raw.slice().buffer;
-    const result = await WebAssembly.instantiate(buffer, {});
-    instance = result.instance;
-  } else {
-    const response = await fetch(url);
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status} fetching WASM asset ${url.href}`);
-    }
-    if (typeof WebAssembly.instantiateStreaming === 'function') {
-      try {
-        const result = await WebAssembly.instantiateStreaming(response.clone(), {});
-        instance = result.instance;
-      } catch {
-        const bytes = await response.arrayBuffer();
-        const result = await WebAssembly.instantiate(bytes, {});
-        instance = result.instance;
-      }
-    } else {
-      const bytes = await response.arrayBuffer();
-      const result = await WebAssembly.instantiate(bytes, {});
-      instance = result.instance;
-    }
+    return await WebAssembly.compile(buffer);
   }
 
+  const response = await fetch(url);
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status} fetching WASM asset ${url.href}`);
+  }
+  if (typeof WebAssembly.compileStreaming === 'function') {
+    try {
+      return await WebAssembly.compileStreaming(response.clone());
+    } catch {
+      const bytes = await response.arrayBuffer();
+      return await WebAssembly.compile(bytes);
+    }
+  }
+  const bytes = await response.arrayBuffer();
+  return await WebAssembly.compile(bytes);
+}
+
+function getCachedWasmModule(url: URL): Promise<WebAssembly.Module> {
+  const key = url.href;
+  let cached = compiledModuleCache.get(key);
+  if (!cached) {
+    cached = compileWasmModuleUncached(url).catch((err) => {
+      if (compiledModuleCache.get(key) === cached) {
+        compiledModuleCache.delete(key);
+      }
+      throw err;
+    });
+    compiledModuleCache.set(key, cached);
+  }
+  return cached;
+}
+
+/**
+ * Instantiate a zero-import WASM binary from a `URL` (supporting `file:` under
+ * Node 24 and `fetch` + `WebAssembly.compileStreaming` in browsers/workers).
+ * Compiled `WebAssembly.Module` instances are cached per URL while each call
+ * creates an isolated `WebAssembly.Instance` with its own linear memory.
+ */
+export async function instantiateWasmUrl(url: URL): Promise<InitializedWasm> {
+  const mod = await getCachedWasmModule(url);
+  const instance = await WebAssembly.instantiate(mod, {});
   const glue = wrapWasmExports(instance.exports as unknown as Record<string, unknown>);
   return { glue, output: instance.exports };
 }

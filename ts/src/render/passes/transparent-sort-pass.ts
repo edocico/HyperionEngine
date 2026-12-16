@@ -90,10 +90,8 @@ export class TransparentSortPass implements RenderPass {
   readonly writes = ['transparent-order', 'transparent-args'];
   readonly optional = true;
 
-  /** `transparent-gather.wgsl` (`gather_main`). Set before setup(): renderer.ts, from the `?raw` import. */
-  static GATHER_SOURCE = '';
-  /** `transparent-sort.wgsl` (`upsweep_main`, `scan_main`, `scatter_main`). */
-  static SORT_SOURCE = '';
+  private readonly gatherSource: string;
+  private readonly sortSource: string;
 
   readonly cap: number;
   private readonly columnBytes: number;
@@ -141,7 +139,13 @@ export class TransparentSortPass implements RenderPass {
    *   the hot-reload probe's, never takes a request.
    * @param cap maximum GPU entity capacity (`config.maxEntities`, clamped to [1, CAP]).
    */
-  constructor(private readonly probe: SortReadbackTaker | null = null, cap: number = CAP) {
+  constructor(
+    private readonly probe: SortReadbackTaker | null = null,
+    cap: number = CAP,
+    shaders?: { gatherSource?: string; sortSource?: string },
+  ) {
+    this.gatherSource = shaders?.gatherSource ?? '';
+    this.sortSource = shaders?.sortSource ?? '';
     this.cap = Math.max(1, Math.min(CAP, Math.floor(Number.isFinite(cap) ? cap : CAP)));
     this.columnBytes = this.cap * 4;
     this.keysBytes = 2 * this.columnBytes;
@@ -162,8 +166,8 @@ export class TransparentSortPass implements RenderPass {
   }
 
   setup(device: GPUDevice, resources: ResourcePool): void {
-    if (!TransparentSortPass.GATHER_SOURCE || !TransparentSortPass.SORT_SOURCE) {
-      throw new Error('TransparentSortPass.GATHER_SOURCE and SORT_SOURCE must be set before calling setup()');
+    if (!this.gatherSource || !this.sortSource) {
+      throw new Error('TransparentSortPass gatherSource and sortSource must be provided before calling setup()');
     }
     const pooled = (name: string): GPUBuffer => {
       const buffer = resources.getBuffer(name);
@@ -230,8 +234,8 @@ export class TransparentSortPass implements RenderPass {
     this.gatherLayout = gatherLayout;
     this.sortLayout = sortLayout;
 
-    const gatherModule = device.createShaderModule({ label: 'transparent-gather', code: TransparentSortPass.GATHER_SOURCE });
-    const sortModule = device.createShaderModule({ label: 'transparent-sort', code: TransparentSortPass.SORT_SOURCE });
+    const gatherModule = device.createShaderModule({ label: 'transparent-gather', code: this.gatherSource });
+    const sortModule = device.createShaderModule({ label: 'transparent-sort', code: this.sortSource });
     this.gatherPipeline = device.createComputePipeline({
       label: 'transparent-sort/gather',
       layout: device.createPipelineLayout({ bindGroupLayouts: [gatherLayout] }),

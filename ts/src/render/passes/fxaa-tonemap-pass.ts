@@ -25,8 +25,11 @@ export class FinalCompositePass implements RenderPass {
   private device: GPUDevice | null = null;
   private tonemapMode = 0; // 0=none, 1=PBR-neutral, 2=ACES
   private fxaaEnabled = true;
+  private readonly shaderSource: string;
 
-  static SHADER_SOURCE = '';
+  constructor(shaderSource: string = '') {
+    this.shaderSource = shaderSource;
+  }
 
   configure(options: PostProcessingOptions): void {
     if (options.fxaa !== undefined) {
@@ -50,8 +53,8 @@ export class FinalCompositePass implements RenderPass {
     this.cachedSceneHdrView = null;
     this.bindGroup = null;
 
-    if (!FinalCompositePass.SHADER_SOURCE) {
-      throw new Error('FinalCompositePass.SHADER_SOURCE must be set before setup()');
+    if (!this.shaderSource) {
+      throw new Error('FinalCompositePass shaderSource must be provided before setup()');
     }
 
     this.sampler = device.createSampler({
@@ -64,7 +67,7 @@ export class FinalCompositePass implements RenderPass {
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
 
-    const shaderModule = device.createShaderModule({ code: FinalCompositePass.SHADER_SOURCE });
+    const shaderModule = device.createShaderModule({ code: this.shaderSource });
     const format = navigator.gpu.getPreferredCanvasFormat();
 
     const bindGroupLayout = device.createBindGroupLayout({

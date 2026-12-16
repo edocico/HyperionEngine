@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import { SdfChainStage } from './sdf-chain-stage';
 import { jfaIterationsForDimension } from './outline-pass';
 import { SDF_FORMAT } from '../formats';
@@ -36,7 +36,7 @@ function setUp() {
       },
     },
   } as unknown as GPUDevice;
-  const stage = new SdfChainStage();
+  const stage = new SdfChainStage(sdfShaderSource);
   stage.setup(device, {} as ResourcePool);
   const encode = (seed: GPUTextureView, a: GPUTextureView, b: GPUTextureView) => {
     const passes: Array<{ target: GPUTextureView; pipeline: unknown; input: unknown }> = [];
@@ -60,7 +60,6 @@ function setUp() {
 const view = (name: string) => ({ name }) as unknown as GPUTextureView;
 
 describe('SdfChainStage', () => {
-  beforeAll(() => { SdfChainStage.SHADER_SOURCE = sdfShaderSource; });
 
   it('a step-1 load pass, then power-of-two steps down to 1', () => {
     expect(SdfChainStage.steps(400)).toEqual([1, 256, 128, 64, 32, 16, 8, 4, 2, 1]);

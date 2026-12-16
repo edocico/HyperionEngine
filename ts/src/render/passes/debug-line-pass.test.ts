@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { DebugLinePass, LineBatchPass } from './debug-line-pass';
+import { DebugLinePass } from './debug-line-pass';
 import type { FrameState } from '../render-pass';
 
 /** Test subclass exposing the protected staging buffers. */
@@ -112,17 +112,11 @@ describe('DebugLinePass', () => {
     expect(pass.stagedVertexCount).toBe(0);
   });
 
-  it('setup throws without SHADER_SOURCE', () => {
-    const saved = LineBatchPass.SHADER_SOURCE;
-    LineBatchPass.SHADER_SOURCE = '';
-    try {
-      const pass = new DebugLinePass();
-      expect(() =>
-        pass.setup({} as GPUDevice, { getTextureView: () => undefined } as never),
-      ).toThrow(/SHADER_SOURCE/);
-    } finally {
-      LineBatchPass.SHADER_SOURCE = saved;
-    }
+  it('setup throws when constructed with empty shaderSource', () => {
+    const pass = new DebugLinePass(16, '');
+    expect(() =>
+      pass.setup({} as GPUDevice, { getTextureView: () => undefined } as never),
+    ).toThrow(/shaderSource/i);
   });
 
   it('execute is a no-op with zero vertices (no pipeline access)', () => {

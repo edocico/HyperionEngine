@@ -23,17 +23,7 @@ export class ScatterPass implements RenderPass {
   readonly writes = ['entity-transforms', 'entity-bounds', 'render-meta', 'tex-indices', 'prim-params'];
   readonly optional = true;
 
-  /**
-   * WGSL shader source for the scatter compute shader.
-   * Set this before calling `setup()` when using the `?raw` import:
-   *
-   *   import scatterSrc from '../../shaders/scatter.wgsl?raw';
-   *   ScatterPass.SHADER_SOURCE = scatterSrc;
-   *
-   * A minimal default is provided so the class can be instantiated
-   * without importing the shader (e.g. in unit tests).
-   */
-  static SHADER_SOURCE = '';
+  private readonly shaderSource: string;
 
   private pipeline: GPUComputePipeline | null = null;
   private sourceBindGroupLayout: GPUBindGroupLayout | null = null;
@@ -55,6 +45,10 @@ export class ScatterPass implements RenderPass {
   /** Per-frame dirty count, set by prepareDirtyData(). */
   private dirtyCount = 0;
 
+  constructor(shaderSource: string = '') {
+    this.shaderSource = shaderSource;
+  }
+
   /** Total GPU buffer bytes currently owned by this pass. */
   get gpuBufferBytes(): number {
     return (this.uniformBuffer?.size ?? 0)
@@ -72,8 +66,8 @@ export class ScatterPass implements RenderPass {
   }
 
   setup(device: GPUDevice, _resources: ResourcePool): void {
-    if (!ScatterPass.SHADER_SOURCE) {
-      throw new Error('ScatterPass.SHADER_SOURCE must be set before calling setup()');
+    if (!this.shaderSource) {
+      throw new Error('ScatterPass shaderSource must be provided before calling setup()');
     }
 
     // Bind group layout 0: source data (uniforms + staging + dirty indices)
@@ -100,7 +94,7 @@ export class ScatterPass implements RenderPass {
       bindGroupLayouts: [this.sourceBindGroupLayout, this.destBindGroupLayout],
     });
 
-    const module = device.createShaderModule({ code: ScatterPass.SHADER_SOURCE });
+    const module = device.createShaderModule({ code: this.shaderSource });
 
     this.pipeline = device.createComputePipeline({
       layout: pipelineLayout,

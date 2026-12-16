@@ -242,19 +242,19 @@ describe('deriveLightGroups', () => {
       .toEqual([...LIT_PRIMITIVE_TYPES]);
   });
 
-  it('renderer.ts registers each library piece under its own type, and composes in place', () => {
-    const renderer = readFileSync(new URL('../renderer.ts', import.meta.url), 'utf8');
+  it('shader-registry.ts registers each library piece under its own type, and composes in place', () => {
+    const registry = readFileSync(new URL('./shader-registry.ts', import.meta.url), 'utf8');
     const files = new Map<string, string>();
-    for (const m of renderer.matchAll(/import (\w+) from '\.\/shaders\/primitives\/([\w-]+)\.wgsl\?raw'/g)) files.set(m[1], m[2]);
-    const block = /const primitivePieces: PrimitivePieces = \{\s*prelude: (\w+),\s*libraries: \{([^}]*)\}/.exec(renderer);
-    expect(block, 'the primitivePieces literal in renderer.ts').not.toBeNull();
+    for (const m of registry.matchAll(/import (\w+) from '\.\.\/shaders\/primitives\/([\w-]+)\.wgsl\?raw'/g)) files.set(m[1], m[2]);
+    const block = /const primitivePieces: PrimitivePieces = \{\s*prelude: (\w+),\s*libraries: \{([^}]*)\}/.exec(registry);
+    expect(block, 'the primitivePieces literal in shader-registry.ts').not.toBeNull();
     expect(files.get(block![1])).toBe('prelude');
     const registered = [...block![2].matchAll(/(\d+):\s*(\w+)/g)].map((m) => [Number(m[1]), files.get(m[2])] as const);
     expect(registered).toEqual(PRIMITIVE_LIBRARIES.map((l) => [l.type, l.name] as const));
     // In place, never reassigned: LightGroupsPass and the probes hold the object.
-    expect(renderer).toMatch(/Object\.assign\(ForwardPass\.SHADER_SOURCES, composeTypeModules\(primitivePieces\)\)/);
-    expect(renderer).toMatch(/ForwardPass\.UBER_SOURCE = composeUberModule\(primitivePieces\)/);
-    expect(renderer).not.toMatch(/ForwardPass\.SHADER_SOURCES\s*=(?!=)/);
+    expect(registry).toMatch(/Object\.assign\(this\.primitiveSources, composeTypeModules\(this\.primitivePieces\)\)/);
+    expect(registry).toMatch(/this\.uberSource = composeUberModule\(this\.primitivePieces\)/);
+    expect(registry).not.toMatch(/this\.primitiveSources\s*=(?!=)/);
   });
 
   it('classifies the primitive type as LightAccumStage does: Light2D (6) and past are dropped from cull.wgsl and grouped as lights', () => {

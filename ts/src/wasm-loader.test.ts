@@ -207,6 +207,34 @@ describe('instantiateWasmUrl and loadEngineGlue (step 8b, P3, P5b, P9)', () => {
     }
   });
 
+  it('caches compiled WebAssembly.Module per URL across instantiations while isolating linear memories, and evicts on error', async () => {
+    const { clearWasmModuleCache } = await import('./wasm-loader');
+    clearWasmModuleCache();
+    const dir = mkdtempSync(join(tmpdir(), 'hyperion-wasm-cache-'));
+    const compileSpy = vi.spyOn(WebAssembly, 'compile');
+    try {
+      const wasmPath = join(dir, 'cached.wasm');
+      writeFileSync(wasmPath, MINIMAL_WASM);
+      const url = pathToFileURL(wasmPath);
+
+      const first = await instantiateWasmUrl(url);
+      const second = await instantiateWasmUrl(url);
+      expect(compileSpy).toHaveBeenCalledTimes(1);
+      expect(first.glue.memory).not.toBe(second.glue.memory);
+
+      // Eviction on error: missing URL rejects, then once created succeeds.
+      const missingUrl = pathToFileURL(join(dir, 'late.wasm'));
+      await expect(instantiateWasmUrl(missingUrl)).rejects.toThrow();
+      writeFileSync(join(dir, 'late.wasm'), MINIMAL_WASM);
+      const recovered = await instantiateWasmUrl(missingUrl);
+      expect(recovered.glue.memory).toBeInstanceOf(WebAssembly.Memory);
+    } finally {
+      compileSpy.mockRestore();
+      clearWasmModuleCache();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('loads the selected asset build, invokes instantiate once, and returns { glue, output }', async () => {
     const fakeOutput = { memory: new WebAssembly.Memory({ initial: 1 }) };
     const wrappedGlue = { memory: fakeOutput.memory, engine_init: vi.fn() };

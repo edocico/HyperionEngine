@@ -34,9 +34,15 @@ export function jfaStepsForDimension(maxDim: number): number[] {
  * across frames, rebuilding only when resize or pool buffer growth swaps views/buffers.
  */
 export class OutlinePass implements RenderPass {
-  static SEED_SHADER_SOURCE = '';
-  static JFA_SHADER_SOURCE = '';
-  static COMPOSITE_SHADER_SOURCE = '';
+  private readonly seedShaderSource: string;
+  private readonly jfaShaderSource: string;
+  private readonly compositeShaderSource: string;
+
+  constructor(shaders?: { seedSource?: string; jfaSource?: string; compositeSource?: string }) {
+    this.seedShaderSource = shaders?.seedSource ?? '';
+    this.jfaShaderSource = shaders?.jfaSource ?? '';
+    this.compositeShaderSource = shaders?.compositeSource ?? '';
+  }
 
   readonly name = 'outline';
   readonly reads = [
@@ -100,14 +106,14 @@ export class OutlinePass implements RenderPass {
     this.device = device;
     this.invalidateBindGroups();
 
-    if (!OutlinePass.SEED_SHADER_SOURCE) {
-      throw new Error('OutlinePass.SEED_SHADER_SOURCE must be set before setup()');
+    if (!this.seedShaderSource) {
+      throw new Error('OutlinePass seedShaderSource must be provided before setup()');
     }
-    if (!OutlinePass.JFA_SHADER_SOURCE) {
-      throw new Error('OutlinePass.JFA_SHADER_SOURCE must be set before setup()');
+    if (!this.jfaShaderSource) {
+      throw new Error('OutlinePass jfaShaderSource must be provided before setup()');
     }
-    if (!OutlinePass.COMPOSITE_SHADER_SOURCE) {
-      throw new Error('OutlinePass.COMPOSITE_SHADER_SOURCE must be set before setup()');
+    if (!this.compositeShaderSource) {
+      throw new Error('OutlinePass compositeShaderSource must be provided before setup()');
     }
 
     // --- Unit quad geometry for seed stage ---
@@ -149,7 +155,7 @@ export class OutlinePass implements RenderPass {
         { binding: 5, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
       ],
     });
-    const seedModule = device.createShaderModule({ code: OutlinePass.SEED_SHADER_SOURCE });
+    const seedModule = device.createShaderModule({ code: this.seedShaderSource });
     this.seedPipeline = device.createRenderPipeline({
       layout: device.createPipelineLayout({ bindGroupLayouts: [this.seedBgl] }),
       vertex: {
@@ -175,7 +181,7 @@ export class OutlinePass implements RenderPass {
         { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', minBindingSize: JFA_PARAMS_SIZE } },
       ],
     });
-    const jfaModule = device.createShaderModule({ code: OutlinePass.JFA_SHADER_SOURCE });
+    const jfaModule = device.createShaderModule({ code: this.jfaShaderSource });
     this.jfaPipeline = device.createRenderPipeline({
       layout: device.createPipelineLayout({ bindGroupLayouts: [this.jfaBgl] }),
       vertex: { module: jfaModule, entryPoint: 'vs_main' },
@@ -198,7 +204,7 @@ export class OutlinePass implements RenderPass {
         { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', minBindingSize: COMPOSITE_PARAMS_SIZE } },
       ],
     });
-    const compModule = device.createShaderModule({ code: OutlinePass.COMPOSITE_SHADER_SOURCE });
+    const compModule = device.createShaderModule({ code: this.compositeShaderSource });
     this.compositePipeline = device.createRenderPipeline({
       layout: device.createPipelineLayout({ bindGroupLayouts: [this.compositeBgl] }),
       vertex: { module: compModule, entryPoint: 'vs_main' },

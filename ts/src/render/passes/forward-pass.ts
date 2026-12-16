@@ -112,51 +112,36 @@ export class ForwardPass implements RenderPass {
   private readonly lightingData = new Uint32Array(4);
   private placeholderTexture: GPUTexture | null = null;
   private placeholderView: GPUTextureView | null = null;
+  private readonly shaders: { readonly primitiveSources: Record<number, string>; readonly uberSource: string } | null;
+  private readonly directShaderSources: Record<number, string> | null;
+  private readonly directUberSource: string;
 
-  constructor(options: { lit?: boolean } = {}) {
+  constructor(
+    options: {
+      lit?: boolean;
+      shaders?: { readonly primitiveSources: Record<number, string>; readonly uberSource: string };
+      shaderSources?: Record<number, string>;
+      uberSource?: string;
+    } = {},
+  ) {
     this.lit = options.lit ?? false;
     if (this.lit) this.reads = [...this.reads, 'light-buffer'];
+    this.shaders = options.shaders ?? null;
+    this.directShaderSources = options.shaderSources ?? null;
+    this.directUberSource = options.uberSource ?? '';
   }
-
-  /**
-   * Per-primitive-type WGSL modules. Keys are numeric primitive type IDs
-   * (0 = quad … 5 = box shadow; 6, Light2D, has none).
-   * `publishPrimitiveShaders()` in renderer.ts fills it with the composed
-   * modules (render/primitive-shaders.ts: prelude + library + wrappers) and
-   * recomposes it IN PLACE on a shader hot-reload, so LightGroupsPass, which
-   * holds this object, sees the new text. Set before calling `setup()`.
-   *
-   * For backward compatibility, SHADER_SOURCE is also supported
-   * (registers as type 0).
-   */
-  static SHADER_SOURCES: Record<number, string> = {};
-
-  /**
-   * Legacy single-shader source (registers as type 0).
-   * Prefer SHADER_SOURCES for multi-type pipelines.
-   */
-  static SHADER_SOURCE = '';
-
-  /**
-   * The uber module (`composeUberModule`): the prelude, every library and
-   * wrappers that switch on the primitive type. Required: `setup()` builds one
-   * pipeline from it, with the transparent descriptor.
-   */
-  static UBER_SOURCE = '';
 
   setup(device: GPUDevice, resources: ResourcePool): void {
     this.device = device;
 
-    // Resolve shader sources: prefer SHADER_SOURCES, fall back to legacy SHADER_SOURCE
-    const sources = Object.keys(ForwardPass.SHADER_SOURCES).length > 0
-      ? ForwardPass.SHADER_SOURCES
-      : (ForwardPass.SHADER_SOURCE ? { 0: ForwardPass.SHADER_SOURCE } : {});
+    const sources = this.shaders?.primitiveSources ?? this.directShaderSources ?? {};
+    const uberSource = this.shaders?.uberSource ?? this.directUberSource;
 
     if (Object.keys(sources).length === 0) {
-      throw new Error('ForwardPass: no shader sources set. Set SHADER_SOURCES or SHADER_SOURCE before calling setup()');
+      throw new Error('ForwardPass: no shader sources provided before calling setup()');
     }
-    if (!ForwardPass.UBER_SOURCE) {
-      throw new Error('ForwardPass: no uber source set. Set UBER_SOURCE (renderer.ts: publishPrimitiveShaders) before calling setup()');
+    if (!uberSource) {
+      throw new Error('ForwardPass: no uber source provided before calling setup()');
     }
 
     // --- Vertex + Index buffers (unit quad) ---
@@ -302,7 +287,7 @@ export class ForwardPass implements RenderPass {
     // --- Transparent: ONE uber pipeline for every primitive type (design 5b §6.2) ---
     // It draws every visible transparent of types 0-5, back to front, in the
     // one draw of execute().
-    this.uberPipeline = transparentPipeline(device.createShaderModule({ code: ForwardPass.UBER_SOURCE }));
+    this.uberPipeline = transparentPipeline(device.createShaderModule({ code: uberSource }));
 
     // Two group 0s, identical but for binding 2: the cull's visible indices
     // for the opaque draws, the sorted order for the uber draw. The shaders
