@@ -73,6 +73,9 @@ export function validateSchema(schema) {
     throw new Error('Invalid simulation.defaultPhysicsGravity');
   }
 
+  if (!Number.isInteger(schema.version) || schema.version <= 0) {
+    throw new Error('Invalid schema.version');
+  }
   if (!ringBuffer || !Number.isInteger(ringBuffer.headerSize) || ringBuffer.headerSize <= 0) {
     throw new Error('Invalid ringBuffer.headerSize');
   }
@@ -81,6 +84,24 @@ export function validateSchema(schema) {
   }
   if (!Number.isInteger(ringBuffer.defaultCapacity) || ringBuffer.defaultCapacity < ringBuffer.minCapacity || ringBuffer.defaultCapacity % 4 !== 0) {
     throw new Error('Invalid ringBuffer.defaultCapacity');
+  }
+  const cmdHeaderSize = ringBuffer.commandHeaderSize ?? 8;
+  const cmdAlignment = ringBuffer.commandAlignment ?? 4;
+  const cmdFlagBatchCont = ringBuffer.cmdFlagBatchCont ?? 1;
+  const pluginOpcodeMin = ringBuffer.pluginOpcodeMin ?? 64;
+  const pluginOpcodeMax = ringBuffer.pluginOpcodeMax ?? 127;
+  if (!Number.isInteger(cmdHeaderSize) || cmdHeaderSize < 8 || cmdHeaderSize % 4 !== 0) {
+    throw new Error('Invalid ringBuffer.commandHeaderSize');
+  }
+  if (!Number.isInteger(cmdAlignment) || cmdAlignment !== 4) {
+    throw new Error('Invalid ringBuffer.commandAlignment');
+  }
+  if (!Number.isInteger(pluginOpcodeMin) || !Number.isInteger(pluginOpcodeMax) ||
+      pluginOpcodeMin < commands.length || pluginOpcodeMin > pluginOpcodeMax || pluginOpcodeMax > 255) {
+    throw new Error('Invalid ringBuffer plugin opcode range');
+  }
+  if (!Number.isInteger(cmdFlagBatchCont) || cmdFlagBatchCont <= 0 || cmdFlagBatchCont > 255) {
+    throw new Error('Invalid ringBuffer.cmdFlagBatchCont');
   }
 
   if (!limits || !Number.isInteger(limits.MAX_EXTERNAL_ID) || limits.MAX_EXTERNAL_ID <= 0 ||
@@ -158,6 +179,9 @@ export function validateSchema(schema) {
     if (!Number.isInteger(ex.arity) || ex.arity < 0 || !Array.isArray(ex.params) || ex.params.length !== ex.arity) {
       throw new Error(`wasmExport '${ex.name}' params length (${ex.params?.length}) does not match arity (${ex.arity})`);
     }
+    if (ex.handleBound !== undefined && typeof ex.handleBound !== 'boolean') {
+      throw new Error(`wasmExport '${ex.name}' handleBound must be boolean`);
+    }
   }
 
   // renderWorkerProtocol validation (P8b)
@@ -225,9 +249,15 @@ export function renderRustProtocol(schema) {
     `pub const DEFAULT_PHYSICS_GRAVITY_X: f32 = ${rustFloat(simulation.defaultPhysicsGravity[0])};`,
     `pub const DEFAULT_PHYSICS_GRAVITY_Y: f32 = ${rustFloat(simulation.defaultPhysicsGravity[1])};`,
     '',
+    `pub const PROTOCOL_VERSION: u32 = ${schema.version};`,
     `pub const RING_HEADER_SIZE: usize = ${ringBuffer.headerSize};`,
     `pub const RING_DEFAULT_CAPACITY: usize = ${ringBuffer.defaultCapacity};`,
     `pub const RING_MIN_CAPACITY: usize = ${ringBuffer.minCapacity};`,
+    `pub const CMD_HEADER_SIZE: usize = ${ringBuffer.commandHeaderSize ?? 8};`,
+    `pub const CMD_ALIGNMENT: usize = ${ringBuffer.commandAlignment ?? 4};`,
+    `pub const CMD_FLAG_BATCH_CONT: u8 = 0x${(ringBuffer.cmdFlagBatchCont ?? 1).toString(16).toUpperCase().padStart(2, '0')};`,
+    `pub const PLUGIN_OPCODE_MIN: u8 = ${ringBuffer.pluginOpcodeMin ?? 64};`,
+    `pub const PLUGIN_OPCODE_MAX: u8 = ${ringBuffer.pluginOpcodeMax ?? 127};`,
     '',
     `pub const MAX_EXTERNAL_ID: u32 = ${limits.MAX_EXTERNAL_ID.toLocaleString('en-US').replace(/,/g, '_')};`,
     `pub const MAX_GPU_ENTITIES: usize = ${limits.MAX_GPU_ENTITIES.toLocaleString('en-US').replace(/,/g, '_')};`,
@@ -338,7 +368,7 @@ export function renderRustProtocol(schema) {
 }
 
 function formatTsMethod(ex, optional = false) {
-  const args = ex.params.map((p) => `${p.name}: ${p.tsType}`).join(', ');
+  const args = ex.params.map((p) => `${p.name}${p.tsOptional ? '?' : ''}: ${p.tsType}`).join(', ');
   const q = optional ? '?' : '';
   return `  ${ex.name}${q}(${args}): ${ex.returnType};`;
 }
@@ -377,13 +407,27 @@ export function renderTsProtocol(schema) {
     `export const DEFAULT_PHYSICS_GRAVITY_X = ${simulation.defaultPhysicsGravity[0]};`,
     `export const DEFAULT_PHYSICS_GRAVITY_Y = ${simulation.defaultPhysicsGravity[1]};`,
     '',
+    `export const PROTOCOL_VERSION = ${schema.version};`,
     `export const RING_HEADER_SIZE = ${ringBuffer.headerSize};`,
     `export const RING_DEFAULT_CAPACITY = ${ringBuffer.defaultCapacity};`,
     `export const RING_MIN_CAPACITY = ${ringBuffer.minCapacity};`,
+    `export const CMD_HEADER_SIZE = ${ringBuffer.commandHeaderSize ?? 8};`,
+    `export const CMD_ALIGNMENT = ${ringBuffer.commandAlignment ?? 4};`,
+    `export const CMD_FLAG_BATCH_CONT = 0x${(ringBuffer.cmdFlagBatchCont ?? 1).toString(16).toUpperCase().padStart(2, '0')};`,
+    `export const PLUGIN_OPCODE_MIN = ${ringBuffer.pluginOpcodeMin ?? 64};`,
+    `export const PLUGIN_OPCODE_MAX = ${ringBuffer.pluginOpcodeMax ?? 127};`,
     `export const HEARTBEAT_W1_OFFSET = ${ringBuffer.headerOffsetsI32.heartbeatW1};`,
     `export const HEARTBEAT_W2_OFFSET = ${ringBuffer.headerOffsetsI32.heartbeatW2};`,
     `export const SUPERVISOR_FLAGS_OFFSET = ${ringBuffer.headerOffsetsI32.supervisorFlags};`,
     `export const OVERFLOW_COUNTER_OFFSET = ${ringBuffer.headerOffsetsI32.overflowCounter};`,
+    '',
+    'export function alignedPayloadSize(payloadLen: number): number {',
+    '  return (payloadLen + 3) & ~3;',
+    '}',
+    '',
+    'export function alignedMessageSize(payloadLen: number): number {',
+    `  return ${ringBuffer.commandHeaderSize ?? 8} + ((payloadLen + 3) & ~3);`,
+    '}',
     '',
     `export const MAX_EXTERNAL_ID = ${limits.MAX_EXTERNAL_ID.toLocaleString('en-US').replace(/,/g, '_')};`,
     `export const MAX_GPU_ENTITIES = ${limits.MAX_GPU_ENTITIES.toLocaleString('en-US').replace(/,/g, '_')};`,
@@ -477,6 +521,7 @@ export function renderTsProtocol(schema) {
     '',
     'export interface CoreWasmExports {',
     '  readonly memory: WebAssembly.Memory;',
+    '  engine_init(): void;',
     '  engine_push_commands(data: Uint8Array): void;',
     ...byGroup('core').map((ex) => formatTsMethod(ex, false)),
     '}',
@@ -557,6 +602,7 @@ export function renderPhysicsExportsTs(schema) {
   const physicsWiring = wasmExports.filter((e) => e.group === 'physicsWiring');
   const coreRequired = wasmExports.filter((e) =>
     e.group === 'core' || e.group === 'coreOptional' || e.group === 'cmdScratch' || e.group === 'staging' || e.group === 'compaction');
+  const handleBound = wasmExports.filter((e) => e.handleBound === true);
   const devTools = wasmExports.find((e) => e.name === 'engine_state_hash');
   const physicsDebug = wasmExports.find((e) => e.name === 'engine_physics_debug_ptr');
   if (!devTools || !physicsDebug) {
@@ -583,6 +629,10 @@ export function renderPhysicsExportsTs(schema) {
     '',
     'export const CORE_WASM_EXPORTS: readonly PhysicsExportSpec[] = [',
     ...coreRequired.map((e) => `  { name: '${e.name}', arity: ${e.arity} },`),
+    '];',
+    '',
+    'export const HANDLE_BOUND_WASM_EXPORTS: readonly PhysicsExportSpec[] = [',
+    ...handleBound.map((e) => `  { name: '${e.name}', arity: ${e.arity} },`),
     '];',
     '',
     `export const DEV_TOOLS_EXPORT = '${devTools.name}';`,
@@ -793,7 +843,7 @@ export function verifyProtocol(repoRoot = DEFAULT_REPO_ROOT, hooks = {}) {
     const libRs = readFile(GENERATED_PATHS.rustLib);
     const actualExports = parseRustWasmExports(libRs);
     const actualMap = new Map(actualExports.map((e) => [e.name, e.arity]));
-    const expectedMap = new Map(schema.wasmExports.map((e) => [e.name, e.arity]));
+    const expectedMap = new Map(schema.wasmExports.map((e) => [e.name, e.arity + (e.handleBound ? 1 : 0)]));
 
     for (const [name, arity] of expectedMap) {
       if (!actualMap.has(name)) {

@@ -59,8 +59,8 @@ export class LightGroupsPass implements RenderPass {
   readonly optional = true;
 
   private readonly seed: OccluderSeedStage;
-  private readonly chain = new SdfChainStage();
-  private readonly accum = new LightAccumStage();
+  private readonly chain: SdfChainStage;
+  private readonly accum: LightAccumStage;
 
   private seedTex: GPUTexture | null = null;
   private sdfA: GPUTexture | null = null;
@@ -79,9 +79,14 @@ export class LightGroupsPass implements RenderPass {
   private layers = 0;
   private device: GPUDevice | null = null;
 
-  /** @param shaderSources the primitive shaders (`ForwardPass.SHADER_SOURCES`), for the occluder pipelines. */
-  constructor(shaderSources: Record<number, string>) {
+  /** @param shaderSources the primitive shaders (`ShaderRegistry.primitiveSources`), for the occluder pipelines. */
+  constructor(
+    shaderSources: Record<number, string>,
+    stageShaders?: { sdfSource?: string; accumSource?: string },
+  ) {
     this.seed = new OccluderSeedStage(shaderSources);
+    this.chain = new SdfChainStage(stageShaders?.sdfSource ?? '');
+    this.accum = new LightAccumStage(stageShaders?.accumSource ?? '');
   }
 
   setup(device: GPUDevice, resources: ResourcePool): void {

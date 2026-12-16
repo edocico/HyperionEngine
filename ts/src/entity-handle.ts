@@ -422,6 +422,33 @@ export class EntityHandle implements Disposable {
     return this;
   }
 
+  /** Set entity rotation with immediate visual feedback. */
+  rotationImmediate(angleOrQx: number, qy?: number, qz?: number, qw?: number): this {
+    this.check();
+    if (qy === undefined) {
+      this._producer!.setRotation2D(this._id, angleOrQx);
+      this._immediateState?.setTransform(this._id, { rotZ: angleOrQx });
+    } else {
+      if (Math.abs(angleOrQx) > 1e-6 || Math.abs(qy) > 1e-6) this.ignoredOn2D('a tilted quaternion');
+      this._producer!.setRotation(this._id, angleOrQx, qy, qz!, qw!);
+      this._immediateState?.setTransform(this._id, { rotation: [angleOrQx, qy, qz!, qw!] });
+    }
+    return this;
+  }
+
+  /** Set entity scale with immediate visual feedback. */
+  scaleImmediate(sx: number, sy: number, sz = 1): this {
+    this.check();
+    if (sz !== 1) this.ignoredOn2D('scale sz');
+    this._producer!.setScale(this._id, sx, sy, sz);
+    this._immediateState?.setTransform(this._id, {
+      scaleX: sx,
+      scaleY: sy,
+      ...(this._is2D ? {} : { scaleZ: sz }),
+    });
+    return this;
+  }
+
   /** Set entity scale (sz defaults to 1; a 2D entity ignores it). Returns `this` for chaining. */
   scale(sx: number, sy: number, sz = 1): this {
     this.check();
@@ -474,6 +501,13 @@ export class EntityHandle implements Disposable {
   opaque(): this {
     this.check();
     this._producer!.setTransparent(this._id, 0);
+    return this;
+  }
+
+  /** Set entity active state (`FLAG_ACTIVE`). Inactive entities skip simulation systems cleanly. Returns `this`. */
+  active(flag: boolean): this {
+    this.check();
+    this._producer!.setActive(this._id, flag);
     return this;
   }
 
@@ -569,6 +603,7 @@ export class EntityHandle implements Disposable {
   parent(parentId: number): this {
     this.check();
     this._producer!.setParent(this._id, parentId);
+    this._immediateState?.setParent(this._id, parentId);
     return this;
   }
 
@@ -576,6 +611,7 @@ export class EntityHandle implements Disposable {
   unparent(): this {
     this.check();
     this._producer!.setParent(this._id, 0xFFFFFFFF);
+    this._immediateState?.setParent(this._id, 0xFFFFFFFF);
     return this;
   }
 

@@ -1,5 +1,8 @@
 import { ArrayBufferPool } from './buffer-pool';
-import { extractUnread, HEARTBEAT_W1_OFFSET } from './ring-buffer';
+import { RingBufferReader, HEARTBEAT_W1_OFFSET } from './ring-buffer';
+
+const EMPTY_TRANSFER: Transferable[] = [];
+const HAS_SHARED_ARRAY_BUFFER = typeof SharedArrayBuffer !== 'undefined';
 import { MAX_GPU_ENTITIES } from './protocol.generated';
 import { SharedRenderStateWriter } from './shared-render-state';
 import type { ResolvedPhysicsConfig } from './types';
@@ -95,6 +98,8 @@ export type EngineWorkerOutMessage =
       readonly tickCount: number;
       readonly wasmHeapBytes?: number;
       readonly entityMapCapacity?: number;
+      readonly rejectedCommands?: number;
+      readonly droppedCommandBytes?: number;
       /** Omitted in Mode A (P8b) when renderState flows directly over `renderPort`. */
       readonly renderState?: WorkerRenderState;
       /** Emitted when SharedRenderState SAB grew for a larger entityCount (Mode A). */
@@ -142,7 +147,10 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
   let wasm: PhysicsWasmEngine | null = null;
   let features: WasmFeatures = EMPTY_WASM_FEATURES;
   let loadedBuild: WasmBuild = 'core';
-  let commandBuffer: SharedArrayBuffer | null = null;
+  let commandBuffer: SharedArrayBuffer | ArrayBuffer | null = null;
+  let ringReader: RingBufferReader | null = null;
+  let commandHeader: Int32Array | null = null;
+  let commandBufferShared = false;
   let scatterThreshold = 0.3;
   const bufferPool = new ArrayBufferPool();
   const deltaTracker = createWorkerRenderStateDeltaTracker();
@@ -166,6 +174,7 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
                 npmScript: BUILD_META.physics.npmScript,
               });
             }
+            wasm?.engine_destroy?.();
             const instance = glue as unknown as PhysicsWasmEngine;
 
             instance.engine_init();
@@ -180,6 +189,11 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
             wasm = instance;
             features = detected;
             commandBuffer = msg.commandBuffer;
+            ringReader = commandBuffer ? new RingBufferReader(commandBuffer) : null;
+            commandHeader = commandBuffer ? new Int32Array(commandBuffer, 0, 8) : null;
+            commandBufferShared = Boolean(
+              commandBuffer && HAS_SHARED_ARRAY_BUFFER && commandBuffer instanceof SharedArrayBuffer,
+            );
             scatterThreshold = msg.scatterThreshold ?? 0.3;
             deltaTracker.reset();
             bufferPool.clear();
@@ -212,6 +226,9 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
             wasm = null;
             features = EMPTY_WASM_FEATURES;
             commandBuffer = null;
+            ringReader = null;
+            commandHeader = null;
+            commandBufferShared = false;
             renderPort = null;
             sharedWriter = null;
             if (e instanceof WasmBuildError) {
@@ -272,17 +289,20 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
         }
 
         case 'tick': {
-          if (!wasm || !commandBuffer) return;
+          if (!wasm || !commandBuffer || !ringReader || !commandHeader) return;
           try {
-            const { bytes } = extractUnread(commandBuffer, msg.head);
+            const { bytes } = ringReader.extractUnread(msg.head);
             if (bytes.length > 0) {
               wasm.engine_push_commands(bytes);
             }
             wasm.engine_update(msg.dt);
 
             // Increment heartbeat for supervisor monitoring
-            const header = new Int32Array(commandBuffer, 0, 8);
-            Atomics.add(header, HEARTBEAT_W1_OFFSET, 1);
+            if (commandBufferShared) {
+              Atomics.add(commandHeader, HEARTBEAT_W1_OFFSET, 1);
+            } else {
+              commandHeader[HEARTBEAT_W1_OFFSET] = (commandHeader[HEARTBEAT_W1_OFFSET] + 1) | 0;
+            }
 
             const tickCount = Number(wasm.engine_tick_count());
             // One message per tick, empty world included (its renderState carries
@@ -295,17 +315,23 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
             );
 
             let physics: PhysicsFrame | undefined;
-            const mainTransfer: Transferable[] = [];
+            let mainTransfer: Transferable[] = EMPTY_TRANSFER;
             if (features.physics2d) {
               const captured = capturePhysicsFrame(wasm as unknown as PhysicsWireWasm);
               if (!isPhysicsFrameEmpty(captured)) {
                 physics = captured;
-                mainTransfer.push(...physicsFrameTransferables(captured));
+                mainTransfer = physicsFrameTransferables(captured);
               }
             }
 
             const entityMapCapacity = typeof wasm.engine_entity_map_capacity === 'function'
               ? (wasm.engine_entity_map_capacity() >>> 0)
+              : undefined;
+            const rejectedCommands = typeof wasm.engine_rejected_command_count === 'function'
+              ? (wasm.engine_rejected_command_count() >>> 0)
+              : undefined;
+            const droppedCommandBytes = typeof wasm.engine_dropped_command_bytes === 'function'
+              ? (wasm.engine_dropped_command_bytes() >>> 0)
               : undefined;
 
             if (renderPort) {
@@ -319,7 +345,11 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
                 const copy = new Float32Array(dbgLen);
                 copy.set(new Float32Array(renderState.physicsDebugLines, 0, dbgLen));
                 dbgCopy = copy.buffer;
-                mainTransfer.push(dbgCopy);
+                if (mainTransfer === EMPTY_TRANSFER) {
+                  mainTransfer = [dbgCopy];
+                } else {
+                  mainTransfer.push(dbgCopy);
+                }
               }
               const resized = sharedWriter?.writeFromWasm(
                 wasm,
@@ -328,6 +358,7 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
               ) ?? null;
 
               renderState.tickCount = tickCount;
+              renderState.tickSeq = msg.seq;
               renderPort.postMessage({ renderState }, transfer);
 
               deps.post(
@@ -338,6 +369,8 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
                   tickCount,
                   wasmHeapBytes: wasm.memory.buffer.byteLength,
                   ...(entityMapCapacity !== undefined ? { entityMapCapacity } : {}),
+                  ...(rejectedCommands !== undefined ? { rejectedCommands } : {}),
+                  ...(droppedCommandBytes !== undefined ? { droppedCommandBytes } : {}),
                   ...(physics ? { physics } : {}),
                   ...(resized ? { sharedStateSab: resized.resizedSab, sharedStateCapacity: resized.capacity } : {}),
                   ...(dbgCopy ? { physicsDebugLines: dbgCopy, physicsDebugLinesLen: dbgLen } : {}),
@@ -345,7 +378,9 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
                 mainTransfer,
               );
             } else {
-              const allTransfer: Transferable[] = [...transfer, ...mainTransfer];
+              const allTransfer = mainTransfer.length === 0
+                ? (transfer.length === 0 ? EMPTY_TRANSFER : transfer)
+                : (transfer.length === 0 ? mainTransfer : [...transfer, ...mainTransfer]);
               deps.post(
                 {
                   type: 'tick-done',
@@ -354,6 +389,8 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
                   tickCount,
                   wasmHeapBytes: wasm.memory.buffer.byteLength,
                   ...(entityMapCapacity !== undefined ? { entityMapCapacity } : {}),
+                  ...(rejectedCommands !== undefined ? { rejectedCommands } : {}),
+                  ...(droppedCommandBytes !== undefined ? { droppedCommandBytes } : {}),
                   renderState,
                   ...(physics ? { physics } : {}),
                 },

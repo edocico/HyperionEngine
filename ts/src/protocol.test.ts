@@ -76,7 +76,7 @@ describe('protocol SSOT generator & schema contracts (P5)', () => {
     const schema = loadSchema(REPO_ROOT);
     expect(parsed.length).toBe(schema.wasmExports.length);
     const raycast = parsed.find((e: { name: string }) => e.name === 'engine_physics_raycast');
-    expect(raycast).toEqual({ name: 'engine_physics_raycast', arity: 8 });
+    expect(raycast).toEqual({ name: 'engine_physics_raycast', arity: 9 });
   });
 
   it('verifyProtocol reports green on committed generated files, WGSL fenced blocks, and lib.rs exports', () => {
@@ -120,8 +120,8 @@ describe('protocol SSOT generator & schema contracts (P5)', () => {
     const mutatedLib: Record<string, string> = {
       ...files,
       'crates/hyperion-core/src/lib.rs': files['crates/hyperion-core/src/lib.rs'].replace(
-        'pub extern "C" fn engine_tick_count() -> u64',
-        'pub extern "C" fn engine_tick_count(extra: u32) -> u64',
+        'pub extern "C" fn engine_tick_count(handle: u32) -> u64',
+        'pub extern "C" fn engine_tick_count(handle: u32, extra: u32) -> u64',
       ),
     };
     const r3 = verifyProtocol(REPO_ROOT, { schema, readFile: (rel: string) => mutatedLib[rel] });

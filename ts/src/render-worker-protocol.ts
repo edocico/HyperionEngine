@@ -1,5 +1,6 @@
 import { collectUniqueTransferables } from './buffer-pool';
 import type { LightingQuality } from './lighting-api';
+import type { ImmediateOverrideRecord } from './immediate-state';
 import type { ParticleEmitterConfig } from './particle-types';
 import type { RenderWorkerCommandType, RenderWorkerEventType } from './protocol.generated';
 import type { PixelProbeRequest, PixelProbeResult, TransformsProbeResult } from './render/debug-probe';
@@ -77,6 +78,7 @@ export type RenderWorkerInMessage =
       readonly height: number;
       readonly ecsPort: MessagePort;
       readonly commandBuffer?: SharedArrayBuffer;
+      readonly cameraSyncSab?: SharedArrayBuffer | ArrayBuffer;
       readonly scatterThreshold?: number;
       readonly maxEntities?: number;
     }
@@ -116,7 +118,7 @@ export type RenderWorkerInMessage =
   | { readonly type: 'particle-forget-entity'; readonly entityId: number }
   | {
       readonly type: 'immediate-patch';
-      readonly entries: ReadonlyArray<readonly [number, number, number, number | null]>;
+      readonly entries: ReadonlyArray<ImmediateOverrideRecord | readonly [number, number, number, number | null]>;
     }
   | { readonly type: 'recompile-shader'; readonly passName: string; readonly shaderCode: string }
   | { readonly type: 'gpu-profiling'; readonly enabled: boolean }

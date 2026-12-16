@@ -185,22 +185,24 @@ describe('assertPiecesNotEmpty — the guard on the RAW pieces', () => {
 });
 
 // Vite's hot.accept(dep) works only in the module that imports dep, so the
-// wiring lives in renderer.ts and is checked on its text.
-describe('renderer.ts — every primitive piece reaches the collector', () => {
+// accepts live in shader-registry.ts and dispatch to per-renderer collectors in renderer.ts.
+describe('shader-registry.ts & renderer.ts — every primitive piece reaches the collector', () => {
   const renderer = readFileSync(new URL('../renderer.ts', import.meta.url), 'utf8');
+  const registry = readFileSync(new URL('./shader-registry.ts', import.meta.url), 'utf8');
   const escape = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const PIECES = ['prelude', ...PRIMITIVE_LIBRARIES.map((lib) => lib.name)];
 
-  it.each(PIECES)('%s: imported ?raw, accepted, and offered under its slot name', (piece) => {
-    const path = `./shaders/primitives/${piece}.wgsl?raw`;
-    expect(renderer).toContain(`from '${path}';`);
-    expect(renderer).toMatch(new RegExp(
-      String.raw`import\.meta\.hot\.accept\('${escape(path)}', \(mod\) => \{\s*if \(mod\) pieceReloads\.offer\('${piece}', mod\.default\);\s*\}\);`,
+  it.each(PIECES)('%s: imported ?raw, accepted in shader-registry, and dispatched under its slot name', (piece) => {
+    const path = `../shaders/primitives/${piece}.wgsl?raw`;
+    expect(registry).toContain(`from '${path}';`);
+    expect(registry).toMatch(new RegExp(
+      String.raw`import\.meta\.hot\.accept\('${escape(path)}', \(mod\) => \{\s*if \(mod\) dispatchHmrPiece\('${piece}', mod\.default\);\s*\}\);`,
     ));
   });
 
   it('no piece accept bypasses the collector', () => {
-    expect(renderer).not.toMatch(/accept\('\.\/shaders\/primitives\/[\w-]+\.wgsl\?raw',[^;]*recompileShader/);
+    expect(registry).not.toMatch(/accept\('\.\.\/shaders\/primitives\/[\w-]+\.wgsl\?raw',[^;]*dispatchHmrPass/);
+    expect(renderer).toContain('offerPiece: (name, src) => pieceReloads.offer(name, src)');
   });
 
   it('the collector feeds GraphRequests.reloadShaders', () => {
@@ -208,11 +210,11 @@ describe('renderer.ts — every primitive piece reaches the collector', () => {
   });
 
   it('the piece probe guards the RAW pieces, before compiling', () => {
-    expect(renderer).toMatch(/assertPiecesNotEmpty\(primitivePieces\);\s*compilePrimitives\(\);/);
+    expect(renderer).toMatch(/assertPiecesNotEmpty\(shaders\.primitivePieces\);\s*compilePrimitives\(\);/);
   });
 
-  it('destroy() disposes the collector first: a pending window never reaches the destroyed device', () => {
-    expect(renderer).toContain('cancelPieceReloads = () => pieceReloads.dispose();');
+  it('destroy() unregisters HMR and disposes the collector first: a pending window never reaches the destroyed device', () => {
+    expect(renderer).toContain('unregisterHmr();\n      pieceReloads.dispose();');
     expect(renderer).toMatch(/\n {4}destroy\(\) \{\n {6}cancelPieceReloads\(\);\n/);
   });
 

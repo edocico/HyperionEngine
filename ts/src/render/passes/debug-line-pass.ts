@@ -14,6 +14,7 @@
  */
 import type { RenderPass, FrameState } from '../render-pass';
 import type { ResourcePool } from '../resource-pool';
+import defaultDebugLineShader from '../../shaders/debug-line.wgsl?raw';
 
 /**
  * Base class: owns the pipeline, buffers, and draw logic for a batch of
@@ -21,8 +22,7 @@ import type { ResourcePool } from '../resource-pool';
  * (3 f32/vertex), `colorStaging` (4 f32/vertex) and set `vertexCount`.
  */
 export class LineBatchPass implements RenderPass {
-  /** WGSL source (debug-line.wgsl), set by the renderer before setup(). */
-  static SHADER_SOURCE = '';
+  private shaderSource: string;
 
   readonly name: string;
   // Read-modify-write of the swapchain: `execute()` loads what the final
@@ -48,11 +48,17 @@ export class LineBatchPass implements RenderPass {
 
   protected enabled = true;
 
-  constructor(name: string, maxVerts: number) {
+  constructor(name: string, maxVerts: number, shaderSource: string = defaultDebugLineShader) {
     this.name = name;
     this.maxVerts = maxVerts;
+    this.shaderSource = shaderSource;
     this.vertStaging = new Float32Array(maxVerts * 3);
     this.colorStaging = new Float32Array(maxVerts * 4);
+  }
+
+  /** Replace the WGSL source for this overlay pass before `setup()`. */
+  setShaderSource(shaderCode: string): void {
+    this.shaderSource = shaderCode;
   }
 
   setEnabled(enabled: boolean): void {
@@ -70,8 +76,8 @@ export class LineBatchPass implements RenderPass {
   }
 
   setup(device: GPUDevice, _resources: ResourcePool): void {
-    if (!LineBatchPass.SHADER_SOURCE) {
-      throw new Error('LineBatchPass.SHADER_SOURCE must be set before setup()');
+    if (!this.shaderSource) {
+      throw new Error('LineBatchPass shaderSource must be provided before setup()');
     }
 
     this.vertexBuffer = device.createBuffer({
@@ -99,7 +105,7 @@ export class LineBatchPass implements RenderPass {
       entries: [{ binding: 0, resource: { buffer: this.cameraBuffer } }],
     });
 
-    const module = device.createShaderModule({ code: LineBatchPass.SHADER_SOURCE });
+    const module = device.createShaderModule({ code: this.shaderSource });
     const format = navigator.gpu.getPreferredCanvasFormat();
     this.pipeline = device.createRenderPipeline({
       layout: device.createPipelineLayout({ bindGroupLayouts: [bindGroupLayout] }),
@@ -195,8 +201,8 @@ export class LineBatchPass implements RenderPass {
  * (8 f32 per line, RGBA already converted WASM-side) each frame.
  */
 export class DebugLinePass extends LineBatchPass {
-  constructor(maxLines = 8192) {
-    super('physics-debug', maxLines * 2);
+  constructor(maxLines = 8192, shaderSource: string = defaultDebugLineShader) {
+    super('physics-debug', maxLines * 2, shaderSource);
   }
 
   /** Expand 8-f32 line records into vertex + color staging buffers. */

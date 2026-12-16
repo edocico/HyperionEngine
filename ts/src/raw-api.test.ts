@@ -129,4 +129,17 @@ describe('RawAPI with id hooks (id reuse)', () => {
     (raw as any).setVisible(id, true);
     expect((p as any).setVisible).toHaveBeenCalledTimes(1);
   });
+
+  it('setActive forwards to producer for live entities and drops for dead entities (C1.5)', () => {
+    const p = mockProducer() as BackpressuredProducer & { setActive: ReturnType<typeof vi.fn> };
+    (p as any).setActive = vi.fn(() => true);
+    const live = new Set<number>();
+    const raw = new RawAPI(p, hooks(live));
+    const id = raw.spawn();
+    (raw as unknown as { setActive(id: number, active: boolean): void }).setActive(id, false);
+    expect(p.setActive).toHaveBeenCalledWith(id, false);
+    raw.despawn(id);
+    (raw as unknown as { setActive(id: number, active: boolean): void }).setActive(id, true);
+    expect(p.setActive).toHaveBeenCalledTimes(1);
+  });
 });

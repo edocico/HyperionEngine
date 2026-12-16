@@ -257,7 +257,12 @@ fn v5d_parent_to_unknown_id_is_rejected() {
 
 #[test]
 fn v6_out_of_range_entity_id_is_rejected_not_allocated() {
-    let bytes = [0x01u8, 0x80, 0x96, 0x98, 0x00, 0x00];
+    // v2 SpawnEntity for entity 10_000_000 (0x00989680): [cmd=1, flags=0, len=1 (u16 LE), id, payload=0, pad=0,0,0]
+    let bytes = [
+        0x01u8, 0x00, 0x01, 0x00,
+        0x80, 0x96, 0x98, 0x00,
+        0x00, 0x00, 0x00, 0x00,
+    ];
     let cmds = parse_commands(&bytes);
     let mut e = Engine::new();
     e.process_commands(&cmds);
@@ -295,13 +300,16 @@ fn v6c_highest_legal_id_still_works() {
 }
 
 #[test]
-fn v7_unknown_opcode_drops_rest_of_batch() {
+fn v7_unknown_opcode_resyncs_and_preserves_rest_of_batch() {
     let mut bytes = Vec::new();
-    bytes.extend_from_slice(&[0u8, 0, 0, 0, 0]);
-    bytes.extend_from_slice(&[200u8, 0, 0, 0, 0]);
-    bytes.extend_from_slice(&[0u8, 0, 0, 0, 0]);
+    // Noop v2 (8B)
+    bytes.extend_from_slice(&[0u8, 0, 0, 0, 0, 0, 0, 0]);
+    // Unknown opcode 200 with 4B payload (12B total)
+    bytes.extend_from_slice(&[200u8, 0, 4, 0, 0, 0, 0, 0, 1, 2, 3, 4]);
+    // Noop v2 (8B) -> recovered cleanly via v2 resync!
+    bytes.extend_from_slice(&[0u8, 0, 0, 0, 0, 0, 0, 0]);
     let cmds = parse_commands(&bytes);
-    assert_eq!(cmds.len(), 1, "everything after the bad byte is lost");
+    assert_eq!(cmds.len(), 2, "v2 framing resyncs past unknown opcode without losing later commands");
 }
 
 #[test]

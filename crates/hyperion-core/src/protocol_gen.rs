@@ -7,9 +7,15 @@ pub const DEFAULT_PHYSICS_UNITS_PER_METER: f32 = 1.0;
 pub const DEFAULT_PHYSICS_GRAVITY_X: f32 = 0.0;
 pub const DEFAULT_PHYSICS_GRAVITY_Y: f32 = -9.81;
 
+pub const PROTOCOL_VERSION: u32 = 2;
 pub const RING_HEADER_SIZE: usize = 32;
-pub const RING_DEFAULT_CAPACITY: usize = 65536;
+pub const RING_DEFAULT_CAPACITY: usize = 2097152;
 pub const RING_MIN_CAPACITY: usize = 64;
+pub const CMD_HEADER_SIZE: usize = 8;
+pub const CMD_ALIGNMENT: usize = 4;
+pub const CMD_FLAG_BATCH_CONT: u8 = 0x01;
+pub const PLUGIN_OPCODE_MIN: u8 = 64;
+pub const PLUGIN_OPCODE_MAX: u8 = 127;
 
 pub const MAX_EXTERNAL_ID: u32 = 1_048_575;
 pub const MAX_GPU_ENTITIES: usize = 100_000;
@@ -81,10 +87,11 @@ pub enum CommandType {
     CreateSegmentCollider = 59,
     ResetForces = 60,
     AddTorque = 61,
+    SetActive = 62,
 }
 
 /// One past the highest `CommandType` discriminant.
-pub const MAX_COMMAND_TYPE: u8 = 62;
+pub const MAX_COMMAND_TYPE: u8 = 63;
 
 impl CommandType {
     /// Try to convert a raw byte into a `CommandType`.
@@ -152,6 +159,7 @@ impl CommandType {
             59 => Some(Self::CreateSegmentCollider),
             60 => Some(Self::ResetForces),
             61 => Some(Self::AddTorque),
+            62 => Some(Self::SetActive),
             _ => None,
         }
     }
@@ -221,6 +229,7 @@ impl CommandType {
             Self::CreateSegmentCollider => 16,
             Self::ResetForces => 0,
             Self::AddTorque => 4,
+            Self::SetActive => 1,
         }
     }
 

@@ -236,3 +236,43 @@ describe('ImmediateState — a shadow without z (2D entities)', () => {
     expect(Array.from(bounds)).toEqual([1, 2, 3, 1.5, 4, 5, -6, 2.5]);
   });
 });
+
+describe('ImmediateState 2.0 (C1.5)', () => {
+  it('propagates parent override delta to children, saves/restores full mat4, expires by tick, and emits deduplicated extraScatterSlots', () => {
+    const imm = new ImmediateState() as any;
+    const transforms = new Float32Array(2 * 16);
+    // Parent slot 0 at (10, 0, 0), child slot 1 at (15, 2, 0) (relative offset (5, 2, 0))
+    transforms[0] = 1; transforms[5] = 1; transforms[10] = 1; transforms[15] = 1;
+    transforms[12] = 10; transforms[13] = 0; transforms[14] = 0;
+    transforms[16 + 0] = 1; transforms[16 + 5] = 1; transforms[16 + 10] = 1; transforms[16 + 15] = 1;
+    transforms[16 + 12] = 15; transforms[16 + 13] = 2; transforms[16 + 14] = 0;
+    const bounds = new Float32Array([10, 0, 0, 1, 15, 2, 0, 1]);
+    const entityIds = new Uint32Array([100, 101]);
+
+    imm.setParent(101, 100);
+    imm.setTransform(100, { x: 20, y: 0, z: 0, scaleX: 2, scaleY: 2, expiresAtTick: 5 });
+
+    const patched = imm.patchAndCapture(transforms, bounds, entityIds, 2, 1);
+    expect(patched).toBe(true);
+    expect(transforms[12]).toBe(20);
+    // Child rotated/scaled around parent pivot (10 -> 20, rel x=5 scaled 2x -> 10 => world x = 30, y = 4)
+    expect(transforms[16 + 12]).toBeCloseTo(30, 5);
+    expect(transforms[16 + 13]).toBeCloseTo(4, 5);
+
+    const extraActive = imm.collectExtraScatterSlots() as Uint32Array;
+    expect(Array.from(extraActive)).toEqual([0, 1]);
+
+    imm.restore(transforms, bounds);
+    expect(transforms[12]).toBe(10);
+    expect(transforms[16 + 12]).toBe(15);
+
+    // Tick 5 auto-expires override; first unpatched frame still includes previously touched slots [0, 1]
+    const expiredCount = imm.pruneExpired(5);
+    expect(expiredCount).toBe(1);
+    expect(imm.patchAndCapture(transforms, bounds, entityIds, 2, 1)).toBe(false);
+    const extraAfterClear = imm.collectExtraScatterSlots() as Uint32Array;
+    expect(Array.from(extraAfterClear)).toEqual([0, 1]);
+    // Steady frame after that emits 0 extra slots
+    expect(imm.collectExtraScatterSlots().length).toBe(0);
+  });
+});

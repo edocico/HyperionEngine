@@ -87,6 +87,10 @@ export class RawAPI {
     if (this.live(id)) this.producer.setVisible(id, visible);
   }
 
+  setActive(id: number, active: boolean): void {
+    if (this.live(id)) this.producer.setActive(id, active);
+  }
+
   private live(id: number): boolean {
     if (this.ids.isLive(id)) return true;
     if (!this.warnedDropped && typeof __DEV__ !== 'undefined' && __DEV__) {

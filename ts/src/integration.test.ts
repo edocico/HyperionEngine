@@ -16,14 +16,14 @@ describe("Integration: Ring Buffer Protocol", () => {
     const header = new Int32Array(sab, 0, 4);
     const writeHead = Atomics.load(header, 0);
 
-    // spawn: 6 bytes (1 cmd + 4 id + 1 payload) + setPosition: 17 bytes + despawn: 5 bytes = 28
-    expect(writeHead).toBe(28);
+    // spawn: 12 B (8 header + 4 padded) + setPosition: 20 B (8 + 12) + despawn: 8 B = 40
+    expect(writeHead).toBe(40);
 
-    // Verify the data region has correct command bytes.
+    // Verify the data region has correct v2 command bytes.
     const data = new Uint8Array(sab, 32);
     expect(data[0]).toBe(CommandType.SpawnEntity);
-    expect(data[6]).toBe(CommandType.SetPosition);   // offset 6 (after 6-byte spawn)
-    expect(data[23]).toBe(CommandType.DespawnEntity); // offset 23 (6 + 17)
+    expect(data[12]).toBe(CommandType.SetPosition);   // offset 12 (after 12-byte spawn)
+    expect(data[32]).toBe(CommandType.DespawnEntity); // offset 32 (12 + 20)
   });
 });
 
@@ -32,27 +32,27 @@ describe("Integration: Texture Layer Index Pipeline", () => {
     const sab = new SharedArrayBuffer(32 + 128);
     const rb = new RingBufferProducer(sab);
 
-    rb.spawnEntity(0);                           // 6 bytes (1 cmd + 4 id + 1 payload)
-    rb.setTextureLayer(0, (2 << 16) | 42);      // 9 bytes
+    rb.spawnEntity(0);                           // 12 bytes
+    rb.setTextureLayer(0, (2 << 16) | 42);      // 12 bytes
 
     const header = new Int32Array(sab, 0, 4);
     const writeHead = Atomics.load(header, 0);
-    expect(writeHead).toBe(15); // 6 + 9
+    expect(writeHead).toBe(24); // 12 + 12
 
     const data = new Uint8Array(sab, 32, 128);
 
     // SpawnEntity at offset 0
     expect(data[0]).toBe(1);
 
-    // SetTextureLayer at offset 6 (after 6-byte spawn)
-    expect(data[6]).toBe(7); // CommandType.SetTextureLayer
+    // SetTextureLayer at offset 12 (after 12-byte spawn)
+    expect(data[12]).toBe(7); // CommandType.SetTextureLayer
 
-    // Entity ID = 0 at offset 7-10
-    const entityId = data[7] | (data[8] << 8) | (data[9] << 16) | (data[10] << 24);
+    // Entity ID = 0 at offset 16..19
+    const entityId = data[16] | (data[17] << 8) | (data[18] << 16) | (data[19] << 24);
     expect(entityId).toBe(0);
 
-    // Packed value at offset 11-14
-    const packed = data[11] | (data[12] << 8) | (data[13] << 16) | (data[14] << 24);
+    // Packed value at offset 20..23
+    const packed = data[20] | (data[21] << 8) | (data[22] << 16) | (data[23] << 24);
     expect(packed).toBe((2 << 16) | 42);
   });
 

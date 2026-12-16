@@ -16,9 +16,6 @@ const PARAMS_SIZE = 16;
  * ping-pong `r32uint` target at binding 1.
  */
 export class SdfChainStage {
-  /** WGSL shader source (`sdf-jfa.wgsl`). Set before calling `setup()`. */
-  static SHADER_SOURCE = '';
-
   /** Passes in the chain for a target whose larger side is `maxDim` texels. */
   static chainLength(maxDim: number): number {
     return 1 + jfaIterationsForDimension(maxDim);
@@ -43,9 +40,11 @@ export class SdfChainStage {
   private readonly bindGroups = new Map<number, { group: GPUBindGroup; input: GPUTextureView }>();
   private device: GPUDevice | null = null;
 
+  constructor(private readonly shaderSource: string = '') {}
+
   setup(device: GPUDevice, _resources: ResourcePool): void {
-    if (!SdfChainStage.SHADER_SOURCE) {
-      throw new Error('SdfChainStage.SHADER_SOURCE must be set before setup()');
+    if (!this.shaderSource) {
+      throw new Error('SdfChainStage shaderSource must be provided before setup()');
     }
     this.device = device;
     this.loadLayout = device.createBindGroupLayout({
@@ -60,7 +59,7 @@ export class SdfChainStage {
         { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', minBindingSize: PARAMS_SIZE } },
       ],
     });
-    const module = device.createShaderModule({ code: SdfChainStage.SHADER_SOURCE });
+    const module = device.createShaderModule({ code: this.shaderSource });
     this.loadPipeline = device.createRenderPipeline({
       layout: device.createPipelineLayout({ bindGroupLayouts: [this.loadLayout] }),
       vertex: { module, entryPoint: 'vs_main' },

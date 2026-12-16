@@ -74,47 +74,41 @@ describe('FinalCompositePass (FXAATonemapPass)', () => {
   it('declares minBindingSize 16, packs 16B FxaaParams, and configures fxaa/tonemapping', () => {
     const { device, encoder, bgls, writes } = makeCompositeDevice();
     try {
-      const saved = FinalCompositePass.SHADER_SOURCE;
-      FinalCompositePass.SHADER_SOURCE = 'stub';
-      try {
-        const pass = new FinalCompositePass();
-        const pool = {
-          getTextureView: (n: string) => ({ name: n }),
-        } as unknown as ResourcePool;
-        pass.setup(device, pool);
+      const pass = new FinalCompositePass('stub');
+      const pool = {
+        getTextureView: (n: string) => ({ name: n }),
+      } as unknown as ResourcePool;
+      pass.setup(device, pool);
 
-        const entries = [...bgls[0].entries];
-        const ubEntry = entries.find((e) => e.binding === 2)!;
-        expect(ubEntry.buffer?.minBindingSize).toBe(16);
+      const entries = [...bgls[0].entries];
+      const ubEntry = entries.find((e) => e.binding === 2)!;
+      expect(ubEntry.buffer?.minBindingSize).toBe(16);
 
-        // Default: fxaa on (1), tonemap none (0)
-        pass.prepare(device, { canvasWidth: 800, canvasHeight: 600 } as FrameState);
-        let f32 = new Float32Array(writes.at(-1)!.data);
-        let u32 = new Uint32Array(writes.at(-1)!.data);
-        expect(f32[0]).toBeCloseTo(1 / 800);
-        expect(f32[1]).toBeCloseTo(1 / 600);
-        expect(u32[2]).toBe(0);
-        expect(u32[3]).toBe(1);
+      // Default: fxaa on (1), tonemap none (0)
+      pass.prepare(device, { canvasWidth: 800, canvasHeight: 600 } as FrameState);
+      let f32 = new Float32Array(writes.at(-1)!.data);
+      let u32 = new Uint32Array(writes.at(-1)!.data);
+      expect(f32[0]).toBeCloseTo(1 / 800);
+      expect(f32[1]).toBeCloseTo(1 / 600);
+      expect(u32[2]).toBe(0);
+      expect(u32[3]).toBe(1);
 
-        pass.configure({ fxaa: false, tonemapping: 'aces' });
-        pass.prepare(device, { canvasWidth: 1000, canvasHeight: 500 } as FrameState);
-        pass.execute(encoder, { canvasWidth: 1000, canvasHeight: 500 } as FrameState, pool);
-        f32 = new Float32Array(writes.at(-1)!.data);
-        u32 = new Uint32Array(writes.at(-1)!.data);
-        expect(f32[0]).toBeCloseTo(1 / 1000);
-        expect(f32[1]).toBeCloseTo(1 / 500);
-        expect(u32[2]).toBe(2);
-        expect(u32[3]).toBe(0);
+      pass.configure({ fxaa: false, tonemapping: 'aces' });
+      pass.prepare(device, { canvasWidth: 1000, canvasHeight: 500 } as FrameState);
+      pass.execute(encoder, { canvasWidth: 1000, canvasHeight: 500 } as FrameState, pool);
+      f32 = new Float32Array(writes.at(-1)!.data);
+      u32 = new Uint32Array(writes.at(-1)!.data);
+      expect(f32[0]).toBeCloseTo(1 / 1000);
+      expect(f32[1]).toBeCloseTo(1 / 500);
+      expect(u32[2]).toBe(2);
+      expect(u32[3]).toBe(0);
 
-        pass.setTonemapMode(1);
-        pass.setFxaaEnabled(true);
-        pass.prepare(device, { canvasWidth: 1000, canvasHeight: 500 } as FrameState);
-        u32 = new Uint32Array(writes.at(-1)!.data);
-        expect(u32[2]).toBe(1);
-        expect(u32[3]).toBe(1);
-      } finally {
-        FinalCompositePass.SHADER_SOURCE = saved;
-      }
+      pass.setTonemapMode(1);
+      pass.setFxaaEnabled(true);
+      pass.prepare(device, { canvasWidth: 1000, canvasHeight: 500 } as FrameState);
+      u32 = new Uint32Array(writes.at(-1)!.data);
+      expect(u32[2]).toBe(1);
+      expect(u32[3]).toBe(1);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -123,30 +117,24 @@ describe('FinalCompositePass (FXAATonemapPass)', () => {
   it('caches BindGroup across frames with unchanged scene-hdr view and invalidates on view change', () => {
     const { device, encoder, bindGroups } = makeCompositeDevice();
     try {
-      const saved = FinalCompositePass.SHADER_SOURCE;
-      FinalCompositePass.SHADER_SOURCE = 'stub';
-      try {
-        const pass = new FinalCompositePass();
-        let sceneHdrView = { id: 'hdr-1' };
-        const swapView = { id: 'swap-1' };
-        const pool = {
-          getTextureView: (n: string) => (n === 'scene-hdr' ? sceneHdrView : swapView),
-        } as unknown as ResourcePool;
+      const pass = new FinalCompositePass('stub');
+      let sceneHdrView = { id: 'hdr-1' };
+      const swapView = { id: 'swap-1' };
+      const pool = {
+        getTextureView: (n: string) => (n === 'scene-hdr' ? sceneHdrView : swapView),
+      } as unknown as ResourcePool;
 
-        pass.setup(device, pool);
-        const frame = { canvasWidth: 800, canvasHeight: 600 } as FrameState;
-        pass.execute(encoder, frame, pool);
-        pass.execute(encoder, frame, pool);
-        expect(bindGroups).toHaveLength(1);
+      pass.setup(device, pool);
+      const frame = { canvasWidth: 800, canvasHeight: 600 } as FrameState;
+      pass.execute(encoder, frame, pool);
+      pass.execute(encoder, frame, pool);
+      expect(bindGroups).toHaveLength(1);
 
-        // Resize recreates scene-hdr -> new view forces bindGroup rebuild
-        sceneHdrView = { id: 'hdr-2' };
-        pass.execute(encoder, frame, pool);
-        pass.execute(encoder, frame, pool);
-        expect(bindGroups).toHaveLength(2);
-      } finally {
-        FinalCompositePass.SHADER_SOURCE = saved;
-      }
+      // Resize recreates scene-hdr -> new view forces bindGroup rebuild
+      sceneHdrView = { id: 'hdr-2' };
+      pass.execute(encoder, frame, pool);
+      pass.execute(encoder, frame, pool);
+      expect(bindGroups).toHaveLength(2);
     } finally {
       vi.unstubAllGlobals();
     }

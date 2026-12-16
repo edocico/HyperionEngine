@@ -1,76 +1,66 @@
 //! Verification of ring buffer + dirty tracker edge cases. NOT part of the project.
 
 use hyperion_core::engine::Engine;
-use hyperion_core::ring_buffer::{Command, CommandType, RingBufferConsumer};
+use hyperion_core::ring_buffer::{Command, CommandType, for_each_v2_record};
 use hyperion_core::store::HyperionStore;
 
-const HDR: usize = 32;
+// R1 — v2 streaming parser resynchronises cleanly past an unknown opcode without losing later commands.
+#[test]
+fn r1_streaming_parser_resyncs_after_an_unknown_opcode() {
+    let mut data = vec![
+        200u8, 0, 4, 0, 0, 0, 0, 0, 1, 2, 3, 4, // unknown opcode (12B)
+        0u8, 0, 0, 0, 0, 0, 0, 0,               // Noop v2 (8B)
+    ];
+    let mut cmds = Vec::new();
+    let (consumed, dropped, rejected) = for_each_v2_record(&data, |opt, _flags| {
+        if let Some(c) = opt {
+            cmds.push(c);
+        }
+    });
+    assert_eq!(consumed, data.len());
+    assert_eq!(dropped, 12);
+    assert_eq!(rejected, 1);
+    assert_eq!(cmds.len(), 1);
 
-fn mkbuf(capacity: usize, write_head: u32, data: &[u8]) -> (Vec<u8>, usize) {
-    let mut buf = vec![0u8; HDR + capacity];
-    buf[0..4].copy_from_slice(&write_head.to_le_bytes());
-    buf[8..12].copy_from_slice(&(capacity as u32).to_le_bytes());
-    buf[HDR..HDR + data.len()].copy_from_slice(data);
-    (buf, capacity)
+    // Subsequent valid record still decodes cleanly
+    data.extend_from_slice(&[0u8, 0, 0, 0, 0, 0, 0, 0]);
+    cmds.clear();
+    let (c2, d2, _) = for_each_v2_record(&data, |opt, _| {
+        if let Some(c) = opt {
+            cmds.push(c);
+        }
+    });
+    assert_eq!(c2, data.len());
+    assert_eq!(d2, 12);
+    assert_eq!(cmds.len(), 2);
 }
 
-// R1 — an unknown opcode must resynchronise, not park the consumer forever
-// (audit 2026-07, P2-2).
+// R2 — empty and short (< 8B header) slices never panic and consume zero bytes cleanly.
 #[test]
-fn r1_drain_resyncs_after_an_unknown_opcode() {
-    let data = [200u8, 0, 0, 0, 0, 0, 0, 0, 0, 0]; // unknown opcode then a Noop
-    let (mut buf, cap) = mkbuf(64, 10, &data);
-    let mut c = unsafe { RingBufferConsumer::new(buf.as_mut_ptr(), cap) };
-    let a = c.drain().len();
-    println!("R1 first drain: {a} commands, dropped {} bytes, available now {}",
-        c.dropped_bytes(), c.available());
-    assert_eq!(c.available(), 0, "the consumer must resynchronise to write_head");
-    assert_eq!(c.dropped_bytes(), 10, "and report exactly what it discarded");
-
-    // The stream keeps working afterwards.
-    let good = [0u8, 0, 0, 0, 0]; // Noop
-    buf[32 + 10..32 + 15].copy_from_slice(&good);
-    buf[0..4].copy_from_slice(&15u32.to_le_bytes()); // advance write_head
-    assert_eq!(c.drain().len(), 1, "later commands must still be delivered");
+fn r2_empty_and_short_header_slices_are_safe() {
+    let mut called = 0;
+    assert_eq!(for_each_v2_record(&[], |_, _| called += 1), (0, 0, 0));
+    assert_eq!(for_each_v2_record(&[1, 0, 1, 0], |_, _| called += 1), (0, 0, 0));
+    assert_eq!(called, 0);
 }
 
-// R2 — a zero capacity must be rejected, not divide by zero (WASM trap).
+// R3 — truncated trailing payload stops at the boundary without counting as dropped bytes.
 #[test]
-fn r2_zero_capacity_is_rejected() {
-    let (mut buf, _) = mkbuf(0, 5, &[]);
-    let mut c = unsafe { RingBufferConsumer::new(buf.as_mut_ptr(), 0) };
-    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| c.drain()));
-    println!("R2 drain with capacity 0 panicked = {}", r.is_err());
-    assert!(r.is_ok(), "capacity 0 must not trap the worker");
-    assert!(r.unwrap().is_empty());
-}
-
-// A write_head past the end of the ring used to make drain() spin forever,
-// filling an unbounded Vec (audit 2026-07, P2-2).
-#[test]
-fn r2b_out_of_range_write_head_is_rejected() {
-    let (mut buf, cap) = mkbuf(64, 74, &[0u8; 64]);
-    let mut c = unsafe { RingBufferConsumer::new(buf.as_mut_ptr(), cap) };
-    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let cmds = c.drain();
-    done.store(true, std::sync::atomic::Ordering::SeqCst);
-    println!("R2b drain with write_head 74 > capacity 64 -> {} commands", cmds.len());
-    assert!(cmds.is_empty(), "an inconsistent header must yield nothing, not hang");
-}
-
-// R3 — available() cannot distinguish full from empty
-#[test]
-fn r3_full_reads_as_empty() {
-    let (mut buf, cap) = mkbuf(16, 16, &[0u8; 16]);
-    // write_head == capacity, read_head == 0 -> 16 bytes pending
-    let c = unsafe { RingBufferConsumer::new(buf.as_mut_ptr(), cap) };
-    println!("R3 available with wh=16 cap=16 -> {}", c.available());
-    // and the wrapped form wh=0 (producer wrote exactly `capacity` bytes) reads as empty
-    let (mut buf2, cap2) = mkbuf(16, 0, &[0u8; 16]);
-    let c2 = unsafe { RingBufferConsumer::new(buf2.as_mut_ptr(), cap2) };
-    println!("R3 available with wh=0 (buffer exactly full) -> {}", c2.available());
-    assert_eq!(c2.available(), 0,
-        "R3 CONFIRMED: a exactly-full buffer is indistinguishable from empty; usable size is cap-1");
+fn r3_truncated_trailing_payload_stops_without_drop() {
+    let data = [
+        0u8, 0, 0, 0, 0, 0, 0, 0, // complete Noop (8B)
+        3u8, 0, 12, 0, 1, 0, 0, 0, 0, 0, 0, 0, // SetPosition missing last 8B of payload
+    ];
+    let mut count = 0;
+    let (consumed, dropped, rejected) = for_each_v2_record(&data, |opt, _| {
+        if opt.is_some() {
+            count += 1;
+        }
+    });
+    assert_eq!(count, 1);
+    assert_eq!(consumed, 8);
+    assert_eq!(dropped, 0);
+    assert_eq!(rejected, 0);
 }
 
 #[test]

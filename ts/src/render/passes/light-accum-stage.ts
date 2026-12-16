@@ -85,9 +85,6 @@ const MAX_SHADOW_STEPS = 0x3fffffff;
  * is wound clockwise (spriteAxes).
  */
 export class LightAccumStage {
-  /** WGSL shader source (`light-accum.wgsl`). Set before calling `setup()`. */
-  static SHADER_SOURCE = '';
-
   private pipeline: GPURenderPipeline | null = null;
   private bindGroupLayout: GPUBindGroupLayout | null = null;
   private uniformBuffer: GPUBuffer | null = null;
@@ -110,9 +107,11 @@ export class LightAccumStage {
   private tierBinding: TextureTierBinding | null = null;
   private device: GPUDevice | null = null;
 
+  constructor(private readonly shaderSource: string = '') {}
+
   setup(device: GPUDevice, resources: ResourcePool): void {
-    if (!LightAccumStage.SHADER_SOURCE) {
-      throw new Error('LightAccumStage.SHADER_SOURCE must be set before setup()');
+    if (!this.shaderSource) {
+      throw new Error('LightAccumStage shaderSource must be provided before setup()');
     }
     this.device = device;
 
@@ -156,7 +155,7 @@ export class LightAccumStage {
     // Group 1: the prelude's texture-tier layout, created after group 0.
     const tierLayout = device.createBindGroupLayout({ entries: textureTierLayoutEntries() });
 
-    const module = device.createShaderModule({ code: LightAccumStage.SHADER_SOURCE });
+    const module = device.createShaderModule({ code: this.shaderSource });
     this.pipeline = device.createRenderPipeline({
       layout: device.createPipelineLayout({ bindGroupLayouts: [this.bindGroupLayout, tierLayout] }),
       vertex: {

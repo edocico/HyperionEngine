@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { CommandTapeRecorder } from './command-tape';
+import { CommandTapeRecorder, deserializeCommandTape } from './command-tape';
 import type { TapeEntry } from './command-tape';
 
 function entry(tick: number, type: number, entityId: number): TapeEntry {
@@ -11,7 +11,7 @@ describe('CommandTapeRecorder', () => {
     const rec = new CommandTapeRecorder({ maxEntries: 100 });
     rec.record(entry(5, 3, 42));
     const tape = rec.stop();
-    expect(tape.version).toBe(1);
+    expect(tape.version).toBe(2);
     expect(tape.tickRate).toBeCloseTo(1 / 60);
     expect(tape.entries).toHaveLength(1);
     expect(tape.entries[0].tick).toBe(5);
@@ -93,5 +93,25 @@ describe('CommandTapeRecorder', () => {
     expect(stamped.tickRate).toBeCloseTo(1 / 120);
     expect(stamped.wasmFeatures).toEqual({ physics2d: true, devTools: false, physicsDebug: true });
     expect(stamped.physicsConfig).toEqual({ unitsPerMeter: 10, gravity: { x: 0, y: -98.1 } });
+  });
+
+  it('records version 2 tapes and deserializeCommandTape accepts both v1 and v2 JSON (C1.3)', () => {
+    const rec = new CommandTapeRecorder({ maxEntries: 10 });
+    rec.record(entry(0, 1, 7));
+    const v2 = rec.stop();
+    expect(v2.version).toBe(2);
+
+    const parsedV2 = deserializeCommandTape(JSON.stringify(v2));
+    expect(parsedV2.version).toBe(2);
+    expect(parsedV2.entries).toHaveLength(1);
+
+    const legacyV1 = {
+      version: 1,
+      tickRate: 1 / 60,
+      entries: [{ tick: 0, timestamp: 0, type: 1, entityId: 7, payload: [1] }],
+    };
+    const parsedV1 = deserializeCommandTape(JSON.stringify(legacyV1));
+    expect(parsedV1.version).toBe(1);
+    expect(parsedV1.entries[0].payload).toEqual(new Uint8Array([1]));
   });
 });

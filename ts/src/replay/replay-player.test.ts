@@ -53,17 +53,18 @@ describe('ReplayPlayer', () => {
     expect(update).toHaveBeenCalledWith(1 / 60);
   });
 
-  it('serializes commands as binary [type:u8][entityId:u32 LE][payload]', () => {
+  it('serializes commands as binary v2 [type:u8][flags:u8][len:u16 LE][entityId:u32 LE][payload padded 4B]', () => {
     const pushCommands = vi.fn();
     const tape = makeTape([entry(0, 1, 42, [0])]); // SpawnEntity with 1 byte payload (0=3D)
     const player = new ReplayPlayer(tape, { reset: vi.fn(), update: vi.fn(), pushCommands });
     player.replayAll();
     const data: Uint8Array = pushCommands.mock.calls[0][0];
-    expect(data.length).toBe(6); // 1 cmd + 4 entity_id + 1 payload
+    expect(data.length).toBe(12); // 8B v2 header + 1B payload padded to 4B
     expect(data[0]).toBe(1); // CommandType.SpawnEntity
     const dv = new DataView(data.buffer, data.byteOffset);
-    expect(dv.getUint32(1, true)).toBe(42);
-    expect(data[5]).toBe(0); // 3D flag
+    expect(dv.getUint16(2, true)).toBe(1);
+    expect(dv.getUint32(4, true)).toBe(42);
+    expect(data[8]).toBe(0); // 3D flag
   });
 
   it('handles empty tape without error', () => {

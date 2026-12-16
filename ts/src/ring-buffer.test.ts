@@ -39,9 +39,10 @@ describe("RingBufferProducer", () => {
     const ok = rb.spawnEntity(42);
     expect(ok).toBe(true);
     expect(readByte(sab, 0)).toBe(CommandType.SpawnEntity);
-    expect(readU32LE(sab, 1)).toBe(42);
-    expect(readByte(sab, 5)).toBe(0); // 3D flag
-    expect(getWriteHead(sab)).toBe(6); // 1 cmd + 4 entity_id + 1 payload
+    expect(new DataView(sab, HEADER_SIZE).getUint16(2, true)).toBe(1);
+    expect(readU32LE(sab, 4)).toBe(42);
+    expect(readByte(sab, 8)).toBe(0); // 3D flag
+    expect(getWriteHead(sab)).toBe(12); // 8B v2 header + 1B payload padded to 4B
   });
 
   it("writes a spawn command with 2D flag", () => {
@@ -50,9 +51,9 @@ describe("RingBufferProducer", () => {
     const ok = rb.spawnEntity(7, true);
     expect(ok).toBe(true);
     expect(readByte(sab, 0)).toBe(CommandType.SpawnEntity);
-    expect(readU32LE(sab, 1)).toBe(7);
-    expect(readByte(sab, 5)).toBe(1); // 2D flag
-    expect(getWriteHead(sab)).toBe(6);
+    expect(readU32LE(sab, 4)).toBe(7);
+    expect(readByte(sab, 8)).toBe(1); // 2D flag
+    expect(getWriteHead(sab)).toBe(12);
   });
 
   it("writes a position command with f32 payload", () => {
@@ -61,11 +62,11 @@ describe("RingBufferProducer", () => {
     const ok = rb.setPosition(7, 1.0, 2.0, 3.0);
     expect(ok).toBe(true);
     expect(readByte(sab, 0)).toBe(CommandType.SetPosition);
-    expect(readU32LE(sab, 1)).toBe(7);
-    expect(readF32LE(sab, 5)).toBeCloseTo(1.0);
-    expect(readF32LE(sab, 9)).toBeCloseTo(2.0);
-    expect(readF32LE(sab, 13)).toBeCloseTo(3.0);
-    expect(getWriteHead(sab)).toBe(17);
+    expect(readU32LE(sab, 4)).toBe(7);
+    expect(readF32LE(sab, 8)).toBeCloseTo(1.0);
+    expect(readF32LE(sab, 12)).toBeCloseTo(2.0);
+    expect(readF32LE(sab, 16)).toBeCloseTo(3.0);
+    expect(getWriteHead(sab)).toBe(20);
   });
 
   it("returns false when buffer is full", () => {
@@ -101,10 +102,10 @@ describe("RingBufferProducer", () => {
   it("writes multiple commands sequentially", () => {
     const sab = makeBuffer();
     const rb = new RingBufferProducer(sab);
-    rb.spawnEntity(1);     // 6 bytes (1 cmd + 4 id + 1 payload)
-    rb.spawnEntity(2);     // 6 bytes
-    rb.despawnEntity(3);   // 5 bytes (no payload)
-    expect(getWriteHead(sab)).toBe(17); // 6 + 6 + 5
+    rb.spawnEntity(1);     // 12 bytes (8 header + 4 padded)
+    rb.spawnEntity(2);     // 12 bytes
+    rb.despawnEntity(3);   // 8 bytes (no payload)
+    expect(getWriteHead(sab)).toBe(32); // 12 + 12 + 8
   });
 
   it("writes SetTextureLayer command with u32 payload", () => {
@@ -115,21 +116,21 @@ describe("RingBufferProducer", () => {
     const ok = rb.setTextureLayer(5, packed);
     expect(ok).toBe(true);
 
-    // Message: 1 (cmd) + 4 (entity_id) + 4 (u32 payload) = 9 bytes
+    // Message: 8 (header) + 4 (u32 payload) = 12 bytes
     const header = new Int32Array(sab, 0, 4);
     const writeHead = Atomics.load(header, 0);
-    expect(writeHead).toBe(9);
+    expect(writeHead).toBe(12);
 
-    // Verify command type
     const data = new Uint8Array(sab, HEADER_SIZE, 128);
     expect(data[0]).toBe(7); // CommandType.SetTextureLayer
+    expect(data[2] | (data[3] << 8)).toBe(4);
 
     // Verify entity ID = 5
-    const entityId = data[1] | (data[2] << 8) | (data[3] << 16) | (data[4] << 24);
+    const entityId = data[4] | (data[5] << 8) | (data[6] << 16) | (data[7] << 24);
     expect(entityId).toBe(5);
 
     // Verify packed payload
-    const payload = data[5] | (data[6] << 8) | (data[7] << 16) | (data[8] << 24);
+    const payload = data[8] | (data[9] << 8) | (data[10] << 16) | (data[11] << 24);
     expect(payload).toBe(packed);
   });
 
@@ -145,10 +146,10 @@ describe("RingBufferProducer", () => {
     const ok = rb.setMeshHandle(1, 42);
     expect(ok).toBe(true);
 
-    expect(getWriteHead(sab)).toBe(9); // 1 cmd + 4 entity_id + 4 payload
+    expect(getWriteHead(sab)).toBe(12); // 8 header + 4 payload
     expect(readByte(sab, 0)).toBe(CommandType.SetMeshHandle);
-    expect(readU32LE(sab, 1)).toBe(1); // entity ID
-    expect(readU32LE(sab, 5)).toBe(42); // mesh handle
+    expect(readU32LE(sab, 4)).toBe(1); // entity ID
+    expect(readU32LE(sab, 8)).toBe(42); // mesh handle
   });
 
   it("writes SetRenderPrimitive command with u32 payload", () => {
@@ -157,10 +158,10 @@ describe("RingBufferProducer", () => {
     const ok = rb.setRenderPrimitive(1, 2);
     expect(ok).toBe(true);
 
-    expect(getWriteHead(sab)).toBe(9);
+    expect(getWriteHead(sab)).toBe(12);
     expect(readByte(sab, 0)).toBe(CommandType.SetRenderPrimitive);
-    expect(readU32LE(sab, 1)).toBe(1); // entity ID
-    expect(readU32LE(sab, 5)).toBe(2); // render primitive
+    expect(readU32LE(sab, 4)).toBe(1); // entity ID
+    expect(readU32LE(sab, 8)).toBe(2); // render primitive
   });
 
   it("should detect little-endian platform", () => {
@@ -174,73 +175,61 @@ describe("RingBufferProducer", () => {
     // Write position command (uses f32 payload fast path)
     rb.setPosition(42, 1.5, 2.5, 3.5);
 
-    // Verify bytes are correct little-endian encoding
     const data = new Uint8Array(sab, HEADER_SIZE);
     expect(data[0]).toBe(CommandType.SetPosition); // cmd
 
     // entity_id = 42 in LE
-    const entityId = data[1] | (data[2] << 8) | (data[3] << 16) | (data[4] << 24);
+    const entityId = data[4] | (data[5] << 8) | (data[6] << 16) | (data[7] << 24);
     expect(entityId).toBe(42);
 
     // f32 payload
     const view = new DataView(sab, HEADER_SIZE);
-    expect(view.getFloat32(5, true)).toBeCloseTo(1.5);
-    expect(view.getFloat32(9, true)).toBeCloseTo(2.5);
-    expect(view.getFloat32(13, true)).toBeCloseTo(3.5);
+    expect(view.getFloat32(8, true)).toBeCloseTo(1.5);
+    expect(view.getFloat32(12, true)).toBeCloseTo(2.5);
+    expect(view.getFloat32(16, true)).toBeCloseTo(3.5);
   });
 
   it("writes correctly when entity_id straddles the wrap boundary", () => {
     const cap = 32; // small capacity
     const sab = new SharedArrayBuffer(HEADER_SIZE + cap);
     const header = new Int32Array(sab, 0, 8);
-    // SpawnEntity is now 6 bytes: 1 cmd + 4 entity_id + 1 payload.
-    // Place writeHead at cap-4 = 28 so entity_id straddles the wrap.
-    // readHead = writeHead → freeSpace = cap - 1 = 31, enough for 6 bytes.
-    Atomics.store(header, 0, cap - 4); // writeHead = 28
-    Atomics.store(header, 1, cap - 4); // readHead = 28 (same: all space is "free")
+    // SpawnEntity v2 is 12 bytes. Place writeHead at cap-6 = 26 so entity_id at [30..32]+[0..2] straddles the wrap.
+    Atomics.store(header, 0, cap - 6);
+    Atomics.store(header, 1, cap - 6);
 
     const rb = new RingBufferProducer(sab);
     const ok = rb.spawnEntity(0xDEADBEEF);
     expect(ok).toBe(true);
 
-    // After write, writeHead = (28 + 6) % 32 = 2. readHead = 28.
-    // extractUnread: writeHead(2) < readHead(28) → wrap: data[28..32] + data[0..2] = 6 bytes
     const { bytes } = extractUnread(sab);
-    expect(bytes.length).toBe(6);
+    expect(bytes.length).toBe(12);
     expect(bytes[0]).toBe(CommandType.SpawnEntity);
-    const id = (bytes[1] | (bytes[2] << 8) | (bytes[3] << 16) | (bytes[4] << 24)) >>> 0;
+    const id = (bytes[4] | (bytes[5] << 8) | (bytes[6] << 16) | (bytes[7] << 24)) >>> 0;
     expect(id).toBe(0xDEADBEEF);
-    expect(bytes[5]).toBe(0); // 3D flag
+    expect(bytes[8]).toBe(0); // 3D flag
   });
 
   it("writes correctly when f32 payload straddles the wrap boundary", () => {
-    // Use a larger buffer so there's enough free space for a 17-byte command
     const cap = 64;
     const sab = new SharedArrayBuffer(HEADER_SIZE + cap);
     const header = new Int32Array(sab, 0, 8);
-    // setPosition: 1 cmd + 4 entity_id + 12 payload = 17 bytes
-    // writeHead = cap - 7 = 57: cmd@57, id@58-61, payload starts @62 (straddles at 62,63,0,1...)
-    // Set readHead = writeHead so extractUnread returns only the newly written bytes
-    Atomics.store(header, 0, cap - 7); // writeHead = 57
-    Atomics.store(header, 1, cap - 7); // readHead = 57
+    // setPosition v2 is 20 bytes: header@54..61, payload starts @62 (straddles at 62,63,0,1...)
+    Atomics.store(header, 0, cap - 10);
+    Atomics.store(header, 1, cap - 10);
 
     const rb = new RingBufferProducer(sab);
     const ok = rb.setPosition(1, 1.5, 2.5, 3.5);
     expect(ok).toBe(true);
 
-    // After write, writeHead = (57 + 17) % 64 = 10. readHead = 57.
-    // extractUnread: writeHead(10) < readHead(57) → wrap: data[57..64] + data[0..10] = 17 bytes
     const { bytes } = extractUnread(sab);
-    expect(bytes.length).toBe(17);
+    expect(bytes.length).toBe(20);
     expect(bytes[0]).toBe(CommandType.SetPosition);
 
-    // entity_id
-    const id = bytes[1] | (bytes[2] << 8) | (bytes[3] << 16) | (bytes[4] << 24);
+    const id = bytes[4] | (bytes[5] << 8) | (bytes[6] << 16) | (bytes[7] << 24);
     expect(id).toBe(1);
 
-    // f32 payload
     const payloadBuf = new ArrayBuffer(12);
-    new Uint8Array(payloadBuf).set(bytes.slice(5, 17));
+    new Uint8Array(payloadBuf).set(bytes.slice(8, 20));
     const view = new DataView(payloadBuf);
     expect(view.getFloat32(0, true)).toBeCloseTo(1.5);
     expect(view.getFloat32(4, true)).toBeCloseTo(2.5);
@@ -263,14 +252,14 @@ describe("RingBufferProducer", () => {
     expect(ok).toBe(true);
 
     const data = extractUnread(sab);
-    expect(data.bytes.byteLength).toBe(1 + 4 + 16); // cmd + entityId + 4xf32
+    expect(data.bytes.byteLength).toBe(8 + 16); // v2 header + 4xf32
     const view = new DataView(data.bytes.buffer, data.bytes.byteOffset);
     expect(view.getUint8(0)).toBe(11); // SetPrimParams0
-    expect(view.getUint32(1, true)).toBe(42);
-    expect(view.getFloat32(5, true)).toBeCloseTo(1.0);
-    expect(view.getFloat32(9, true)).toBeCloseTo(2.0);
-    expect(view.getFloat32(13, true)).toBeCloseTo(3.0);
-    expect(view.getFloat32(17, true)).toBeCloseTo(4.0);
+    expect(view.getUint32(4, true)).toBe(42);
+    expect(view.getFloat32(8, true)).toBeCloseTo(1.0);
+    expect(view.getFloat32(12, true)).toBeCloseTo(2.0);
+    expect(view.getFloat32(16, true)).toBeCloseTo(3.0);
+    expect(view.getFloat32(20, true)).toBeCloseTo(4.0);
   });
 
   it('should write and read SetPrimParams1 command', () => {
@@ -283,11 +272,11 @@ describe("RingBufferProducer", () => {
     const data = extractUnread(sab);
     const view = new DataView(data.bytes.buffer, data.bytes.byteOffset);
     expect(view.getUint8(0)).toBe(12); // SetPrimParams1
-    expect(view.getUint32(1, true)).toBe(42);
-    expect(view.getFloat32(5, true)).toBeCloseTo(5.0);
-    expect(view.getFloat32(9, true)).toBeCloseTo(6.0);
-    expect(view.getFloat32(13, true)).toBeCloseTo(7.0);
-    expect(view.getFloat32(17, true)).toBeCloseTo(8.0);
+    expect(view.getUint32(4, true)).toBe(42);
+    expect(view.getFloat32(8, true)).toBeCloseTo(5.0);
+    expect(view.getFloat32(12, true)).toBeCloseTo(6.0);
+    expect(view.getFloat32(16, true)).toBeCloseTo(7.0);
+    expect(view.getFloat32(20, true)).toBeCloseTo(8.0);
   });
 
   it('writes and reads SetListenerPosition command', () => {
@@ -301,13 +290,13 @@ describe("RingBufferProducer", () => {
     expect(result).toBe(true);
 
     const data = extractUnread(sab);
-    expect(data.bytes.byteLength).toBe(1 + 4 + 12); // cmd + entityId + 3xf32
+    expect(data.bytes.byteLength).toBe(8 + 12); // v2 header + 3xf32
     const view = new DataView(data.bytes.buffer, data.bytes.byteOffset);
     expect(view.getUint8(0)).toBe(13); // SetListenerPosition
-    expect(view.getUint32(1, true)).toBe(0); // sentinel entity ID
-    expect(view.getFloat32(5, true)).toBeCloseTo(1.5);
-    expect(view.getFloat32(9, true)).toBeCloseTo(2.5);
-    expect(view.getFloat32(13, true)).toBeCloseTo(3.5);
+    expect(view.getUint32(4, true)).toBe(0); // sentinel entity ID
+    expect(view.getFloat32(8, true)).toBeCloseTo(1.5);
+    expect(view.getFloat32(12, true)).toBeCloseTo(2.5);
+    expect(view.getFloat32(16, true)).toBeCloseTo(3.5);
   });
 });
 
@@ -402,12 +391,12 @@ describe('step 8b SetGravity command type', () => {
     const prod = new RingBufferProducer(sab);
     expect(prod.writeCommand(CommandType.SetGravity, 0, new Float32Array([1.5, -20]))).toBe(true);
     const { bytes } = extractUnread(sab);
-    expect(bytes.length).toBe(13);
+    expect(bytes.length).toBe(16);
     expect(bytes[0]).toBe(CommandType.SetGravity);
     const dv = new DataView(bytes.buffer, bytes.byteOffset);
-    expect(dv.getUint32(1, true)).toBe(0);
-    expect(dv.getFloat32(5, true)).toBeCloseTo(1.5);
-    expect(dv.getFloat32(9, true)).toBeCloseTo(-20);
+    expect(dv.getUint32(4, true)).toBe(0);
+    expect(dv.getFloat32(8, true)).toBeCloseTo(1.5);
+    expect(dv.getFloat32(12, true)).toBeCloseTo(-20);
   });
 
   it('declares CreateSegmentCollider at 59 with 16-byte payload (R6)', () => {
@@ -431,37 +420,37 @@ describe('step 8b task 9 extractUnread(sab, limit)', () => {
 
     expect(extractUnread(sab, 0).bytes.length).toBe(0);
 
-    // Frame 1 flush: one SpawnEntity(10) -> 6 bytes
+    // Frame 1 flush: one SpawnEntity(10) -> 12 bytes
     expect(prod.spawnEntity(10)).toBe(true);
     const head1 = (prod as unknown as { writeHead: number }).writeHead;
-    expect(head1).toBe(6);
+    expect(head1).toBe(12);
 
-    // Frame 2 flush happens before lagging worker processes tick 1: SpawnEntity(20) -> +6 bytes
+    // Frame 2 flush happens before lagging worker processes tick 1: SpawnEntity(20) -> +12 bytes
     expect(prod.spawnEntity(20)).toBe(true);
 
     const frame1 = extractUnread(sab, head1);
-    expect(frame1.bytes.length).toBe(6);
-    expect(new DataView(frame1.bytes.buffer, frame1.bytes.byteOffset).getUint32(1, true)).toBe(10);
+    expect(frame1.bytes.length).toBe(12);
+    expect(new DataView(frame1.bytes.buffer, frame1.bytes.byteOffset).getUint32(4, true)).toBe(10);
 
     // Calling again with limit === current readHead (head1) yields 0 bytes.
     expect(extractUnread(sab, head1).bytes.length).toBe(0);
 
-    // Next extract reads Frame 2's 6 bytes cleanly.
+    // Next extract reads Frame 2's 12 bytes cleanly.
     const frame2 = extractUnread(sab);
-    expect(frame2.bytes.length).toBe(6);
-    expect(new DataView(frame2.bytes.buffer, frame2.bytes.byteOffset).getUint32(1, true)).toBe(20);
+    expect(frame2.bytes.length).toBe(12);
+    expect(new DataView(frame2.bytes.buffer, frame2.bytes.byteOffset).getUint32(4, true)).toBe(20);
   });
 
   it('extracts exact span across wrap-around, including limit === 0 and wrapping past 0', () => {
-    // capacity = 60 (multiple of 4), SpawnEntity = 6 bytes, SetGravity = 13 bytes
-    const sab = new SharedArrayBuffer(HEADER_SIZE + 60);
+    // capacity = 120 (multiple of 4, 12, 8), SpawnEntity = 12 B, DespawnEntity = 8 B, SetGravity = 16 B
+    const sab = new SharedArrayBuffer(HEADER_SIZE + 120);
     const prod = new RingBufferProducer(sab);
 
-    // Advance readHead to 48 (8 * 6 = 48)
+    // Advance readHead to 96 (8 * 12 = 96)
     for (let i = 0; i < 8; i++) expect(prod.spawnEntity(i)).toBe(true);
-    expect(extractUnread(sab).bytes.length).toBe(48);
+    expect(extractUnread(sab).bytes.length).toBe(96);
 
-    // Case A: 2 * SpawnEntity = 12 bytes wraps writeHead cleanly to 0; then Frame 2 writes SetGravity (13 B -> 13).
+    // Case A: 2 * SpawnEntity = 24 bytes wraps writeHead cleanly to 0; then Frame 2 writes SetGravity (16 B).
     expect(prod.spawnEntity(101)).toBe(true);
     expect(prod.spawnEntity(102)).toBe(true);
     const limitZero = (prod as unknown as { writeHead: number }).writeHead;
@@ -470,34 +459,33 @@ describe('step 8b task 9 extractUnread(sab, limit)', () => {
     expect(prod.writeCommand(CommandType.SetGravity, 0, new Float32Array([0, -20]))).toBe(true);
 
     const wrapZero = extractUnread(sab, limitZero);
-    expect(wrapZero.bytes.length).toBe(12);
-    expect(new DataView(wrapZero.bytes.buffer, wrapZero.bytes.byteOffset).getUint32(1, true)).toBe(101);
-    expect(new DataView(wrapZero.bytes.buffer, wrapZero.bytes.byteOffset + 6).getUint32(1, true)).toBe(102);
+    expect(wrapZero.bytes.length).toBe(24);
+    expect(new DataView(wrapZero.bytes.buffer, wrapZero.bytes.byteOffset).getUint32(4, true)).toBe(101);
+    expect(new DataView(wrapZero.bytes.buffer, wrapZero.bytes.byteOffset + 12).getUint32(4, true)).toBe(102);
 
     const restA = extractUnread(sab);
-    expect(restA.bytes.length).toBe(13);
+    expect(restA.bytes.length).toBe(16);
     expect(restA.bytes[0]).toBe(CommandType.SetGravity);
 
-    // Re-position readHead to 48 (head 13 + 35 = 48: 29 + 6 -> use capacity cleanly)
-    // Current head = 13; 48 - 13 = 35 = 7 * 5 (DespawnEntity = 5 bytes)
-    for (let i = 0; i < 7; i++) expect(prod.despawnEntity(i)).toBe(true);
-    expect(extractUnread(sab).bytes.length).toBe(35);
+    // Advance readHead from 16 to 96 via 10 * DespawnEntity (10 * 8 = 80 bytes)
+    for (let i = 0; i < 10; i++) expect(prod.despawnEntity(i)).toBe(true);
+    expect(extractUnread(sab).bytes.length).toBe(80);
 
-    // Case B: readHead = 48; 3 * SpawnEntity = 18 bytes wraps past 0 to head 6; Frame 2 writes SetGravity (13 B -> 19).
+    // Case B: readHead = 96; 3 * SpawnEntity = 36 bytes wraps past 0 to head 12; Frame 2 writes SetGravity (16 B -> 28).
     expect(prod.spawnEntity(201)).toBe(true);
     expect(prod.spawnEntity(202)).toBe(true);
     expect(prod.spawnEntity(203)).toBe(true);
-    const limitSix = (prod as unknown as { writeHead: number }).writeHead;
-    expect(limitSix).toBe(6);
+    const limitTwelve = (prod as unknown as { writeHead: number }).writeHead;
+    expect(limitTwelve).toBe(12);
 
     expect(prod.writeCommand(CommandType.SetGravity, 0, new Float32Array([8, 0]))).toBe(true);
 
-    const wrapPast = extractUnread(sab, limitSix);
-    expect(wrapPast.bytes.length).toBe(18);
-    expect(new DataView(wrapPast.bytes.buffer, wrapPast.bytes.byteOffset + 12).getUint32(1, true)).toBe(203);
+    const wrapPast = extractUnread(sab, limitTwelve);
+    expect(wrapPast.bytes.length).toBe(36);
+    expect(new DataView(wrapPast.bytes.buffer, wrapPast.bytes.byteOffset + 24).getUint32(4, true)).toBe(203);
 
     const restB = extractUnread(sab);
-    expect(restB.bytes.length).toBe(13);
+    expect(restB.bytes.length).toBe(16);
     expect(restB.bytes[0]).toBe(CommandType.SetGravity);
   });
 });
@@ -512,11 +500,11 @@ describe('P7 SetVisible (58) command type', () => {
     expect(prod.setVisible(7, false)).toBe(true);
     expect(prod.setVisible(7, true)).toBe(true);
     const { bytes } = extractUnread(sab);
-    expect(bytes.length).toBe(12); // 2 * (1 + 4 + 1)
+    expect(bytes.length).toBe(24); // 2 * 12 (8B header + 4B padded)
     expect(bytes[0]).toBe(CommandType.SetVisible);
-    expect(bytes[5]).toBe(0);
-    expect(bytes[6]).toBe(CommandType.SetVisible);
-    expect(bytes[11]).toBe(1);
+    expect(bytes[8]).toBe(0);
+    expect(bytes[12]).toBe(CommandType.SetVisible);
+    expect(bytes[20]).toBe(1);
   });
 });
 
@@ -534,5 +522,79 @@ describe('createRingBuffer', () => {
         Object.defineProperty(globalThis, 'crossOriginIsolated', prevDesc);
       }
     }
+  });
+});
+
+describe('Binary Protocol v2 framing and 2 MB default capacity (C1.3)', () => {
+  it('exposes v2 protocol constants and writes 8-byte aligned records + plugin opcodes 64..127', async () => {
+    const proto = await import('./protocol.generated') as Record<string, unknown>;
+    expect(proto.PROTOCOL_VERSION).toBe(2);
+    expect(proto.RING_DEFAULT_CAPACITY).toBe(2_097_152);
+    expect(proto.CMD_HEADER_SIZE).toBe(8);
+    expect(proto.CMD_FLAG_BATCH_CONT).toBe(0x01);
+    expect(proto.PLUGIN_OPCODE_MIN).toBe(64);
+    expect(proto.PLUGIN_OPCODE_MAX).toBe(127);
+
+    const sab = makeBuffer();
+    const prod = new RingBufferProducer(sab);
+    expect(prod.spawnEntity(42, true)).toBe(true);
+    expect(prod.writePluginCommand(70, 9, new Uint8Array([0xAA, 0xBB, 0xCC]), 0x01)).toBe(true);
+    expect(() => prod.writePluginCommand(63, 1)).toThrow();
+    expect(() => prod.writePluginCommand(128, 1)).toThrow();
+
+    const { bytes } = extractUnread(sab);
+    // SpawnEntity: 8 + 4(1B padded to 4B) = 12B; Plugin(3B padded to 4B): 8 + 4 = 12B => 24B
+    expect(bytes.byteLength).toBe(24);
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    expect(bytes[0]).toBe(CommandType.SpawnEntity);
+    expect(bytes[1]).toBe(0);
+    expect(dv.getUint16(2, true)).toBe(1);
+    expect(dv.getUint32(4, true)).toBe(42);
+    expect(bytes[8]).toBe(1);
+
+    expect(bytes[12]).toBe(70);
+    expect(bytes[13]).toBe(0x01);
+    expect(dv.getUint16(14, true)).toBe(3);
+    expect(dv.getUint32(16, true)).toBe(9);
+    expect(bytes[20]).toBe(0xAA);
+    expect(bytes[21]).toBe(0xBB);
+    expect(bytes[22]).toBe(0xCC);
+    expect(bytes[23]).toBe(0);
+  });
+
+  it('RingBufferReader reuses scratch buffer across frames and works SSR-safe on plain ArrayBuffer (C1.4)', async () => {
+    const { RingBufferReader } = await import('./ring-buffer') as {
+      RingBufferReader: new (buf: SharedArrayBuffer | ArrayBuffer) => {
+        extractUnread(limit?: number): { bytes: Uint8Array; capacity: number };
+      };
+    };
+    const { WorkerSupervisor } = await import('./supervisor');
+
+    // SSR / Node fallback: plain ArrayBuffer (no SharedArrayBuffer Atomics TypeError)
+    const plain = new ArrayBuffer(HEADER_SIZE + 128);
+    const prod = new RingBufferProducer(plain as unknown as SharedArrayBuffer);
+    const reader = new RingBufferReader(plain);
+    const sup = new WorkerSupervisor(plain as unknown as SharedArrayBuffer, {});
+
+    expect(() => sup.check()).not.toThrow();
+
+    prod.spawnEntity(1, true);
+    const f1 = reader.extractUnread();
+    expect(f1.bytes.byteLength).toBe(12);
+
+    prod.spawnEntity(2, true);
+    const f2 = reader.extractUnread();
+    expect(f2.bytes.byteLength).toBe(12);
+    expect(f2.bytes.buffer).toBe(f1.bytes.buffer); // scratch buffer reused across frames
+
+    // Cross wrap-around still reuses the same scratch backing buffer
+    for (let i = 3; i <= 10; i++) prod.spawnEntity(i, true);
+    const f3 = reader.extractUnread();
+    expect(f3.bytes.byteLength).toBe(96);
+    prod.spawnEntity(11, true);
+    prod.spawnEntity(12, true);
+    const f4 = reader.extractUnread();
+    expect(f4.bytes.byteLength).toBe(24);
+    expect(f4.bytes.buffer).toBe(f3.bytes.buffer);
   });
 });

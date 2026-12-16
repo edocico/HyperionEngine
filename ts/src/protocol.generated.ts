@@ -5,13 +5,27 @@ export const DEFAULT_PHYSICS_UNITS_PER_METER = 1;
 export const DEFAULT_PHYSICS_GRAVITY_X = 0;
 export const DEFAULT_PHYSICS_GRAVITY_Y = -9.81;
 
+export const PROTOCOL_VERSION = 2;
 export const RING_HEADER_SIZE = 32;
-export const RING_DEFAULT_CAPACITY = 65536;
+export const RING_DEFAULT_CAPACITY = 2097152;
 export const RING_MIN_CAPACITY = 64;
+export const CMD_HEADER_SIZE = 8;
+export const CMD_ALIGNMENT = 4;
+export const CMD_FLAG_BATCH_CONT = 0x01;
+export const PLUGIN_OPCODE_MIN = 64;
+export const PLUGIN_OPCODE_MAX = 127;
 export const HEARTBEAT_W1_OFFSET = 4;
 export const HEARTBEAT_W2_OFFSET = 5;
 export const SUPERVISOR_FLAGS_OFFSET = 6;
 export const OVERFLOW_COUNTER_OFFSET = 7;
+
+export function alignedPayloadSize(payloadLen: number): number {
+  return (payloadLen + 3) & ~3;
+}
+
+export function alignedMessageSize(payloadLen: number): number {
+  return 8 + ((payloadLen + 3) & ~3);
+}
 
 export const MAX_EXTERNAL_ID = 1_048_575;
 export const MAX_GPU_ENTITIES = 100_000;
@@ -80,10 +94,11 @@ export const CommandType = {
   CreateSegmentCollider: 59,
   ResetForces: 60,
   AddTorque: 61,
+  SetActive: 62,
 } as const;
 export type CommandType = (typeof CommandType)[keyof typeof CommandType];
 
-export const MAX_COMMAND_TYPE = 62;
+export const MAX_COMMAND_TYPE = 63;
 
 export const PAYLOAD_SIZES: Record<CommandType, number> = {
   [CommandType.Noop]: 0,
@@ -148,6 +163,7 @@ export const PAYLOAD_SIZES: Record<CommandType, number> = {
   [CommandType.CreateSegmentCollider]: 16,
   [CommandType.ResetForces]: 0,
   [CommandType.AddTorque]: 4,
+  [CommandType.SetActive]: 1,
 };
 
 export const ENGINE_LEVEL_COMMANDS: ReadonlySet<number> = new Set<number>([
@@ -312,8 +328,8 @@ export const TEX_HANDLE_OVERFLOW_BIT = 0x80000000;
 
 export interface CoreWasmExports {
   readonly memory: WebAssembly.Memory;
-  engine_push_commands(data: Uint8Array): void;
   engine_init(): void;
+  engine_push_commands(data: Uint8Array): void;
   engine_update(dt: number): void;
   engine_tick_count(): bigint;
   engine_gpu_transforms_ptr(): number;
@@ -335,6 +351,11 @@ export interface CoreWasmExports {
 }
 
 export interface OptionalCoreWasmExports {
+  engine_create?(): number;
+  engine_destroy?(handle?: number): boolean | number;
+  engine_last_panic_ptr?(): number;
+  engine_last_panic_len?(): number;
+  engine_clear_panic?(): void;
   engine_dropped_command_bytes?(): number;
   engine_rejected_command_count?(): number;
   engine_gpu_transparent_count?(): number;

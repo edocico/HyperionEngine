@@ -1,8 +1,6 @@
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import { LightGroupsPass } from './light-groups-pass';
 import { SDF_FORMAT, SDF_SEED_FORMAT } from '../formats';
-import { LightAccumStage } from './light-accum-stage';
-import { SdfChainStage } from './sdf-chain-stage';
 import { ResourcePool } from '../resource-pool';
 import type { FrameState } from '../render-pass';
 import type { LightGroups } from '../light-groups';
@@ -63,7 +61,7 @@ function setUp() {
   pool.setSampler('texSampler', {} as GPUSampler);
   pool.setSampler('texSamplerNearest', {} as GPUSampler);
 
-  const pass = new LightGroupsPass({ 0: OCCLUDER });
+  const pass = new LightGroupsPass({ 0: OCCLUDER }, { sdfSource: sdfShaderSource, accumSource: lightShaderSource });
   pass.setup(device, pool);
 
   /** Render one frame. Returns the events: one per render pass (its target) or stage name. */
@@ -117,10 +115,6 @@ function groups(gs: Array<[number, number]>, sets: number[], lightOrder: number[
 }
 
 describe('LightGroupsPass', () => {
-  beforeAll(() => {
-    LightAccumStage.SHADER_SOURCE = lightShaderSource;
-    SdfChainStage.SHADER_SOURCE = sdfShaderSource;
-  });
 
   it('is the lit backend\'s one node: reads the scene columns (no cull buffers), writes light-buffer, culled when unread', () => {
     const pass = new LightGroupsPass({});

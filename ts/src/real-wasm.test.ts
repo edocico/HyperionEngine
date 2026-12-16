@@ -319,26 +319,27 @@ describe.skipIf(!runRealTests)('real core vs physics SoA parity (step 8b, L2, P9
       expect(WebAssembly.Module.imports(mod)).toEqual([]);
     }
 
-    // 1. > 64 KB command packet (~12,000 SpawnEntity packets = 72,000 B > 65,536 B INITIAL_CMD_SCRATCH_CAP)
+    // 1. > 64 KB command packet (12,000 v2 SpawnEntity packets = 144,000 B > 65,536 B INITIAL_CMD_SCRATCH_CAP)
     const { glue: coreGlue } = await loadNodeRealWasm('core');
     const engine = coreGlue as unknown as DirectWasmEngine;
     engine.engine_init();
     const spawnCount = 12_000;
-    const packet = new Uint8Array(spawnCount * 6);
+    const packet = new Uint8Array(spawnCount * 12);
     const dv = new DataView(packet.buffer);
     for (let i = 0; i < spawnCount; i++) {
-      const off = i * 6;
+      const off = i * 12;
       packet[off] = 1; // CommandType.SpawnEntity
-      dv.setUint32(off + 1, i + 1, true);
-      packet[off + 5] = 1; // 2D
+      dv.setUint16(off + 2, 1, true);
+      dv.setUint32(off + 4, i + 1, true);
+      packet[off + 8] = 1; // 2D
     }
-    expect(packet.byteLength).toBe(72_000);
+    expect(packet.byteLength).toBe(144_000);
     engine.engine_push_commands(packet);
     engine.engine_update(1 / 60);
     expect(engine.engine_dropped_command_bytes?.()).toBe(0);
     expect(engine.engine_rejected_command_count?.()).toBe(0);
     expect(engine.engine_gpu_entity_count()).toBe(spawnCount);
-    expect(engine.engine_cmd_scratch_cap?.()).toBeGreaterThanOrEqual(72_000);
+    expect(engine.engine_cmd_scratch_cap?.()).toBeGreaterThanOrEqual(144_000);
 
     // 2. engine_physics_configure returns real JS boolean false (not numeric 0) on invalid inputs
     const { glue: physGlue } = await loadNodeRealWasm('physics');
@@ -346,5 +347,56 @@ describe.skipIf(!runRealTests)('real core vs physics SoA parity (step 8b, L2, P9
     physEngine.engine_init();
     expect(physEngine.engine_physics_configure?.(0, Number.NaN, 100)).toBe(false);
     expect(physEngine.engine_physics_configure?.(0, -9.81, 100)).toBe(true);
+  });
+
+  it('isolates multiple generational engine handles on a single real WebAssembly.Instance (C1.2)', async () => {
+    const { bindWasmEngineHandle } = await import('./wasm-loader');
+    const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
+    const mod = new WebAssembly.Module(readFileSync(join(repoRoot, 'ts/wasm/hyperion_core.wasm')));
+    const instance = await WebAssembly.instantiate(mod, {});
+    const raw = instance.exports as unknown as Record<string, unknown>;
+    const createHandle = raw.engine_create as () => number;
+
+    const h1 = createHandle() >>> 0;
+    const h2 = createHandle() >>> 0;
+    expect(h1).not.toBe(0);
+    expect(h2).not.toBe(0);
+    expect(h1).not.toBe(h2);
+
+    const eng1 = bindWasmEngineHandle(raw, h1) as unknown as DirectWasmEngine;
+    const eng2 = bindWasmEngineHandle(raw, h2) as unknown as DirectWasmEngine;
+
+    const makeSpawns = (count: number, idOffset: number): Uint8Array => {
+      const buf = new Uint8Array(count * 12);
+      const dv = new DataView(buf.buffer);
+      for (let i = 0; i < count; i++) {
+        const off = i * 12;
+        buf[off] = 1; // SpawnEntity
+        dv.setUint16(off + 2, 1, true);
+        dv.setUint32(off + 4, idOffset + i + 1, true);
+        buf[off + 8] = 1; // 2D
+      }
+      return buf;
+    };
+
+    eng1.engine_push_commands(makeSpawns(3, 0));
+    eng1.engine_update(1 / 60);
+    eng2.engine_push_commands(makeSpawns(7, 100));
+    eng2.engine_update(1 / 60);
+
+    expect(eng1.engine_gpu_entity_count()).toBe(3);
+    expect(eng2.engine_gpu_entity_count()).toBe(7);
+
+    expect(eng1.engine_destroy?.()).toBe(true);
+    expect(eng1.engine_destroy?.()).toBe(false);
+    expect(eng1.engine_gpu_entity_count()).toBe(0);
+    expect(eng2.engine_gpu_entity_count()).toBe(7);
+
+    const h3 = createHandle() >>> 0;
+    expect(h3).not.toBe(h1); // generation incremented on slot reuse
+    const eng3 = bindWasmEngineHandle(raw, h3) as unknown as DirectWasmEngine;
+    expect(eng3.engine_gpu_entity_count()).toBe(0);
+    expect(eng2.engine_destroy?.()).toBe(true);
+    expect(eng3.engine_destroy?.()).toBe(true);
   });
 });

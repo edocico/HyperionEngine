@@ -583,7 +583,7 @@ describe('createRenderWorkerRuntime (Step 10)', () => {
     let profilingEnabled = false;
     let profilingSampleCount = 0;
 
-    const renderLog: Array<{ tx12: number; cam0: number; dt?: number; forceFull?: boolean }> = [];
+    const renderLog: Array<{ tx12: number; cam0: number; dt?: number; forceFull?: boolean; extraSlots: number[] }> = [];
 
     const mockDevice = {
       addEventListener: (type: string, fn: (ev: any) => void) => {
@@ -661,12 +661,13 @@ describe('createRenderWorkerRuntime (Step 10)', () => {
           order: new Uint32Array(1),
         })),
       },
-      render: vi.fn((state: any, cam: any, dt?: number, forceFull?: boolean) => {
+      render: vi.fn((state: any, cam: any, dt?: number, forceFull?: boolean, extraSlots?: Uint32Array | null) => {
         renderLog.push({
           tx12: state.transforms[12] ?? NaN,
           cam0: cam.viewProjection[0],
           dt,
           forceFull,
+          extraSlots: extraSlots ? Array.from(extraSlots) : [],
         });
       }),
       setLightingQuality: vi.fn(),
@@ -790,7 +791,7 @@ describe('createRenderWorkerRuntime (Step 10)', () => {
     profilingSampleCount = 5;
     rafQueue.shift()?.(16);
     expect(Atomics.load(header, HEARTBEAT_W2_OFFSET)).toBe(1);
-    expect(renderLog[0]).toMatchObject({ tx12: 99, cam0: 0.5, forceFull: true });
+    expect(renderLog[0]).toMatchObject({ tx12: 99, cam0: 0.5, forceFull: false, extraSlots: [0] });
     expect(posted.some((m) => m.type === 'gpu-timings')).toBe(true);
 
     // Probes + transferables
@@ -1565,5 +1566,88 @@ describe('createRenderWorkerRuntime (Step 10)', () => {
     await runtime2.onMessage({ type: 'resize', width: 640, height: 480 });
     expect(mockRenderer.render).not.toHaveBeenCalled();
     expect(rafQueue.size).toBe(0);
+  });
+
+  it('reads seq-matched camera projection from CameraSyncRing in Mode A while preserving camera-update fallback (C1.5)', async () => {
+    const { CameraSyncRing } = await import('./camera-sync-ring');
+    const ring = new CameraSyncRing();
+    const camSeen: number[] = [];
+    const rafQueue: FrameRequestCallback[] = [];
+    const mockRenderer = {
+      render: vi.fn((_state: any, cam: any) => {
+        camSeen.push(cam.viewProjection[0]);
+      }),
+      destroy: vi.fn(),
+      textureManager: null,
+      selectionManager: null,
+      particleSystem: null,
+    } as unknown as Renderer;
+
+    const runtime = createRenderWorkerRuntime({
+      post: () => {},
+      acquireDevice: async () => ({
+        adapter: {} as GPUAdapter,
+        device: { addEventListener: vi.fn(), removeEventListener: vi.fn(), destroy: vi.fn() } as unknown as GPUDevice,
+        compressedFormat: null,
+        useSubgroups: false,
+        hasSubgroupId: false,
+        timestampSupported: false,
+      }),
+      createRenderer: async () => mockRenderer,
+      requestFrame: (cb) => {
+        rafQueue.push(cb);
+        return rafQueue.length;
+      },
+    });
+
+    const ecsPort = { onmessage: null as ((ev: any) => void) | null, postMessage: vi.fn() };
+    await runtime.onMessage({ type: 'prepare' });
+    await runtime.onMessage({
+      type: 'attach-canvas',
+      canvas: { width: 800, height: 600 } as unknown as OffscreenCanvas,
+      width: 800,
+      height: 600,
+      ecsPort: ecsPort as unknown as MessagePort,
+      cameraSyncSab: ring.buffer,
+    });
+
+    const vp1 = new Float32Array(16); vp1[0] = 1.25;
+    const vp2 = new Float32Array(16); vp2[0] = 2.5;
+    ring.write(1, vp1);
+    ring.write(2, vp2);
+
+    // Deliver ECS tickSeq=1: Render Worker must correlate camera vp1 (not newer vp2)
+    ecsPort.onmessage?.({
+      data: {
+        renderState: {
+          kind: 'full', entityCount: 1, tickSeq: 1,
+          transforms: new Float32Array(16).buffer,
+          bounds: new Float32Array(4).buffer,
+          renderMeta: new Uint32Array(2).buffer,
+          texIndices: new Uint32Array(1).buffer,
+          primParams: new Float32Array(8).buffer,
+          entityIds: new Uint32Array([1]).buffer,
+          listenerX: 0, listenerY: 0, listenerZ: 0,
+          ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0,
+          transparentCount: 0, entityIdsGeneration: 1,
+        },
+      },
+    });
+    rafQueue.shift()?.(16);
+    expect(camSeen[0]).toBe(1.25);
+
+    // Deliver ECS tickSeq=2: correlates vp2
+    ecsPort.onmessage?.({
+      data: {
+        renderState: {
+          kind: 'unchanged', entityCount: 1, tickSeq: 2,
+          listenerX: 0, listenerY: 0, listenerZ: 0,
+          ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0,
+          transparentCount: 0, entityIdsGeneration: 1,
+        },
+      },
+    });
+    rafQueue.shift()?.(32);
+    expect(camSeen[1]).toBe(2.5);
   });
 });

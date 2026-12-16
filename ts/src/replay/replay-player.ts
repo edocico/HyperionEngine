@@ -1,3 +1,4 @@
+import { alignedMessageSize, CMD_HEADER_SIZE } from '../protocol.generated';
 import type { ResolvedPhysicsConfig } from '../types';
 import type { WasmFeatures } from '../wasm-loader';
 import type { CommandTape, TapeEntry } from './command-tape';
@@ -121,7 +122,7 @@ export class ReplayPlayer {
   private serializeBatch(entries: TapeEntry[]): Uint8Array {
     let totalSize = 0;
     for (const e of entries) {
-      totalSize += 1 + 4 + e.payload.length;
+      totalSize += alignedMessageSize(e.payload.length);
     }
 
     const buf = new Uint8Array(totalSize);
@@ -129,12 +130,16 @@ export class ReplayPlayer {
     let offset = 0;
 
     for (const e of entries) {
-      buf[offset] = e.type;
-      offset += 1;
-      dv.setUint32(offset, e.entityId, true);
-      offset += 4;
-      buf.set(e.payload, offset);
-      offset += e.payload.length;
+      const payloadLen = e.payload.length;
+      const msgSize = alignedMessageSize(payloadLen);
+      buf[offset] = e.type & 0xFF;
+      buf[offset + 1] = (e.flags ?? 0) & 0xFF;
+      dv.setUint16(offset + 2, payloadLen, true);
+      dv.setUint32(offset + 4, e.entityId >>> 0, true);
+      if (payloadLen > 0) {
+        buf.set(e.payload, offset + CMD_HEADER_SIZE);
+      }
+      offset += msgSize;
     }
 
     return buf;

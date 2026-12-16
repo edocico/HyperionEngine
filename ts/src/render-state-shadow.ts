@@ -68,6 +68,7 @@ export class RenderStateShadow {
   // Reusable scatter staging buffers for GPU upload
   private pendingStagingBuf = EMPTY_U32;
   private pendingIndicesBuf = EMPTY_U32;
+  private pendingSlotPos: Int32Array = new Int32Array(0);
   private pendingDirtyCount = 0;
   private pendingDirtyRatio = 0;
   private gpuNeedsFullUpload = true;
@@ -108,8 +109,7 @@ export class RenderStateShadow {
     this.hasBaseline = false;
     this.hasFrame = false;
     this.gpuNeedsFullUpload = true;
-    this.pendingDirtyCount = 0;
-    this.pendingDirtyRatio = 0;
+    this.clearPendingScatter();
     this.hasLighting = false;
     this.debugLinesCache = null;
     this.cachedState = null;
@@ -157,6 +157,9 @@ export class RenderStateShadow {
       this.primParamsBuf = EMPTY_F32;
       this.primParamsBits = EMPTY_U32;
       this.entityIdsBuf = EMPTY_U32;
+      this.pendingSlotPos = new Int32Array(0);
+      this.pendingDirtyCount = 0;
+      this.pendingDirtyRatio = 0;
       this.transformsLen = 0;
       this.boundsLen = 0;
       this.renderMetaLen = 0;
@@ -199,6 +202,11 @@ export class RenderStateShadow {
     this.entityIdsBuf = copyColU32(this.entityIdsBuf, 1, this.entityIdsLen);
 
     this.capacity = minCap;
+    if (this.pendingSlotPos.length > minCap) {
+      const shrunk = new Int32Array(minCap);
+      shrunk.set(this.pendingSlotPos.subarray(0, minCap));
+      this.pendingSlotPos = shrunk;
+    }
     this.viewCount = -1;
     this.cachedState = null;
     return true;
@@ -236,8 +244,7 @@ export class RenderStateShadow {
       this.texIndicesLen = 0;
       this.primParamsLen = 0;
       this.entityIdsLen = 0;
-      this.pendingDirtyCount = 0;
-      this.pendingDirtyRatio = 0;
+      this.clearPendingScatter();
       this.gpuNeedsFullUpload = false;
       this.debugLinesCache = null;
       this.updateLightingFromWorker(rs);
@@ -302,8 +309,7 @@ export class RenderStateShadow {
 
     this.hasBaseline = true;
     this.gpuNeedsFullUpload = true;
-    this.pendingDirtyCount = 0;
-    this.pendingDirtyRatio = 0;
+    this.clearPendingScatter();
   }
 
   /** Direct WASM -> CPU shadow update for Mode C (full copy, reusing buffers). */
@@ -355,8 +361,7 @@ export class RenderStateShadow {
       this.primParamsLen = 0;
       this.entityIdsLen = 0;
       this.gpuNeedsFullUpload = false;
-      this.pendingDirtyCount = 0;
-      this.pendingDirtyRatio = 0;
+      this.clearPendingScatter();
       this.debugLinesCache = null;
       if (lighting) this.copyWasmLighting(memBuf, lighting);
       return;
@@ -377,8 +382,7 @@ export class RenderStateShadow {
 
     this.hasBaseline = true;
     this.gpuNeedsFullUpload = true;
-    this.pendingDirtyCount = 0;
-    this.pendingDirtyRatio = 0;
+    this.clearPendingScatter();
   }
 
   /** Direct WASM -> CPU shadow update for Mode C scatter frame (zero full-SoA copy). */
@@ -481,14 +485,13 @@ export class RenderStateShadow {
   consumeGpuUpload(scatterThreshold: number): GpuUploadPlan {
     if (this.entityCount === 0) {
       this.gpuNeedsFullUpload = false;
-      this.pendingDirtyCount = 0;
-      this.pendingDirtyRatio = 0;
+      this.clearPendingScatter();
       this.cachedState = null;
       return NO_UPLOAD;
     }
     if (this.gpuNeedsFullUpload) {
       this.gpuNeedsFullUpload = false;
-      this.pendingDirtyCount = 0;
+      this.clearPendingScatter();
       this.cachedState = null;
       return {
         mode: 'full',
@@ -498,22 +501,33 @@ export class RenderStateShadow {
         dirtyIndices: null,
       };
     }
-    if (this.pendingDirtyCount > 0 && this.pendingDirtyRatio <= scatterThreshold) {
+    if (this.pendingDirtyCount > 0) {
       const dc = this.pendingDirtyCount;
       const dr = this.pendingDirtyRatio;
-      this.pendingDirtyCount = 0;
       this.cachedState = null;
+      if (dr <= scatterThreshold) {
+        for (let i = 0; i < dc; i++) {
+          const slot = this.pendingIndicesBuf[i];
+          if (slot < this.pendingSlotPos.length) this.pendingSlotPos[slot] = -1;
+        }
+        this.pendingDirtyCount = 0;
+        this.pendingDirtyRatio = 0;
+        return {
+          mode: 'scatter',
+          dirtyCount: dc,
+          dirtyRatio: dr,
+          stagingData: this.pendingStagingBuf.subarray(0, dc * STAGING_STRIDE),
+          dirtyIndices: this.pendingIndicesBuf.subarray(0, dc),
+        };
+      }
+      this.clearPendingScatter();
       return {
-        mode: 'scatter',
-        dirtyCount: dc,
-        dirtyRatio: dr,
-        stagingData: this.pendingStagingBuf.subarray(0, dc * STAGING_STRIDE),
-        dirtyIndices: this.pendingIndicesBuf.subarray(0, dc),
+        mode: 'full',
+        dirtyCount: 0,
+        dirtyRatio: 0,
+        stagingData: null,
+        dirtyIndices: null,
       };
-    }
-    if (this.pendingDirtyCount > 0) {
-      this.pendingDirtyCount = 0;
-      this.cachedState = null;
     }
     return NO_UPLOAD;
   }
@@ -584,6 +598,15 @@ export class RenderStateShadow {
     this.primParamsBits = new Uint32Array(this.primParamsBuf.buffer);
     this.entityIdsBuf = alloc(Uint32Array, this.entityIdsBuf, 1);
 
+    if (this.pendingSlotPos.length < cap) {
+      const nextPos = new Int32Array(cap);
+      nextPos.fill(-1);
+      if (this.pendingSlotPos.length > 0) {
+        nextPos.set(this.pendingSlotPos);
+      }
+      this.pendingSlotPos = nextPos;
+    }
+
     this.capacity = cap;
     this.viewCount = -1;
   }
@@ -619,13 +642,32 @@ export class RenderStateShadow {
     this.entityIdsView = this.entityIdsBuf.subarray(0, this.entityIdsLen);
   }
 
+  private clearPendingScatter(): void {
+    for (let i = 0; i < this.pendingDirtyCount; i++) {
+      const slot = this.pendingIndicesBuf[i];
+      if (slot < this.pendingSlotPos.length) {
+        this.pendingSlotPos[slot] = -1;
+      }
+    }
+    this.pendingDirtyCount = 0;
+    this.pendingDirtyRatio = 0;
+  }
+
   private ensurePendingCapacity(dirtyCount: number): void {
     const neededStaging = dirtyCount * STAGING_STRIDE;
     if (this.pendingStagingBuf.length < neededStaging) {
-      this.pendingStagingBuf = new Uint32Array(nextCap(this.pendingStagingBuf.length, neededStaging));
+      const nextSt = new Uint32Array(nextCap(this.pendingStagingBuf.length, neededStaging));
+      if (this.pendingDirtyCount > 0) {
+        nextSt.set(this.pendingStagingBuf.subarray(0, this.pendingDirtyCount * STAGING_STRIDE));
+      }
+      this.pendingStagingBuf = nextSt;
     }
     if (this.pendingIndicesBuf.length < dirtyCount) {
-      this.pendingIndicesBuf = new Uint32Array(nextCap(this.pendingIndicesBuf.length, dirtyCount));
+      const nextIx = new Uint32Array(nextCap(this.pendingIndicesBuf.length, dirtyCount));
+      if (this.pendingDirtyCount > 0) {
+        nextIx.set(this.pendingIndicesBuf.subarray(0, this.pendingDirtyCount));
+      }
+      this.pendingIndicesBuf = nextIx;
     }
   }
 
@@ -633,7 +675,7 @@ export class RenderStateShadow {
     staging: Uint32Array,
     indices: Uint32Array,
     dirtyCount: number,
-    dirtyRatio: number,
+    _dirtyRatio: number,
   ): void {
     // 1. Apply to CPU shadow columns in-place (bit-exact via u32 aliased views)
     const tBits = this.transformsBits;
@@ -664,18 +706,54 @@ export class RenderStateShadow {
       for (let j = 0; j < 8; j++) pBits[p + j] = staging[src + 23 + j];
     }
 
-    // 2. Track pending GPU upload. If an unconsumed scatter delta is already pending,
-    // promote to full upload so scatter.wgsl never suffers write-write races on duplicate slots.
-    if (!this.gpuNeedsFullUpload && this.pendingDirtyCount === 0) {
-      this.ensurePendingCapacity(dirtyCount);
-      this.pendingStagingBuf.set(staging);
-      this.pendingIndicesBuf.set(indices);
-      this.pendingDirtyCount = dirtyCount;
-      this.pendingDirtyRatio = dirtyRatio;
-    } else {
-      this.gpuNeedsFullUpload = true;
-      this.pendingDirtyCount = 0;
+    if (this.gpuNeedsFullUpload) return;
+
+    const wasEmpty = this.pendingDirtyCount === 0;
+
+    // Prune any previously queued slots that fell outside shrunk entityCount.
+    let pruneIdx = 0;
+    while (pruneIdx < this.pendingDirtyCount) {
+      const existingSlot = this.pendingIndicesBuf[pruneIdx];
+      if (existingSlot >= maxSlot) {
+        if (existingSlot < this.pendingSlotPos.length) {
+          this.pendingSlotPos[existingSlot] = -1;
+        }
+        const last = --this.pendingDirtyCount;
+        if (pruneIdx < last) {
+          const movedSlot = this.pendingIndicesBuf[last];
+          this.pendingIndicesBuf[pruneIdx] = movedSlot;
+          this.pendingSlotPos[movedSlot] = pruneIdx;
+          const dOff = pruneIdx * STAGING_STRIDE;
+          const sOff = last * STAGING_STRIDE;
+          for (let w = 0; w < STAGING_STRIDE; w++) {
+            this.pendingStagingBuf[dOff + w] = this.pendingStagingBuf[sOff + w];
+          }
+        }
+        continue;
+      }
+      pruneIdx++;
     }
+
+    // 2. Coalesce into pending scatter list in-place without promoting to full upload (C1.5).
+    this.ensurePendingCapacity(this.pendingDirtyCount + dirtyCount);
+    for (let i = 0; i < dirtyCount; i++) {
+      const dst = indices[i];
+      if (dst >= maxSlot) continue;
+      let pos = this.pendingSlotPos[dst];
+      if (pos < 0) {
+        pos = this.pendingDirtyCount++;
+        this.pendingIndicesBuf[pos] = dst;
+        this.pendingSlotPos[dst] = pos;
+      }
+      const dOff = pos * STAGING_STRIDE;
+      const sOff = i * STAGING_STRIDE;
+      for (let w = 0; w < STAGING_STRIDE; w++) {
+        this.pendingStagingBuf[dOff + w] = staging[sOff + w];
+      }
+    }
+    this.pendingDirtyRatio = wasEmpty
+      ? _dirtyRatio
+      : (maxSlot > 0 ? this.pendingDirtyCount / maxSlot : 0);
   }
 
   private copyWorkerIdsAndLighting(rs: WorkerRenderState, count: number): void {

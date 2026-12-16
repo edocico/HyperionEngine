@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import {
   TransparentSortPass, SORT_READBACK_BYTES, type SortReadbackTaker, type SortReadbackTarget,
@@ -105,7 +105,7 @@ function makePool(omit?: string) {
 function setUp(probe: SortReadbackTaker | null = null) {
   const gpu = makeDevice();
   const { pool, named } = makePool();
-  const pass = new TransparentSortPass(probe);
+  const pass = new TransparentSortPass(probe, undefined, { gatherSource, sortSource });
   pass.setup(gpu.device, pool);
   return { ...gpu, pool, named, pass };
 }
@@ -186,15 +186,6 @@ const ENTRY: Record<string, string> = {
   gather: 'gather_main', upsweep: 'upsweep_main', scan: 'scan_main', scatter: 'scatter_main',
 };
 
-beforeAll(() => {
-  TransparentSortPass.GATHER_SOURCE = gatherSource;
-  TransparentSortPass.SORT_SOURCE = sortSource;
-});
-afterAll(() => {
-  TransparentSortPass.GATHER_SOURCE = '';
-  TransparentSortPass.SORT_SOURCE = '';
-});
-
 describe('TransparentSortPass as a graph node', () => {
   it('reads the cull outputs, the bounds and the id column; writes the two pool buffers; optional', () => {
     const pass = new TransparentSortPass();
@@ -218,19 +209,15 @@ describe('TransparentSortPass as a graph node', () => {
 
 describe('TransparentSortPass.setup', () => {
   it('throws without its shader sources', () => {
-    const saved = TransparentSortPass.SORT_SOURCE;
-    TransparentSortPass.SORT_SOURCE = '';
-    try {
-      expect(() => setUp()).toThrow(/SORT_SOURCE/);
-    } finally {
-      TransparentSortPass.SORT_SOURCE = saved;
-    }
+    const gpu = makeDevice();
+    const { pool } = makePool();
+    expect(() => new TransparentSortPass(null, undefined, { gatherSource, sortSource: '' }).setup(gpu.device, pool)).toThrow(/sortSource/i);
   });
 
   it.each(Object.keys(POOL_SIZES))('throws naming a missing pool buffer (%s), before allocating anything', (name) => {
     const gpu = makeDevice();
     const { pool } = makePool(name);
-    expect(() => new TransparentSortPass().setup(gpu.device, pool)).toThrow(name);
+    expect(() => new TransparentSortPass(null, undefined, { gatherSource, sortSource }).setup(gpu.device, pool)).toThrow(name);
     expect(gpu.buffers).toEqual([]);
   });
 
@@ -241,7 +228,7 @@ describe('TransparentSortPass.setup', () => {
       vi.spyOn(pool, 'setBuffer'), vi.spyOn(pool, 'setTexture'),
       vi.spyOn(pool, 'setTextureView'), vi.spyOn(pool, 'setSampler'),
     ];
-    new TransparentSortPass().setup(gpu.device, pool);
+    new TransparentSortPass(null, undefined, { gatherSource, sortSource }).setup(gpu.device, pool);
     for (const spy of spies) expect(spy).not.toHaveBeenCalled();
   });
 
@@ -414,7 +401,7 @@ describe('TransparentSortPass.prepare', () => {
     makeSmall('transparent-args', HEADER_BYTES);
     makeSmall('transparent-order', SMALL_CAP * 4);
 
-    const pass = new TransparentSortPass(null, SMALL_CAP);
+    const pass = new TransparentSortPass(null, SMALL_CAP, { gatherSource, sortSource });
     pass.setup(gpu.device, pool);
     // Setup allocates only uniforms
     expect(gpu.buffers).toHaveLength(2);
@@ -609,20 +596,19 @@ describe('TransparentSortPass.destroy', () => {
 // the device.
 describe('renderer wiring', () => {
   const renderer = readFileSync(new URL('../../renderer.ts', import.meta.url), 'utf8');
+  const registry = readFileSync(new URL('../shader-registry.ts', import.meta.url), 'utf8');
 
-  it('imports both kernels and publishes them before GraphRequests seeds its good sources', () => {
-    const gather = /import (\w+) from '\.\/shaders\/transparent-gather\.wgsl\?raw';/.exec(renderer);
-    const sort = /import (\w+) from '\.\/shaders\/transparent-sort\.wgsl\?raw';/.exec(renderer);
+  it('imports both kernels and initializes them per renderer before GraphRequests seeds its good sources', () => {
+    const gather = /import (\w+) from '\.\.\/shaders\/transparent-gather\.wgsl\?raw';/.exec(registry);
+    const sort = /import (\w+) from '\.\.\/shaders\/transparent-sort\.wgsl\?raw';/.exec(registry);
     expect(gather).not.toBeNull();
     expect(sort).not.toBeNull();
+    expect(registry).toContain(`transparentGather: ${gather![1]}`);
+    expect(registry).toContain(`transparentSort: ${sort![1]}`);
+    const regInit = renderer.indexOf('createShaderRegistry(');
     const requests = renderer.indexOf('new GraphRequests<');
-    for (const publish of [
-      `TransparentSortPass.GATHER_SOURCE = ${gather![1]};`,
-      `TransparentSortPass.SORT_SOURCE = ${sort![1]};`,
-    ]) {
-      expect(renderer.indexOf(publish), publish).toBeGreaterThan(-1);
-      expect(renderer.indexOf(publish), publish).toBeLessThan(requests);
-    }
+    expect(regInit).toBeGreaterThan(-1);
+    expect(regInit).toBeLessThan(requests);
   });
 
   it('creates transparent-order and transparent-args in the pool before the first graph is set up', () => {
@@ -635,16 +621,16 @@ describe('renderer wiring', () => {
   });
 
   it('runs the sort between cull and forward in the scene factory', () => {
-    expect(renderer).toMatch(/new CullPass\([^)]*\), new TransparentSortPass\([^)]*\), new ForwardPass\(/);
+    expect(renderer).toMatch(/makeCullPass\(\),\s*makeTransparentSortPass\(sortProbe\),\s*makeForwardPass\(/);
   });
 
   it('gives each kernel a hot-reload slot probed by a throwaway pass, and an accept block', () => {
     for (const name of ['transparent-gather', 'transparent-sort']) {
       expect(renderer).toMatch(new RegExp(
-        `'${name}': \\{[\\s\\S]*?probe: probe\\(\\(\\) => new TransparentSortPass\\([^)]*\\)\\),[\\s\\S]*?usedBy: inEveryMode`,
+        `'${name}': \\{[\\s\\S]*?probe: probe\\(\\(\\) => makeTransparentSortPass\\(null\\)\\),[\\s\\S]*?usedBy: inEveryMode`,
       ));
-      expect(renderer).toContain(`import.meta.hot.accept('./shaders/${name}.wgsl?raw'`);
-      expect(renderer).toContain(`recompileShader('${name}', mod.default)`);
+      expect(registry).toContain(`import.meta.hot.accept('../shaders/${name}.wgsl?raw'`);
+      expect(registry).toContain(`dispatchHmrPass('${name}', mod.default)`);
     }
   });
 

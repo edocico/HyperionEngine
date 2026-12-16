@@ -1,7 +1,16 @@
 import {
+  PROTOCOL_VERSION,
   CommandType,
   PAYLOAD_SIZES,
   RING_HEADER_SIZE as HEADER_SIZE,
+  RING_DEFAULT_CAPACITY,
+  CMD_HEADER_SIZE,
+  CMD_ALIGNMENT,
+  CMD_FLAG_BATCH_CONT,
+  PLUGIN_OPCODE_MIN,
+  PLUGIN_OPCODE_MAX,
+  alignedPayloadSize,
+  alignedMessageSize,
   HEARTBEAT_W1_OFFSET,
   HEARTBEAT_W2_OFFSET,
   SUPERVISOR_FLAGS_OFFSET,
@@ -11,13 +20,49 @@ import {
 const WRITE_HEAD_OFFSET = 0; // byte offset in i32 units = 0
 const READ_HEAD_OFFSET = 1;  // byte offset 4 in i32 units = 1
 
+const HAS_SHARED_ARRAY_BUFFER = typeof SharedArrayBuffer !== 'undefined';
+
+function isSharedBacking(buffer: SharedArrayBuffer | ArrayBuffer): boolean {
+  return HAS_SHARED_ARRAY_BUFFER && buffer instanceof SharedArrayBuffer;
+}
+
+function atomicLoad(view: Int32Array, index: number, shared: boolean): number {
+  return shared ? Atomics.load(view, index) : view[index];
+}
+
+function atomicStore(view: Int32Array, index: number, value: number, shared: boolean): void {
+  if (shared) {
+    Atomics.store(view, index, value);
+  } else {
+    view[index] = value;
+  }
+}
+
+function atomicAdd(view: Int32Array, index: number, delta: number, shared: boolean): number {
+  if (shared) {
+    return Atomics.add(view, index, delta);
+  }
+  const prev = view[index];
+  view[index] = (prev + delta) | 0;
+  return prev;
+}
+
 /** True on little-endian platforms (~99.97% of devices). Enables TypedArray fast path. */
 export const IS_LITTLE_ENDIAN =
   new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
 
 export {
+  PROTOCOL_VERSION,
   CommandType,
   PAYLOAD_SIZES,
+  RING_DEFAULT_CAPACITY,
+  CMD_HEADER_SIZE,
+  CMD_ALIGNMENT,
+  CMD_FLAG_BATCH_CONT,
+  PLUGIN_OPCODE_MIN,
+  PLUGIN_OPCODE_MAX,
+  alignedPayloadSize,
+  alignedMessageSize,
   HEARTBEAT_W1_OFFSET,
   HEARTBEAT_W2_OFFSET,
   SUPERVISOR_FLAGS_OFFSET,
@@ -26,6 +71,7 @@ export {
 
 export class RingBufferProducer {
   private readonly header: Int32Array;
+  private readonly shared: boolean;
   private readonly data: DataView;
   private readonly capacity: number;
   // Fast path views (same underlying buffer, offset by header)
@@ -36,7 +82,8 @@ export class RingBufferProducer {
   /** Scratch DataView for byte-by-byte float extraction at wrap boundaries. */
   private static readonly _scratch = new DataView(new ArrayBuffer(4));
 
-  constructor(buffer: SharedArrayBuffer) {
+  constructor(buffer: SharedArrayBuffer | ArrayBuffer) {
+    this.shared = isSharedBacking(buffer);
     this.header = new Int32Array(buffer, 0, 8);
     this.capacity = buffer.byteLength - HEADER_SIZE;
     if (this.capacity % 4 !== 0) {
@@ -50,7 +97,7 @@ export class RingBufferProducer {
 
   /** Current ring write head offset in bytes `[0, capacity)`. */
   get writeHead(): number {
-    return Atomics.load(this.header, WRITE_HEAD_OFFSET);
+    return atomicLoad(this.header, WRITE_HEAD_OFFSET, this.shared);
   }
 
   /** Ring buffer data capacity in bytes (excluding the 32-byte header). */
@@ -60,22 +107,22 @@ export class RingBufferProducer {
 
   /** Cumulative overflow count recorded in the shared ring buffer header. */
   get overflowCounter(): number {
-    return Atomics.load(this.header, OVERFLOW_COUNTER_OFFSET);
+    return atomicLoad(this.header, OVERFLOW_COUNTER_OFFSET, this.shared);
   }
 
   /** Atomically add `count` to the shared ring buffer overflow counter slot. */
   recordOverflow(count: number): void {
     if (count > 0) {
-      Atomics.add(this.header, OVERFLOW_COUNTER_OFFSET, count);
+      atomicAdd(this.header, OVERFLOW_COUNTER_OFFSET, count, this.shared);
     }
   }
 
   private setWriteHead(val: number): void {
-    Atomics.store(this.header, WRITE_HEAD_OFFSET, val);
+    atomicStore(this.header, WRITE_HEAD_OFFSET, val, this.shared);
   }
 
   private get readHead(): number {
-    return Atomics.load(this.header, READ_HEAD_OFFSET);
+    return atomicLoad(this.header, READ_HEAD_OFFSET, this.shared);
   }
 
   get freeSpace(): number {
@@ -88,47 +135,63 @@ export class RingBufferProducer {
   }
 
   /**
-   * Writes one command, or nothing when it does not fit: then it returns false
-   * and logs nothing, because what a full buffer means is the caller's call.
-   * `BackpressuredProducer`, which every bridge uses, keeps the command queued
-   * for its next flush: for it a full buffer only defers the command.
+   * Writes one v2 8-byte aligned command, or nothing when it does not fit:
+   * returns false and logs nothing (`BackpressuredProducer` queues and retries).
    */
-  tryWriteCommand(cmd: CommandType, entityId: number, payload?: Float32Array | Uint8Array): boolean {
-    const payloadSize = PAYLOAD_SIZES[cmd];
-    const msgSize = 1 + 4 + payloadSize;
+  tryWriteCommand(
+    cmd: CommandType | number,
+    entityId: number,
+    payload?: Float32Array | Uint8Array,
+    flags = 0,
+  ): boolean {
+    const payloadSize = payload ? (payload.byteLength & 0xFFFF) : 0;
+    const alignedPayload = (payloadSize + 3) & ~3;
+    const msgSize = CMD_HEADER_SIZE + alignedPayload;
 
     if (this.freeSpace < msgSize) return false;
 
     let pos = this.writeHead;
+    const cmdByte = cmd & 0xFF;
+    const flagsByte = flags & 0xFF;
+    const idVal = entityId >>> 0;
 
-    // Write command type (1 byte)
-    this.u8View[pos % this.capacity] = cmd;
-    pos++;
-
-    // Write entity ID (4 bytes, little-endian)
-    const idPos = pos % this.capacity;
-    if (IS_LITTLE_ENDIAN && (idPos & 3) === 0) {
-      this.u32View[idPos >> 2] = entityId;
-    } else if (idPos + 4 <= this.capacity) {
-      this.data.setUint32(idPos, entityId, true);
+    // Write 8-byte aligned v2 header: [cmd:u8][flags:u8][payload_len:u16 LE][entity_id:u32 LE]
+    const h0Pos = pos % this.capacity;
+    if (IS_LITTLE_ENDIAN && (h0Pos & 3) === 0) {
+      this.u32View[h0Pos >> 2] = (cmdByte | (flagsByte << 8) | (payloadSize << 16)) >>> 0;
+    } else if (h0Pos + 4 <= this.capacity) {
+      this.data.setUint32(h0Pos, (cmdByte | (flagsByte << 8) | (payloadSize << 16)) >>> 0, true);
     } else {
-      // Field straddles wrap boundary — write byte-by-byte LE
-      this.u8View[idPos % this.capacity]       =  entityId         & 0xFF;
-      this.u8View[(idPos + 1) % this.capacity] = (entityId >>  8)  & 0xFF;
-      this.u8View[(idPos + 2) % this.capacity] = (entityId >> 16)  & 0xFF;
-      this.u8View[(idPos + 3) % this.capacity] = (entityId >> 24)  & 0xFF;
+      this.u8View[h0Pos] = cmdByte;
+      this.u8View[(h0Pos + 1) % this.capacity] = flagsByte;
+      this.u8View[(h0Pos + 2) % this.capacity] = payloadSize & 0xFF;
+      this.u8View[(h0Pos + 3) % this.capacity] = (payloadSize >> 8) & 0xFF;
     }
     pos += 4;
 
-    // Write payload
+    const idPos = pos % this.capacity;
+    if (IS_LITTLE_ENDIAN && (idPos & 3) === 0) {
+      this.u32View[idPos >> 2] = idVal;
+    } else if (idPos + 4 <= this.capacity) {
+      this.data.setUint32(idPos, idVal, true);
+    } else {
+      this.u8View[idPos] = idVal & 0xFF;
+      this.u8View[(idPos + 1) % this.capacity] = (idVal >> 8) & 0xFF;
+      this.u8View[(idPos + 2) % this.capacity] = (idVal >> 16) & 0xFF;
+      this.u8View[(idPos + 3) % this.capacity] = (idVal >> 24) & 0xFF;
+    }
+    pos += 4;
+
+    // Write payload + explicit 4-byte zero padding
     if (payload && payloadSize > 0) {
       if (payload instanceof Uint8Array) {
-        // Byte-level payload (e.g. SetTransparent: 1 byte)
         for (let i = 0; i < payloadSize; i++) {
           this.u8View[(pos + i) % this.capacity] = payload[i];
         }
+        for (let i = payloadSize; i < alignedPayload; i++) {
+          this.u8View[(pos + i) % this.capacity] = 0;
+        }
       } else {
-        // f32-level payload (standard path)
         const scratch = RingBufferProducer._scratch;
         if (IS_LITTLE_ENDIAN) {
           for (let i = 0; i < payload.length; i++) {
@@ -138,7 +201,6 @@ export class RingBufferProducer {
             } else if (p + 4 <= this.capacity) {
               this.data.setFloat32(p, payload[i], true);
             } else {
-              // Float straddles wrap boundary — write byte-by-byte LE
               scratch.setFloat32(0, payload[i], true);
               for (let b = 0; b < 4; b++) {
                 this.u8View[(p + b) % this.capacity] = scratch.getUint8(b);
@@ -151,7 +213,6 @@ export class RingBufferProducer {
             if (p + 4 <= this.capacity) {
               this.data.setFloat32(p, payload[i], true);
             } else {
-              // Float straddles wrap boundary — write byte-by-byte LE
               scratch.setFloat32(0, payload[i], true);
               for (let b = 0; b < 4; b++) {
                 this.u8View[(p + b) % this.capacity] = scratch.getUint8(b);
@@ -160,7 +221,7 @@ export class RingBufferProducer {
           }
         }
       }
-      pos += payloadSize;
+      pos += alignedPayload;
     }
 
     // Commit write head
@@ -172,10 +233,28 @@ export class RingBufferProducer {
    * `tryWriteCommand` for a caller with no queue of its own: a command that
    * does not fit is lost, and this says so.
    */
-  writeCommand(cmd: CommandType, entityId: number, payload?: Float32Array | Uint8Array): boolean {
-    if (this.tryWriteCommand(cmd, entityId, payload)) return true;
+  writeCommand(
+    cmd: CommandType | number,
+    entityId: number,
+    payload?: Float32Array | Uint8Array,
+    flags = 0,
+  ): boolean {
+    if (this.tryWriteCommand(cmd, entityId, payload, flags)) return true;
     console.warn(`[Hyperion] Ring buffer full: command ${cmd} for entity ${entityId} dropped (this producer has no backpressure queue)`);
     return false;
+  }
+
+  /** Write a plugin-reserved opcode (`64..127`) using v2 8-byte aligned framing. */
+  writePluginCommand(
+    opcode: number,
+    entityId: number,
+    payload?: Uint8Array,
+    flags = 0,
+  ): boolean {
+    if (!Number.isInteger(opcode) || opcode < PLUGIN_OPCODE_MIN || opcode > PLUGIN_OPCODE_MAX) {
+      throw new RangeError(`Plugin opcode must be in [${PLUGIN_OPCODE_MIN}, ${PLUGIN_OPCODE_MAX}], got ${opcode}`);
+    }
+    return this.writeCommand(opcode, entityId, payload, flags);
   }
 
   setPosition(entityId: number, x: number, y: number, z: number): boolean {
@@ -248,29 +327,77 @@ export function createRingBuffer(capacity: number): SharedArrayBuffer | ArrayBuf
 }
 
 /**
- * Extract unread bytes from a ring buffer SharedArrayBuffer up to `limit` (or the
- * current write head if omitted).
+ * Stateful, zero-alloc consumer reader over a `SharedArrayBuffer` or fallback
+ * `ArrayBuffer` ring buffer. Reuses a grow-only internal scratch `Uint8Array`
+ * across ticks and supports SSR/Node runtimes without `SharedArrayBuffer`.
+ */
+export class RingBufferReader {
+  private readonly header: Int32Array;
+  private readonly shared: boolean;
+  private readonly capacity: number;
+  private readonly data: Uint8Array;
+  private scratch: Uint8Array;
+
+  constructor(buffer: SharedArrayBuffer | ArrayBuffer, initialScratchBytes = 4096) {
+    this.shared = isSharedBacking(buffer);
+    this.header = new Int32Array(buffer, 0, 8);
+    this.capacity = buffer.byteLength - HEADER_SIZE;
+    this.data = new Uint8Array(buffer, HEADER_SIZE, this.capacity);
+    this.scratch = new Uint8Array(Math.max(256, initialScratchBytes));
+  }
+
+  extractUnread(limit?: number): { bytes: Uint8Array; capacity: number } {
+    const writeHead =
+      limit !== undefined ? limit : atomicLoad(this.header, WRITE_HEAD_OFFSET, this.shared);
+    const readHead = atomicLoad(this.header, READ_HEAD_OFFSET, this.shared);
+
+    if (writeHead === readHead) {
+      return { bytes: this.scratch.subarray(0, 0), capacity: this.capacity };
+    }
+
+    const totalLen =
+      writeHead > readHead ? writeHead - readHead : this.capacity - readHead + writeHead;
+
+    if (totalLen > this.scratch.byteLength) {
+      let nextCap = this.scratch.byteLength * 2;
+      while (nextCap < totalLen) nextCap *= 2;
+      this.scratch = new Uint8Array(nextCap);
+    }
+
+    if (writeHead > readHead) {
+      this.scratch.set(this.data.subarray(readHead, writeHead), 0);
+    } else {
+      const part1Len = this.capacity - readHead;
+      this.scratch.set(this.data.subarray(readHead), 0);
+      if (writeHead > 0) {
+        this.scratch.set(this.data.subarray(0, writeHead), part1Len);
+      }
+    }
+
+    atomicStore(this.header, READ_HEAD_OFFSET, writeHead, this.shared);
+    return { bytes: this.scratch.subarray(0, totalLen), capacity: this.capacity };
+  }
+}
+
+/**
+ * Extract unread bytes from a ring buffer (`SharedArrayBuffer` or `ArrayBuffer`)
+ * up to `limit` (or the current write head if omitted).
  *
- * Returns a contiguous Uint8Array of command bytes (handling wrap-around)
- * and advances the read head to that boundary. Pinning `limit` to the write
- * head recorded right after a frame's flush guarantees tick `k` consumes only
- * commands flushed before tick `k` (never later frames' commands), at the cost
- * that under worker lag the ring holds up to one extra frame of commands until
- * the subsequent tick catches up.
- *
- * Used by the Worker (and Mode C) to bridge SAB → engine_push_commands().
+ * Prefer `RingBufferReader` on per-frame hot paths to avoid allocating a new
+ * `Uint8Array` each tick.
  */
 export function extractUnread(
-  sab: SharedArrayBuffer,
+  sab: SharedArrayBuffer | ArrayBuffer,
   limit?: number,
 ): {
   bytes: Uint8Array;
   capacity: number;
 } {
+  const shared = isSharedBacking(sab);
   const header = new Int32Array(sab, 0, 8);
   const capacity = sab.byteLength - HEADER_SIZE;
-  const writeHead = limit !== undefined ? limit : Atomics.load(header, WRITE_HEAD_OFFSET);
-  const readHead = Atomics.load(header, READ_HEAD_OFFSET);
+  const writeHead = limit !== undefined ? limit : atomicLoad(header, WRITE_HEAD_OFFSET, shared);
+  const readHead = atomicLoad(header, READ_HEAD_OFFSET, shared);
 
   if (writeHead === readHead) {
     return { bytes: new Uint8Array(0), capacity };
@@ -283,15 +410,15 @@ export function extractUnread(
     bytes = data.slice(readHead, writeHead);
   } else {
     // Wrap-around: readHead..end + 0..writeHead
-    const part1 = data.slice(readHead);
-    const part2 = data.slice(0, writeHead);
+    const part1 = data.subarray(readHead);
+    const part2 = data.subarray(0, writeHead);
     bytes = new Uint8Array(part1.length + part2.length);
     bytes.set(part1);
     bytes.set(part2, part1.length);
   }
 
   // Advance read head
-  Atomics.store(header, READ_HEAD_OFFSET, writeHead);
+  atomicStore(header, READ_HEAD_OFFSET, writeHead, shared);
 
   return { bytes, capacity };
 }

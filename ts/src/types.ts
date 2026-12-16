@@ -163,6 +163,8 @@ export interface HyperionConfig {
   powerPreference?: GPUPowerPreference;
   /** Dirty ratio threshold for scatter upload vs full upload. Default 0.3 */
   scatterThreshold?: number;
+  /** Maximum unacknowledged worker ticks in flight in Modes A and B. Default 2. */
+  maxInFlightTicks?: number;
   /**
    * The physics world's scale and gravity. Default: y-up at one world unit
    * per meter, gravity (0, -9.81). `validateConfig` fills the defaults and
@@ -216,6 +218,7 @@ export interface ResolvedConfig {
   onWorkerTimeout?: (workerId: 1 | 2) => void;
   powerPreference?: GPUPowerPreference;
   scatterThreshold: number;
+  maxInFlightTicks?: number;
   physicsConfig: ResolvedPhysicsConfig;
   physics: false | '2d';
   headless: boolean;
@@ -229,6 +232,8 @@ export interface HyperionStats {
   mode: string;
   tickCount: number;
   overflowCount: number;
+  rejectedCommands: number;
+  droppedCommandBytes: number;
   frameDt: number;
   frameTimeAvg: number;
   frameTimeMax: number;
@@ -308,6 +313,10 @@ export function validateConfig(config: HyperionConfig): ResolvedConfig {
   if (!Number.isFinite(scatterThreshold) || scatterThreshold < 0 || scatterThreshold > 1) {
     throw new Error(`scatterThreshold must be a finite number in [0, 1], got ${String(scatterThreshold)}`);
   }
+  const maxInFlightTicks = config.maxInFlightTicks ?? 2;
+  if (!Number.isInteger(maxInFlightTicks) || maxInFlightTicks < 1) {
+    throw new Error(`maxInFlightTicks must be a positive integer >= 1, got ${String(maxInFlightTicks)}`);
+  }
   const physics = config.physics === undefined ? false : config.physics;
   if (physics !== false && physics !== '2d') {
     throw new Error(`Invalid physics option '${String(physics)}': expected false or '2d'`);
@@ -340,6 +349,7 @@ export function validateConfig(config: HyperionConfig): ResolvedConfig {
     onWorkerTimeout: config.onWorkerTimeout,
     powerPreference,
     scatterThreshold,
+    maxInFlightTicks,
     physicsConfig: resolvePhysicsConfig(config.physicsConfig),
     physics,
     headless,

@@ -1,30 +1,11 @@
-import preludeShaderCode from './shaders/primitives/prelude.wgsl?raw';
-import quadShaderCode from './shaders/primitives/quad.wgsl?raw';
-import lineShaderCode from './shaders/primitives/line.wgsl?raw';
-import msdfShaderCode from './shaders/primitives/msdf-text.wgsl?raw';
-import bezierShaderCode from './shaders/primitives/bezier.wgsl?raw';
-import gradientShaderCode from './shaders/primitives/gradient.wgsl?raw';
-import boxShadowShaderCode from './shaders/primitives/box-shadow.wgsl?raw';
-import cullShaderCode from './shaders/cull.wgsl?raw';
-import fxaaShaderCode from './shaders/fxaa-tonemap.wgsl?raw';
-import selectionSeedShaderCode from './shaders/selection-seed.wgsl?raw';
-import jfaShaderCode from './shaders/jfa.wgsl?raw';
-import debugLineShaderCode from './shaders/debug-line.wgsl?raw';
-import outlineCompositeShaderCode from './shaders/outline-composite.wgsl?raw';
-import bloomShaderCode from './shaders/bloom.wgsl?raw';
-import particleSimulateCode from './shaders/particle-simulate.wgsl?raw';
-import particleRenderCode from './shaders/particle-render.wgsl?raw';
-import scatterShaderCode from './shaders/scatter.wgsl?raw';
-import transparentGatherShaderCode from './shaders/transparent-gather.wgsl?raw';
-import transparentSortShaderCode from './shaders/transparent-sort.wgsl?raw';
-import sdfJfaShaderCode from './shaders/sdf-jfa.wgsl?raw';
-import lightAccumShaderCode from './shaders/light-accum.wgsl?raw';
 import { TextureManager } from './texture-manager';
 import { RenderGraph } from './render/render-graph';
 import { ResourcePool } from './render/resource-pool';
 import { CullPass, TOTAL_DRAW_BUCKETS, prepareShaderSource } from './render/passes/cull-pass';
 import { ForwardPass } from './render/passes/forward-pass';
-import { PRIMITIVE_LIBRARIES, composeTypeModules, composeUberModule, type PrimitivePieces } from './render/primitive-shaders';
+import { PRIMITIVE_LIBRARIES } from './render/primitive-shaders';
+import { createShaderRegistry } from './render/shader-registry';
+import { registerHmrSink } from './render/hmr-registry';
 import { PieceReloadCollector, assertPiecesNotEmpty } from './render/piece-reload-collector';
 import { FXAATonemapPass } from './render/passes/fxaa-tonemap-pass';
 import { OutlinePass } from './render/passes/outline-pass';
@@ -35,8 +16,6 @@ import { ScatterPass } from './render/passes/scatter-pass';
 import { TransparentSortPass } from './render/passes/transparent-sort-pass';
 import { HEADER_BYTES as SORT_HEADER_BYTES } from './render/passes/transparent-sort-constants';
 import { LightGroupsPass } from './render/passes/light-groups-pass';
-import { SdfChainStage } from './render/passes/sdf-chain-stage';
-import { LightAccumStage } from './render/passes/light-accum-stage';
 import { deriveLightGroups } from './render/light-groups';
 import { followLightingBackend, unsupportedLightingQuality } from './render/lighting-backend';
 import { computeSdfRect } from './render/sdf-geometry';
@@ -61,6 +40,7 @@ import {
   persistentWarning, untexturedSpriteKeys, untexturedSpriteMessage, UNTEXTURED_SPRITE_MS, textureLayerCounts,
 } from './render/frame-inputs';
 import { MAX_GPU_ENTITIES, WebGpuUnavailableError, type PostProcessingOptions } from './types';
+import { STAGING_STRIDE } from './protocol.generated';
 import pixelProbeShaderCode from './shaders/pixel-probe.wgsl?raw';
 
 // 24 draw entries (12 opaque + 12 transparent) x 5 u32 x 4 bytes = 480 bytes
@@ -129,33 +109,155 @@ export function normalizeMaxEntities(maxEntities?: number): number {
   return Math.max(1, Math.min(MAX_GPU_ENTITIES, Math.floor(maxEntities)));
 }
 
-/**
- * The primitive shader pieces (design 2026-09-27 §3): the prelude and one
- * library per primitive type, keyed like PRIMITIVE_LIBRARIES. The GPU never
- * compiles a piece alone, only what `publishPrimitiveShaders` composes. The
- * hot-reload slots write into this object.
- */
-const primitivePieces: PrimitivePieces = {
-  prelude: preludeShaderCode,
-  libraries: {
-    0: quadShaderCode,          // Quad
-    1: lineShaderCode,          // Line
-    2: msdfShaderCode,          // SDFGlyph (MSDF text)
-    3: bezierShaderCode,        // BezierPath
-    4: gradientShaderCode,      // Gradient
-    5: boxShadowShaderCode,     // BoxShadow
-  },
-};
+export interface ExtraPackScratch {
+  staging: Uint32Array;
+  indices: Uint32Array;
+  seen: Set<number>;
+}
+
+export function createExtraPackScratch(): ExtraPackScratch {
+  return {
+    staging: new Uint32Array(0),
+    indices: new Uint32Array(0),
+    seen: new Set<number>(),
+  };
+}
 
 /**
- * Compose the six per-type modules and the uber module from `primitivePieces`.
- * `ForwardPass.SHADER_SOURCES` is updated IN PLACE: LightGroupsPass (the
- * occluder pipelines) and the hot-reload probes hold that object. Pure
- * concatenation: it cannot throw.
+ * Pack additional `extraSlots` (e.g. from `ImmediateState 2.0`) into a deduplicated
+ * scatter upload without promoting the frame to `forceFullUpload` (`C1-D6`).
  */
-function publishPrimitiveShaders(): void {
-  Object.assign(ForwardPass.SHADER_SOURCES, composeTypeModules(primitivePieces));
-  ForwardPass.UBER_SOURCE = composeUberModule(primitivePieces);
+export function packExtraScatterSlots(
+  state: Pick<GPURenderState, 'transforms' | 'bounds' | 'renderMeta' | 'texIndices' | 'primParams'>,
+  extraSlots: Uint32Array,
+  safeCount: number,
+  existingStaging: Uint32Array | null,
+  existingIndices: Uint32Array | null,
+  existingCount: number,
+  scatterThreshold: number,
+  scratch: ExtraPackScratch = createExtraPackScratch(),
+): GpuUploadPlan {
+  if (safeCount <= 0) return NO_GPU_UPLOAD;
+  scratch.seen.clear();
+
+  let validExisting = 0;
+  if (existingIndices && existingCount > 0) {
+    for (let i = 0; i < existingCount; i++) {
+      const s = existingIndices[i];
+      if (s < safeCount && !scratch.seen.has(s)) {
+        scratch.seen.add(s);
+        validExisting++;
+      }
+    }
+  }
+
+  let extraNew = 0;
+  for (let i = 0; i < extraSlots.length; i++) {
+    const s = extraSlots[i];
+    if (s < safeCount && !scratch.seen.has(s)) {
+      scratch.seen.add(s);
+      extraNew++;
+    }
+  }
+
+  const totalCount = validExisting + extraNew;
+  if (totalCount === 0) return NO_GPU_UPLOAD;
+  const dirtyRatio = totalCount / safeCount;
+  if (dirtyRatio > scatterThreshold) {
+    return {
+      mode: 'full',
+      dirtyCount: 0,
+      dirtyRatio: 0,
+      stagingData: null,
+      dirtyIndices: null,
+    };
+  }
+
+  const neededStaging = totalCount * STAGING_STRIDE;
+  if (scratch.staging.length < neededStaging) {
+    let cap = Math.max(64, scratch.staging.length);
+    while (cap < neededStaging) cap *= 2;
+    scratch.staging = new Uint32Array(cap);
+  }
+  if (scratch.indices.length < totalCount) {
+    let cap = Math.max(16, scratch.indices.length);
+    while (cap < totalCount) cap *= 2;
+    scratch.indices = new Uint32Array(cap);
+  }
+
+  const tBits = new Uint32Array(state.transforms.buffer, state.transforms.byteOffset, state.transforms.byteLength >>> 2);
+  const bBits = new Uint32Array(state.bounds.buffer, state.bounds.byteOffset, state.bounds.byteLength >>> 2);
+  const meta = state.renderMeta;
+  const tex = state.texIndices;
+  const pBits = state.primParams
+    ? new Uint32Array(state.primParams.buffer, state.primParams.byteOffset, state.primParams.byteLength >>> 2)
+    : null;
+
+  scratch.seen.clear();
+  let outPos = 0;
+
+  if (existingIndices && existingCount > 0) {
+    for (let i = 0; i < existingCount; i++) {
+      const s = existingIndices[i];
+      if (s >= safeCount || scratch.seen.has(s)) continue;
+      scratch.seen.add(s);
+      scratch.indices[outPos] = s;
+      const dst = outPos * STAGING_STRIDE;
+      if (existingStaging && (i + 1) * STAGING_STRIDE <= existingStaging.length) {
+        const src = i * STAGING_STRIDE;
+        for (let w = 0; w < STAGING_STRIDE; w++) {
+          scratch.staging[dst + w] = existingStaging[src + w];
+        }
+      } else {
+        packSingleSlot(scratch.staging, dst, s, tBits, bBits, meta, tex, pBits);
+      }
+      outPos++;
+    }
+  }
+
+  for (let i = 0; i < extraSlots.length; i++) {
+    const s = extraSlots[i];
+    if (s >= safeCount || scratch.seen.has(s)) continue;
+    scratch.seen.add(s);
+    scratch.indices[outPos] = s;
+    packSingleSlot(scratch.staging, outPos * STAGING_STRIDE, s, tBits, bBits, meta, tex, pBits);
+    outPos++;
+  }
+
+  return {
+    mode: 'scatter',
+    dirtyCount: outPos,
+    dirtyRatio: outPos / safeCount,
+    stagingData: scratch.staging.subarray(0, outPos * STAGING_STRIDE),
+    dirtyIndices: scratch.indices.subarray(0, outPos),
+  };
+}
+
+function packSingleSlot(
+  outStaging: Uint32Array,
+  dst: number,
+  slot: number,
+  tBits: Uint32Array,
+  bBits: Uint32Array,
+  meta: Uint32Array,
+  tex: Uint32Array,
+  pBits: Uint32Array | null,
+): void {
+  const t = slot * 16;
+  for (let j = 0; j < 16; j++) outStaging[dst + j] = tBits[t + j];
+  const b = slot * 4;
+  for (let j = 0; j < 4; j++) outStaging[dst + 16 + j] = bBits[b + j];
+  const m = slot * 2;
+  outStaging[dst + 20] = meta[m];
+  outStaging[dst + 21] = meta[m + 1];
+  outStaging[dst + 22] = tex[slot];
+  if (pBits) {
+    const p = slot * 8;
+    for (let j = 0; j < 8; j++) outStaging[dst + 23 + j] = pBits[p + j];
+  } else {
+    for (let j = 0; j < 8; j++) outStaging[dst + 23 + j] = 0;
+  }
+  outStaging[dst + 31] = 0;
 }
 
 export interface OutlineOptions {
@@ -169,6 +271,7 @@ export interface Renderer {
     camera: { viewProjection: Float32Array },
     dt?: number,
     forceFullUpload?: boolean,
+    extraScatterSlots?: Uint32Array | null,
   ): void;
   readonly textureManager: TextureManager;
   readonly selectionManager: SelectionManager;
@@ -544,38 +647,19 @@ export async function createRenderer(
   let sceneHdrWidth = initWidth;
   let sceneHdrHeight = initHeight;
 
-  // --- 6. Set shader sources and setup base passes ---
-  CullPass.SHADER_SOURCE = prepareShaderSource(
-    cullShaderCode,
-    useSubgroups,
-    useSubgroups && hasSubgroupId,
-  );
-  // The six per-type modules and the uber, composed from the pieces, before
-  // RenderGraphHost builds the first graph: ForwardPass.setup needs both.
-  publishPrimitiveShaders();
-  FXAATonemapPass.SHADER_SOURCE = fxaaShaderCode;
-  OutlinePass.SEED_SHADER_SOURCE = selectionSeedShaderCode;
-  OutlinePass.JFA_SHADER_SOURCE = jfaShaderCode;
-  OutlinePass.COMPOSITE_SHADER_SOURCE = outlineCompositeShaderCode;
-  LineBatchPass.SHADER_SOURCE = debugLineShaderCode;
-  SdfChainStage.SHADER_SOURCE = sdfJfaShaderCode;
-  LightAccumStage.SHADER_SOURCE = lightAccumShaderCode;
+  // --- 6. Per-instance shader registry and base pass state ---
+  const shaders = createShaderRegistry({
+    cullSubgroupConfig: {
+      useSubgroups,
+      subgroupSize: 32, // the only width the subgroup path supports: see subgroupCullSupported
+      useSubgroupId: useSubgroups && hasSubgroupId,
+    },
+  });
 
-  CullPass.SUBGROUP_CONFIG = {
-    useSubgroups,
-    subgroupSize: 32,  // the only width the subgroup path supports: see subgroupCullSupported
-    useSubgroupId: useSubgroups && hasSubgroupId,
-  };
-
-  // --- 6b. ScatterPass for partial GPU upload (created with the graph, step 8c) ---
-  ScatterPass.SHADER_SOURCE = scatterShaderCode;
+  // --- 6b. ScatterPass & TransparentSortPass state ---
   let scatterPass: ScatterPass | null = null;
   let transparentSortPass: TransparentSortPass | null = null;
   const resolvedScatterThreshold = scatterThreshold ?? 0.3;
-
-  // --- 6c. TransparentSortPass: gather + GPU radix sort of the transparents (created with the graph) ---
-  TransparentSortPass.GATHER_SOURCE = transparentGatherShaderCode;
-  TransparentSortPass.SORT_SOURCE = transparentSortShaderCode;
 
   // --- 7. GPU profiler state ---
   // Constructed on the first enableGpuProfiling(), never here, so that the
@@ -589,14 +673,11 @@ export async function createRenderer(
   let gpuProfilingEnabled = false;
 
   // --- 7b. Create GPU particle system (standalone, outside RenderGraph) ---
-  let currentParticleSimSrc = particleSimulateCode;
-  let currentParticleRenderSrc = particleRenderCode;
   const particleSystem = new ParticleSystem(device);
-  particleSystem.setupPipelines(currentParticleSimSrc, currentParticleRenderSrc, format);
+  particleSystem.setupPipelines(shaders.particleSimulate, shaders.particleRender, format);
 
-  // --- 8a. Bloom & Outline shader sources ---
+  // --- 8a. Bloom & Outline state ---
   // BloomPass and OutlinePass manage their own intermediate textures per-pass.
-  BloomPass.SHADER_SOURCE = bloomShaderCode;
   let outlinePass: OutlinePass | null = null;
 
   // --- 8b'. Lighting state ---
@@ -647,14 +728,26 @@ export async function createRenderer(
   // before this is assigned.
   let graphRequests: GraphRequests<OutlineOptions, BloomConfig> | undefined;
 
+  const makeScatterPass = () => new ScatterPass(shaders.scatter);
+  const makeCullPass = () => new CullPass(gpuCap, { shaderSource: shaders.cull, subgroupConfig: shaders.cullSubgroupConfig });
+  const makeTransparentSortPass = (probeArg: TransparentSortProbe | null) =>
+    new TransparentSortPass(probeArg, gpuCap, { gatherSource: shaders.transparentGather, sortSource: shaders.transparentSort });
+  const makeForwardPass = (lit = false) => new ForwardPass({ lit, shaders });
+  const makeOutlinePass = () =>
+    new OutlinePass({ seedSource: shaders.outlineSeed, jfaSource: shaders.outlineJfa, compositeSource: shaders.outlineComposite });
+  const makeBloomPass = (cfg?: BloomConfig) => new BloomPass(cfg, shaders.bloom);
+  const makeFxaaPass = () => new FXAATonemapPass(shaders.fxaaTonemap);
+  const makeLightGroupsPass = () =>
+    new LightGroupsPass(shaders.primitiveSources, { sdfSource: shaders.sdfJfa, accumSource: shaders.lightAccum });
+
   /** Constructs the passes of one graph. No GPU work: see GraphPassFactories. */
   const graphFactories: GraphPassFactories = {
     // The sort sits between the cull (its input regions) and the forward pass
     // (which reads its order, and so keeps it alive).
-    scene: (mode) => [new ScatterPass(), new CullPass(gpuCap), new TransparentSortPass(sortProbe, gpuCap), new ForwardPass({ lit: mode.lighting })],
+    scene: (mode) => [makeScatterPass(), makeCullPass(), makeTransparentSortPass(sortProbe), makeForwardPass(mode.lighting)],
     outline() {
       ensureSelectionMaskBuffer();
-      const pass = new OutlinePass();
+      const pass = makeOutlinePass();
       const options = graphRequests?.requested.outlineOptions;
       if (options) {
         pass.outlineColor = options.color;
@@ -662,15 +755,15 @@ export async function createRenderer(
       }
       return [pass];
     },
-    bloom: () => new BloomPass(graphRequests?.requested.bloomConfig),
+    bloom: () => makeBloomPass(graphRequests?.requested.bloomConfig),
     fxaaTonemap: () => {
-      const pass = new FXAATonemapPass();
+      const pass = makeFxaaPass();
       pass.configure(postProcessingConfig);
       return pass;
     },
     // Seed, SDF and accumulation of every light group, in one node. The
     // primitives' own modules cast shadows, through fs_occluder.
-    lighting: () => [new LightGroupsPass(ForwardPass.SHADER_SOURCES)],
+    lighting: () => [makeLightGroupsPass()],
   };
 
   const host = new RenderGraphHost({
@@ -715,114 +808,101 @@ export async function createRenderer(
   const inOutlineMode = (m: GraphMode): boolean => m.outlines;
   const inBloomMode = (m: GraphMode): boolean => m.bloom;
   const inLightingMode = (m: GraphMode): boolean => m.lighting;
-  const outlineProbe = probe(() => new OutlinePass());
-  // The seven primitive pieces: the prelude and one library per type. A write
-  // recomposes the six per-type modules and the uber module in place
-  // (publishPrimitiveShaders: concatenation only, it cannot throw), so the
-  // factories and probes holding ForwardPass.SHADER_SOURCES see the new text.
-  // Every piece shares ONE probe, which compiles every module a piece is in:
-  // ForwardPass (six opaque pipelines + the uber: fs_main, three groups) and
-  // the occluder pipelines of LightGroupsPass (fs_occluder, two groups), so
-  // an edit that breaks only one entry point is caught too. Shared, a grouped
-  // reload (GraphRequests.reloadShaders) compiles it once per probe set.
-  const compilePrimitives = probe(() => [new ForwardPass(), new LightGroupsPass(ForwardPass.SHADER_SOURCES)]);
+  const outlineProbe = probe(makeOutlinePass);
+  const compilePrimitives = probe(() => [makeForwardPass(), makeLightGroupsPass()]);
   const primitiveProbe = (): void => {
-    // A composed module is never empty (prelude, markers, wrappers): only the
-    // RAW pieces show an editor's truncated save. The throw is synchronous,
-    // inside the validation window, so the reload is rejected without
-    // superseding the edit in flight.
-    assertPiecesNotEmpty(primitivePieces);
+    assertPiecesNotEmpty(shaders.primitivePieces);
     compilePrimitives();
   };
   const pieceSlot = (read: () => string, store: (src: string) => void): ShaderSlot => ({
     read,
     write: (src) => {
       store(src);
-      publishPrimitiveShaders();
+      shaders.publishPrimitiveShaders();
     },
     probe: primitiveProbe,
     usedBy: inEveryMode,
   });
   const primitiveSlots: Record<string, ShaderSlot> = {
-    prelude: pieceSlot(() => primitivePieces.prelude, (src) => { primitivePieces.prelude = src; }),
+    prelude: pieceSlot(() => shaders.primitivePieces.prelude, (src) => { shaders.primitivePieces.prelude = src; }),
   };
   for (const lib of PRIMITIVE_LIBRARIES) {
     primitiveSlots[lib.name] = pieceSlot(
-      () => primitivePieces.libraries[lib.type],
-      (src) => { primitivePieces.libraries[lib.type] = src; },
+      () => shaders.primitivePieces.libraries[lib.type],
+      (src) => { shaders.primitivePieces.libraries[lib.type] = src; },
     );
   }
   const shaderSlots: Record<string, ShaderSlot> = {
     cull: {
-      read: () => CullPass.SHADER_SOURCE,
-      write: (src) => { CullPass.SHADER_SOURCE = src; },
+      read: () => shaders.cull,
+      write: (src) => { shaders.cull = src; },
       prepare: (src) => prepareShaderSource(src, useSubgroups, useSubgroups && hasSubgroupId),
-      probe: probe(() => new CullPass(gpuCap)),
+      probe: probe(makeCullPass),
       usedBy: inEveryMode,
     },
     ...primitiveSlots,
     scatter: {
-      read: () => ScatterPass.SHADER_SOURCE,
-      write: (src) => { ScatterPass.SHADER_SOURCE = src; },
-      probe: probe(() => new ScatterPass()),
+      read: () => shaders.scatter,
+      write: (src) => { shaders.scatter = src; },
+      probe: probe(makeScatterPass),
       usedBy: inEveryMode,
     },
     // A throwaway TransparentSortPass compiles both modules (4 pipelines) and
     // binds the pool buffers, which already exist: it writes nothing there.
     'transparent-gather': {
-      read: () => TransparentSortPass.GATHER_SOURCE,
-      write: (src) => { TransparentSortPass.GATHER_SOURCE = src; },
-      probe: probe(() => new TransparentSortPass(null, gpuCap)),
+      read: () => shaders.transparentGather,
+      write: (src) => { shaders.transparentGather = src; },
+      probe: probe(() => makeTransparentSortPass(null)),
       usedBy: inEveryMode,
     },
     'transparent-sort': {
-      read: () => TransparentSortPass.SORT_SOURCE,
-      write: (src) => { TransparentSortPass.SORT_SOURCE = src; },
-      probe: probe(() => new TransparentSortPass(null, gpuCap)),
+      read: () => shaders.transparentSort,
+      write: (src) => { shaders.transparentSort = src; },
+      probe: probe(() => makeTransparentSortPass(null)),
       usedBy: inEveryMode,
     },
     'fxaa-tonemap': {
-      read: () => FXAATonemapPass.SHADER_SOURCE,
-      write: (src) => { FXAATonemapPass.SHADER_SOURCE = src; },
-      probe: probe(() => new FXAATonemapPass()),
+      read: () => shaders.fxaaTonemap,
+      write: (src) => { shaders.fxaaTonemap = src; },
+      probe: probe(makeFxaaPass),
       usedBy: inEveryMode,
     },
     'selection-seed': {
-      read: () => OutlinePass.SEED_SHADER_SOURCE,
-      write: (src) => { OutlinePass.SEED_SHADER_SOURCE = src; },
+      read: () => shaders.outlineSeed,
+      write: (src) => { shaders.outlineSeed = src; },
       probe: outlineProbe,
       usedBy: inOutlineMode,
     },
     jfa: {
-      read: () => OutlinePass.JFA_SHADER_SOURCE,
-      write: (src) => { OutlinePass.JFA_SHADER_SOURCE = src; },
+      read: () => shaders.outlineJfa,
+      write: (src) => { shaders.outlineJfa = src; },
       probe: outlineProbe,
       usedBy: inOutlineMode,
     },
     'outline-composite': {
-      read: () => OutlinePass.COMPOSITE_SHADER_SOURCE,
-      write: (src) => { OutlinePass.COMPOSITE_SHADER_SOURCE = src; },
+      read: () => shaders.outlineComposite,
+      write: (src) => { shaders.outlineComposite = src; },
       probe: outlineProbe,
       usedBy: inOutlineMode,
     },
     bloom: {
-      read: () => BloomPass.SHADER_SOURCE,
-      write: (src) => { BloomPass.SHADER_SOURCE = src; },
-      probe: probe(() => new BloomPass()),
+      read: () => shaders.bloom,
+      write: (src) => { shaders.bloom = src; },
+      probe: probe(() => makeBloomPass()),
       usedBy: inBloomMode,
     },
     // LightGroupsPass's setup compiles every stage: both SDF pipelines
     // (LOAD_PASS on and off), the accumulation and the occluder pipelines.
     'sdf-jfa': {
-      read: () => SdfChainStage.SHADER_SOURCE,
-      write: (src) => { SdfChainStage.SHADER_SOURCE = src; },
-      probe: probe(() => new LightGroupsPass(ForwardPass.SHADER_SOURCES)),
+      read: () => shaders.sdfJfa,
+      write: (src) => { shaders.sdfJfa = src; },
+      probe: probe(makeLightGroupsPass),
       usedBy: inLightingMode,
     },
     'light-accum': {
-      read: () => LightAccumStage.SHADER_SOURCE,
-      write: (src) => { LightAccumStage.SHADER_SOURCE = src; },
-      probe: probe(() => new LightGroupsPass(ForwardPass.SHADER_SOURCES)),
+      read: () => shaders.lightAccum,
+      write: (src) => { shaders.lightAccum = src; },
+      probe: probe(makeLightGroupsPass),
       usedBy: inLightingMode,
     },
   };
@@ -881,15 +961,14 @@ export async function createRenderer(
         return;
       }
       particleSystem.installPipelines(built);
-      if (stage === 'simulate') currentParticleSimSrc = code;
-      else currentParticleRenderSrc = code;
+      if (stage === 'simulate') shaders.particleSimulate = code;
+      else shaders.particleRender = code;
       console.log(`[Hyperion] Shader "particle-${stage}" hot-reloaded`);
     });
   }
 
-  // Dev only: cancels the primitive pieces' pending HMR window. Set in the
-  // import.meta.hot block below; destroy() calls it first.
   let cancelPieceReloads = (): void => {};
+  const extraPackScratch = createExtraPackScratch();
 
   // --- 9. Build the Renderer object ---
   const rendererObj: Renderer = {
@@ -901,6 +980,9 @@ export async function createRenderer(
     get device() { return device; },
 
     addPass(pass: RenderPass): void {
+      if (pass instanceof LineBatchPass) {
+        pass.setShaderSource(shaders.debugLine);
+      }
       host.addExternal(pass);
     },
 
@@ -966,10 +1048,9 @@ export async function createRenderer(
     recompileShader(passName: string, shaderCode: string): void {
       switch (passName) {
         case 'debug-line':
-          LineBatchPass.SHADER_SOURCE = shaderCode;
+          shaders.debugLine = shaderCode;
           // No renderer-owned pass uses it, so there is nothing to rebuild.
-          // Overlays are caller-owned and set up once when added: an
-          // installed one keeps its pipeline until its plugin is reinstalled.
+          // Overlays added to this renderer from now on receive this shader source.
           console.log(`[Hyperion] Shader "${passName}" updated — applies to overlays added from now on`);
           return;
         case 'particle-simulate':
@@ -984,7 +1065,7 @@ export async function createRenderer(
       void requests.reloadShader(passName === 'basic' ? 'quad' : passName, shaderCode);
     },
 
-    render(state: GPURenderState, camera: { viewProjection: Float32Array }, dt?: number, forceFullUpload = false) {
+    render(state: GPURenderState, camera: { viewProjection: Float32Array }, dt?: number, forceFullUpload = false, extraScatterSlots?: Uint32Array | null) {
       if (deviceLost || destroyed) return;
       frameStamp = nextFrameStamp(frameStamp);
       followBackend(state.lightingBackend);
@@ -1014,7 +1095,7 @@ export async function createRenderer(
       // - 'scatter': upload only dirty entities via GPU compute ScatterPass
       // - 'full': upload dense SoA columns (baseline, > threshold, forced, or uninitialized)
       // - 'none': static frame — reuse persistent GPU buffers with zero writeBuffer calls
-      const plan = resolveGpuUploadPlan(
+      let plan = resolveGpuUploadPlan(
         state,
         safeCount,
         resolvedScatterThreshold,
@@ -1022,6 +1103,26 @@ export async function createRenderer(
         gpuInitialized,
         forceFullUpload,
       );
+      if (
+        extraScatterSlots
+        && extraScatterSlots.length > 0
+        && safeCount > 0
+        && gpuInitialized
+        && !forceFullUpload
+        && scatterPass
+        && (plan.mode === 'scatter' || plan.mode === 'none')
+      ) {
+        plan = packExtraScatterSlots(
+          state,
+          extraScatterSlots,
+          safeCount,
+          plan.stagingData,
+          plan.dirtyIndices,
+          plan.dirtyCount,
+          resolvedScatterThreshold,
+          extraPackScratch,
+        );
+      }
       const useScatter = plan.mode === 'scatter' && scatterPass && plan.stagingData && plan.dirtyIndices;
       let usedScatter = false;
 
@@ -1323,74 +1424,17 @@ export async function createRenderer(
     },
   };
 
-  // --- Shader Hot-Reload (dev only) ---
+  // --- Shader Hot-Reload subscription (per-renderer, unsubscribed in destroy) ---
   if (import.meta.hot) {
-    // Primitive pieces wait for a quiet 50 ms window and reload as a group:
-    // a prelude rename and its uses in a library arrive as separate updates,
-    // and each alone would be probed against the other's old text.
     const pieceReloads = new PieceReloadCollector((entries) => requests.reloadShaders(entries));
-    // The accepts outlive the renderer: after destroy() no window may reach its device.
-    cancelPieceReloads = () => pieceReloads.dispose();
-    import.meta.hot.accept('./shaders/primitives/prelude.wgsl?raw', (mod) => {
-      if (mod) pieceReloads.offer('prelude', mod.default);
+    const unregisterHmr = registerHmrSink({
+      offerPiece: (name, src) => pieceReloads.offer(name, src),
+      recompilePass: (passName, src) => rendererObj.recompileShader(passName, src),
     });
-    import.meta.hot.accept('./shaders/primitives/quad.wgsl?raw', (mod) => {
-      if (mod) pieceReloads.offer('quad', mod.default);
-    });
-    import.meta.hot.accept('./shaders/primitives/line.wgsl?raw', (mod) => {
-      if (mod) pieceReloads.offer('line', mod.default);
-    });
-    import.meta.hot.accept('./shaders/primitives/msdf-text.wgsl?raw', (mod) => {
-      if (mod) pieceReloads.offer('msdf-text', mod.default);
-    });
-    import.meta.hot.accept('./shaders/primitives/bezier.wgsl?raw', (mod) => {
-      if (mod) pieceReloads.offer('bezier', mod.default);
-    });
-    import.meta.hot.accept('./shaders/primitives/gradient.wgsl?raw', (mod) => {
-      if (mod) pieceReloads.offer('gradient', mod.default);
-    });
-    import.meta.hot.accept('./shaders/primitives/box-shadow.wgsl?raw', (mod) => {
-      if (mod) pieceReloads.offer('box-shadow', mod.default);
-    });
-    import.meta.hot.accept('./shaders/cull.wgsl?raw', (mod) => {
-      if (mod) rendererObj.recompileShader('cull', mod.default);
-    });
-    import.meta.hot.accept('./shaders/fxaa-tonemap.wgsl?raw', (mod) => {
-      if (mod) rendererObj.recompileShader('fxaa-tonemap', mod.default);
-    });
-    import.meta.hot.accept('./shaders/selection-seed.wgsl?raw', (mod) => {
-      if (mod) rendererObj.recompileShader('selection-seed', mod.default);
-    });
-    import.meta.hot.accept('./shaders/jfa.wgsl?raw', (mod) => {
-      if (mod) rendererObj.recompileShader('jfa', mod.default);
-    });
-    import.meta.hot.accept('./shaders/outline-composite.wgsl?raw', (mod) => {
-      if (mod) rendererObj.recompileShader('outline-composite', mod.default);
-    });
-    import.meta.hot.accept('./shaders/bloom.wgsl?raw', (mod) => {
-      if (mod) rendererObj.recompileShader('bloom', mod.default);
-    });
-    import.meta.hot.accept('./shaders/scatter.wgsl?raw', (mod) => {
-      if (mod) rendererObj.recompileShader('scatter', mod.default);
-    });
-    import.meta.hot.accept('./shaders/transparent-gather.wgsl?raw', (mod) => {
-      if (mod) rendererObj.recompileShader('transparent-gather', mod.default);
-    });
-    import.meta.hot.accept('./shaders/transparent-sort.wgsl?raw', (mod) => {
-      if (mod) rendererObj.recompileShader('transparent-sort', mod.default);
-    });
-    import.meta.hot.accept('./shaders/sdf-jfa.wgsl?raw', (mod) => {
-      if (mod) rendererObj.recompileShader('sdf-jfa', mod.default);
-    });
-    import.meta.hot.accept('./shaders/light-accum.wgsl?raw', (mod) => {
-      if (mod) rendererObj.recompileShader('light-accum', mod.default);
-    });
-    import.meta.hot.accept('./shaders/particle-simulate.wgsl?raw', (mod) => {
-      if (mod) rendererObj.recompileShader('particle-simulate', mod.default);
-    });
-    import.meta.hot.accept('./shaders/particle-render.wgsl?raw', (mod) => {
-      if (mod) rendererObj.recompileShader('particle-render', mod.default);
-    });
+    cancelPieceReloads = () => {
+      unregisterHmr();
+      pieceReloads.dispose();
+    };
   }
 
   return rendererObj;

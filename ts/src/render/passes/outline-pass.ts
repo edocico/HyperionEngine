@@ -34,9 +34,15 @@ export function jfaStepsForDimension(maxDim: number): number[] {
  * across frames, rebuilding only when resize or pool buffer growth swaps views/buffers.
  */
 export class OutlinePass implements RenderPass {
-  static SEED_SHADER_SOURCE = '';
-  static JFA_SHADER_SOURCE = '';
-  static COMPOSITE_SHADER_SOURCE = '';
+  private readonly seedShaderSource: string;
+  private readonly jfaShaderSource: string;
+  private readonly compositeShaderSource: string;
+
+  constructor(shaders?: { seedSource?: string; jfaSource?: string; compositeSource?: string }) {
+    this.seedShaderSource = shaders?.seedSource ?? '';
+    this.jfaShaderSource = shaders?.jfaSource ?? '';
+    this.compositeShaderSource = shaders?.compositeSource ?? '';
+  }
 
   readonly name = 'outline';
   readonly reads = [
@@ -65,6 +71,7 @@ export class OutlinePass implements RenderPass {
   private seedBgl: GPUBindGroupLayout | null = null;
   private seedCameraBuffer: GPUBuffer | null = null;
   private readonly seedCameraData = new ArrayBuffer(SEED_CAMERA_SIZE);
+  private readonly seedCameraF32 = new Float32Array(this.seedCameraData);
   private seedGroupOpaque: GPUBindGroup | null = null;
   private seedGroupTransparent: GPUBindGroup | null = null;
   private cachedSeedOpaqueIndex: GPUBuffer | null = null;
@@ -76,6 +83,8 @@ export class OutlinePass implements RenderPass {
   private jfaParamBuffer: GPUBuffer | null = null;
   private jfaSlices = 0;
   private jfaStepCount = 1;
+  private jfaScratchData: ArrayBuffer = new ArrayBuffer(0);
+  private jfaScratchF32: Float32Array = new Float32Array(0);
   private readonly jfaBindGroups = new Map<number, { group: GPUBindGroup; input: GPUTextureView }>();
 
   // Composite stage resources
@@ -83,6 +92,7 @@ export class OutlinePass implements RenderPass {
   private compositeBgl: GPUBindGroupLayout | null = null;
   private compositeParamBuffer: GPUBuffer | null = null;
   private readonly compositeParamData = new ArrayBuffer(COMPOSITE_PARAMS_SIZE);
+  private readonly compositeParamF32 = new Float32Array(this.compositeParamData);
   private compositeBindGroup: GPUBindGroup | null = null;
   private cachedCompositeJfaView: GPUTextureView | null = null;
 
@@ -100,14 +110,14 @@ export class OutlinePass implements RenderPass {
     this.device = device;
     this.invalidateBindGroups();
 
-    if (!OutlinePass.SEED_SHADER_SOURCE) {
-      throw new Error('OutlinePass.SEED_SHADER_SOURCE must be set before setup()');
+    if (!this.seedShaderSource) {
+      throw new Error('OutlinePass seedShaderSource must be provided before setup()');
     }
-    if (!OutlinePass.JFA_SHADER_SOURCE) {
-      throw new Error('OutlinePass.JFA_SHADER_SOURCE must be set before setup()');
+    if (!this.jfaShaderSource) {
+      throw new Error('OutlinePass jfaShaderSource must be provided before setup()');
     }
-    if (!OutlinePass.COMPOSITE_SHADER_SOURCE) {
-      throw new Error('OutlinePass.COMPOSITE_SHADER_SOURCE must be set before setup()');
+    if (!this.compositeShaderSource) {
+      throw new Error('OutlinePass compositeShaderSource must be provided before setup()');
     }
 
     // --- Unit quad geometry for seed stage ---
@@ -149,7 +159,7 @@ export class OutlinePass implements RenderPass {
         { binding: 5, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
       ],
     });
-    const seedModule = device.createShaderModule({ code: OutlinePass.SEED_SHADER_SOURCE });
+    const seedModule = device.createShaderModule({ code: this.seedShaderSource });
     this.seedPipeline = device.createRenderPipeline({
       layout: device.createPipelineLayout({ bindGroupLayouts: [this.seedBgl] }),
       vertex: {
@@ -175,7 +185,7 @@ export class OutlinePass implements RenderPass {
         { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', minBindingSize: JFA_PARAMS_SIZE } },
       ],
     });
-    const jfaModule = device.createShaderModule({ code: OutlinePass.JFA_SHADER_SOURCE });
+    const jfaModule = device.createShaderModule({ code: this.jfaShaderSource });
     this.jfaPipeline = device.createRenderPipeline({
       layout: device.createPipelineLayout({ bindGroupLayouts: [this.jfaBgl] }),
       vertex: { module: jfaModule, entryPoint: 'vs_main' },
@@ -198,7 +208,7 @@ export class OutlinePass implements RenderPass {
         { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', minBindingSize: COMPOSITE_PARAMS_SIZE } },
       ],
     });
-    const compModule = device.createShaderModule({ code: OutlinePass.COMPOSITE_SHADER_SOURCE });
+    const compModule = device.createShaderModule({ code: this.compositeShaderSource });
     this.compositePipeline = device.createRenderPipeline({
       layout: device.createPipelineLayout({ bindGroupLayouts: [this.compositeBgl] }),
       vertex: { module: compModule, entryPoint: 'vs_main' },
@@ -222,8 +232,11 @@ export class OutlinePass implements RenderPass {
     const h = Math.max(1, Math.floor(frame.canvasHeight));
 
     if (this.seedCameraBuffer) {
-      new Float32Array(this.seedCameraData, 0, 16).set(frame.cameraViewProjection);
-      new Float32Array(this.seedCameraData, 64, 4).set([w, h, 0, 0]);
+      this.seedCameraF32.set(frame.cameraViewProjection, 0);
+      this.seedCameraF32[16] = w;
+      this.seedCameraF32[17] = h;
+      this.seedCameraF32[18] = 0;
+      this.seedCameraF32[19] = 0;
       device.queue.writeBuffer(this.seedCameraBuffer, 0, this.seedCameraData);
     }
 
@@ -237,23 +250,35 @@ export class OutlinePass implements RenderPass {
       this.jfaSlices = steps.length;
       this.jfaBindGroups.clear();
     }
-    const jfaData = new ArrayBuffer(steps.length * JFA_PARAMS_STRIDE);
-    for (let i = 0; i < steps.length; i++) {
-      new Float32Array(jfaData, i * JFA_PARAMS_STRIDE, 4).set([steps[i], 1.0 / w, 1.0 / h, 0]);
+    const neededBytes = steps.length * JFA_PARAMS_STRIDE;
+    if (this.jfaScratchData.byteLength !== neededBytes) {
+      this.jfaScratchData = new ArrayBuffer(neededBytes);
+      this.jfaScratchF32 = new Float32Array(this.jfaScratchData);
     }
-    device.queue.writeBuffer(this.jfaParamBuffer, 0, jfaData);
+    const f32 = this.jfaScratchF32;
+    const strideF32 = JFA_PARAMS_STRIDE >>> 2;
+    const invW = 1.0 / w;
+    const invH = 1.0 / h;
+    for (let i = 0; i < steps.length; i++) {
+      const base = i * strideF32;
+      f32[base] = steps[i];
+      f32[base + 1] = invW;
+      f32[base + 2] = invH;
+      f32[base + 3] = 0;
+    }
+    device.queue.writeBuffer(this.jfaParamBuffer, 0, this.jfaScratchData);
     this.jfaStepCount = steps.length;
 
     if (this.compositeParamBuffer) {
-      const f32 = new Float32Array(this.compositeParamData);
-      f32[0] = this.outlineColor[0];
-      f32[1] = this.outlineColor[1];
-      f32[2] = this.outlineColor[2];
-      f32[3] = this.outlineColor[3];
-      f32[4] = this.outlineWidth;
-      f32[5] = 1.0 / w;
-      f32[6] = 1.0 / h;
-      f32[7] = 0;
+      const cf32 = this.compositeParamF32;
+      cf32[0] = this.outlineColor[0];
+      cf32[1] = this.outlineColor[1];
+      cf32[2] = this.outlineColor[2];
+      cf32[3] = this.outlineColor[3];
+      cf32[4] = this.outlineWidth;
+      cf32[5] = invW;
+      cf32[6] = invH;
+      cf32[7] = 0;
       device.queue.writeBuffer(this.compositeParamBuffer, 0, this.compositeParamData);
     }
   }

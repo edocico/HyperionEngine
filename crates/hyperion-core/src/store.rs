@@ -193,6 +193,19 @@ impl HyperionStore {
         self.flags[slot] & FLAG_ACTIVE != 0
     }
 
+    /// Set `FLAG_ACTIVE` on `slot`, marking all dirty domains when re-activated.
+    pub fn set_active(&mut self, slot: usize, active: bool) {
+        let was_active = self.flags[slot] & FLAG_ACTIVE != 0;
+        if active {
+            self.flags[slot] |= FLAG_ACTIVE;
+            if !was_active {
+                self.dirty_tracker.mark_all_dirty(slot);
+            }
+        } else {
+            self.flags[slot] &= !FLAG_ACTIVE;
+        }
+    }
+
     #[inline]
     pub fn is_2d(&self, slot: usize) -> bool {
         self.flags[slot] & FLAG_IS_2D != 0
@@ -378,6 +391,10 @@ impl HyperionStore {
         }
         if self.entity_map.contains(ext_id) {
             self.despawn(ext_id);
+        }
+        if (self.count as usize) >= crate::protocol_gen::MAX_GPU_ENTITIES {
+            self.entity_map.note_rejected_id();
+            return None;
         }
 
         let slot = self.count as usize;
@@ -1455,5 +1472,49 @@ mod tests {
         assert_eq!(s.hier_children.capacity(), 0);
         assert_eq!(s.hier_stack.capacity(), 0);
         s.assert_invariants();
+    }
+
+    #[test]
+    fn c15_max_gpu_entities_enforced_and_respawn_at_cap_succeeds() {
+        let mut s = HyperionStore::new();
+        let cap = crate::protocol_gen::MAX_GPU_ENTITIES;
+        for id in 0..cap as u32 {
+            assert!(s.spawn(id, true).is_some(), "spawn {id} below cap should succeed");
+        }
+        assert_eq!(s.len(), cap);
+        assert_eq!(s.entity_map.rejected_ids(), 0);
+
+        // New external ID past MAX_GPU_ENTITIES must be rejected and recorded
+        assert!(s.spawn(cap as u32, true).is_none());
+        assert_eq!(s.len(), cap);
+        assert_eq!(s.entity_map.rejected_ids(), 1);
+
+        // Respawning an already-live external ID at cap despawns first and succeeds
+        let reused_slot = s.spawn(42, false);
+        assert!(reused_slot.is_some());
+        assert_eq!(s.len(), cap);
+    }
+
+    #[test]
+    fn c15_set_active_pauses_systems_without_altering_hidden_bit() {
+        let mut s = HyperionStore::new();
+        let slot = s.spawn(10, true).unwrap();
+        s.set_velocity(slot, [10.0, 0.0, 0.0]);
+        assert!(s.is_active(slot));
+        assert_eq!(crate::systems::count_active(&s), 1);
+
+        s.set_active(slot, false);
+        assert!(!s.is_active(slot));
+        assert!(!s.is_hidden(slot));
+        assert_eq!(crate::systems::count_active(&s), 0);
+
+        let before_x = s.pos(slot)[0];
+        crate::systems::velocity_system(&mut s, 0.5);
+        assert_eq!(s.pos(slot)[0], before_x);
+
+        s.set_active(slot, true);
+        assert!(s.is_active(slot));
+        crate::systems::velocity_system(&mut s, 0.5);
+        assert!(s.pos(slot)[0] > before_x);
     }
 }

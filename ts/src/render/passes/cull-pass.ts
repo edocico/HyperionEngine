@@ -110,12 +110,26 @@ export class CullPass implements RenderPass {
   private cullUniformBuffer: GPUBuffer | null = null;
   private indirectBuffer: GPUBuffer | null = null;
   readonly maxEntitiesPerType: number;
+  private readonly shaderSource: string;
+  private readonly subgroupConfig: { useSubgroups: boolean; subgroupSize: number; useSubgroupId: boolean };
   private readonly cullData = new ArrayBuffer(112);
   private readonly cullFloats = new Float32Array(this.cullData, 0, 24);
   private readonly cullUints = new Uint32Array(this.cullData, 96, 4);
   private readonly resetData = new Uint32Array(TOTAL_DRAW_BUCKETS * 5);
 
-  constructor(maxEntitiesPerType: number = MAX_GPU_ENTITIES) {
+  constructor(
+    maxEntitiesPerType: number = MAX_GPU_ENTITIES,
+    options?: {
+      shaderSource?: string;
+      subgroupConfig?: { useSubgroups: boolean; subgroupSize: number; useSubgroupId: boolean };
+    },
+  ) {
+    this.shaderSource = options?.shaderSource ?? '';
+    this.subgroupConfig = {
+      useSubgroups: options?.subgroupConfig?.useSubgroups ?? false,
+      subgroupSize: options?.subgroupConfig?.subgroupSize ?? 32,
+      useSubgroupId: options?.subgroupConfig?.useSubgroupId ?? false,
+    };
     this.maxEntitiesPerType = Math.max(
       1,
       Math.min(MAX_GPU_ENTITIES, Math.floor(Number.isFinite(maxEntitiesPerType) ? maxEntitiesPerType : MAX_GPU_ENTITIES)),
@@ -129,28 +143,13 @@ export class CullPass implements RenderPass {
     }
   }
 
-  /**
-   * WGSL shader source for the SoA culling compute shader.
-   * Set this before calling `setup()` when using the `?raw` import:
-   *
-   *   import cullSrc from '../../shaders/cull.wgsl?raw';
-   *   CullPass.SHADER_SOURCE = cullSrc;
-   *
-   * A minimal default is provided so the class can be instantiated
-   * without importing the shader (e.g. in unit tests).
-   */
-  static SHADER_SOURCE = '';
-
-  static SUBGROUP_CONFIG: { useSubgroups: boolean; subgroupSize: number; useSubgroupId: boolean } =
-    { useSubgroups: false, subgroupSize: 32, useSubgroupId: false };
-
   setup(device: GPUDevice, resources: ResourcePool): void {
-    if (!CullPass.SHADER_SOURCE) {
-      throw new Error('CullPass.SHADER_SOURCE must be set before calling setup()');
+    if (!this.shaderSource) {
+      throw new Error('CullPass shaderSource must be provided before calling setup()');
     }
 
     const shaderModule = device.createShaderModule({
-      code: CullPass.SHADER_SOURCE,
+      code: this.shaderSource,
     });
 
     // 6 frustum planes (6 * vec4f = 96 bytes) + totalEntities (u32) + maxEntitiesPerType (u32) + 2 padding u32 = 112 bytes
@@ -187,9 +186,9 @@ export class CullPass implements RenderPass {
         module: shaderModule,
         entryPoint: 'cull_main',
         constants: {
-          USE_SUBGROUPS: CullPass.SUBGROUP_CONFIG.useSubgroups ? 1 : 0,
-          SUBGROUP_SIZE: CullPass.SUBGROUP_CONFIG.subgroupSize,
-          USE_SUBGROUP_ID: CullPass.SUBGROUP_CONFIG.useSubgroupId ? 1 : 0,
+          USE_SUBGROUPS: this.subgroupConfig.useSubgroups ? 1 : 0,
+          SUBGROUP_SIZE: this.subgroupConfig.subgroupSize,
+          USE_SUBGROUP_ID: this.subgroupConfig.useSubgroupId ? 1 : 0,
         },
       },
     });

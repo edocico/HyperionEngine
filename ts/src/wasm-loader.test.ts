@@ -183,6 +183,63 @@ describe('wrapWasmExports (P5b pure C-ABI adapters)', () => {
     expect(stored).toEqual(created);
     expect((wrapped.snapshotRestore as (d: Uint8Array) => boolean)(new Uint8Array([0x00]))).toBe(false);
   });
+
+  it('routes handle-bound C-ABI exports through engine_create/engine_destroy, preserves arities, and decodes zero-import WasmPanicError', async () => {
+    const { bindWasmEngineHandle, WasmPanicError } = await import('./wasm-loader');
+    const memory = new WebAssembly.Memory({ initial: 1 });
+    const counts = new Map<number, number>();
+    let nextHandle = 0x0001_0001;
+    let panicText = '';
+    const panicPtr = 2048;
+
+    const raw: Record<string, unknown> = {
+      memory,
+      engine_create: () => {
+        const h = nextHandle;
+        nextHandle += 0x0001_0001;
+        counts.set(h, 0);
+        return h;
+      },
+      engine_destroy: (h: number) => (counts.delete(h) ? 1 : 0),
+      engine_update: (h: number, dt: number) => {
+        if (dt < 0) {
+          panicText = 'panicked at core: negative dt';
+          const enc = new TextEncoder().encode(panicText);
+          new Uint8Array(memory.buffer, panicPtr, enc.length).set(enc);
+          throw new WebAssembly.RuntimeError('unreachable');
+        }
+        counts.set(h, (counts.get(h) ?? 0) + 1);
+      },
+      engine_gpu_entity_count: (h: number) => counts.get(h) ?? 0,
+      engine_physics_configure: (_h: number, _gx: number, _gy: number, upm: number) => (upm > 0 ? 1 : 0),
+      engine_physics_raycast: (_h: number, _ox: number, _oy: number, _dx: number, _dy: number, _t: number, _f: number, _g: number, _e: number) => -1,
+      engine_last_panic_ptr: () => panicPtr,
+      engine_last_panic_len: () => panicText.length,
+      engine_clear_panic: () => { panicText = ''; },
+    };
+
+    const a = wrapWasmExports(raw);
+    const hB = (raw.engine_create as () => number)();
+    const b = bindWasmEngineHandle(raw, hB);
+
+    (a.engine_init as () => void)();
+    expect((a.engine_update as (dt: number) => void).length).toBe(1);
+    expect((a.engine_physics_configure as (gx: number, gy: number, upm: number) => boolean).length).toBe(3);
+    expect((a.engine_physics_raycast as (...args: number[]) => number).length).toBe(8);
+
+    (a.engine_update as (dt: number) => void)(1 / 60);
+    (a.engine_update as (dt: number) => void)(1 / 60);
+    (b.engine_update as (dt: number) => void)(1 / 60);
+    expect((a.engine_gpu_entity_count as () => number)()).toBe(2);
+    expect((b.engine_gpu_entity_count as () => number)()).toBe(1);
+
+    expect(() => (a.engine_update as (dt: number) => void)(-1)).toThrow(WasmPanicError);
+    expect(panicText).toBe(''); // cleared after reading
+    expect((a.engine_destroy as () => boolean)()).toBe(true);
+    expect((a.engine_gpu_entity_count as () => number)()).toBe(0);
+    expect((b.engine_gpu_entity_count as () => number)()).toBe(1);
+    expect((b.engine_destroy as () => boolean)()).toBe(true);
+  });
 });
 
 describe('instantiateWasmUrl and loadEngineGlue (step 8b, P3, P5b, P9)', () => {
@@ -203,6 +260,34 @@ describe('instantiateWasmUrl and loadEngineGlue (step 8b, P3, P5b, P9)', () => {
       expect(glue.memory).toBeInstanceOf(WebAssembly.Memory);
       expect((output as WebAssembly.Exports).memory).toBe(glue.memory);
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('caches compiled WebAssembly.Module per URL across instantiations while isolating linear memories, and evicts on error', async () => {
+    const { clearWasmModuleCache } = await import('./wasm-loader');
+    clearWasmModuleCache();
+    const dir = mkdtempSync(join(tmpdir(), 'hyperion-wasm-cache-'));
+    const compileSpy = vi.spyOn(WebAssembly, 'compile');
+    try {
+      const wasmPath = join(dir, 'cached.wasm');
+      writeFileSync(wasmPath, MINIMAL_WASM);
+      const url = pathToFileURL(wasmPath);
+
+      const first = await instantiateWasmUrl(url);
+      const second = await instantiateWasmUrl(url);
+      expect(compileSpy).toHaveBeenCalledTimes(1);
+      expect(first.glue.memory).not.toBe(second.glue.memory);
+
+      // Eviction on error: missing URL rejects, then once created succeeds.
+      const missingUrl = pathToFileURL(join(dir, 'late.wasm'));
+      await expect(instantiateWasmUrl(missingUrl)).rejects.toThrow();
+      writeFileSync(join(dir, 'late.wasm'), MINIMAL_WASM);
+      const recovered = await instantiateWasmUrl(missingUrl);
+      expect(recovered.glue.memory).toBeInstanceOf(WebAssembly.Memory);
+    } finally {
+      compileSpy.mockRestore();
+      clearWasmModuleCache();
       rmSync(dir, { recursive: true, force: true });
     }
   });

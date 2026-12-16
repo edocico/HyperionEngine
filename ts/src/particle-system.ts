@@ -365,6 +365,10 @@ export class ParticleSystem {
     this.renderPipeline = null;
   }
 
+  private readonly configScratchData = new ArrayBuffer(CONFIG_BUFFER_SIZE);
+  private readonly configScratchF32 = new Float32Array(this.configScratchData);
+  private readonly configScratchU32 = new Uint32Array(this.configScratchData);
+
   /** Pack the EmitterConfig into the 112-byte uniform buffer matching the WGSL layout. */
   private uploadConfig(
     state: EmitterState,
@@ -374,10 +378,9 @@ export class ParticleSystem {
     spawnCount: number,
   ): void {
     const cfg = state.config;
-    // Layout: 26 f32-sized values + 2 padding = 28 values = 112 bytes
-    const data = new ArrayBuffer(CONFIG_BUFFER_SIZE);
-    const f32 = new Float32Array(data);
-    const u32 = new Uint32Array(data);
+    const data = this.configScratchData;
+    const f32 = this.configScratchF32;
+    const u32 = this.configScratchU32;
 
     // vec2f emitterPos (offset 0)
     f32[0] = emitterX;

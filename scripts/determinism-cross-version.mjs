@@ -62,25 +62,59 @@ if (fs.existsSync(rawWasmPath)) {
   const { instance } = await WebAssembly.instantiate(bytes, {});
   const ex = instance.exports;
   const mem = ex.memory;
-  mod = {
-    ...ex,
-    engine_memory: () => mem,
-    engine_push_commands: (data) => {
-      if (!data.byteLength) return;
-      const cap = ex.engine_cmd_scratch_cap() >>> 0;
-      const ptr = (data.byteLength > cap
-        ? ex.engine_cmd_scratch_reserve(data.byteLength)
-        : ex.engine_cmd_scratch_ptr()) >>> 0;
-      new Uint8Array(mem.buffer, ptr, data.byteLength).set(data);
-      ex.engine_process_cmd_scratch(data.byteLength);
-    },
-    engine_snapshot_create: () => {
-      const len = ex.engine_snapshot_create() >>> 0;
-      if (len === 0) return new Uint8Array(0);
-      const ptr = ex.engine_snapshot_ptr() >>> 0;
-      return new Uint8Array(mem.buffer, ptr, len).slice();
-    },
-  };
+  let handle = 0;
+  const hasHandles = typeof ex.engine_create === 'function';
+  if (hasHandles) {
+    const bound = {};
+    for (const [k, v] of Object.entries(ex)) {
+      if (typeof v === 'function' && k.startsWith('engine_') && k !== 'engine_create' && k !== 'engine_last_panic_ptr' && k !== 'engine_last_panic_len' && k !== 'engine_clear_panic') {
+        bound[k] = (...args) => v(handle, ...args);
+      } else {
+        bound[k] = v;
+      }
+    }
+    mod = {
+      ...bound,
+      engine_init: () => { handle = ex.engine_create() >>> 0; },
+      engine_destroy: () => (handle ? ex.engine_destroy(handle) !== 0 : false),
+      engine_memory: () => mem,
+      engine_push_commands: (data) => {
+        if (!data.byteLength) return;
+        const cap = ex.engine_cmd_scratch_cap(handle) >>> 0;
+        const ptr = (data.byteLength > cap
+          ? ex.engine_cmd_scratch_reserve(handle, data.byteLength)
+          : ex.engine_cmd_scratch_ptr(handle)) >>> 0;
+        new Uint8Array(mem.buffer, ptr, data.byteLength).set(data);
+        ex.engine_process_cmd_scratch(handle, data.byteLength);
+      },
+      engine_snapshot_create: () => {
+        const len = ex.engine_snapshot_create(handle) >>> 0;
+        if (len === 0) return new Uint8Array(0);
+        const ptr = ex.engine_snapshot_ptr(handle) >>> 0;
+        return new Uint8Array(mem.buffer, ptr, len).slice();
+      },
+    };
+  } else {
+    mod = {
+      ...ex,
+      engine_memory: () => mem,
+      engine_push_commands: (data) => {
+        if (!data.byteLength) return;
+        const cap = ex.engine_cmd_scratch_cap() >>> 0;
+        const ptr = (data.byteLength > cap
+          ? ex.engine_cmd_scratch_reserve(data.byteLength)
+          : ex.engine_cmd_scratch_ptr()) >>> 0;
+        new Uint8Array(mem.buffer, ptr, data.byteLength).set(data);
+        ex.engine_process_cmd_scratch(data.byteLength);
+      },
+      engine_snapshot_create: () => {
+        const len = ex.engine_snapshot_create() >>> 0;
+        if (len === 0) return new Uint8Array(0);
+        const ptr = ex.engine_snapshot_ptr() >>> 0;
+        return new Uint8Array(mem.buffer, ptr, len).slice();
+      },
+    };
+  }
 } else {
   const jsGlue = await import(pathToFileURL(glueJsPath).href);
   const bytes = fs.readFileSync(bgWasmPath);
@@ -102,12 +136,25 @@ const C = {
 const SIZES = { 1: 1, 3: 12, 17: 1, 19: 16, 24: 1, 26: 8, 30: 4, 31: 4 };
 
 const cmds = [];
+const useV2 = typeof mod.engine_create === 'function';
 function push(type, entityId, fill) {
-  const buf = Buffer.alloc(5 + SIZES[type]);
-  buf.writeUInt8(type, 0);
-  buf.writeUInt32LE(entityId, 1);
-  if (fill) fill(buf, 5);
-  cmds.push(buf);
+  const pLen = SIZES[type];
+  if (useV2) {
+    const alignedPayload = (pLen + 3) & ~3;
+    const buf = Buffer.alloc(8 + alignedPayload);
+    buf.writeUInt8(type, 0);
+    buf.writeUInt8(0, 1);
+    buf.writeUInt16LE(pLen, 2);
+    buf.writeUInt32LE(entityId, 4);
+    if (fill) fill(buf, 8);
+    cmds.push(buf);
+  } else {
+    const buf = Buffer.alloc(5 + pLen);
+    buf.writeUInt8(type, 0);
+    buf.writeUInt32LE(entityId, 1);
+    if (fill) fill(buf, 5);
+    cmds.push(buf);
+  }
 }
 const flush = () => {
   if (!cmds.length) return;

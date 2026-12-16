@@ -464,12 +464,12 @@ describe('Task 7 build options, ready features, error classes, and physicsConfig
 
     // Lagging worker drains tick 1 up to tick1Msg.head, then tick 2 up to tick2Msg.head:
     const bytes1 = extractUnread(initB.commandBuffer, tick1Msg.head).bytes;
-    expect(bytes1.length).toBe(6);
-    expect(new DataView(bytes1.buffer, bytes1.byteOffset).getUint32(1, true)).toBe(10);
+    expect(bytes1.length).toBe(12);
+    expect(new DataView(bytes1.buffer, bytes1.byteOffset).getUint32(4, true)).toBe(10);
 
     const bytes2 = extractUnread(initB.commandBuffer, tick2Msg.head).bytes;
-    expect(bytes2.length).toBe(6);
-    expect(new DataView(bytes2.buffer, bytes2.byteOffset).getUint32(1, true)).toBe(20);
+    expect(bytes2.length).toBe(12);
+    expect(new DataView(bytes2.buffer, bytes2.byteOffset).getUint32(4, true)).toBe(20);
     bridgeB.destroy();
 
     // Mode A also stamps post-flush head on tick messages.
@@ -487,7 +487,7 @@ describe('Task 7 build options, ready features, error classes, and physicsConfig
     bridgeA.commandBuffer.spawnEntity(33);
     bridgeA.tick(1 / 60);
     const tickA = ecsWorker.postMessage.mock.calls.at(-1)![0] as { type: string; head?: number };
-    expect(tickA.head).toBe(6);
+    expect(tickA.head).toBe(12);
     bridgeA.destroy();
   });
 
@@ -498,8 +498,8 @@ describe('Task 7 build options, ready features, error classes, and physicsConfig
     const glue = {
       ...base.glue,
       engine_push_commands: (bytes: Uint8Array) => {
-        for (let off = 0; off + 6 <= bytes.length; off += 6) {
-          pushed.push(new DataView(bytes.buffer, bytes.byteOffset + off).getUint32(1, true));
+        for (let off = 0; off + 12 <= bytes.length; off += 12) {
+          pushed.push(new DataView(bytes.buffer, bytes.byteOffset + off).getUint32(4, true));
         }
       },
     };
@@ -2304,5 +2304,50 @@ describe('P8b Mode A RenderWorker Command Channel, SAB growth, RPC lifecycle, an
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('enforces maxInFlightTicks flow-control in Modes A and B without losing queued commands (C1.5)', () => {
+    vi.stubGlobal('Worker', FakeWorker);
+    vi.stubGlobal('MessageChannel', FakeChannel);
+    vi.stubGlobal('crossOriginIsolated', true);
+    vi.stubGlobal('window', { devicePixelRatio: 1 });
+
+    // Mode B with maxInFlightTicks = 2
+    FakeWorker.all = [];
+    const bB = createWorkerBridge({ maxInFlightTicks: 2 } as any);
+    const wB = FakeWorker.all[0];
+    bB.commandBuffer.spawnEntity(1, true);
+    bB.tick(1 / 60); // inFlight = 1 (seq 1)
+    bB.tick(1 / 60); // inFlight = 2 (seq 2)
+    bB.commandBuffer.setPosition(1, 5, 6, 0);
+    bB.tick(1 / 60); // skipped because 2 ticks already in flight
+
+    const sentTicksB1 = wB.postMessage.mock.calls.filter((c) => (c[0] as { type: string }).type === 'tick');
+    expect(sentTicksB1).toHaveLength(2);
+
+    // Ack seq 1 -> frees a slot -> next tick sends seq 3
+    wB.deliver({ type: 'tick-done', seq: 1, tickCount: 1 });
+    bB.tick(1 / 60);
+    const sentTicksB2 = wB.postMessage.mock.calls.filter((c) => (c[0] as { type: string }).type === 'tick');
+    expect(sentTicksB2).toHaveLength(3);
+    expect((sentTicksB2[2][0] as { seq: number }).seq).toBe(3);
+    bB.destroy();
+
+    // Mode A with maxInFlightTicks = 1
+    FakeWorker.all = [];
+    const canvas = {
+      clientWidth: 800,
+      clientHeight: 600,
+      transferControlToOffscreen: () => ({}),
+    } as unknown as HTMLCanvasElement;
+    const bA = createFullIsolationBridge(canvas, { maxInFlightTicks: 1 } as any);
+    const ecsA = FakeWorker.all.find((w) => w.url.href.includes('engine-worker'))!;
+    bA.tick(1 / 60); // seq 1
+    bA.tick(1 / 60); // capped
+    expect(ecsA.postMessage.mock.calls.filter((c) => (c[0] as { type: string }).type === 'tick')).toHaveLength(1);
+    ecsA.deliver({ type: 'tick-done', seq: 1, tickCount: 1 });
+    bA.tick(1 / 60); // seq 2 allowed
+    expect(ecsA.postMessage.mock.calls.filter((c) => (c[0] as { type: string }).type === 'tick')).toHaveLength(2);
+    bA.destroy();
   });
 });

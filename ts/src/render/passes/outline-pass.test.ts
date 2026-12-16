@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeAll } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { OutlinePass, jfaIterationsForDimension } from './outline-pass';
 import type { FrameState } from '../render-pass';
 import type { ResourcePool } from '../resource-pool';
@@ -116,7 +116,11 @@ function makeOutlineHarness() {
     getTextureView: (n: string) => (n === 'scene-hdr' ? sceneHdrView : null),
   } as unknown as ResourcePool;
 
-  const pass = new OutlinePass();
+  const pass = new OutlinePass({
+    seedSource: selectionSeedSource,
+    jfaSource: jfaShaderSource,
+    compositeSource: outlineCompositeSource,
+  });
   pass.outlineColor = [1, 0.5, 0, 1];
   pass.outlineWidth = 4;
   pass.setup(device, pool);
@@ -156,14 +160,13 @@ function makeOutlineHarness() {
 }
 
 describe('OutlinePass', () => {
-  beforeAll(() => {
-    OutlinePass.SEED_SHADER_SOURCE = selectionSeedSource;
-    OutlinePass.JFA_SHADER_SOURCE = jfaShaderSource;
-    OutlinePass.COMPOSITE_SHADER_SOURCE = outlineCompositeSource;
-  });
 
   it('declares optional RMW on scene-hdr and all primitive + transparent pool dependencies', () => {
-    const pass = new OutlinePass();
+    const pass = new OutlinePass({
+    seedSource: selectionSeedSource,
+    jfaSource: jfaShaderSource,
+    compositeSource: outlineCompositeSource,
+  });
     expect(pass.name).toBe('outline');
     expect(pass.optional).toBe(true);
     expect(pass.writes).toEqual(['scene-hdr']);
@@ -265,6 +268,23 @@ describe('OutlinePass', () => {
 
       h.runFrame(256, 256, 2);
       expect(h.bindGroups.length).toBe(afterResize);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('reuses JFA scratch ArrayBuffer across steady-state prepare() calls without per-frame allocation (C1.4)', () => {
+    const h = makeOutlineHarness();
+    try {
+      const writeSpy = vi.spyOn(h.device.queue, 'writeBuffer');
+      h.runFrame(256, 256, 1);
+      const firstJfa = writeSpy.mock.calls.find((c) => c[2] instanceof ArrayBuffer && c[2].byteLength === 8 * 256)?.[2];
+      expect(firstJfa).toBeDefined();
+
+      writeSpy.mockClear();
+      h.runFrame(256, 256, 1);
+      const secondJfa = writeSpy.mock.calls.find((c) => c[2] instanceof ArrayBuffer && c[2].byteLength === 8 * 256)?.[2];
+      expect(secondJfa).toBe(firstJfa);
     } finally {
       h.cleanup();
     }
