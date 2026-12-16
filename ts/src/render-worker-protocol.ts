@@ -13,6 +13,7 @@ import type {
   RenderMode,
   TextureHandle,
   TextureInfo,
+  TextureRegion,
   TiledTextureTile,
 } from './types';
 import type { UvRect } from './sprite-atlas';
@@ -62,6 +63,7 @@ export interface RemoteTextureStateSnapshot {
   readonly compressedFormat: GPUTextureFormat | null;
   readonly textureTiers: TextureTiersState;
   readonly tierUtilization: number[];
+  readonly gpuTextureBytes?: number;
   readonly stateSeq?: number;
   readonly ackSeq?: number;
 }
@@ -118,11 +120,11 @@ export type RenderWorkerInMessage =
   | {
       readonly type: 'update-texture';
       readonly handle: TextureHandle;
-      readonly width: number;
-      readonly height: number;
+      readonly width?: number;
+      readonly height?: number;
       readonly data?: ArrayBuffer;
       readonly bitmap?: ImageBitmap;
-      readonly region?: { readonly x: number; readonly y: number; readonly width?: number; readonly height?: number };
+      readonly region?: TextureRegion;
     }
   | { readonly type: 'compact-textures'; readonly clientSeq?: number }
   | {
@@ -159,6 +161,7 @@ export type RenderWorkerOutMessage =
   | {
       readonly type: 'ready';
       readonly gpuBufferBytes?: number;
+      readonly gpuTextureBytes?: number;
       readonly compressedFormat?: GPUTextureFormat | null;
       readonly gpuProfilingSupported?: boolean;
       readonly textureTiers?: TextureTiersState;
@@ -172,6 +175,7 @@ export type RenderWorkerOutMessage =
       readonly compressedFormat: GPUTextureFormat | null;
       readonly textureTiers: TextureTiersState;
       readonly tierUtilization: number[];
+      readonly gpuTextureBytes?: number;
       readonly stateSeq?: number;
       readonly ackSeq?: number;
     }
@@ -184,6 +188,7 @@ export type RenderWorkerOutMessage =
       readonly compressedFormat: GPUTextureFormat | null;
       readonly textureTiers: TextureTiersState;
       readonly tierUtilization: number[];
+      readonly gpuTextureBytes?: number;
       readonly stateSeq?: number;
       readonly ackSeq?: number;
     }
@@ -209,6 +214,7 @@ export type RenderWorkerOutMessage =
       readonly compressedFormat: GPUTextureFormat | null;
       readonly textureTiers: TextureTiersState;
       readonly tierUtilization: number[];
+      readonly gpuTextureBytes?: number;
       readonly stateSeq?: number;
       readonly ackSeq?: number;
     }

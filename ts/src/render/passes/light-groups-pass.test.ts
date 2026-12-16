@@ -55,11 +55,12 @@ function setUp() {
   for (const name of ['entity-transforms', 'tex-indices', 'render-meta', 'prim-params']) {
     pool.setBuffer(name, {} as GPUBuffer);
   }
-  for (const name of ['tier0', 'tier1', 'tier2', 'tier3', 'ovf0', 'ovf1', 'ovf2', 'ovf3']) {
+  for (const name of ['tier0', 'tier1', 'tier2', 'tier3', 'ovf0', 'ovf1', 'ovf2', 'ovf3', 'ext0', 'ext1', 'ext2', 'ext3', 'ext4', 'ext5']) {
     pool.setTextureView(name, { name } as unknown as GPUTextureView);
   }
-  pool.setSampler('texSampler', {} as GPUSampler);
-  pool.setSampler('texSamplerNearest', {} as GPUSampler);
+  for (const s of ['texSampler', 'texSamplerNearest', 'texSamplerRepeat', 'texSamplerMirror', 'texSamplerAniso', 'texSamplerRepeatAniso']) {
+    pool.setSampler(s, {} as GPUSampler);
+  }
   pool.setBuffer('tex-table', {} as GPUBuffer);
 
   const pass = new LightGroupsPass({ 0: OCCLUDER }, { sdfSource: sdfShaderSource, accumSource: lightShaderSource });
@@ -204,7 +205,13 @@ describe('LightGroupsPass', () => {
     const first = accum(frame(lg));
     expect(first).toHaveLength(3);
     for (const e of first) {
-      expect(names(e.tiers), label(e.target)).toEqual(['tier0', 'tier1', 'tier2', 'tier3', 'sampler', 'ovf0', 'ovf1', 'ovf2', 'ovf3', 'sampler', 'tex-table']);
+      expect(names(e.tiers), label(e.target)).toEqual([
+        'tier0', 'tier1', 'tier2', 'tier3', 'sampler',
+        'ovf0', 'ovf1', 'ovf2', 'ovf3', 'sampler',
+        'tex-table',
+        'sampler', 'sampler', 'sampler', 'sampler',
+        'ext0', 'ext1', 'ext2', 'ext3', 'ext4', 'ext5',
+      ]);
     }
     pool.setTextureView('ovf0', { name: 'ovf0 grown' } as unknown as GPUTextureView);
     // Each frame's accumulations are counted first: a frame that records none

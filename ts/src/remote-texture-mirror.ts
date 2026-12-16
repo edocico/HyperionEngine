@@ -1,4 +1,5 @@
 import type { RemoteTextureStateSnapshot, TextureTiersState } from './render-worker-protocol';
+import { TEX_HANDLE_STANDALONE_TIER } from './protocol.generated';
 import { NUM_TIERS, unpackTextureIndex } from './texture-manager';
 import type { KTX2Variants, TextureHandle, TextureInfo } from './types';
 
@@ -37,6 +38,7 @@ export class RemoteTextureMirror {
   private minAcceptedStateSeq = 0;
   private localMutationSeq = 0;
   private pendingLoads = 0;
+  private gpuTextureBytes = 0;
 
   /** Increment active Mode A texture load count tracked on Main Thread. */
   beginPendingLoad(): void {
@@ -63,6 +65,9 @@ export class RemoteTextureMirror {
       if (snapshot.stateSeq < this.minAcceptedStateSeq || snapshot.stateSeq < this.lastWorkerStateSeq) {
         return false;
       }
+    }
+    if (typeof snapshot.gpuTextureBytes === 'number') {
+      this.gpuTextureBytes = snapshot.gpuTextureBytes;
     }
     if (snapshot.ackSeq !== undefined && snapshot.ackSeq < this.localMutationSeq) {
       // Snapshot pre-dates a newer local unload/compact; merge tier allocations without clobbering optimistic layer counts.
@@ -116,7 +121,8 @@ export class RemoteTextureMirror {
   ): void {
     const snapshotApplied = snapshot ? this.applyWorkerSnapshot(snapshot) : false;
     const { tier, layer, overflow, generation } = unpackTextureIndex(handle);
-    if (tier < 0 || tier >= NUM_TIERS || layer < 1) return;
+    const validTier = (tier >= 0 && tier < NUM_TIERS) || tier === TEX_HANDLE_STANDALONE_TIER;
+    if (!validTier || layer < 1) return;
     const key = slotKey(tier, layer, overflow);
     const existing = this.slots.get(key);
     if (existing && existing.generation === generation) {
@@ -131,14 +137,15 @@ export class RemoteTextureMirror {
     } else {
       this.slots.set(key, { info, generation, refCount: 1 });
     }
-    if (snapshot && !snapshotApplied) {
+    if (snapshot && !snapshotApplied && tier < NUM_TIERS) {
       this.recomputeOptimisticTier(tier, overflow);
     }
   }
 
   getInfo(handle: TextureHandle): TextureInfo | null {
     const { tier, layer, overflow, nearest, generation } = unpackTextureIndex(handle);
-    if (tier < 0 || tier >= NUM_TIERS || layer < 1) return null;
+    const validTier = (tier >= 0 && tier < NUM_TIERS) || tier === TEX_HANDLE_STANDALONE_TIER;
+    if (!validTier || layer < 1) return null;
     const rec = this.slots.get(slotKey(tier, layer, overflow));
     if (!rec || rec.generation !== generation || !rec.info) return null;
     if (rec.info.nearest === nearest) return rec.info;
@@ -147,7 +154,8 @@ export class RemoteTextureMirror {
 
   unload(handle: TextureHandle): boolean {
     const { tier, layer, overflow, generation } = unpackTextureIndex(handle);
-    if (tier < 0 || tier >= NUM_TIERS || layer < 1) return false;
+    const validTier = (tier >= 0 && tier < NUM_TIERS) || tier === TEX_HANDLE_STANDALONE_TIER;
+    if (!validTier || layer < 1) return false;
     const key = slotKey(tier, layer, overflow);
     const rec = this.slots.get(key);
     if (!rec || rec.generation !== generation) return false;
@@ -158,7 +166,9 @@ export class RemoteTextureMirror {
     rec.refCount--;
     if (rec.refCount > 0) return true;
     this.slots.delete(key);
-    this.recomputeOptimisticTier(tier, overflow);
+    if (tier < NUM_TIERS) {
+      this.recomputeOptimisticTier(tier, overflow);
+    }
     return true;
   }
 
@@ -193,6 +203,10 @@ export class RemoteTextureMirror {
 
   getLayerCounts(): Uint16Array {
     return this.layerCounts;
+  }
+
+  getGpuTextureBytes(): number {
+    return this.gpuTextureBytes;
   }
 
   selectKTX2Variant(variants: KTX2Variants): string | null {

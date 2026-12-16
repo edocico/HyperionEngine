@@ -54,11 +54,12 @@ function setUp(sources: Record<number, string>) {
   for (const name of ['entity-transforms', 'tex-indices', 'render-meta', 'prim-params']) {
     pool.setBuffer(name, { name } as unknown as GPUBuffer);
   }
-  for (const name of ['tier0', 'tier1', 'tier2', 'tier3', 'ovf0', 'ovf1', 'ovf2', 'ovf3']) {
+  for (const name of ['tier0', 'tier1', 'tier2', 'tier3', 'ovf0', 'ovf1', 'ovf2', 'ovf3', 'ext0', 'ext1', 'ext2', 'ext3', 'ext4', 'ext5']) {
     pool.setTextureView(name, { name } as unknown as GPUTextureView);
   }
-  pool.setSampler('texSampler', {} as GPUSampler);
-  pool.setSampler('texSamplerNearest', {} as GPUSampler);
+  for (const s of ['texSampler', 'texSamplerNearest', 'texSamplerRepeat', 'texSamplerMirror', 'texSamplerAniso', 'texSamplerRepeatAniso']) {
+    pool.setSampler(s, {} as GPUSampler);
+  }
   pool.setBuffer('tex-table', { name: 'tex-table' } as unknown as GPUBuffer);
 
   const stage = new OccluderSeedStage(sources);

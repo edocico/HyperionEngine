@@ -1,4 +1,4 @@
-import { TextureManager } from './texture-manager';
+import { MAX_STANDALONE_SLOTS, TextureManager } from './texture-manager';
 import { RenderGraph } from './render/render-graph';
 import { ResourcePool } from './render/resource-pool';
 import { CullPass, TOTAL_DRAW_BUCKETS, prepareShaderSource } from './render/passes/cull-pass';
@@ -383,6 +383,8 @@ export interface Renderer {
   readonly maxEntities?: number;
   /** Current total GPU buffer bytes allocated for entity SoA, cull, sort, scatter, and selection. */
   readonly gpuBufferBytes?: number;
+  /** Current total GPU texture bytes allocated across tiers and standalone/dynamic slots. */
+  readonly gpuTextureBytes?: number;
 
   destroy(): void;
 }
@@ -636,11 +638,18 @@ export async function createRenderer(
       resources.setTextureView(`tier${tier}`, textureManager.getTierView(tier));
       resources.setTextureView(`ovf${tier}`, textureManager.getOverflowTierView(tier));
     }
+    for (let slot = 0; slot < MAX_STANDALONE_SLOTS; slot++) {
+      resources.setTextureView(`ext${slot}`, textureManager.getExtView(slot));
+    }
   };
   registerTextureViews();
   textureManager.onViewsChanged = registerTextureViews;
   resources.setSampler('texSampler', textureManager.getSampler());
   resources.setSampler('texSamplerNearest', textureManager.getNearestSampler());
+  resources.setSampler('texSamplerRepeat', textureManager.getRepeatSampler());
+  resources.setSampler('texSamplerMirror', textureManager.getMirrorSampler());
+  resources.setSampler('texSamplerAniso', textureManager.getAnisoSampler());
+  resources.setSampler('texSamplerRepeatAniso', textureManager.getRepeatAnisoSampler());
 
   // --- 5. Create intermediate scene-hdr texture for post-processing ---
   const initWidth = Math.max(1, Math.floor(canvas.width || 1));
@@ -1385,6 +1394,7 @@ export async function createRenderer(
         + (scatterPass?.gpuBufferBytes ?? 0)
         + (transparentSortPass?.gpuBufferBytes ?? 0);
     },
+    get gpuTextureBytes() { return textureManager.getGpuTextureBytes(); },
 
     get gpuProfilingSupported() { return timestampSupported; },
 

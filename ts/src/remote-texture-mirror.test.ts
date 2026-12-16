@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { RemoteTextureMirror } from './remote-texture-mirror';
+import { TEX_HANDLE_STANDALONE_TIER } from './protocol.generated';
 import { packTextureIndex, TIER_SIZES } from './texture-manager';
 import type { TextureInfo } from './types';
 import type { RemoteTextureStateSnapshot } from './render-worker-protocol';
@@ -114,5 +115,20 @@ describe('RemoteTextureMirror (P8b)', () => {
     snap4.textureTiers.tiers[0] = { size: 64, layers: 1, allocated: 16, overflowLayers: 0, overflowAllocated: 0 };
     mirror.applyWorkerSnapshot(snap4);
     expect(Array.from(mirror.getLayerCounts())).toEqual([1, 0, 0, 0, 0, 0, 0, 0]);
+  });
+
+  it('C3.3: tracks standalone tier 4 handles and gpuTextureBytes across worker snapshots', () => {
+    const mirror = new RemoteTextureMirror();
+    const hStandalone = packTextureIndex(TEX_HANDLE_STANDALONE_TIER, 1, false, false, 3);
+    const info: TextureInfo = {
+      width: 1024, height: 512, tier: TEX_HANDLE_STANDALONE_TIER, layer: 1,
+      overflow: false, nearest: false, generation: 3, uvRect: [0, 0, 1, 1], mipCount: 1,
+    };
+    const snap = makeSnapshot({ gpuTextureBytes: 2_097_152, stateSeq: 1 });
+    mirror.recordLoad(hStandalone, info, snap);
+    expect(mirror.getInfo(hStandalone)).toEqual(info);
+    expect(mirror.getGpuTextureBytes()).toBe(2_097_152);
+    expect(mirror.unload(hStandalone)).toBe(true);
+    expect(mirror.getInfo(hStandalone)).toBeNull();
   });
 });

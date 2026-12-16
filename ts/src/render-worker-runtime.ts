@@ -739,18 +739,52 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
           return Promise.resolve();
         }
         case 'create-dynamic-texture': {
-          // Wired cleanly in C3.3 once dynamic textures land in TextureManager.
-          deps.post({
-            type: 'texture-result',
-            requestId: msg.requestId,
-            ok: false,
-            error: 'Dynamic textures pending C3.3 wiring',
-          });
-          return Promise.resolve();
+          return (async () => {
+            if (!renderer && !shutDown) await queue.catch(() => {});
+            const tm = renderer?.textureManager;
+            if (shutDown || deviceLost || !tm) {
+              deps.post({
+                type: 'texture-result',
+                requestId: msg.requestId,
+                ok: false,
+                error: shutDown ? 'Renderer shut down' : (deviceLost ? 'Device lost' : 'Renderer unavailable'),
+              });
+              return;
+            }
+            try {
+              const handle = tm.createDynamicTexture(msg.width, msg.height, msg.opts);
+              deps.post({
+                type: 'texture-result',
+                requestId: msg.requestId,
+                ok: true,
+                handle,
+                info: tm.getTextureInfo(handle),
+                ...buildTextureSnapshot(tm),
+              });
+            } catch (err) {
+              deps.post({
+                type: 'texture-result',
+                requestId: msg.requestId,
+                ok: false,
+                error: err instanceof Error ? err.message : String(err),
+              });
+            }
+          })();
         }
         case 'update-texture': {
-          msg.bitmap?.close?.();
-          return Promise.resolve();
+          return (async () => {
+            try {
+              if (!renderer && !shutDown) await queue.catch(() => {});
+              const tm = renderer?.textureManager;
+              if (shutDown || deviceLost || !tm) return;
+              const src = msg.data ? new Uint8Array(msg.data) : msg.bitmap;
+              if (!src) return;
+              tm.updateTexture(msg.handle, src, msg.region);
+              emitTextureState();
+            } finally {
+              closeIncomingBitmap(msg.bitmap);
+            }
+          })();
         }
         case 'compact-textures': {
           if (msg.clientSeq !== undefined && msg.clientSeq > lastClientSeq) {

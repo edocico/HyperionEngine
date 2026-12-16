@@ -31,6 +31,7 @@ import type {
   CompactOptions, SpawnOptions, LoadTextureOptions, TextureInfo,
   TiledTexture, StandaloneTexture, KTX2Variants, PostProcessingOptions,
   RenderMode, HyperionSnapshot, SnapshotTextureRecord, LoopConfigUpdate,
+  DynamicTextureSource, TextureRegion, TextureAddressMode, TextureColorSpace,
 } from './types';
 import { WebGpuUnavailableError, validateConfig, spawnIs2D, FIXED_TIMESTEP, MAX_EXTERNAL_ID } from './types';
 import { EntityIdAllocator, type IdOwner } from './entity-id-allocator';
@@ -764,6 +765,7 @@ export class Hyperion implements Disposable {
     return {
       wasmHeapBytes: this.bridge.wasmHeapBytes ?? 0,
       gpuBufferBytes: this.renderer?.gpuBufferBytes ?? this.bridge.gpuBufferBytes ?? 0,
+      gpuTextureBytes: this.renderer?.gpuTextureBytes ?? this.bridge.gpuTextureBytes ?? 0,
       entityMapUtilization: this.entityCount / this.config.maxEntities,
       entityMapCapacity: this.bridge.entityMapCapacity ?? 0,
       tierUtilization: this.renderer?.textureManager?.getTierUtilization?.() ?? this.bridge.tierUtilization ?? [],
@@ -1157,6 +1159,48 @@ export class Hyperion implements Disposable {
     this.checkDestroyed();
     if (!this.renderer) return false;
     return this.renderer.textureManager.unloadStandaloneTexture(tex);
+  }
+
+  /**
+   * Create a writable GPU 2D dynamic texture on the unified standalone lane
+   * (`TIER = 4`), usable across Modes A, B, and C.
+   */
+  async createDynamicTexture(
+    width: number,
+    height: number,
+    opts?: {
+      colorSpace?: TextureColorSpace;
+      filter?: 'linear' | 'nearest';
+      addressModeU?: TextureAddressMode;
+      addressModeV?: TextureAddressMode;
+      anisotropy?: boolean | number;
+    },
+  ): Promise<TextureHandle> {
+    this.checkDestroyed();
+    if (this.renderer) return this.renderer.textureManager.createDynamicTexture(width, height, opts);
+    if (this.bridge.createDynamicTexture) return this.bridge.createDynamicTexture(width, height, opts);
+    throw new Error('Cannot create dynamic textures: no renderer available');
+  }
+
+  /**
+   * Update pixel contents (whole or sub-region) of a texture handle created by
+   * {@link createDynamicTexture}.
+   */
+  updateTexture(
+    handle: TextureHandle,
+    source: DynamicTextureSource,
+    region?: TextureRegion,
+  ): void {
+    this.checkDestroyed();
+    if (this.renderer) {
+      this.renderer.textureManager.updateTexture(handle, source, region);
+      return;
+    }
+    if (this.bridge.updateTexture) {
+      this.bridge.updateTexture(handle, source, region);
+      return;
+    }
+    throw new Error('Cannot update textures: no renderer available');
   }
 
   /** Select the best pre-compressed KTX2 variant URL for the active WebGPU device. */

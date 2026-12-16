@@ -31,7 +31,11 @@ import { structSize } from '../../shaders/uniform-layout';
 
 const POOL_BUFFERS = ['entity-transforms', 'visible-indices', 'indirect-args', 'render-meta', 'prim-params', 'tex-indices'];
 /** The texture tier views createRenderer registers in the pool (the sampler too), group 1 of the light pipeline since round step 8. */
-const TIER_VIEWS = ['tier0', 'tier1', 'tier2', 'tier3', 'ovf0', 'ovf1', 'ovf2', 'ovf3'];
+const TIER_VIEWS = [
+  'tier0', 'tier1', 'tier2', 'tier3',
+  'ovf0', 'ovf1', 'ovf2', 'ovf3',
+  'ext0', 'ext1', 'ext2', 'ext3', 'ext4', 'ext5',
+];
 
 function setUp(poolBuffers = POOL_BUFFERS, { tiers = true }: { tiers?: boolean } = {}) {
   const g = globalThis as Record<string, unknown>;
@@ -76,8 +80,9 @@ function setUp(poolBuffers = POOL_BUFFERS, { tiers = true }: { tiers?: boolean }
   }
   if (tiers) {
     for (const name of TIER_VIEWS) pool.setTextureView(name, view(name));
-    pool.setSampler('texSampler', { name: 'texSampler' } as unknown as GPUSampler);
-    pool.setSampler('texSamplerNearest', { name: 'texSamplerNearest' } as unknown as GPUSampler);
+    for (const s of ['texSampler', 'texSamplerNearest', 'texSamplerRepeat', 'texSamplerMirror', 'texSamplerAniso', 'texSamplerRepeatAniso']) {
+      pool.setSampler(s, { name: s } as unknown as GPUSampler);
+    }
     pool.setBuffer('tex-table', { name: 'tex-table' } as unknown as GPUBuffer);
   }
   const stage = new LightAccumStage(lightShaderSource);
@@ -408,6 +413,12 @@ describe('LightAccumStage: the texture tiers, group 1 (round step 8)', () => {
       ['ovf0', view('ovf0')], ['ovf1', view('ovf1')], ['ovf2', view('ovf2')], ['ovf3', view('ovf3')],
       ['texSamplerNearest', { name: 'texSamplerNearest' }],
       ['tex-table', { name: 'tex-table' }],
+      ['texSamplerRepeat', { name: 'texSamplerRepeat' }],
+      ['texSamplerMirror', { name: 'texSamplerMirror' }],
+      ['texSamplerAniso', { name: 'texSamplerAniso' }],
+      ['texSamplerRepeatAniso', { name: 'texSamplerRepeatAniso' }],
+      ['ext0', view('ext0')], ['ext1', view('ext1')], ['ext2', view('ext2')],
+      ['ext3', view('ext3')], ['ext4', view('ext4')], ['ext5', view('ext5')],
     ].map(([name, _res], binding) => [binding, name]);
     for (let g = 0; g < groups3.length; g++) {
       const pass = encode(g, view(`layer${g}`), view('sdf'));
@@ -426,7 +437,9 @@ describe('LightAccumStage: the texture tiers, group 1 (round step 8)', () => {
   it('builds group 1 in setup() already: the graph host and the HMR probes validate it there', () => {
     const { bindGroups, pipelineLayouts } = setUp();
     expect(bindGroups).toHaveLength(1);
-    expect([...bindGroups[0].entries].map((e) => e.binding)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    expect([...bindGroups[0].entries].map((e) => e.binding)).toEqual([
+      0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+    ]);
     // On the pipeline's group-1 layout, never group 0's.
     expect(bindGroups[0].layout).toBe([...pipelineLayouts[0].bindGroupLayouts][1]);
   });
@@ -481,8 +494,8 @@ describe('LightAccumStage: the texture tiers, group 1 (round step 8)', () => {
     const storage = (stage: number) => entries.filter((e) => e.buffer?.type === 'read-only-storage' && (e.visibility & stage) !== 0).length;
     expect(storage(GPUShaderStage.VERTEX)).toBe(5);
     expect(storage(GPUShaderStage.FRAGMENT)).toBe(4);
-    // Sampled textures, of 16 per stage: the SDF and the eight tiers.
-    expect(entries.filter((e) => e.texture !== undefined && (e.visibility & GPUShaderStage.FRAGMENT) !== 0)).toHaveLength(9);
+    // Sampled textures, of 16 per stage: the SDF, eight tier arrays, and six standalone ext slots (15 <= 16).
+    expect(entries.filter((e) => e.texture !== undefined && (e.visibility & GPUShaderStage.FRAGMENT) !== 0)).toHaveLength(15);
   });
 });
 
@@ -739,8 +752,8 @@ function blockAfter(text: string, head: string): string {
 const TIERS = ['tier0Tex', 'tier1Tex', 'tier2Tex', 'tier3Tex', 'ovf0Tex', 'ovf1Tex', 'ovf2Tex', 'ovf3Tex'];
 
 describe('light-accum.wgsl: the sprite light (round step 8)', () => {
-  it('declares group 1 exactly as the prelude does: the same eleven bindings, names and types', () => {
-    expect(declsOf(PRELUDE, 1)).toHaveLength(11);
+  it('declares group 1 exactly as the prelude does: the same twenty-one bindings, names and types', () => {
+    expect(declsOf(PRELUDE, 1)).toHaveLength(21);
     expect(declsOf(lightShaderSource, 1)).toEqual(declsOf(PRELUDE, 1));
   });
 
@@ -756,11 +769,12 @@ describe('light-accum.wgsl: the sprite light (round step 8)', () => {
     expect(declsOf(lightShaderSource, 0)).toContain('6 texLayerIndices: <storage,read>array<u32>');
   });
 
-  it("sampleTierLod & sampleTier match the prelude's, text for text: linear + nearest arms, the only function that samples a tier; cookieLayers only counts their layers, arm for arm", () => {
+  it("sampleTierLod & sampleTier match the prelude's, text for text: 6 samplers + ext0..5, the only function that samples a tier; cookieLayers only counts their layers, arm for arm", () => {
     const squash = (t: string): string => t.replace(/\s+/g, ' ').trim();
     const reference = functionBody(PRELUDE, 'sampleTierLod');
     expect(reference).not.toBeNull();
     expect(squash(body('sampleTierLod'))).toBe(squash(reference!));
+    expect(squash(body('sampleExtLod'))).toBe(squash(functionBody(PRELUDE, 'sampleExtLod')!));
     expect(squash(body('sampleTier'))).toBe(squash(functionBody(PRELUDE, 'sampleTier')!));
     expect(functionParams(lightShaderSource, 'sampleTierLod')).toEqual(functionParams(PRELUDE, 'sampleTierLod'));
     for (const tier of TIERS) {
@@ -769,17 +783,15 @@ describe('light-accum.wgsl: the sprite light (round step 8)', () => {
     }
     const readers = [...callGraph(lightShaderSource)].filter(([, refs]) => TIERS.some((t) => refs.has(t))).map(([name]) => name);
     expect(readers).toEqual(['sampleTierLod', 'cookieLayers']);
-    // cookieLayers: linear sampleTierLod's eight arms, one textureNumLayers each, nothing sampled.
+    // cookieLayers: eight tier arrays, one textureNumLayers each, plus 1u for standalone tier, nothing sampled.
     const layers = body('cookieLayers');
     for (const tier of TIERS) expect(layers).toMatch(new RegExp(`textureNumLayers\\(\\s*${tier}\\s*\\)`));
     expect(layers.match(/textureNumLayers\(/g)).toHaveLength(8);
     expect(layers).not.toMatch(/textureSample/);
     expect(functionParams(lightShaderSource, 'cookieLayers')).toEqual(functionParams(PRELUDE, 'sampleTier'));
-    const linearBlock = reference!.slice(reference!.indexOf('if (res.isOverflow == 0u)'), reference!.indexOf('} else { if (res.isOverflow'));
-    expect(linearBlock.length).toBeGreaterThan(20);
-    // Explicit LOD calls: 8 linear (lod) + 8 nearest (0.0).
+    // Explicit LOD calls: 6 samplers x 8 tiers (48) + 36 ext calls = 84 textureSampleLevel().
     const code = stripComments(lightShaderSource);
-    expect(code.match(/textureSampleLevel\(/g)).toHaveLength(16);
+    expect(code.match(/textureSampleLevel\(/g)).toHaveLength(84);
   });
 
   it("vs_main decodes the packed index as the prelude's finishVertex does, and hands fs_main the cookie in the prelude's varyings", () => {

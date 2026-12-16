@@ -28,34 +28,66 @@ export function primitiveGroup0LayoutEntries(): GPUBindGroupLayoutEntry[] {
 /** The pool buffers group 0 binds after the camera uniform, in binding order. */
 export const PRIMITIVE_GROUP0_BUFFERS = ['entity-transforms', 'visible-indices', 'tex-indices', 'render-meta', 'prim-params'] as const;
 
-/** Group-1 resources the prelude declares, in binding order: tier0-3, linear sampler, ovf0-3, nearest sampler, texTable. */
+/** Group-1 resources the prelude declares, in binding order (0..20). */
 const GROUP1 = [
   'tier0', 'tier1', 'tier2', 'tier3', 'texSampler',
   'ovf0', 'ovf1', 'ovf2', 'ovf3', 'texSamplerNearest',
   'tex-table',
+  'texSamplerRepeat', 'texSamplerMirror', 'texSamplerAniso', 'texSamplerRepeatAniso',
+  'ext0', 'ext1', 'ext2', 'ext3', 'ext4', 'ext5',
 ] as const;
 
 const isSamplerEntry = (name: (typeof GROUP1)[number]): boolean =>
-  name === 'texSampler' || name === 'texSamplerNearest';
+  name.startsWith('texSampler');
 
 const isBufferEntry = (name: (typeof GROUP1)[number]): boolean =>
   name === 'tex-table';
 
+const isExtEntry = (name: (typeof GROUP1)[number]): boolean =>
+  name.startsWith('ext');
+
+export interface TextureTierLayoutOptions {
+  sizedBindingArrays?: boolean;
+  maxBindingArraySize?: number;
+}
+
 /**
- * The group-1 layout the prelude declares: four texture tiers, the linear
- * sampler, four overflow tiers, the nearest sampler, and the texTable indirection
- * storage buffer. All primitive pipelines share it, and so does LightAccumStage.
+ * The group-1 layout the prelude declares: four texture tiers, six samplers,
+ * four overflow tiers, the texTable indirection buffer, and the 6 standalone 2D
+ * textures (`ext0..ext5`) or a single sized binding array when supported.
+ * All primitive pipelines share it, and so does LightAccumStage.
  */
-export function textureTierLayoutEntries(): GPUBindGroupLayoutEntry[] {
-  return GROUP1.map((name, binding): GPUBindGroupLayoutEntry => {
+export function textureTierLayoutEntries(opts?: TextureTierLayoutOptions): GPUBindGroupLayoutEntry[] {
+  const entries: GPUBindGroupLayoutEntry[] = [];
+  for (let binding = 0; binding < GROUP1.length; binding++) {
+    const name = GROUP1[binding];
     if (isSamplerEntry(name)) {
-      return { binding, visibility: GPUShaderStage.FRAGMENT, sampler: {} };
+      entries.push({ binding, visibility: GPUShaderStage.FRAGMENT, sampler: {} });
+      continue;
     }
     if (isBufferEntry(name)) {
-      return { binding, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } };
+      entries.push({ binding, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } });
+      continue;
     }
-    return { binding, visibility: GPUShaderStage.FRAGMENT, texture: { viewDimension: '2d-array' } };
-  });
+    if (isExtEntry(name)) {
+      if (opts?.sizedBindingArrays) {
+        if (name === 'ext0') {
+          const arraySize = Math.max(6, Math.min(opts.maxBindingArraySize ?? 256, 256));
+          entries.push({
+            binding,
+            visibility: GPUShaderStage.FRAGMENT,
+            texture: { viewDimension: '2d' },
+            bindingArraySize: arraySize,
+          } as GPUBindGroupLayoutEntry & { bindingArraySize: number });
+        }
+        continue;
+      }
+      entries.push({ binding, visibility: GPUShaderStage.FRAGMENT, texture: { viewDimension: '2d' } });
+      continue;
+    }
+    entries.push({ binding, visibility: GPUShaderStage.FRAGMENT, texture: { viewDimension: '2d-array' } });
+  }
+  return entries;
 }
 
 /**

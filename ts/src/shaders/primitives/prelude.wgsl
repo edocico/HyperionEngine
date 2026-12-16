@@ -45,6 +45,16 @@ struct TexTableEntry {
     height: u32,
 };
 @group(1) @binding(10) var<storage, read> texTable: array<TexTableEntry>;
+@group(1) @binding(11) var texSamplerRepeat: sampler;
+@group(1) @binding(12) var texSamplerMirror: sampler;
+@group(1) @binding(13) var texSamplerAniso: sampler;
+@group(1) @binding(14) var texSamplerRepeatAniso: sampler;
+@group(1) @binding(15) var ext0Tex: texture_2d<f32>;
+@group(1) @binding(16) var ext1Tex: texture_2d<f32>;
+@group(1) @binding(17) var ext2Tex: texture_2d<f32>;
+@group(1) @binding(18) var ext3Tex: texture_2d<f32>;
+@group(1) @binding(19) var ext4Tex: texture_2d<f32>;
+@group(1) @binding(20) var ext5Tex: texture_2d<f32>;
 
 // Set to true only by the occluder pipelines (OccluderSeedStage), which run the
 // per-type modules with the fs_occluder entry point. The ForwardPass pipelines
@@ -239,42 +249,355 @@ fn resolveTexEntry(packed: u32) -> ResolvedTex {
     return out;
 }
 
+fn sampleExtLod(slot: u32, mode: u32, uv: vec2f, lod: f32) -> vec4f {
+    switch mode {
+        case 1u: {
+            switch slot {
+                case 1u: { return textureSampleLevel(ext1Tex, texSamplerNearest, uv, 0.0); }
+                case 2u: { return textureSampleLevel(ext2Tex, texSamplerNearest, uv, 0.0); }
+                case 3u: { return textureSampleLevel(ext3Tex, texSamplerNearest, uv, 0.0); }
+                case 4u: { return textureSampleLevel(ext4Tex, texSamplerNearest, uv, 0.0); }
+                case 5u: { return textureSampleLevel(ext5Tex, texSamplerNearest, uv, 0.0); }
+                default: { return textureSampleLevel(ext0Tex, texSamplerNearest, uv, 0.0); }
+            }
+        }
+        case 2u: {
+            switch slot {
+                case 1u: { return textureSampleLevel(ext1Tex, texSamplerRepeat, uv, lod); }
+                case 2u: { return textureSampleLevel(ext2Tex, texSamplerRepeat, uv, lod); }
+                case 3u: { return textureSampleLevel(ext3Tex, texSamplerRepeat, uv, lod); }
+                case 4u: { return textureSampleLevel(ext4Tex, texSamplerRepeat, uv, lod); }
+                case 5u: { return textureSampleLevel(ext5Tex, texSamplerRepeat, uv, lod); }
+                default: { return textureSampleLevel(ext0Tex, texSamplerRepeat, uv, lod); }
+            }
+        }
+        case 3u: {
+            switch slot {
+                case 1u: { return textureSampleLevel(ext1Tex, texSamplerMirror, uv, lod); }
+                case 2u: { return textureSampleLevel(ext2Tex, texSamplerMirror, uv, lod); }
+                case 3u: { return textureSampleLevel(ext3Tex, texSamplerMirror, uv, lod); }
+                case 4u: { return textureSampleLevel(ext4Tex, texSamplerMirror, uv, lod); }
+                case 5u: { return textureSampleLevel(ext5Tex, texSamplerMirror, uv, lod); }
+                default: { return textureSampleLevel(ext0Tex, texSamplerMirror, uv, lod); }
+            }
+        }
+        case 4u: {
+            switch slot {
+                case 1u: { return textureSampleLevel(ext1Tex, texSamplerAniso, uv, lod); }
+                case 2u: { return textureSampleLevel(ext2Tex, texSamplerAniso, uv, lod); }
+                case 3u: { return textureSampleLevel(ext3Tex, texSamplerAniso, uv, lod); }
+                case 4u: { return textureSampleLevel(ext4Tex, texSamplerAniso, uv, lod); }
+                case 5u: { return textureSampleLevel(ext5Tex, texSamplerAniso, uv, lod); }
+                default: { return textureSampleLevel(ext0Tex, texSamplerAniso, uv, lod); }
+            }
+        }
+        case 5u: {
+            switch slot {
+                case 1u: { return textureSampleLevel(ext1Tex, texSamplerRepeatAniso, uv, lod); }
+                case 2u: { return textureSampleLevel(ext2Tex, texSamplerRepeatAniso, uv, lod); }
+                case 3u: { return textureSampleLevel(ext3Tex, texSamplerRepeatAniso, uv, lod); }
+                case 4u: { return textureSampleLevel(ext4Tex, texSamplerRepeatAniso, uv, lod); }
+                case 5u: { return textureSampleLevel(ext5Tex, texSamplerRepeatAniso, uv, lod); }
+                default: { return textureSampleLevel(ext0Tex, texSamplerRepeatAniso, uv, lod); }
+            }
+        }
+        default: {
+            switch slot {
+                case 1u: { return textureSampleLevel(ext1Tex, texSampler, uv, lod); }
+                case 2u: { return textureSampleLevel(ext2Tex, texSampler, uv, lod); }
+                case 3u: { return textureSampleLevel(ext3Tex, texSampler, uv, lod); }
+                case 4u: { return textureSampleLevel(ext4Tex, texSampler, uv, lod); }
+                case 5u: { return textureSampleLevel(ext5Tex, texSampler, uv, lod); }
+                default: { return textureSampleLevel(ext0Tex, texSampler, uv, lod); }
+            }
+        }
+    }
+}
+
+fn sampleExtGrad(slot: u32, mode: u32, uv: vec2f, ddx: vec2f, ddy: vec2f) -> vec4f {
+    switch mode {
+        case 1u: {
+            return sampleExtLod(slot, 1u, uv, 0.0);
+        }
+        case 2u: {
+            switch slot {
+                case 1u: { return textureSampleGrad(ext1Tex, texSamplerRepeat, uv, ddx, ddy); }
+                case 2u: { return textureSampleGrad(ext2Tex, texSamplerRepeat, uv, ddx, ddy); }
+                case 3u: { return textureSampleGrad(ext3Tex, texSamplerRepeat, uv, ddx, ddy); }
+                case 4u: { return textureSampleGrad(ext4Tex, texSamplerRepeat, uv, ddx, ddy); }
+                case 5u: { return textureSampleGrad(ext5Tex, texSamplerRepeat, uv, ddx, ddy); }
+                default: { return textureSampleGrad(ext0Tex, texSamplerRepeat, uv, ddx, ddy); }
+            }
+        }
+        case 3u: {
+            switch slot {
+                case 1u: { return textureSampleGrad(ext1Tex, texSamplerMirror, uv, ddx, ddy); }
+                case 2u: { return textureSampleGrad(ext2Tex, texSamplerMirror, uv, ddx, ddy); }
+                case 3u: { return textureSampleGrad(ext3Tex, texSamplerMirror, uv, ddx, ddy); }
+                case 4u: { return textureSampleGrad(ext4Tex, texSamplerMirror, uv, ddx, ddy); }
+                case 5u: { return textureSampleGrad(ext5Tex, texSamplerMirror, uv, ddx, ddy); }
+                default: { return textureSampleGrad(ext0Tex, texSamplerMirror, uv, ddx, ddy); }
+            }
+        }
+        case 4u: {
+            switch slot {
+                case 1u: { return textureSampleGrad(ext1Tex, texSamplerAniso, uv, ddx, ddy); }
+                case 2u: { return textureSampleGrad(ext2Tex, texSamplerAniso, uv, ddx, ddy); }
+                case 3u: { return textureSampleGrad(ext3Tex, texSamplerAniso, uv, ddx, ddy); }
+                case 4u: { return textureSampleGrad(ext4Tex, texSamplerAniso, uv, ddx, ddy); }
+                case 5u: { return textureSampleGrad(ext5Tex, texSamplerAniso, uv, ddx, ddy); }
+                default: { return textureSampleGrad(ext0Tex, texSamplerAniso, uv, ddx, ddy); }
+            }
+        }
+        case 5u: {
+            switch slot {
+                case 1u: { return textureSampleGrad(ext1Tex, texSamplerRepeatAniso, uv, ddx, ddy); }
+                case 2u: { return textureSampleGrad(ext2Tex, texSamplerRepeatAniso, uv, ddx, ddy); }
+                case 3u: { return textureSampleGrad(ext3Tex, texSamplerRepeatAniso, uv, ddx, ddy); }
+                case 4u: { return textureSampleGrad(ext4Tex, texSamplerRepeatAniso, uv, ddx, ddy); }
+                case 5u: { return textureSampleGrad(ext5Tex, texSamplerRepeatAniso, uv, ddx, ddy); }
+                default: { return textureSampleGrad(ext0Tex, texSamplerRepeatAniso, uv, ddx, ddy); }
+            }
+        }
+        default: {
+            switch slot {
+                case 1u: { return textureSampleGrad(ext1Tex, texSampler, uv, ddx, ddy); }
+                case 2u: { return textureSampleGrad(ext2Tex, texSampler, uv, ddx, ddy); }
+                case 3u: { return textureSampleGrad(ext3Tex, texSampler, uv, ddx, ddy); }
+                case 4u: { return textureSampleGrad(ext4Tex, texSampler, uv, ddx, ddy); }
+                case 5u: { return textureSampleGrad(ext5Tex, texSampler, uv, ddx, ddy); }
+                default: { return textureSampleGrad(ext0Tex, texSampler, uv, ddx, ddy); }
+            }
+        }
+    }
+}
+
 fn sampleTierLod(in: VertexOutput, lod: f32) -> vec4f {
     let res = resolveTexEntry(in.texPacked);
     if (res.valid == 0u) {
         return vec4f(0.0);
     }
+    if (res.physTier == TEX_STANDALONE_TIER) {
+        return sampleExtLod(res.standaloneSlot, res.samplerMode, in.uv, lod);
+    }
     var texColor: vec4f;
-    if (res.samplerMode == 0u) {
-        if (res.isOverflow == 0u) {
-            switch res.physTier {
-                case 1u: { texColor = textureSampleLevel(tier1Tex, texSampler, in.uv, res.physLayer, lod); }
-                case 2u: { texColor = textureSampleLevel(tier2Tex, texSampler, in.uv, res.physLayer, lod); }
-                case 3u: { texColor = textureSampleLevel(tier3Tex, texSampler, in.uv, res.physLayer, lod); }
-                default: { texColor = textureSampleLevel(tier0Tex, texSampler, in.uv, res.physLayer, lod); }
-            }
-        } else {
-            switch res.physTier {
-                case 1u: { texColor = textureSampleLevel(ovf1Tex, texSampler, in.uv, res.physLayer, lod); }
-                case 2u: { texColor = textureSampleLevel(ovf2Tex, texSampler, in.uv, res.physLayer, lod); }
-                case 3u: { texColor = textureSampleLevel(ovf3Tex, texSampler, in.uv, res.physLayer, lod); }
-                default: { texColor = textureSampleLevel(ovf0Tex, texSampler, in.uv, res.physLayer, lod); }
+    switch res.samplerMode {
+        case 1u: {
+            if (res.isOverflow == 0u) {
+                switch res.physTier {
+                    case 1u: { texColor = textureSampleLevel(tier1Tex, texSamplerNearest, in.uv, res.physLayer, 0.0); }
+                    case 2u: { texColor = textureSampleLevel(tier2Tex, texSamplerNearest, in.uv, res.physLayer, 0.0); }
+                    case 3u: { texColor = textureSampleLevel(tier3Tex, texSamplerNearest, in.uv, res.physLayer, 0.0); }
+                    default: { texColor = textureSampleLevel(tier0Tex, texSamplerNearest, in.uv, res.physLayer, 0.0); }
+                }
+            } else {
+                switch res.physTier {
+                    case 1u: { texColor = textureSampleLevel(ovf1Tex, texSamplerNearest, in.uv, res.physLayer, 0.0); }
+                    case 2u: { texColor = textureSampleLevel(ovf2Tex, texSamplerNearest, in.uv, res.physLayer, 0.0); }
+                    case 3u: { texColor = textureSampleLevel(ovf3Tex, texSamplerNearest, in.uv, res.physLayer, 0.0); }
+                    default: { texColor = textureSampleLevel(ovf0Tex, texSamplerNearest, in.uv, res.physLayer, 0.0); }
+                }
             }
         }
-    } else {
-        if (res.isOverflow == 0u) {
-            switch res.physTier {
-                case 1u: { texColor = textureSampleLevel(tier1Tex, texSamplerNearest, in.uv, res.physLayer, 0.0); }
-                case 2u: { texColor = textureSampleLevel(tier2Tex, texSamplerNearest, in.uv, res.physLayer, 0.0); }
-                case 3u: { texColor = textureSampleLevel(tier3Tex, texSamplerNearest, in.uv, res.physLayer, 0.0); }
-                default: { texColor = textureSampleLevel(tier0Tex, texSamplerNearest, in.uv, res.physLayer, 0.0); }
+        case 2u: {
+            if (res.isOverflow == 0u) {
+                switch res.physTier {
+                    case 1u: { texColor = textureSampleLevel(tier1Tex, texSamplerRepeat, in.uv, res.physLayer, lod); }
+                    case 2u: { texColor = textureSampleLevel(tier2Tex, texSamplerRepeat, in.uv, res.physLayer, lod); }
+                    case 3u: { texColor = textureSampleLevel(tier3Tex, texSamplerRepeat, in.uv, res.physLayer, lod); }
+                    default: { texColor = textureSampleLevel(tier0Tex, texSamplerRepeat, in.uv, res.physLayer, lod); }
+                }
+            } else {
+                switch res.physTier {
+                    case 1u: { texColor = textureSampleLevel(ovf1Tex, texSamplerRepeat, in.uv, res.physLayer, lod); }
+                    case 2u: { texColor = textureSampleLevel(ovf2Tex, texSamplerRepeat, in.uv, res.physLayer, lod); }
+                    case 3u: { texColor = textureSampleLevel(ovf3Tex, texSamplerRepeat, in.uv, res.physLayer, lod); }
+                    default: { texColor = textureSampleLevel(ovf0Tex, texSamplerRepeat, in.uv, res.physLayer, lod); }
+                }
             }
-        } else {
-            switch res.physTier {
-                case 1u: { texColor = textureSampleLevel(ovf1Tex, texSamplerNearest, in.uv, res.physLayer, 0.0); }
-                case 2u: { texColor = textureSampleLevel(ovf2Tex, texSamplerNearest, in.uv, res.physLayer, 0.0); }
-                case 3u: { texColor = textureSampleLevel(ovf3Tex, texSamplerNearest, in.uv, res.physLayer, 0.0); }
-                default: { texColor = textureSampleLevel(ovf0Tex, texSamplerNearest, in.uv, res.physLayer, 0.0); }
+        }
+        case 3u: {
+            if (res.isOverflow == 0u) {
+                switch res.physTier {
+                    case 1u: { texColor = textureSampleLevel(tier1Tex, texSamplerMirror, in.uv, res.physLayer, lod); }
+                    case 2u: { texColor = textureSampleLevel(tier2Tex, texSamplerMirror, in.uv, res.physLayer, lod); }
+                    case 3u: { texColor = textureSampleLevel(tier3Tex, texSamplerMirror, in.uv, res.physLayer, lod); }
+                    default: { texColor = textureSampleLevel(tier0Tex, texSamplerMirror, in.uv, res.physLayer, lod); }
+                }
+            } else {
+                switch res.physTier {
+                    case 1u: { texColor = textureSampleLevel(ovf1Tex, texSamplerMirror, in.uv, res.physLayer, lod); }
+                    case 2u: { texColor = textureSampleLevel(ovf2Tex, texSamplerMirror, in.uv, res.physLayer, lod); }
+                    case 3u: { texColor = textureSampleLevel(ovf3Tex, texSamplerMirror, in.uv, res.physLayer, lod); }
+                    default: { texColor = textureSampleLevel(ovf0Tex, texSamplerMirror, in.uv, res.physLayer, lod); }
+                }
+            }
+        }
+        case 4u: {
+            if (res.isOverflow == 0u) {
+                switch res.physTier {
+                    case 1u: { texColor = textureSampleLevel(tier1Tex, texSamplerAniso, in.uv, res.physLayer, lod); }
+                    case 2u: { texColor = textureSampleLevel(tier2Tex, texSamplerAniso, in.uv, res.physLayer, lod); }
+                    case 3u: { texColor = textureSampleLevel(tier3Tex, texSamplerAniso, in.uv, res.physLayer, lod); }
+                    default: { texColor = textureSampleLevel(tier0Tex, texSamplerAniso, in.uv, res.physLayer, lod); }
+                }
+            } else {
+                switch res.physTier {
+                    case 1u: { texColor = textureSampleLevel(ovf1Tex, texSamplerAniso, in.uv, res.physLayer, lod); }
+                    case 2u: { texColor = textureSampleLevel(ovf2Tex, texSamplerAniso, in.uv, res.physLayer, lod); }
+                    case 3u: { texColor = textureSampleLevel(ovf3Tex, texSamplerAniso, in.uv, res.physLayer, lod); }
+                    default: { texColor = textureSampleLevel(ovf0Tex, texSamplerAniso, in.uv, res.physLayer, lod); }
+                }
+            }
+        }
+        case 5u: {
+            if (res.isOverflow == 0u) {
+                switch res.physTier {
+                    case 1u: { texColor = textureSampleLevel(tier1Tex, texSamplerRepeatAniso, in.uv, res.physLayer, lod); }
+                    case 2u: { texColor = textureSampleLevel(tier2Tex, texSamplerRepeatAniso, in.uv, res.physLayer, lod); }
+                    case 3u: { texColor = textureSampleLevel(tier3Tex, texSamplerRepeatAniso, in.uv, res.physLayer, lod); }
+                    default: { texColor = textureSampleLevel(tier0Tex, texSamplerRepeatAniso, in.uv, res.physLayer, lod); }
+                }
+            } else {
+                switch res.physTier {
+                    case 1u: { texColor = textureSampleLevel(ovf1Tex, texSamplerRepeatAniso, in.uv, res.physLayer, lod); }
+                    case 2u: { texColor = textureSampleLevel(ovf2Tex, texSamplerRepeatAniso, in.uv, res.physLayer, lod); }
+                    case 3u: { texColor = textureSampleLevel(ovf3Tex, texSamplerRepeatAniso, in.uv, res.physLayer, lod); }
+                    default: { texColor = textureSampleLevel(ovf0Tex, texSamplerRepeatAniso, in.uv, res.physLayer, lod); }
+                }
+            }
+        }
+        default: {
+            if (res.isOverflow == 0u) {
+                switch res.physTier {
+                    case 1u: { texColor = textureSampleLevel(tier1Tex, texSampler, in.uv, res.physLayer, lod); }
+                    case 2u: { texColor = textureSampleLevel(tier2Tex, texSampler, in.uv, res.physLayer, lod); }
+                    case 3u: { texColor = textureSampleLevel(tier3Tex, texSampler, in.uv, res.physLayer, lod); }
+                    default: { texColor = textureSampleLevel(tier0Tex, texSampler, in.uv, res.physLayer, lod); }
+                }
+            } else {
+                switch res.physTier {
+                    case 1u: { texColor = textureSampleLevel(ovf1Tex, texSampler, in.uv, res.physLayer, lod); }
+                    case 2u: { texColor = textureSampleLevel(ovf2Tex, texSampler, in.uv, res.physLayer, lod); }
+                    case 3u: { texColor = textureSampleLevel(ovf3Tex, texSampler, in.uv, res.physLayer, lod); }
+                    default: { texColor = textureSampleLevel(ovf0Tex, texSampler, in.uv, res.physLayer, lod); }
+                }
+            }
+        }
+    }
+    return texColor;
+}
+
+fn sampleTierGrad(in: VertexOutput, ddx: vec2f, ddy: vec2f) -> vec4f {
+    let res = resolveTexEntry(in.texPacked);
+    if (res.valid == 0u) {
+        return vec4f(0.0);
+    }
+    if (res.physTier == TEX_STANDALONE_TIER) {
+        return sampleExtGrad(res.standaloneSlot, res.samplerMode, in.uv, ddx, ddy);
+    }
+    var texColor: vec4f;
+    switch res.samplerMode {
+        case 1u: {
+            if (res.isOverflow == 0u) {
+                switch res.physTier {
+                    case 1u: { texColor = textureSampleLevel(tier1Tex, texSamplerNearest, in.uv, res.physLayer, 0.0); }
+                    case 2u: { texColor = textureSampleLevel(tier2Tex, texSamplerNearest, in.uv, res.physLayer, 0.0); }
+                    case 3u: { texColor = textureSampleLevel(tier3Tex, texSamplerNearest, in.uv, res.physLayer, 0.0); }
+                    default: { texColor = textureSampleLevel(tier0Tex, texSamplerNearest, in.uv, res.physLayer, 0.0); }
+                }
+            } else {
+                switch res.physTier {
+                    case 1u: { texColor = textureSampleLevel(ovf1Tex, texSamplerNearest, in.uv, res.physLayer, 0.0); }
+                    case 2u: { texColor = textureSampleLevel(ovf2Tex, texSamplerNearest, in.uv, res.physLayer, 0.0); }
+                    case 3u: { texColor = textureSampleLevel(ovf3Tex, texSamplerNearest, in.uv, res.physLayer, 0.0); }
+                    default: { texColor = textureSampleLevel(ovf0Tex, texSamplerNearest, in.uv, res.physLayer, 0.0); }
+                }
+            }
+        }
+        case 2u: {
+            if (res.isOverflow == 0u) {
+                switch res.physTier {
+                    case 1u: { texColor = textureSampleGrad(tier1Tex, texSamplerRepeat, in.uv, res.physLayer, ddx, ddy); }
+                    case 2u: { texColor = textureSampleGrad(tier2Tex, texSamplerRepeat, in.uv, res.physLayer, ddx, ddy); }
+                    case 3u: { texColor = textureSampleGrad(tier3Tex, texSamplerRepeat, in.uv, res.physLayer, ddx, ddy); }
+                    default: { texColor = textureSampleGrad(tier0Tex, texSamplerRepeat, in.uv, res.physLayer, ddx, ddy); }
+                }
+            } else {
+                switch res.physTier {
+                    case 1u: { texColor = textureSampleGrad(ovf1Tex, texSamplerRepeat, in.uv, res.physLayer, ddx, ddy); }
+                    case 2u: { texColor = textureSampleGrad(ovf2Tex, texSamplerRepeat, in.uv, res.physLayer, ddx, ddy); }
+                    case 3u: { texColor = textureSampleGrad(ovf3Tex, texSamplerRepeat, in.uv, res.physLayer, ddx, ddy); }
+                    default: { texColor = textureSampleGrad(ovf0Tex, texSamplerRepeat, in.uv, res.physLayer, ddx, ddy); }
+                }
+            }
+        }
+        case 3u: {
+            if (res.isOverflow == 0u) {
+                switch res.physTier {
+                    case 1u: { texColor = textureSampleGrad(tier1Tex, texSamplerMirror, in.uv, res.physLayer, ddx, ddy); }
+                    case 2u: { texColor = textureSampleGrad(tier2Tex, texSamplerMirror, in.uv, res.physLayer, ddx, ddy); }
+                    case 3u: { texColor = textureSampleGrad(tier3Tex, texSamplerMirror, in.uv, res.physLayer, ddx, ddy); }
+                    default: { texColor = textureSampleGrad(tier0Tex, texSamplerMirror, in.uv, res.physLayer, ddx, ddy); }
+                }
+            } else {
+                switch res.physTier {
+                    case 1u: { texColor = textureSampleGrad(ovf1Tex, texSamplerMirror, in.uv, res.physLayer, ddx, ddy); }
+                    case 2u: { texColor = textureSampleGrad(ovf2Tex, texSamplerMirror, in.uv, res.physLayer, ddx, ddy); }
+                    case 3u: { texColor = textureSampleGrad(ovf3Tex, texSamplerMirror, in.uv, res.physLayer, ddx, ddy); }
+                    default: { texColor = textureSampleGrad(ovf0Tex, texSamplerMirror, in.uv, res.physLayer, ddx, ddy); }
+                }
+            }
+        }
+        case 4u: {
+            if (res.isOverflow == 0u) {
+                switch res.physTier {
+                    case 1u: { texColor = textureSampleGrad(tier1Tex, texSamplerAniso, in.uv, res.physLayer, ddx, ddy); }
+                    case 2u: { texColor = textureSampleGrad(tier2Tex, texSamplerAniso, in.uv, res.physLayer, ddx, ddy); }
+                    case 3u: { texColor = textureSampleGrad(tier3Tex, texSamplerAniso, in.uv, res.physLayer, ddx, ddy); }
+                    default: { texColor = textureSampleGrad(tier0Tex, texSamplerAniso, in.uv, res.physLayer, ddx, ddy); }
+                }
+            } else {
+                switch res.physTier {
+                    case 1u: { texColor = textureSampleGrad(ovf1Tex, texSamplerAniso, in.uv, res.physLayer, ddx, ddy); }
+                    case 2u: { texColor = textureSampleGrad(ovf2Tex, texSamplerAniso, in.uv, res.physLayer, ddx, ddy); }
+                    case 3u: { texColor = textureSampleGrad(ovf3Tex, texSamplerAniso, in.uv, res.physLayer, ddx, ddy); }
+                    default: { texColor = textureSampleGrad(ovf0Tex, texSamplerAniso, in.uv, res.physLayer, ddx, ddy); }
+                }
+            }
+        }
+        case 5u: {
+            if (res.isOverflow == 0u) {
+                switch res.physTier {
+                    case 1u: { texColor = textureSampleGrad(tier1Tex, texSamplerRepeatAniso, in.uv, res.physLayer, ddx, ddy); }
+                    case 2u: { texColor = textureSampleGrad(tier2Tex, texSamplerRepeatAniso, in.uv, res.physLayer, ddx, ddy); }
+                    case 3u: { texColor = textureSampleGrad(tier3Tex, texSamplerRepeatAniso, in.uv, res.physLayer, ddx, ddy); }
+                    default: { texColor = textureSampleGrad(tier0Tex, texSamplerRepeatAniso, in.uv, res.physLayer, ddx, ddy); }
+                }
+            } else {
+                switch res.physTier {
+                    case 1u: { texColor = textureSampleGrad(ovf1Tex, texSamplerRepeatAniso, in.uv, res.physLayer, ddx, ddy); }
+                    case 2u: { texColor = textureSampleGrad(ovf2Tex, texSamplerRepeatAniso, in.uv, res.physLayer, ddx, ddy); }
+                    case 3u: { texColor = textureSampleGrad(ovf3Tex, texSamplerRepeatAniso, in.uv, res.physLayer, ddx, ddy); }
+                    default: { texColor = textureSampleGrad(ovf0Tex, texSamplerRepeatAniso, in.uv, res.physLayer, ddx, ddy); }
+                }
+            }
+        }
+        default: {
+            if (res.isOverflow == 0u) {
+                switch res.physTier {
+                    case 1u: { texColor = textureSampleGrad(tier1Tex, texSampler, in.uv, res.physLayer, ddx, ddy); }
+                    case 2u: { texColor = textureSampleGrad(tier2Tex, texSampler, in.uv, res.physLayer, ddx, ddy); }
+                    case 3u: { texColor = textureSampleGrad(tier3Tex, texSampler, in.uv, res.physLayer, ddx, ddy); }
+                    default: { texColor = textureSampleGrad(tier0Tex, texSampler, in.uv, res.physLayer, ddx, ddy); }
+                }
+            } else {
+                switch res.physTier {
+                    case 1u: { texColor = textureSampleGrad(ovf1Tex, texSampler, in.uv, res.physLayer, ddx, ddy); }
+                    case 2u: { texColor = textureSampleGrad(ovf2Tex, texSampler, in.uv, res.physLayer, ddx, ddy); }
+                    case 3u: { texColor = textureSampleGrad(ovf3Tex, texSampler, in.uv, res.physLayer, ddx, ddy); }
+                    default: { texColor = textureSampleGrad(ovf0Tex, texSampler, in.uv, res.physLayer, ddx, ddy); }
+                }
             }
         }
     }
@@ -310,6 +633,15 @@ fn sampleTierOrWhiteLod(in: VertexOutput, lod: f32) -> vec4f {
     var image = in;
     image.uv = vec2f(in.uv.x, 1.0 - in.uv.y);
     return sampleTierLod(image, lod);
+}
+
+fn sampleTierOrWhiteGrad(in: VertexOutput, ddx: vec2f, ddy: vec2f) -> vec4f {
+    if (in.isOverflow == 0u && in.texTier == 0u && in.texLayer == 0u) {
+        return vec4f(1.0);
+    }
+    var image = in;
+    image.uv = vec2f(in.uv.x, 1.0 - in.uv.y);
+    return sampleTierGrad(image, ddx, ddy);
 }
 
 fn sampleTierOrWhite(in: VertexOutput) -> vec4f {

@@ -20,7 +20,32 @@ declare const TEXTURE_HANDLE_BRAND: unique symbol;
 /** Opaque branded texture handle returned by engine.loadTexture(). */
 export type TextureHandle = number & { readonly [TEXTURE_HANDLE_BRAND]: 'TextureHandle' };
 
-/** Options for {@link Hyperion.loadTexture} and {@link TextureManager.loadTexture}. */
+/** Address mode along an axis for sampled textures (`clamp`, `clamp-to-edge`, `repeat`, `mirror`, `mirror-repeat`). */
+export type TextureAddressMode = 'clamp' | 'clamp-to-edge' | 'repeat' | 'mirror' | 'mirror-repeat';
+
+/** Color space interpretation for texture sampling and premultiplication (`srgb` default, `linear` for raw data). */
+export type TextureColorSpace = 'srgb' | 'linear';
+
+/** Pixel payload accepted by {@link Hyperion.updateTexture} / {@link TextureManager.updateTexture}. */
+export type DynamicTextureSource =
+  | ImageBitmap
+  | ImageData
+  | HTMLCanvasElement
+  | OffscreenCanvas
+  | HTMLVideoElement
+  | VideoFrame
+  | Uint8Array
+  | Uint8ClampedArray;
+
+/** Sub-rectangle region for partial {@link updateTexture} writes. */
+export interface TextureRegion {
+  readonly x?: number;
+  readonly y?: number;
+  readonly width?: number;
+  readonly height?: number;
+}
+
+/** Options for {@link Hyperion.loadTexture}, {@link TextureManager.loadTexture}, and {@link createDynamicTexture}. */
 export interface LoadTextureOptions {
   /** Force allocation into a specific tier (`0..3`). */
   tier?: number;
@@ -28,8 +53,16 @@ export interface LoadTextureOptions {
   filter?: 'linear' | 'nearest';
   /** Preserve original aspect ratio inside the tier without stretching to a square. Default `false`. */
   preserveAspect?: boolean;
-  /** Opt-in GPU mipmap generation (for `rgba8unorm` primary/overflow tiers). Default `false`. */
+  /** Opt-in GPU mipmap generation (for uncompressed primary/overflow/standalone textures). Default `false`. */
   mipmaps?: boolean;
+  /** Horizontal texture wrap mode (`'clamp'` default). */
+  addressModeU?: TextureAddressMode;
+  /** Vertical texture wrap mode (`'clamp'` default). */
+  addressModeV?: TextureAddressMode;
+  /** Enable anisotropic filtering (16× when `true` or numeric > 1). Default `false`. */
+  anisotropy?: boolean | number;
+  /** Color space of stored texels (`'srgb'` hardware decode by default, `'linear'` for data maps). */
+  colorSpace?: TextureColorSpace;
 }
 
 /** Metadata tracked per loaded texture handle. */
@@ -73,6 +106,7 @@ export interface StandaloneTexture {
   readonly width: number;
   readonly height: number;
   readonly mipCount: number;
+  readonly handle: TextureHandle;
   destroy(): void;
 }
 
@@ -356,6 +390,7 @@ export interface HyperionStats {
 export interface MemoryStats {
   wasmHeapBytes: number;
   gpuBufferBytes: number;
+  gpuTextureBytes: number;
   entityMapUtilization: number;
   entityMapCapacity: number;
   tierUtilization: number[];

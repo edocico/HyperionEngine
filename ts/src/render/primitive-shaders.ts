@@ -74,6 +74,73 @@ function section(name: string, text: string): string {
   return `${pieceMarker(name)}\n${text}${text.endsWith('\n') ? '' : '\n'}`;
 }
 
+export interface PreparePrimitivePreludeOptions {
+  sizedBindingArrays?: boolean;
+  maxBindingArraySize?: number;
+}
+
+const FALLBACK_EXT_BINDINGS_RE =
+  /@group\(1\)\s+@binding\(15\)\s+var\s+ext0Tex:[^\n]+\n[\s\S]*?@group\(1\)\s+@binding\(20\)\s+var\s+ext5Tex:[^\n]+;/;
+
+const SAMPLE_EXT_LOD_BODY_RE = /fn sampleExtLod\([^)]*\)\s*->\s*vec4f\s*\{[\s\S]*?\n\}/;
+const SAMPLE_EXT_GRAD_BODY_RE = /fn sampleExtGrad\([^)]*\)\s*->\s*vec4f\s*\{[\s\S]*?\n\}/;
+
+const LANE_B_SAMPLE_EXT_LOD = `fn sampleExtLod(slot: u32, mode: u32, uv: vec2f, lod: f32) -> vec4f {
+    switch mode {
+        case 1u: { return textureSampleLevel(extTextures[slot], texSamplerNearest, uv, 0.0); }
+        case 2u: { return textureSampleLevel(extTextures[slot], texSamplerRepeat, uv, lod); }
+        case 3u: { return textureSampleLevel(extTextures[slot], texSamplerMirror, uv, lod); }
+        case 4u: { return textureSampleLevel(extTextures[slot], texSamplerAniso, uv, lod); }
+        case 5u: { return textureSampleLevel(extTextures[slot], texSamplerRepeatAniso, uv, lod); }
+        default: { return textureSampleLevel(extTextures[slot], texSampler, uv, lod); }
+    }
+}`;
+
+const LANE_B_SAMPLE_EXT_GRAD = `fn sampleExtGrad(slot: u32, mode: u32, uv: vec2f, ddx: vec2f, ddy: vec2f) -> vec4f {
+    switch mode {
+        case 1u: { return textureSampleLevel(extTextures[slot], texSamplerNearest, uv, 0.0); }
+        case 2u: { return textureSampleGrad(extTextures[slot], texSamplerRepeat, uv, ddx, ddy); }
+        case 3u: { return textureSampleGrad(extTextures[slot], texSamplerMirror, uv, ddx, ddy); }
+        case 4u: { return textureSampleGrad(extTextures[slot], texSamplerAniso, uv, ddx, ddy); }
+        case 5u: { return textureSampleGrad(extTextures[slot], texSamplerRepeatAniso, uv, ddx, ddy); }
+        default: { return textureSampleGrad(extTextures[slot], texSampler, uv, ddx, ddy); }
+    }
+}`;
+
+/**
+ * Transform `prelude.wgsl` for Lane B (`Sized Binding Arrays`) when supported, or
+ * return it unchanged for Lane A (21 bindings with `ext0Tex..ext5Tex`).
+ */
+export function preparePrimitivePrelude(
+  preludeSource: string,
+  opts?: PreparePrimitivePreludeOptions,
+): string {
+  if (!opts?.sizedBindingArrays) return preludeSource;
+  const arraySize = Math.max(6, Math.min(opts.maxBindingArraySize ?? 256, 256));
+  let out = preludeSource.replace(
+    FALLBACK_EXT_BINDINGS_RE,
+    `@group(1) @binding(15) var extTextures: binding_array<texture_2d<f32>, ${arraySize}>;`,
+  );
+  out = out.replace(SAMPLE_EXT_LOD_BODY_RE, LANE_B_SAMPLE_EXT_LOD);
+  out = out.replace(SAMPLE_EXT_GRAD_BODY_RE, LANE_B_SAMPLE_EXT_GRAD);
+  if (!/^\s*enable\s+chromium_experimental_binding_array\s*;/m.test(out)) {
+    out = `enable chromium_experimental_binding_array;\n${out}`;
+  }
+  return out;
+}
+
+function splitLeadingDirectives(source: string): { directives: string[]; body: string } {
+  const directives: string[] = [];
+  let rest = source;
+  while (true) {
+    const m = /^(\s*(?:(?:enable|diagnostic|requires)\b[^\n;]*;)\s*\n?)/.exec(rest);
+    if (!m) break;
+    directives.push(m[1].trim());
+    rest = rest.slice(m[1].length);
+  }
+  return { directives, body: rest };
+}
+
 /** The generated entry points of a per-type module. */
 function typeEntryPoints(library: PrimitiveLibrary): string {
   const p = library.prefix;
@@ -132,7 +199,10 @@ ${fsCases}
 export function composeTypeModule(pieces: PrimitivePieces, type: number): string {
   const library = PRIMITIVE_LIBRARIES.find((l) => l.type === type);
   if (!library) return '';
-  return section('prelude', pieces.prelude)
+  const { directives, body } = splitLeadingDirectives(pieces.prelude);
+  const header = directives.length > 0 ? `${directives.join('\n')}\n` : '';
+  return header
+    + section('prelude', body)
     + section(library.name, pieces.libraries[type] ?? '')
     + section('generated', typeEntryPoints(library));
 }
@@ -146,8 +216,10 @@ export function composeTypeModules(pieces: PrimitivePieces): Record<number, stri
 
 /** The uber module: the directive on the first line, the prelude, the six libraries, the switching entry points. */
 export function composeUberModule(pieces: PrimitivePieces): string {
-  return `${UBER_DIRECTIVE}\n`
-    + section('prelude', pieces.prelude)
+  const { directives, body } = splitLeadingDirectives(pieces.prelude);
+  const header = [UBER_DIRECTIVE, ...directives].join('\n');
+  return `${header}\n`
+    + section('prelude', body)
     + PRIMITIVE_LIBRARIES.map((l) => section(l.name, pieces.libraries[l.type] ?? '')).join('')
     + section('generated', uberEntryPoints());
 }
