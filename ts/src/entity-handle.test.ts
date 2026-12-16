@@ -16,12 +16,18 @@ function mockProducer(): BackpressuredProducer {
     setDepth: vi.fn(() => true),
     setTransparent: vi.fn(() => true),
     setVisible: vi.fn(() => true),
+    setActive: vi.fn(() => true),
     setTextureLayer: vi.fn(() => true),
     setMeshHandle: vi.fn(() => true),
     setRenderPrimitive: vi.fn(() => true),
     setParent: vi.fn(() => true),
+    unparentKeepWorld: vi.fn(() => true),
     setPrimParams0: vi.fn(() => true),
     setPrimParams1: vi.fn(() => true),
+    setAnchor: vi.fn(() => true),
+    setSkew: vi.fn(() => true),
+    setAlpha: vi.fn(() => true),
+    despawnRecursive: vi.fn(() => true),
     writeCommand: vi.fn(() => true),
     createRigidBody: vi.fn(() => true),
     createCollider: vi.fn(() => true),
@@ -82,7 +88,7 @@ describe('EntityHandle', () => {
 
   it('fluent position returns this', () => {
     const p = mockProducer();
-    const h = new EntityHandle(0, p);
+    const h = new EntityHandle(0, p, undefined, undefined, false);
     const result = h.position(1, 2, 3);
     expect(result).toBe(h);
     expect(p.setPosition).toHaveBeenCalledWith(0, 1, 2, 3);
@@ -90,7 +96,7 @@ describe('EntityHandle', () => {
 
   it('fluent velocity returns this', () => {
     const p = mockProducer();
-    const h = new EntityHandle(0, p);
+    const h = new EntityHandle(0, p, undefined, undefined, false);
     const result = h.velocity(4, 5, 6);
     expect(result).toBe(h);
     expect(p.setVelocity).toHaveBeenCalledWith(0, 4, 5, 6);
@@ -98,7 +104,7 @@ describe('EntityHandle', () => {
 
   it('fluent scale returns this', () => {
     const p = mockProducer();
-    const h = new EntityHandle(0, p);
+    const h = new EntityHandle(0, p, undefined, undefined, false);
     const result = h.scale(2, 2, 2);
     expect(result).toBe(h);
     expect(p.setScale).toHaveBeenCalledWith(0, 2, 2, 2);
@@ -248,7 +254,7 @@ describe('EntityHandle', () => {
     it('positionImmediate sends setPosition to producer', () => {
       const p = mockProducer();
       const imm = new ImmediateState();
-      const h = new EntityHandle(7, p, imm);
+      const h = new EntityHandle(7, p, imm, undefined, false);
       const result = h.positionImmediate(10, 20, 30);
       expect(result).toBe(h); // fluent
       expect(p.setPosition).toHaveBeenCalledWith(7, 10, 20, 30);
@@ -257,7 +263,7 @@ describe('EntityHandle', () => {
     it('positionImmediate updates immediate state', () => {
       const p = mockProducer();
       const imm = new ImmediateState();
-      const h = new EntityHandle(7, p, imm);
+      const h = new EntityHandle(7, p, imm, undefined, false);
       h.positionImmediate(10, 20, 30);
       expect(imm.has(7)).toBe(true);
       expect(imm.get(7)).toEqual([10, 20, 30]);
@@ -265,7 +271,7 @@ describe('EntityHandle', () => {
 
     it('positionImmediate works without immediate state (optional)', () => {
       const p = mockProducer();
-      const h = new EntityHandle(7, p); // no ImmediateState
+      const h = new EntityHandle(7, p, undefined, undefined, false); // no ImmediateState
       expect(() => h.positionImmediate(1, 2, 3)).not.toThrow();
       expect(p.setPosition).toHaveBeenCalledWith(7, 1, 2, 3);
     });
@@ -273,7 +279,7 @@ describe('EntityHandle', () => {
     it('clearImmediate removes override', () => {
       const p = mockProducer();
       const imm = new ImmediateState();
-      const h = new EntityHandle(7, p, imm);
+      const h = new EntityHandle(7, p, imm, undefined, false);
       h.positionImmediate(10, 20, 30);
       expect(imm.has(7)).toBe(true);
       const result = h.clearImmediate();
@@ -284,7 +290,7 @@ describe('EntityHandle', () => {
     it('destroy clears immediate state', () => {
       const p = mockProducer();
       const imm = new ImmediateState();
-      const h = new EntityHandle(7, p, imm);
+      const h = new EntityHandle(7, p, imm, undefined, false);
       h.positionImmediate(10, 20, 30);
       expect(imm.has(7)).toBe(true);
       h.destroy();
@@ -294,7 +300,7 @@ describe('EntityHandle', () => {
     it('positionImmediate throws after destroy', () => {
       const p = mockProducer();
       const imm = new ImmediateState();
-      const h = new EntityHandle(7, p, imm);
+      const h = new EntityHandle(7, p, imm, undefined, false);
       h.destroy();
       expect(() => h.positionImmediate(1, 2, 3)).toThrow('destroyed');
     });
@@ -302,7 +308,7 @@ describe('EntityHandle', () => {
     it('clearImmediate throws after destroy', () => {
       const p = mockProducer();
       const imm = new ImmediateState();
-      const h = new EntityHandle(7, p, imm);
+      const h = new EntityHandle(7, p, imm, undefined, false);
       h.destroy();
       expect(() => h.clearImmediate()).toThrow('destroyed');
     });
@@ -365,17 +371,19 @@ describe('EntityHandle', () => {
       expect(h.tint(0.5, 0.25, 1)).toBe(h);
       expect(p.setPrimParams1).toHaveBeenLastCalledWith(3, 0.5, 0.25, 1, 1);
 
-      // .alpha() preserves existing RGB tint; .tint() without alpha preserves existing alpha
-      expect(h.alpha(0.4)).toBe(h);
+      // tint() takes an optional explicit alpha, while standalone .alpha() routes to SetAlpha (hierarchical opacity)
+      expect(h.tint(0.5, 0.25, 1, 0.4)).toBe(h);
       expect(p.setPrimParams1).toHaveBeenLastCalledWith(3, 0.5, 0.25, 1, 0.4);
       expect(h.tint(1, 0, 0)).toBe(h);
       expect(p.setPrimParams1).toHaveBeenLastCalledWith(3, 1, 0, 0, 0.4);
+      expect(h.alpha(0.4)).toBe(h);
+      expect((p as any).setAlpha).toHaveBeenLastCalledWith(3, 0.4);
 
       expect(h.spriteFrame(1, 2, 4, 4)).toBe(h);
       expect(p.setPrimParams0).toHaveBeenLastCalledWith(3, 0.25, 0.5, 0.5, 0.75);
     });
 
-    it('tint(0, 0, 0, 0) and tint(0, 0, 0).alpha(0) encode sentinel a = -1 instead of [0, 0, 0, 0]', () => {
+    it('tint(0, 0, 0, 0) encodes sentinel a = -1 instead of [0, 0, 0, 0]', () => {
       const p = mockProducer();
 
       const h1 = new EntityHandle(3, p);
@@ -386,13 +394,11 @@ describe('EntityHandle', () => {
       h1.tint(0.5, 0.5, 0.5);
       expect(p.setPrimParams1).toHaveBeenLastCalledWith(3, 0.5, 0.5, 0.5, 0);
 
+      // .alpha(0) uses SetAlpha directly rather than Quad tint primParams1
       const h2 = new EntityHandle(4, p);
       h2.tint(0, 0, 0).alpha(0);
-      expect(p.setPrimParams1).toHaveBeenLastCalledWith(4, 0, 0, 0, -1);
-
-      const h3 = new EntityHandle(5, p);
-      h3.alpha(0).tint(0, 0, 0);
-      expect(p.setPrimParams1).toHaveBeenLastCalledWith(5, 0, 0, 0, -1);
+      expect(p.setPrimParams1).toHaveBeenLastCalledWith(4, 0, 0, 0, 1);
+      expect((p as any).setAlpha).toHaveBeenLastCalledWith(4, 0);
 
       // Non-zero RGB with alpha 0 does not need the sentinel
       const h4 = new EntityHandle(6, p);
@@ -917,9 +923,9 @@ describe('EntityHandle — lighting (Phase 17)', () => {
 describe('EntityHandle — 2D entities (spawn({ mode: "2d" }))', () => {
   const quat = (angle: number) => [0, 0, Math.sin(angle / 2), Math.cos(angle / 2)] as const;
 
-  it('is 3D by default; is2D when built for a 2D entity', () => {
-    expect(new EntityHandle(1, mockProducer()).is2D).toBe(false);
-    expect(new EntityHandle(1, mockProducer(), undefined, undefined, true).is2D).toBe(true);
+  it('is 2D by default (Decision 1); is2D === false when built for a 3D entity', () => {
+    expect(new EntityHandle(1, mockProducer()).is2D).toBe(true);
+    expect(new EntityHandle(1, mockProducer(), undefined, undefined, false).is2D).toBe(false);
   });
 
   it('z is optional for every handle: position/velocity default 0, scale sz 1', () => {
@@ -967,7 +973,7 @@ describe('EntityHandle — 2D entities (spawn({ mode: "2d" }))', () => {
   it('a 3D handle never warns for z, sz, vz or a tilt', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
-      new EntityHandle(9, mockProducer()).position(1, 2, 5).scale(1, 1, 3).velocity(0, 0, 2).rotation(0.3, 0, 0, 0.95);
+      new EntityHandle(9, mockProducer(), undefined, undefined, false).position(1, 2, 5).scale(1, 1, 3).velocity(0, 0, 2).rotation(0.3, 0, 0, 0.95);
       expect(warn).not.toHaveBeenCalled();
     } finally {
       warn.mockRestore();
@@ -1002,7 +1008,7 @@ describe('EntityHandle — depth (2D only, z = -depth)', () => {
   it('depth() on a 3D handle warns once in dev: a 3D entity takes its z from position()', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
-      const h = new EntityHandle(5, mockProducer());
+      const h = new EntityHandle(5, mockProducer(), undefined, undefined, false);
       h.depth(3).depth(4);
       expect(warn).toHaveBeenCalledTimes(1);
       expect(String(warn.mock.calls[0][0])).toMatch(/3D entity 5.*depth\(\).*position\(\)/);
@@ -1012,6 +1018,7 @@ describe('EntityHandle — depth (2D only, z = -depth)', () => {
   });
 
   it('a depth() after positionImmediate() is not frozen by the shadow (it carries no z)', () => {
+    // a depth() after positionImmediate()
     const imm = new ImmediateState();
     const h = new EntityHandle(6, mockProducer(), imm, undefined, true);
     h.positionImmediate(1, 2).depth(2.5);
@@ -1019,5 +1026,92 @@ describe('EntityHandle — depth (2D only, z = -depth)', () => {
     transforms[14] = -2.5; // what the engine draws after the depth
     imm.patchTransforms(transforms, new Uint32Array([6]), 1);
     expect(transforms[14]).toBe(-2.5);
+  });
+
+  it('C2.3: anchor(), pivot(), skew(), alpha(), unparent({ keepWorldTransform }), and despawnRecursive()', () => {
+    const p = mockProducer();
+    const h = new EntityHandle(9, p, undefined, undefined, true);
+    expect(h.anchor(0, 0)).toBe(h);
+    expect((p as any).setAnchor).toHaveBeenLastCalledWith(9, -0.5, -0.5);
+    expect(h.pivot(2, 3)).toBe(h);
+    expect((p as any).setAnchor).toHaveBeenLastCalledWith(9, 2, 3);
+    expect(h.skew(0.1, 0.2)).toBe(h);
+    expect((p as any).setSkew).toHaveBeenLastCalledWith(9, 0.1, 0.2);
+    expect(h.alpha(0.4)).toBe(h);
+    expect((p as any).setAlpha).toHaveBeenLastCalledWith(9, 0.4);
+
+    expect(h.unparent({ keepWorldTransform: true })).toBe(h);
+    expect((p as any).unparentKeepWorld).toHaveBeenLastCalledWith(9);
+
+    h.destroy({ recursive: true });
+    expect((p as any).despawnRecursive).toHaveBeenCalledWith(9);
+    expect(h.alive).toBe(false);
+  });
+
+  it('C2.4: synchronous shadow getters, pure getters, and 0-arg overloads before first tick', () => {
+    const p = mockProducer();
+    const childrenMap = new Map<number, number[]>([[1, [2, 3]]]);
+    const h = new EntityHandle(1, p, undefined, undefined, true, undefined, {
+      slotOf: (id) => (id === 1 ? 4 : -1),
+      getRenderState: () => null,
+      getTickCount: () => 0,
+      getParentId: () => 0xFFFFFFFF,
+      getChildren: (id) => childrenMap.get(id) ?? [],
+    });
+
+    h.position(10, 20)
+      .velocity(1.5, -2.5)
+      .rotation(Math.PI / 2)
+      .scale(2, 3)
+      .depth(5)
+      .visible(false)
+      .active(false)
+      .transparent()
+      .tint(0.2, 0.4, 0.6, 0.8)
+      .alpha(0.5)
+      .pivot(3, 4)
+      .skew(0.1, -0.2)
+      .texture(12 as TextureHandle)
+      .mesh(8)
+      .primitive(3);
+
+    expect(h.slot).toBe(4);
+    expect(h.parentId).toBeNull();
+    expect(h.getParent()).toBeNull();
+    expect(h.children).toEqual([2, 3]);
+    expect(h.getChildren()).toEqual([2, 3]);
+    expect(h.getPosition()).toEqual([10, 20, 0]);
+    expect(h.position()).toEqual([10, 20, 0]);
+    expect(h.getVelocity()).toEqual([1.5, -2.5, 0]);
+    expect(h.velocity()).toEqual([1.5, -2.5, 0]);
+    expect(h.getRotation2D()).toBeCloseTo(Math.PI / 2);
+    expect(h.getRotation()[2]).toBeCloseTo(Math.sin(Math.PI / 4));
+    expect(h.rotation()[3]).toBeCloseTo(Math.cos(Math.PI / 4));
+    expect(h.getScale()).toEqual([2, 3, 1]);
+    expect(h.scale()).toEqual([2, 3, 1]);
+    expect(h.getDepth()).toBe(5);
+    expect(h.depth()).toBe(5);
+    expect(h.getVisible()).toBe(false);
+    expect(h.visible()).toBe(false);
+    expect(h.getActive()).toBe(false);
+    expect(h.active()).toBe(false);
+    expect(h.getTransparent()).toBe(true);
+    expect(h.getTint()).toEqual([0.2, 0.4, 0.6, 0.8]);
+    expect(h.tint()).toEqual([0.2, 0.4, 0.6, 0.8]);
+    expect(h.getAlpha()).toBe(0.5);
+    expect(h.alpha()).toBe(0.5);
+    expect(h.getPivot()).toEqual([3, 4]);
+    expect(h.pivot()).toEqual([3, 4]);
+    expect(h.getAnchor()).toEqual([3.5, 4.5]);
+    expect(h.anchor()).toEqual([3.5, 4.5]);
+    expect(h.getSkew()).toEqual([0.1, -0.2]);
+    expect(h.skew()).toEqual([0.1, -0.2]);
+    expect(h.getTexture()).toBe(12);
+    expect(h.texture()).toBe(12);
+    expect(h.getMesh()).toBe(8);
+    expect(h.mesh()).toBe(8);
+    expect(h.getPrimitive()).toBe(3);
+    expect(h.primitive()).toBe(3);
+    expect(h.worldMatrix.length).toBe(16);
   });
 });

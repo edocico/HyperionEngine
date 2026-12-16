@@ -1,5 +1,6 @@
 import type { BackpressuredProducer } from './backpressure';
 import type { ImmediateState } from './immediate-state';
+import type { GPURenderState } from './worker-bridge';
 import type { TextureHandle } from './types';
 import type { JointHandle, CharacterControllerConfig } from './physics-api';
 import { packRgb24 } from './prim-params-schema';
@@ -8,6 +9,12 @@ import {
   RenderPrimitiveType,
   LIGHT_TYPE_IDS,
   LIGHT_BLEND_IDS,
+  RENDER_META_PRIM_TYPE_MASK,
+  RENDER_META0_MESH_MASK,
+  RENDER_META0_ALPHA_SHIFT,
+  RENDER_META0_ALPHA_MASK,
+  RENDER_META_HIDDEN_BIT,
+  RENDER_META_TRANSPARENT_BIT,
   type LightType,
   type LightBlendMode,
 } from './protocol.generated';
@@ -269,12 +276,50 @@ const DEFAULT_LIGHT_CONE: readonly [number, number, number] = [-1, -1, 1];
  * can never alias a newer entity. `destroy()` hands the handle to its release
  * callback, which is how the engine frees the entity's slot.
  */
+/** Hierarchy callbacks wired by {@link Hyperion} to keep the TS scene graph & ID quarantine in sync. */
+export interface EntityHierarchyHooks {
+  readonly onSetParent?: (id: number, parentId: number) => void;
+  readonly onDestroyRecursive?: (rootHandle: EntityHandle) => void;
+}
+
+/** Readback context wired by {@link Hyperion} so handles can inspect O(1) slots, scene graph links, and live GPU render state. */
+export interface EntityReadbackContext {
+  readonly slotOf: (id: number) => number;
+  readonly getRenderState: () => GPURenderState | null;
+  readonly getTickCount: () => number;
+  readonly getParentId: (id: number) => number;
+  readonly getChildren: (id: number) => number[];
+}
+
+function mat3ToQuaternion(
+  m00: number, m01: number, m02: number,
+  m10: number, m11: number, m12: number,
+  m20: number, m21: number, m22: number,
+): [number, number, number, number] {
+  const trace = m00 + m11 + m22;
+  if (trace > 0) {
+    const s = Math.sqrt(trace + 1.0) * 2;
+    return [(m21 - m12) / s, (m02 - m20) / s, (m10 - m01) / s, 0.25 * s];
+  } else if (m00 > m11 && m00 > m22) {
+    const s = Math.sqrt(1.0 + m00 - m11 - m22) * 2;
+    return [0.25 * s, (m01 + m10) / s, (m02 + m20) / s, (m21 - m12) / s];
+  } else if (m11 > m22) {
+    const s = Math.sqrt(1.0 + m11 - m00 - m22) * 2;
+    return [(m01 + m10) / s, 0.25 * s, (m12 + m21) / s, (m02 - m20) / s];
+  } else {
+    const s = Math.sqrt(1.0 + m22 - m00 - m11) * 2;
+    return [(m02 + m20) / s, (m12 + m21) / s, 0.25 * s, (m10 - m01) / s];
+  }
+}
+
 export class EntityHandle implements Disposable {
   private readonly _id: number;
   private _alive = true;
   private _producer: BackpressuredProducer | null;
   private _immediateState: ImmediateState | null;
   private _onRelease: ((handle: EntityHandle) => void) | null;
+  private _hierarchyHooks: EntityHierarchyHooks | null;
+  private _readback: EntityReadbackContext | null;
   private _data: Map<string, unknown> | null = null;
   /**
    * primParams slots 4-6 (innerCos, outerCos, falloff) as `light()` last wrote
@@ -285,6 +330,44 @@ export class EntityHandle implements Disposable {
   private _tintG = 1;
   private _tintB = 1;
   private _tintA = 1;
+  private _posX = 0;
+  private _posY = 0;
+  private _posZ = 0;
+  private _velX = 0;
+  private _velY = 0;
+  private _velZ = 0;
+  private _rotX = 0;
+  private _rotY = 0;
+  private _rotZ = 0;
+  private _rotW = 1;
+  private _rot2DAngle = 0;
+  private _scaleX = 1;
+  private _scaleY = 1;
+  private _scaleZ = 1;
+  private _depthVal = 0;
+  private _visibleVal = true;
+  private _activeVal = true;
+  private _transparentVal = false;
+  private _alphaVal = 1;
+  private _pivotX = 0;
+  private _pivotY = 0;
+  private _skewX = 0;
+  private _skewY = 0;
+  private _texHandle = 0 as TextureHandle;
+  private _meshHandle = 0;
+  private _primType = 0;
+  private _shadowParentId = 0xFFFFFFFF;
+  private _posWriteTick = -1;
+  private _rotWriteTick = -1;
+  private _scaleWriteTick = -1;
+  private _depthWriteTick = -1;
+  private _visWriteTick = -1;
+  private _transWriteTick = -1;
+  private _alphaWriteTick = -1;
+  private _texWriteTick = -1;
+  private _meshWriteTick = -1;
+  private _primWriteTick = -1;
+  private _tintWriteTick = -1;
   private readonly _is2D: boolean;
   private _warnedIgnored = false;
 
@@ -292,19 +375,25 @@ export class EntityHandle implements Disposable {
    * @param onRelease - Called once, by the first `destroy()`. The engine
    *   passes the callback that frees the entity's slot.
    * @param is2D - The entity is a Transform2D one (`spawn({ mode: '2d' })`).
+   * @param hierarchyHooks - Internal callbacks wired by {@link Hyperion}.
+   * @param readback - Internal O(1) slot & GPU render state reader wired by {@link Hyperion}.
    */
   constructor(
     id: number,
     producer: BackpressuredProducer,
     immediateState?: ImmediateState,
     onRelease?: (handle: EntityHandle) => void,
-    is2D = false,
+    is2D = true,
+    hierarchyHooks?: EntityHierarchyHooks,
+    readback?: EntityReadbackContext,
   ) {
     this._id = id;
     this._producer = producer;
     this._immediateState = immediateState ?? null;
     this._onRelease = onRelease ?? null;
     this._is2D = is2D;
+    this._hierarchyHooks = hierarchyHooks ?? null;
+    this._readback = readback ?? null;
   }
 
   /** The numeric entity ID this handle wraps. */
@@ -349,11 +438,75 @@ export class EntityHandle implements Disposable {
     if (this._is2D) this.ignored(what);
   }
 
+  /** Current dense GPU SoA slot index (`-1` if not yet uploaded or absent). */
+  get slot(): number {
+    this.check();
+    return this._readback?.slotOf(this._id) ?? -1;
+  }
+
+  /** Latest 4x4 column-major world model matrix (identity before first upload). */
+  get worldMatrix(): Float32Array {
+    this.check();
+    const live = this.liveSlot();
+    if (!live) {
+      return new Float32Array([
+        1, 0, 0, 0,
+        0, 1, 0, 0,
+        0, 0, 1, 0,
+        0, 0, 0, 1,
+      ]);
+    }
+    const base = live.slot * 16;
+    return live.state.transforms.slice(base, base + 16);
+  }
+
+  /** Current parent external entity ID, or `null` when root/unparented. */
+  get parentId(): number | null {
+    this.check();
+    const p = this._readback ? this._readback.getParentId(this._id) : this._shadowParentId;
+    return p === 0xFFFFFFFF ? null : p;
+  }
+
+  /** Direct child external entity IDs attached to this entity. */
+  get children(): number[] {
+    this.check();
+    return this._readback ? this._readback.getChildren(this._id) : [];
+  }
+
+  private writeTick(): number {
+    return this._readback ? this._readback.getTickCount() : 0;
+  }
+
+  private liveSlot(): { state: GPURenderState; slot: number } | null {
+    if (!this._readback) return null;
+    const state = this._readback.getRenderState();
+    if (!state) return null;
+    const slot = this._readback.slotOf(this._id);
+    if (slot < 0 || slot >= state.entityCount) return null;
+    return { state, slot };
+  }
+
+  private prefersLive(writtenAtTick: number): boolean {
+    if (!this.liveSlot()) return false;
+    return writtenAtTick < 0 || this._readback!.getTickCount() > writtenAtTick;
+  }
+
+  private hasParent(): boolean {
+    return this.parentId !== null;
+  }
+
   /** Set entity position (z defaults to 0; a 2D entity ignores it). Returns `this` for chaining. */
-  position(x: number, y: number, z = 0): this {
+  position(): [number, number, number];
+  position(x: number, y: number, z?: number): this;
+  position(x?: number, y?: number, z = 0): this | [number, number, number] {
+    if (x === undefined) return this.getPosition();
     this.check();
     if (z !== 0) this.ignoredOn2D('position z');
-    this._producer!.setPosition(this._id, x, y, z);
+    this._posX = x;
+    this._posY = y!;
+    this._posZ = this._is2D ? 0 : z;
+    this._posWriteTick = this.writeTick();
+    this._producer!.setPosition(this._id, x, y!, z);
     return this;
   }
 
@@ -370,6 +523,10 @@ export class EntityHandle implements Disposable {
   positionImmediate(x: number, y: number, z = 0): this {
     this.check();
     if (z !== 0) this.ignoredOn2D('positionImmediate z');
+    this._posX = x;
+    this._posY = y;
+    this._posZ = this._is2D ? 0 : z;
+    this._posWriteTick = this.writeTick();
     this._producer!.setPosition(this._id, x, y, z);
     // A 2D entity's z is -depth with its parent's composed in: the shadow
     // leaves it to the engine's row (a later depth() then shows at once).
@@ -389,10 +546,16 @@ export class EntityHandle implements Disposable {
   }
 
   /** Set entity velocity (vz defaults to 0; a 2D entity ignores it). Returns `this` for chaining. */
-  velocity(vx: number, vy: number, vz = 0): this {
+  velocity(): [number, number, number];
+  velocity(vx: number, vy: number, vz?: number): this;
+  velocity(vx?: number, vy?: number, vz = 0): this | [number, number, number] {
+    if (vx === undefined) return this.getVelocity();
     this.check();
     if (vz !== 0) this.ignoredOn2D('velocity vz');
-    this._producer!.setVelocity(this._id, vx, vy, vz);
+    this._velX = vx;
+    this._velY = vy!;
+    this._velZ = this._is2D ? 0 : vz;
+    this._producer!.setVelocity(this._id, vx, vy!, vz);
     return this;
   }
 
@@ -411,12 +574,33 @@ export class EntityHandle implements Disposable {
    * On a spot or directional light it aims the light, on a sprite light it
    * turns its square and its cookie (see {@link LightType}).
    */
-  rotation(angleOrQx: number, qy?: number, qz?: number, qw?: number): this {
+  rotation(): [number, number, number, number];
+  rotation(angleOrQx: number, qy?: number, qz?: number, qw?: number): this;
+  rotation(
+    angleOrQx?: number,
+    qy?: number,
+    qz?: number,
+    qw?: number,
+  ): this | [number, number, number, number] {
+    if (angleOrQx === undefined) return this.getRotation();
     this.check();
     if (qy === undefined) {
+      this._rot2DAngle = angleOrQx;
+      const half = angleOrQx * 0.5;
+      this._rotX = 0;
+      this._rotY = 0;
+      this._rotZ = Math.sin(half);
+      this._rotW = Math.cos(half);
+      this._rotWriteTick = this.writeTick();
       this._producer!.setRotation2D(this._id, angleOrQx);
     } else {
       if (Math.abs(angleOrQx) > 1e-6 || Math.abs(qy) > 1e-6) this.ignoredOn2D('a tilted quaternion');
+      this._rotX = angleOrQx;
+      this._rotY = qy;
+      this._rotZ = qz!;
+      this._rotW = qw!;
+      this._rot2DAngle = 2 * Math.atan2(qz!, qw!);
+      this._rotWriteTick = this.writeTick();
       this._producer!.setRotation(this._id, angleOrQx, qy, qz!, qw!);
     }
     return this;
@@ -426,10 +610,23 @@ export class EntityHandle implements Disposable {
   rotationImmediate(angleOrQx: number, qy?: number, qz?: number, qw?: number): this {
     this.check();
     if (qy === undefined) {
+      this._rot2DAngle = angleOrQx;
+      const half = angleOrQx * 0.5;
+      this._rotX = 0;
+      this._rotY = 0;
+      this._rotZ = Math.sin(half);
+      this._rotW = Math.cos(half);
+      this._rotWriteTick = this.writeTick();
       this._producer!.setRotation2D(this._id, angleOrQx);
       this._immediateState?.setTransform(this._id, { rotZ: angleOrQx });
     } else {
       if (Math.abs(angleOrQx) > 1e-6 || Math.abs(qy) > 1e-6) this.ignoredOn2D('a tilted quaternion');
+      this._rotX = angleOrQx;
+      this._rotY = qy;
+      this._rotZ = qz!;
+      this._rotW = qw!;
+      this._rot2DAngle = 2 * Math.atan2(qz!, qw!);
+      this._rotWriteTick = this.writeTick();
       this._producer!.setRotation(this._id, angleOrQx, qy, qz!, qw!);
       this._immediateState?.setTransform(this._id, { rotation: [angleOrQx, qy, qz!, qw!] });
     }
@@ -440,6 +637,10 @@ export class EntityHandle implements Disposable {
   scaleImmediate(sx: number, sy: number, sz = 1): this {
     this.check();
     if (sz !== 1) this.ignoredOn2D('scale sz');
+    this._scaleX = sx;
+    this._scaleY = sy;
+    this._scaleZ = this._is2D ? 1 : sz;
+    this._scaleWriteTick = this.writeTick();
     this._producer!.setScale(this._id, sx, sy, sz);
     this._immediateState?.setTransform(this._id, {
       scaleX: sx,
@@ -450,10 +651,17 @@ export class EntityHandle implements Disposable {
   }
 
   /** Set entity scale (sz defaults to 1; a 2D entity ignores it). Returns `this` for chaining. */
-  scale(sx: number, sy: number, sz = 1): this {
+  scale(): [number, number, number];
+  scale(sx: number, sy: number, sz?: number): this;
+  scale(sx?: number, sy?: number, sz = 1): this | [number, number, number] {
+    if (sx === undefined) return this.getScale();
     this.check();
     if (sz !== 1) this.ignoredOn2D('scale sz');
-    this._producer!.setScale(this._id, sx, sy, sz);
+    this._scaleX = sx;
+    this._scaleY = sy!;
+    this._scaleZ = this._is2D ? 1 : sz;
+    this._scaleWriteTick = this.writeTick();
+    this._producer!.setScale(this._id, sx, sy!, sz);
     return this;
   }
 
@@ -477,9 +685,16 @@ export class EntityHandle implements Disposable {
    * entity, which takes its z from `position()`, it is ignored (a warning in
    * dev builds). Returns `this`.
    */
-  depth(d: number): this {
+  depth(): number;
+  depth(d: number): this;
+  depth(d?: number): this | number {
+    if (d === undefined) return this.getDepth();
     this.check();
     if (!this._is2D) this.ignored('depth()');
+    if (this._is2D) {
+      this._depthVal = d;
+      this._depthWriteTick = this.writeTick();
+    }
     this._producer!.setDepth(this._id, d);
     return this;
   }
@@ -493,6 +708,8 @@ export class EntityHandle implements Disposable {
    */
   transparent(): this {
     this.check();
+    this._transparentVal = true;
+    this._transWriteTick = this.writeTick();
     this._producer!.setTransparent(this._id, 1);
     return this;
   }
@@ -500,20 +717,31 @@ export class EntityHandle implements Disposable {
   /** Mark entity as opaque (default: depth-write opaque pass bucketed by primitive type, drawn before transparents). Returns `this` for chaining. */
   opaque(): this {
     this.check();
+    this._transparentVal = false;
+    this._transWriteTick = this.writeTick();
     this._producer!.setTransparent(this._id, 0);
     return this;
   }
 
   /** Set entity active state (`FLAG_ACTIVE`). Inactive entities skip simulation systems cleanly. Returns `this`. */
-  active(flag: boolean): this {
+  active(): boolean;
+  active(flag: boolean): this;
+  active(flag?: boolean): this | boolean {
+    if (flag === undefined) return this.getActive();
     this.check();
+    this._activeVal = flag;
     this._producer!.setActive(this._id, flag);
     return this;
   }
 
   /** Set per-entity visibility (`renderMeta` bit 7). Hidden entities skip draw, lighting/shadows, and picking. Returns `this` for chaining. */
-  visible(flag: boolean): this {
+  visible(): boolean;
+  visible(flag: boolean): this;
+  visible(flag?: boolean): this | boolean {
+    if (flag === undefined) return this.getVisible();
     this.check();
+    this._visibleVal = flag;
+    this._visWriteTick = this.writeTick();
     this._producer!.setVisible(this._id, flag);
     return this;
   }
@@ -538,8 +766,13 @@ export class EntityHandle implements Disposable {
    * shape: await the handle before the spawn chain, not inside it (see
    * {@link LightType}). Returns `this` for chaining.
    */
-  texture(handle: TextureHandle): this {
+  texture(): TextureHandle;
+  texture(handle: TextureHandle): this;
+  texture(handle?: TextureHandle): this | TextureHandle {
+    if (handle === undefined) return this.getTexture();
     this.check();
+    this._texHandle = handle;
+    this._texWriteTick = this.writeTick();
     this._producer!.setTextureLayer(this._id, handle);
     return this;
   }
@@ -558,21 +791,68 @@ export class EntityHandle implements Disposable {
   }
 
   /** Set multiplicative Quad RGB tint (and optional alpha, otherwise preserving existing `alpha()`). Returns `this`. */
-  tint(r: number, g: number, b: number, a?: number): this {
+  tint(): [number, number, number, number];
+  tint(r: number, g: number, b: number, a?: number): this;
+  tint(r?: number, g?: number, b?: number, a?: number): this | [number, number, number, number] {
+    if (r === undefined) return this.getTint();
     this.check();
     this._tintR = r;
-    this._tintG = g;
-    this._tintB = b;
+    this._tintG = g!;
+    this._tintB = b!;
     if (a !== undefined) this._tintA = a;
+    this._tintWriteTick = this.writeTick();
     this.flushTint();
     return this;
   }
 
-  /** Set Quad opacity multiplier while preserving existing RGB `tint()`. Returns `this`. */
-  alpha(a: number): this {
+  /** Set entity opacity multiplier in `[0, 1]` (hierarchical, all primitives). Returns `this`. */
+  alpha(): number;
+  alpha(a: number): this;
+  alpha(a?: number): this | number {
+    if (a === undefined) return this.getAlpha();
     this.check();
-    this._tintA = a;
-    this.flushTint();
+    this._alphaVal = Math.max(0, Math.min(1, a));
+    this._alphaWriteTick = this.writeTick();
+    this._producer!.setAlpha(this._id, a);
+    return this;
+  }
+
+  /** Set local rotation/scale pivot offset in entity-local units. Returns `this`. */
+  pivot(): [number, number];
+  pivot(px: number, py: number): this;
+  pivot(px?: number, py?: number): this | [number, number] {
+    if (px === undefined) return this.getPivot();
+    this.check();
+    this._pivotX = px;
+    this._pivotY = py!;
+    this._producer!.setAnchor(this._id, px, py!);
+    return this;
+  }
+
+  /**
+   * Set normalized `[0..1]` centered anchor (`(0.5, 0.5)` = entity center,
+   * `(0, 0)` = bottom-left `(-0.5, -0.5)`). Returns `this`.
+   */
+  anchor(): [number, number];
+  anchor(ax: number, ay: number): this;
+  anchor(ax?: number, ay?: number): this | [number, number] {
+    if (ax === undefined) return this.getAnchor();
+    this.check();
+    this._pivotX = ax - 0.5;
+    this._pivotY = ay! - 0.5;
+    this._producer!.setAnchor(this._id, ax - 0.5, ay! - 0.5);
+    return this;
+  }
+
+  /** Set 2D skew angles `[kx, ky]` in radians (`tan(kx)`, `tan(ky)`). Returns `this`. */
+  skew(): [number, number];
+  skew(kx: number, ky: number): this;
+  skew(kx?: number, ky?: number): this | [number, number] {
+    if (kx === undefined) return this.getSkew();
+    this.check();
+    this._skewX = kx;
+    this._skewY = ky!;
+    this._producer!.setSkew(this._id, kx, ky!);
     return this;
   }
 
@@ -586,33 +866,260 @@ export class EntityHandle implements Disposable {
   }
 
   /** Set entity mesh handle. Returns `this` for chaining. */
-  mesh(handle: number): this {
+  mesh(): number;
+  mesh(handle: number): this;
+  mesh(handle?: number): this | number {
+    if (handle === undefined) return this.getMesh();
     this.check();
+    this._meshHandle = handle;
+    this._meshWriteTick = this.writeTick();
     this._producer!.setMeshHandle(this._id, handle);
     return this;
   }
 
   /** Set entity render primitive. Returns `this` for chaining. */
-  primitive(value: number): this {
+  primitive(): number;
+  primitive(value: number): this;
+  primitive(value?: number): this | number {
+    if (value === undefined) return this.getPrimitive();
     this.check();
+    this._primType = value;
+    this._primWriteTick = this.writeTick();
     this._producer!.setRenderPrimitive(this._id, value);
     return this;
   }
 
   /** Set parent entity for scene graph hierarchy. Returns `this` for chaining. */
-  parent(parentId: number): this {
+  parent(): number | null;
+  parent(parentId: number): this;
+  parent(parentId?: number): this | number | null {
+    if (parentId === undefined) return this.getParent();
     this.check();
+    this._shadowParentId = parentId;
     this._producer!.setParent(this._id, parentId);
     this._immediateState?.setParent(this._id, parentId);
+    this._hierarchyHooks?.onSetParent?.(this._id, parentId);
     return this;
   }
 
-  /** Remove this entity from its parent (sends SetParent with MAX sentinel). Returns `this` for chaining. */
-  unparent(): this {
+  /**
+   * Remove this entity from its parent.
+   * When `{ keepWorldTransform: true }` is passed, promotes current world pose into
+   * local coordinates inside WASM before detaching. Returns `this` for chaining.
+   */
+  unparent(options?: { keepWorldTransform?: boolean }): this {
     this.check();
-    this._producer!.setParent(this._id, 0xFFFFFFFF);
-    this._immediateState?.setParent(this._id, 0xFFFFFFFF);
+    this._shadowParentId = 0xFFFFFFFF;
+    if (options?.keepWorldTransform) {
+      this._posWriteTick = -1;
+      this._rotWriteTick = -1;
+      this._scaleWriteTick = -1;
+      this._depthWriteTick = -1;
+      this._producer!.unparentKeepWorld(this._id);
+      this._immediateState?.clear(this._id);
+    } else {
+      this._producer!.setParent(this._id, 0xFFFFFFFF);
+      this._immediateState?.setParent(this._id, 0xFFFFFFFF);
+    }
+    this._hierarchyHooks?.onSetParent?.(this._id, 0xFFFFFFFF);
     return this;
+  }
+
+  // ── State Readback Getters ──────────────────────────────────
+
+  /** Local position `[x, y, z]` (for unparented entities, reflects live WASM state post-tick). */
+  getPosition(): [number, number, number] {
+    this.check();
+    if (!this.hasParent() && this.prefersLive(this._posWriteTick)) {
+      const live = this.liveSlot()!;
+      const off = live.slot * 16;
+      return [live.state.transforms[off + 12], live.state.transforms[off + 13], live.state.transforms[off + 14]];
+    }
+    return [this._posX, this._posY, this._posZ];
+  }
+
+  /** World position `[x, y, z]` read from the latest uploaded GPU transform (falls back to shadow pre-tick). */
+  getWorldPosition(): [number, number, number] {
+    this.check();
+    const live = this.liveSlot();
+    if (live) {
+      const off = live.slot * 16;
+      return [live.state.transforms[off + 12], live.state.transforms[off + 13], live.state.transforms[off + 14]];
+    }
+    return [this._posX, this._posY, this._posZ];
+  }
+
+  /** Configured linear velocity `[vx, vy, vz]`. */
+  getVelocity(): [number, number, number] {
+    this.check();
+    return [this._velX, this._velY, this._velZ];
+  }
+
+  /** Orientation quaternion `[x, y, z, w]` (reflects live GPU transform for unparented entities post-tick). */
+  getRotation(): [number, number, number, number] {
+    this.check();
+    if (!this.hasParent() && this.prefersLive(this._rotWriteTick)) {
+      const live = this.liveSlot()!;
+      const m = live.state.transforms;
+      const off = live.slot * 16;
+      const sx = Math.hypot(m[off + 0], m[off + 1], m[off + 2]) || 1;
+      const sy = Math.hypot(m[off + 4], m[off + 5], m[off + 6]) || 1;
+      const sz = Math.hypot(m[off + 8], m[off + 9], m[off + 10]) || 1;
+      return mat3ToQuaternion(
+        m[off + 0] / sx, m[off + 4] / sy, m[off + 8] / sz,
+        m[off + 1] / sx, m[off + 5] / sy, m[off + 9] / sz,
+        m[off + 2] / sx, m[off + 6] / sy, m[off + 10] / sz,
+      );
+    }
+    return [this._rotX, this._rotY, this._rotZ, this._rotW];
+  }
+
+  /** Z-axis rotation angle in radians (`[-π, π]`). */
+  getRotation2D(): number {
+    this.check();
+    if (!this.hasParent() && this.prefersLive(this._rotWriteTick)) {
+      const live = this.liveSlot()!;
+      const off = live.slot * 16;
+      return Math.atan2(live.state.transforms[off + 1], live.state.transforms[off + 0]);
+    }
+    return this._rot2DAngle;
+  }
+
+  /** Scale `[sx, sy, sz]` (reflects live GPU transform for unparented entities post-tick). */
+  getScale(): [number, number, number] {
+    this.check();
+    if (!this.hasParent() && this.prefersLive(this._scaleWriteTick)) {
+      const live = this.liveSlot()!;
+      const m = live.state.transforms;
+      const off = live.slot * 16;
+      return [
+        Math.hypot(m[off + 0], m[off + 1], m[off + 2]),
+        Math.hypot(m[off + 4], m[off + 5], m[off + 6]),
+        Math.hypot(m[off + 8], m[off + 9], m[off + 10]),
+      ];
+    }
+    return [this._scaleX, this._scaleY, this._scaleZ];
+  }
+
+  /** 2D draw depth (`-z` for unparented entities post-tick). */
+  getDepth(): number {
+    this.check();
+    if (!this.hasParent() && this.prefersLive(this._depthWriteTick)) {
+      const live = this.liveSlot()!;
+      const d = -live.state.transforms[live.slot * 16 + 14];
+      return d === 0 ? 0 : d;
+    }
+    return this._depthVal;
+  }
+
+  /** Visibility flag (reflects live `renderMeta` post-tick). */
+  getVisible(): boolean {
+    this.check();
+    if (this.prefersLive(this._visWriteTick)) {
+      const live = this.liveSlot()!;
+      return (live.state.renderMeta[live.slot * 2 + 1] & RENDER_META_HIDDEN_BIT) === 0;
+    }
+    return this._visibleVal;
+  }
+
+  /** Active simulation flag. */
+  getActive(): boolean {
+    this.check();
+    return this._activeVal;
+  }
+
+  /** Transparent pass flag (reflects live `renderMeta` post-tick). */
+  getTransparent(): boolean {
+    this.check();
+    if (this.prefersLive(this._transWriteTick)) {
+      const live = this.liveSlot()!;
+      return (live.state.renderMeta[live.slot * 2 + 1] & RENDER_META_TRANSPARENT_BIT) !== 0;
+    }
+    return this._transparentVal;
+  }
+
+  /** Quad multiplicative tint `[r, g, b, a]`. */
+  getTint(): [number, number, number, number] {
+    this.check();
+    if (this.prefersLive(this._tintWriteTick)) {
+      const live = this.liveSlot()!;
+      const base = live.slot * 8;
+      const p = live.state.primParams;
+      const r = p[base + 4], g = p[base + 5], b = p[base + 6], a = p[base + 7];
+      if (r === 0 && g === 0 && b === 0 && a === 0) return [1, 1, 1, 1];
+      return [r, g, b, Math.max(a, 0)];
+    }
+    return [this._tintR, this._tintG, this._tintB, this._tintA];
+  }
+
+  /** Effective entity opacity multiplier `[0, 1]` (reflects live `renderMeta[word0]` post-tick). */
+  getAlpha(): number {
+    this.check();
+    if (this.prefersLive(this._alphaWriteTick)) {
+      const live = this.liveSlot()!;
+      const w0 = live.state.renderMeta[live.slot * 2];
+      const inv = (w0 >>> RENDER_META0_ALPHA_SHIFT) & RENDER_META0_ALPHA_MASK;
+      return (RENDER_META0_ALPHA_MASK - inv) / RENDER_META0_ALPHA_MASK;
+    }
+    return this._alphaVal;
+  }
+
+  /** Local pivot offset `[px, py]` in entity-local units. */
+  getPivot(): [number, number] {
+    this.check();
+    return [this._pivotX, this._pivotY];
+  }
+
+  /** Normalized `[0..1]` centered anchor `[ax, ay]` (`pivot + 0.5`). */
+  getAnchor(): [number, number] {
+    this.check();
+    return [this._pivotX + 0.5, this._pivotY + 0.5];
+  }
+
+  /** 2D skew angles `[kx, ky]` in radians. */
+  getSkew(): [number, number] {
+    this.check();
+    return [this._skewX, this._skewY];
+  }
+
+  /** Bound texture handle (`texIndices[slot]` post-tick). */
+  getTexture(): TextureHandle {
+    this.check();
+    if (this.prefersLive(this._texWriteTick)) {
+      const live = this.liveSlot()!;
+      return live.state.texIndices[live.slot] as TextureHandle;
+    }
+    return this._texHandle;
+  }
+
+  /** Bound mesh handle (`renderMeta[word0]` bits `0..15` post-tick). */
+  getMesh(): number {
+    this.check();
+    if (this.prefersLive(this._meshWriteTick)) {
+      const live = this.liveSlot()!;
+      return live.state.renderMeta[live.slot * 2] & RENDER_META0_MESH_MASK;
+    }
+    return this._meshHandle;
+  }
+
+  /** Render primitive ID (`renderMeta[word1]` bits `0..6` post-tick). */
+  getPrimitive(): number {
+    this.check();
+    if (this.prefersLive(this._primWriteTick)) {
+      const live = this.liveSlot()!;
+      return live.state.renderMeta[live.slot * 2 + 1] & RENDER_META_PRIM_TYPE_MASK;
+    }
+    return this._primType;
+  }
+
+  /** Parent entity ID or `null`. */
+  getParent(): number | null {
+    return this.parentId;
+  }
+
+  /** Copy of direct child entity IDs. */
+  getChildren(): number[] {
+    return this.children;
   }
 
   /**
@@ -734,40 +1241,7 @@ export class EntityHandle implements Disposable {
   collider(shape: 'segment', opts: { ax: number; ay: number; bx: number; by: number } & ColliderOptions): this;
   collider(shape: string, opts: Record<string, any> & ColliderOptions): this {
     this.check();
-    if (shape === 'segment') {
-      this._producer!.createSegmentCollider(this._id, opts.ax, opts.ay, opts.bx, opts.by);
-    } else {
-      const shapeMap: Record<string, number> = { circle: 0, box: 1, capsule: 2 };
-      const st = shapeMap[shape] ?? 0;
-      let p0 = 0, p1 = 0, p2 = 0;
-      switch (shape) {
-        case 'circle': p0 = opts.radius; break;
-        case 'box': p0 = opts.width; p1 = opts.height; break;
-        case 'capsule': p0 = opts.halfHeight; p1 = opts.radius; break;
-      }
-      this._producer!.createCollider(this._id, st, p0, p1, p2);
-    }
-
-    const o: ColliderOptions = opts;
-    if (o.sensor !== undefined) this._producer!.setColliderSensor(this._id, o.sensor);
-    if (o.density !== undefined) this._producer!.setColliderDensity(this._id, o.density);
-    if (o.friction !== undefined) this._producer!.setColliderFriction(this._id, o.friction);
-    if (o.restitution !== undefined) {
-      this._producer!.setColliderRestitution(this._id, o.restitution);
-    }
-    if (o.groups !== undefined) {
-      this._producer!.setCollisionGroups(this._id, o.groups.membership, o.groups.filter);
-    }
-    // A sensor with no events reports nothing, which is never what anyone wants,
-    // so sensors opt into collision events unless told otherwise.
-    const wantsEvents = o.events ?? (o.sensor === true ? { collision: true } : undefined);
-    if (wantsEvents !== undefined) {
-      this._producer!.setColliderEvents(
-        this._id,
-        wantsEvents.collision ?? false,
-        wantsEvents.contactForce ?? false,
-      );
-    }
+    applyColliderCommand(this._producer!, this._id, shape, opts);
     return this;
   }
 
@@ -869,40 +1343,7 @@ export class EntityHandle implements Disposable {
    */
   light(options: LightOptions): this {
     this.check();
-    const [r, g, b] = normalizeColor(options.color ?? '#ffffff');
-    const energy = options.energy ?? 1;
-    const type = options.type ?? 'point';
-    // A sun's `range` is its shadows' length, sent clamped to the finite f32
-    // range (see F32_MAX): Infinity means endless ones, -Infinity none. NaN
-    // passes through, as any range of the other types does.
-    const range = type === 'directional'
-      ? Math.max(-F32_MAX, Math.min(options.range ?? 100, F32_MAX))
-      : options.range ?? 100;
-
-    this._producer!.setRenderPrimitive(this._id, RenderPrimitiveType.Light2D);
-    this._producer!.setLightFlags(
-      this._id,
-      LIGHT_TYPE_IDS[type],
-      LIGHT_BLEND_IDS[options.blend ?? 'add'],
-      options.layers ?? 0xffff,
-    );
-    // Premultiply at the wire boundary, not in the API surface.
-    this._producer!.setPrimParams0(this._id, r * energy, g * energy, b * energy, range);
-    // Cone angles are stored as cosines: the shader compares against a dot
-    // product, so converting here keeps a trig call out of the fragment loop.
-    // A point light gets inner=outer=-1, i.e. "every direction is inside".
-    const isSpot = type === 'spot';
-    const innerCos = isSpot ? Math.cos(((options.innerAngle ?? 30) * Math.PI) / 180) : -1;
-    const outerCos = isSpot ? Math.cos(((options.outerAngle ?? 45) * Math.PI) / 180) : -1;
-    const falloff = options.falloff ?? 1;
-    this._lightCone = [innerCos, outerCos, falloff];
-    this._producer!.setPrimParams1(
-      this._id,
-      innerCos,
-      outerCos,
-      falloff,
-      options.shadowIntensity ?? 0,
-    );
+    this._lightCone = applyLightCommand(this._producer!, this._id, options);
     return this;
   }
 
@@ -1136,16 +1577,58 @@ export class EntityHandle implements Disposable {
   }
 
   /**
-   * Destroy the entity: sends DespawnEntity and marks the handle dead.
+   * Mark this handle dead during a parent's recursive despawn or world clear without
+   * emitting an extra command or invoking `_onRelease`.
+   * @internal
+   */
+  _markCascadeDestroyed(): void {
+    if (!this._alive) return;
+    this._immediateState?.clear(this._id);
+    this._alive = false;
+    this._producer = null;
+    this._immediateState = null;
+    this._onRelease = null;
+    this._hierarchyHooks = null;
+    this._readback = null;
+  }
+
+  /** Destroy this entity and all of its descendants (`destroy({ recursive: true })`). */
+  despawnRecursive(): void {
+    this.destroy({ recursive: true });
+  }
+
+  /**
+   * Destroy the entity: sends `DespawnEntity` (or `DespawnRecursive` when
+   * `{ recursive: true }`) and marks the handle dead.
    * Idempotent — calling twice does not throw or send a second despawn.
    */
-  destroy(): void {
+  destroy(options?: { recursive?: boolean }): void {
     if (!this._alive) return;
+    if (options?.recursive) {
+      const hook = this._hierarchyHooks?.onDestroyRecursive;
+      if (hook) {
+        hook(this);
+        return;
+      }
+      this._immediateState?.clear(this._id);
+      this._producer!.despawnRecursive(this._id);
+      this._alive = false;
+      this._producer = null;
+      this._immediateState = null;
+      this._hierarchyHooks = null;
+      this._readback = null;
+      const release = this._onRelease;
+      this._onRelease = null;
+      release?.(this);
+      return;
+    }
     this._immediateState?.clear(this._id);
     this._producer!.despawnEntity(this._id);
     this._alive = false;
     this._producer = null;
     this._immediateState = null;
+    this._hierarchyHooks = null;
+    this._readback = null;
     const release = this._onRelease;
     this._onRelease = null;
     release?.(this);
@@ -1155,4 +1638,66 @@ export class EntityHandle implements Disposable {
   [Symbol.dispose](): void {
     this.destroy();
   }
+}
+
+/** Shared collider command builder used by {@link EntityHandle} and {@link RawAPI}. @internal */
+export function applyColliderCommand(
+  producer: BackpressuredProducer,
+  id: number,
+  shape: string,
+  opts: Record<string, any> & ColliderOptions,
+): void {
+  if (shape === 'segment') {
+    producer.createSegmentCollider(id, opts.ax, opts.ay, opts.bx, opts.by);
+  } else {
+    const shapeMap: Record<string, number> = { circle: 0, box: 1, capsule: 2 };
+    const st = shapeMap[shape] ?? 0;
+    let p0 = 0, p1 = 0, p2 = 0;
+    switch (shape) {
+      case 'circle': p0 = opts.radius; break;
+      case 'box': p0 = opts.width; p1 = opts.height; break;
+      case 'capsule': p0 = opts.halfHeight; p1 = opts.radius; break;
+    }
+    producer.createCollider(id, st, p0, p1, p2);
+  }
+
+  const o: ColliderOptions = opts;
+  if (o.sensor !== undefined) producer.setColliderSensor(id, o.sensor);
+  if (o.density !== undefined) producer.setColliderDensity(id, o.density);
+  if (o.friction !== undefined) producer.setColliderFriction(id, o.friction);
+  if (o.restitution !== undefined) producer.setColliderRestitution(id, o.restitution);
+  if (o.groups !== undefined) producer.setCollisionGroups(id, o.groups.membership, o.groups.filter);
+  const wantsEvents = o.events ?? (o.sensor === true ? { collision: true } : undefined);
+  if (wantsEvents !== undefined) {
+    producer.setColliderEvents(id, wantsEvents.collision ?? false, wantsEvents.contactForce ?? false);
+  }
+}
+
+/** Shared light command builder used by {@link EntityHandle} and {@link RawAPI}. @internal */
+export function applyLightCommand(
+  producer: BackpressuredProducer,
+  id: number,
+  options: LightOptions,
+): [number, number, number] {
+  const [r, g, b] = normalizeColor(options.color ?? '#ffffff');
+  const energy = options.energy ?? 1;
+  const type = options.type ?? 'point';
+  const range = type === 'directional'
+    ? Math.max(-F32_MAX, Math.min(options.range ?? 100, F32_MAX))
+    : options.range ?? 100;
+
+  producer.setRenderPrimitive(id, RenderPrimitiveType.Light2D);
+  producer.setLightFlags(
+    id,
+    LIGHT_TYPE_IDS[type],
+    LIGHT_BLEND_IDS[options.blend ?? 'add'],
+    options.layers ?? 0xffff,
+  );
+  producer.setPrimParams0(id, r * energy, g * energy, b * energy, range);
+  const isSpot = type === 'spot';
+  const innerCos = isSpot ? Math.cos(((options.innerAngle ?? 30) * Math.PI) / 180) : -1;
+  const outerCos = isSpot ? Math.cos(((options.outerAngle ?? 45) * Math.PI) / 180) : -1;
+  const falloff = options.falloff ?? 1;
+  producer.setPrimParams1(id, innerCos, outerCos, falloff, options.shadowIntensity ?? 0);
+  return [innerCos, outerCos, falloff];
 }

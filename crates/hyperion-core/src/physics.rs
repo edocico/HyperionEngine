@@ -965,6 +965,7 @@ pub fn physics_sync_pre(
                         store.rot[slot] = glam::Quat::from_rotation_z(rot).to_array();
                     }
                 }
+                store.mark_physics_teleport_snap(slot);
                 store.dirty_tracker.mark_transform_dirty(slot);
             }
         }
@@ -1238,24 +1239,41 @@ pub fn physics_sync_post(
         };
         let t = body.translation();
         let angle = body.rotation().angle();
+        let snapped = (store.flags[slot] & crate::store::FLAG_INTERP_SNAP) != 0;
         if store.is_2d(slot) {
             if store.pos[slot][0] != t.x
                 || store.pos[slot][1] != t.y
                 || store.rot[slot][0] != angle
             {
+                if !snapped {
+                    store.record_prev_before_move(slot);
+                }
                 store.pos[slot][0] = t.x;
                 store.pos[slot][1] = t.y;
                 store.rot[slot][0] = angle;
+                if snapped {
+                    store.snap_interpolation(slot);
+                }
                 store.dirty_tracker.mark_transform_dirty(slot);
+            } else if snapped {
+                store.snap_interpolation(slot);
             }
         } else {
             let new_q = glam::Quat::from_rotation_z(angle).to_array();
             if store.pos[slot][0] != t.x || store.pos[slot][1] != t.y || store.rot[slot] != new_q
             {
+                if !snapped {
+                    store.record_prev_before_move(slot);
+                }
                 store.pos[slot][0] = t.x;
                 store.pos[slot][1] = t.y;
                 store.rot[slot] = new_q;
+                if snapped {
+                    store.snap_interpolation(slot);
+                }
                 store.dirty_tracker.mark_transform_dirty(slot);
+            } else if snapped {
+                store.snap_interpolation(slot);
             }
         }
     }
@@ -1333,7 +1351,7 @@ pub mod debug {
 // the uninterrupted original run (design doc §3.6, Invariant I-5).
 // ---------------------------------------------------------------------------
 
-#[cfg(all(feature = "physics-2d", feature = "dev-tools"))]
+#[cfg(feature = "physics-2d")]
 pub mod snapshot {
     use super::*;
     use crate::store::HyperionStore;
@@ -2902,7 +2920,6 @@ mod tests {
         assert!(!physics.collider_handles.contains_key(&2));
     }
 
-    #[cfg(feature = "dev-tools")]
     #[test]
     fn snapshot_round_trip_preserves_segment_and_existing_shapes() {
         use crate::ring_buffer::{Command, CommandType};

@@ -97,7 +97,7 @@ export function validateSchema(schema) {
     throw new Error('Invalid ringBuffer.commandAlignment');
   }
   if (!Number.isInteger(pluginOpcodeMin) || !Number.isInteger(pluginOpcodeMax) ||
-      pluginOpcodeMin < commands.length || pluginOpcodeMin > pluginOpcodeMax || pluginOpcodeMax > 255) {
+      pluginOpcodeMin <= 0 || pluginOpcodeMin > pluginOpcodeMax || pluginOpcodeMax >= 254) {
     throw new Error('Invalid ringBuffer plugin opcode range');
   }
   if (!Number.isInteger(cmdFlagBatchCont) || cmdFlagBatchCont <= 0 || cmdFlagBatchCont > 255) {
@@ -114,10 +114,31 @@ export function validateSchema(schema) {
     throw new Error('commands array must be non-empty');
   }
   const seenCmdNames = new Set();
+  const seenCmdIds = new Set();
+  let expectedLowId = 0;
+  let expectedHighId = pluginOpcodeMax + 1;
   for (let i = 0; i < commands.length; i++) {
     const c = commands[i];
-    if (c.id !== i) {
-      throw new Error(`Command '${c.name}' has id ${c.id}, expected contiguous ${i}`);
+    if (!Number.isInteger(c.id) || c.id < 0 || c.id > 254) {
+      throw new Error(`Command '${c.name}' has invalid id ${c.id}`);
+    }
+    if (c.id >= pluginOpcodeMin && c.id <= pluginOpcodeMax) {
+      throw new Error(`Command '${c.name}' id ${c.id} collides with reserved plugin range ${pluginOpcodeMin}..=${pluginOpcodeMax}`);
+    }
+    if (seenCmdIds.has(c.id)) {
+      throw new Error(`Duplicate command id ${c.id} for '${c.name}'`);
+    }
+    seenCmdIds.add(c.id);
+    if (c.id < pluginOpcodeMin) {
+      if (c.id !== expectedLowId) {
+        throw new Error(`Command '${c.name}' has id ${c.id}, expected contiguous ${expectedLowId}`);
+      }
+      expectedLowId++;
+    } else {
+      if (c.id !== expectedHighId) {
+        throw new Error(`Command '${c.name}' has id ${c.id}, expected contiguous ${expectedHighId}`);
+      }
+      expectedHighId++;
     }
     if (!c.name || seenCmdNames.has(c.name)) {
       throw new Error(`Invalid or duplicate command name '${c.name}'`);
@@ -225,8 +246,11 @@ function maskOf(bits) {
 
 export function renderRustProtocol(schema) {
   validateSchema(schema);
-  const { simulation, ringBuffer, limits, commands, primitives, renderMeta, textureHandle } = schema;
-  const maxCommandType = commands.length;
+  const { simulation, ringBuffer, limits, commands, primitives, renderMeta, renderMetaWord0, textureHandle } = schema;
+  const maxCommandType = Math.max(...commands.map((c) => c.id)) + 1;
+  const meshMask0 = maskOf(renderMetaWord0?.meshHandleBits ?? 16);
+  const alphaShift0 = renderMetaWord0?.alphaShift ?? 16;
+  const alphaMask0 = maskOf(renderMetaWord0?.alphaBits ?? 16);
   const primTypeMask = maskOf(renderMeta.primTypeBits);
   const lightTypeMask = maskOf(renderMeta.lightTypeBits);
   const lightBlendMask = maskOf(renderMeta.lightBlendBits);
@@ -311,6 +335,9 @@ export function renderRustProtocol(schema) {
     ...primitives.types.map((p) => `pub const PRIM_TYPE_${p.constName}: u8 = ${p.id};`),
     '',
     `pub const RENDER_META_PRIM_TYPE_MASK: u32 = ${rustHex32(primTypeMask)};`,
+    `pub const RENDER_META0_MESH_MASK: u32 = ${rustHex32(meshMask0)};`,
+    `pub const RENDER_META0_ALPHA_SHIFT: u32 = ${alphaShift0};`,
+    `pub const RENDER_META0_ALPHA_MASK: u32 = ${rustHex32(alphaMask0)};`,
     `pub const RENDER_META_HIDDEN_BIT: u32 = 1 << ${renderMeta.hiddenBit};`,
     `pub const RENDER_META_TRANSPARENT_BIT: u32 = 1 << ${renderMeta.transparentBit};`,
     `pub const RENDER_META_CASTS_SHADOW_BIT: u32 = 1 << ${renderMeta.castsShadowBit};`,
@@ -438,7 +465,11 @@ export function renderTsProtocol(schema) {
     '} as const;',
     'export type CommandType = (typeof CommandType)[keyof typeof CommandType];',
     '',
-    `export const MAX_COMMAND_TYPE = ${commands.length};`,
+    `export const MAX_COMMAND_TYPE = ${Math.max(...commands.map((c) => c.id)) + 1};`,
+    '',
+    'export const CORE_COMMAND_IDS: readonly number[] = [',
+    ...commands.map((c) => `  CommandType.${c.name},`),
+    '];',
     '',
     'export const PAYLOAD_SIZES: Record<CommandType, number> = {',
     ...commands.map((c) => `  [CommandType.${c.name}]: ${c.payloadBytes},`),
@@ -480,6 +511,9 @@ export function renderTsProtocol(schema) {
     `export const LIGHT2D = ${light2dId};`,
     '',
     `export const RENDER_META_PRIM_TYPE_MASK = 0x${primTypeMask.toString(16).toUpperCase()};`,
+    `export const RENDER_META0_MESH_MASK = 0x${maskOf(schema.renderMetaWord0?.meshHandleBits ?? 16).toString(16).toUpperCase()};`,
+    `export const RENDER_META0_ALPHA_SHIFT = ${schema.renderMetaWord0?.alphaShift ?? 16};`,
+    `export const RENDER_META0_ALPHA_MASK = 0x${maskOf(schema.renderMetaWord0?.alphaBits ?? 16).toString(16).toUpperCase()};`,
     `export const RENDER_META_HIDDEN_BIT = 1 << ${renderMeta.hiddenBit};`,
     `export const RENDER_META_TRANSPARENT_BIT = 1 << ${renderMeta.transparentBit};`,
     `export const RENDER_META_CASTS_SHADOW_BIT = 1 << ${renderMeta.castsShadowBit};`,
@@ -603,10 +637,10 @@ export function renderPhysicsExportsTs(schema) {
   const coreRequired = wasmExports.filter((e) =>
     e.group === 'core' || e.group === 'coreOptional' || e.group === 'cmdScratch' || e.group === 'staging' || e.group === 'compaction');
   const handleBound = wasmExports.filter((e) => e.handleBound === true);
-  const devTools = wasmExports.find((e) => e.name === 'engine_state_hash');
+  const devTools = wasmExports.find((e) => e.name === 'engine_debug_entity_count');
   const physicsDebug = wasmExports.find((e) => e.name === 'engine_physics_debug_ptr');
   if (!devTools || !physicsDebug) {
-    throw new Error('Missing engine_state_hash or engine_physics_debug_ptr in schema');
+    throw new Error('Missing engine_debug_entity_count or engine_physics_debug_ptr in schema');
   }
 
   return [
@@ -683,6 +717,8 @@ export function renderWgslSection(section, schema) {
       return [
         GENERATED_HEADER,
         `const PRIM_TYPE_MASK: u32 = ${primTypeMask};`,
+        `const RENDER_META0_ALPHA_SHIFT: u32 = ${schema.renderMetaWord0?.alphaShift ?? 16}u;`,
+        `const RENDER_META0_ALPHA_MASK: u32 = 0x${maskOf(schema.renderMetaWord0?.alphaBits ?? 16).toString(16).toUpperCase()}u;`,
         `const HIDDEN_BIT: u32 = 1u << ${renderMeta.hiddenBit}u;`,
         `const TRANSPARENT_BIT: u32 = 1u << ${renderMeta.transparentBit}u;`,
         `const CASTS_SHADOW_BIT: u32 = 1u << ${renderMeta.castsShadowBit}u;`,
@@ -897,7 +933,7 @@ function main() {
       process.exitCode = 1;
       return;
     }
-    const maxCmd = res.schema.commands.length;
+    const maxCmd = Math.max(...res.schema.commands.map((c) => c.id)) + 1;
     console.log(
       `OK: Rust <-> TS <-> WGSL protocol SSOT verified (MAX_COMMAND_TYPE=${maxCmd}, top=${maxCmd - 1}, exports=${res.schema.wasmExports.length})`,
     );

@@ -978,13 +978,20 @@ export async function checkPhysics(
       const dt = 1 / 60;
       const samplesBefore: GravitySample[] = [];
       const samplesAfter: GravitySample[] = [];
+      // Finite-difference 2nd derivative requires exact fixed-tick poses (alpha=1)
+      // rather than interpolated sub-tick renders across live display refresh rates.
+      const hadInterpolation = typeof engine.interpolation === 'boolean';
+      const prevInterp = hadInterpolation ? engine.interpolation : false;
+      if (hadInterpolation && prevInterp) {
+        engine.interpolation = false;
+      }
 
       const mover = track(
         engine.spawn({ mode: '2d' }).position(0, 0).rigidBody('dynamic').gravityScale(1).collider('circle', { radius: 0.5 }),
         scene,
       );
 
-      let collecting: GravitySample[] | null = samplesBefore;
+      let collecting: GravitySample[] | null = null;
       const sampleHook = (_dt: number, views?: SystemViews) => {
         if (!collecting || !views) return;
         const pos = readEntityXy(views, mover.id);
@@ -997,6 +1004,8 @@ export async function checkPhysics(
       engine.addHook('postTick', sampleHook);
 
       try {
+        await waitTicks(2);
+        collecting = samplesBefore;
         await waitUntil(() => samplesBefore.length >= 10, 40);
         collecting = null;
 
@@ -1009,6 +1018,9 @@ export async function checkPhysics(
         collecting = null;
         engine.removeHook('postTick', sampleHook);
         engine.physics.setGravity(0, -20);
+        if (hadInterpolation) {
+          engine.interpolation = prevInterp;
+        }
         destroyAll(scene);
         await waitTicks(3);
       }

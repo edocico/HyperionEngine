@@ -35,7 +35,7 @@ export interface PrefabNode {
  * `PrefabInstance.child(key)`.
  */
 export interface PrefabTemplate {
-  /** `'2d'`: the root and every child are Transform2D entities (default `'3d'`). */
+  /** `'2d'` (default): the root and every child are Transform2D entities; pass `'3d'` for 3D entities. */
   mode?: SpawnOptions['mode'];
   root: PrefabNode;
   children?: Record<string, PrefabNode>;

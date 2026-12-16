@@ -144,6 +144,98 @@ export class WebGpuUnavailableError extends Error {
   }
 }
 
+/** Frame execution scheduling mode for rendering. */
+export type RenderMode = 'continuous' | 'on-demand';
+
+/** External entity ID reuse policy for `EntityIdAllocator`. */
+export type EntityIdReusePolicy = 'fresh-first' | 'eager';
+
+/** Texture asset URL metadata stored alongside a `HyperionSnapshot`. */
+export interface SnapshotTextureRecord {
+  readonly url: string;
+  readonly opts?: LoadTextureOptions;
+}
+
+/** Portable engine snapshot combining WASM binary state, asset URLs, live IDs, and loop timing config. */
+export interface HyperionSnapshot {
+  readonly version: 1;
+  readonly wasmBytes: Uint8Array;
+  readonly textures: Readonly<Record<number, SnapshotTextureRecord>>;
+  readonly entityIds: readonly number[];
+  readonly loopConfig: LoopConfigUpdate;
+}
+
+/** Encode a `HyperionSnapshot` into standalone binary bytes (`"HYPS"` v1). */
+export function serializeSnapshot(snapshot: HyperionSnapshot): Uint8Array {
+  const metaJson = JSON.stringify({
+    textures: snapshot.textures,
+    entityIds: snapshot.entityIds,
+    loopConfig: snapshot.loopConfig,
+  });
+  const metaBytes = new TextEncoder().encode(metaJson);
+  const wasmBytes = snapshot.wasmBytes;
+  const total = 12 + metaBytes.byteLength + 4 + wasmBytes.byteLength;
+  const out = new Uint8Array(total);
+  const view = new DataView(out.buffer);
+  out[0] = 0x48; // 'H'
+  out[1] = 0x59; // 'Y'
+  out[2] = 0x50; // 'P'
+  out[3] = 0x53; // 'S'
+  view.setUint32(4, snapshot.version, true);
+  view.setUint32(8, metaBytes.byteLength, true);
+  out.set(metaBytes, 12);
+  view.setUint32(12 + metaBytes.byteLength, wasmBytes.byteLength, true);
+  out.set(wasmBytes, 16 + metaBytes.byteLength);
+  return out;
+}
+
+/** Decode binary `"HYPS"` v1 bytes back into a `HyperionSnapshot`. */
+export function deserializeSnapshot(bytes: Uint8Array): HyperionSnapshot {
+  if (
+    bytes.byteLength < 16
+    || bytes[0] !== 0x48
+    || bytes[1] !== 0x59
+    || bytes[2] !== 0x50
+    || bytes[3] !== 0x53
+  ) {
+    throw new Error('Invalid Hyperion snapshot: missing HYPS header');
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const version = view.getUint32(4, true);
+  if (version !== 1) {
+    throw new Error(`Unsupported Hyperion snapshot version: ${version}`);
+  }
+  const metaLen = view.getUint32(8, true);
+  const wasmLenOff = 12 + metaLen;
+  if (wasmLenOff + 4 > bytes.byteLength) {
+    throw new Error('Corrupt Hyperion snapshot: metadata length out of bounds');
+  }
+  const wasmLen = view.getUint32(wasmLenOff, true);
+  if (wasmLenOff + 4 + wasmLen > bytes.byteLength) {
+    throw new Error('Corrupt Hyperion snapshot: payload length out of bounds');
+  }
+  const meta = JSON.parse(new TextDecoder().decode(bytes.subarray(12, wasmLenOff))) as {
+    textures?: Record<number, SnapshotTextureRecord>;
+    entityIds?: number[];
+    loopConfig?: LoopConfigUpdate;
+  };
+  return {
+    version: 1,
+    wasmBytes: bytes.slice(wasmLenOff + 4, wasmLenOff + 4 + wasmLen),
+    textures: meta.textures ?? {},
+    entityIds: Array.isArray(meta.entityIds) ? meta.entityIds : [],
+    loopConfig: meta.loopConfig ?? {},
+  };
+}
+
+/** Partial runtime loop/timing parameters forwarded to WASM/workers. */
+export interface LoopConfigUpdate {
+  readonly fixedTimestep?: number;
+  readonly maxSubSteps?: number;
+  readonly timeScale?: number;
+  readonly interpolation?: boolean;
+}
+
 /** Configuration for Hyperion.create(). */
 export interface HyperionConfig {
   canvas: HTMLCanvasElement;
@@ -165,6 +257,20 @@ export interface HyperionConfig {
   scatterThreshold?: number;
   /** Maximum unacknowledged worker ticks in flight in Modes A and B. Default 2. */
   maxInFlightTicks?: number;
+  /** Fixed simulation timestep in seconds (`0` enables variable-dt). Default `1/60`. */
+  fixedTimestep?: number;
+  /** Spiral-of-death cap: maximum fixed sub-steps executed per frame. Default `10`. */
+  maxSubSteps?: number;
+  /** Simulation time multiplier (`>= 0`). Default `1.0`. */
+  timeScale?: number;
+  /** Enable sub-tick render transform interpolation (`>60 Hz` smoothing). Default `true`. */
+  interpolation?: boolean;
+  /** Maximum frame delta time passed to the loop (clamps tab-switch spikes). Default `0.1`. */
+  maxDeltaTime?: number;
+  /** Render scheduling mode: `'continuous'` (RAF loop) or `'on-demand'` (explicit requestRender). Default `'continuous'`. */
+  renderMode?: RenderMode;
+  /** External entity ID reuse policy (`'fresh-first'` default or `'eager'`). */
+  entityIdReusePolicy?: EntityIdReusePolicy;
   /**
    * The physics world's scale and gravity. Default: y-up at one world unit
    * per meter, gravity (0, -9.81). `validateConfig` fills the defaults and
@@ -219,6 +325,13 @@ export interface ResolvedConfig {
   powerPreference?: GPUPowerPreference;
   scatterThreshold: number;
   maxInFlightTicks?: number;
+  fixedTimestep?: number;
+  maxSubSteps?: number;
+  timeScale?: number;
+  interpolation?: boolean;
+  maxDeltaTime?: number;
+  renderMode?: RenderMode;
+  entityIdReusePolicy?: EntityIdReusePolicy;
   physicsConfig: ResolvedPhysicsConfig;
   physics: false | '2d';
   headless: boolean;
@@ -256,22 +369,21 @@ export interface MemoryStats {
 /** Options of `engine.spawn()`, `engine.raw.spawn()` and a prefab template. */
 export interface SpawnOptions {
   /**
-   * `'3d'` (the default): Position + Rotation + Scale. `'2d'`: the compact
-   * Transform2D archetype (x, y, angle, sx, sy — 20 bytes of ECS component,
-   * against 40), drawn at z = -depth (`handle.depth()`, 0 by default). The
-   * GPU upload does not shrink: every row is still a 16-float matrix (a root
-   * 2D row travels as scatter "format 0" in Mode C, rebuilt on the GPU from 6
-   * of those words — x, y, z, angle, sx, sy — but in the same 16).
+   * `'2d'` (the default, Decision 1): the compact Transform2D archetype
+   * (x, y, angle, sx, sy — 20 bytes of ECS component, against 40), drawn at
+   * z = -depth (`handle.depth()`, 0 by default). Pass `{ mode: '3d' }` for the
+   * 3D Position + Rotation + Scale archetype (`position()` z, `sz`, `vz`, tilted
+   * quaternions).
    * What only 3D has — a z, `sz`, `vz`, a quaternion tilted off the Z axis —
-   * is ignored on it; an `EntityHandle` says so once, in dev builds (the raw
-   * API does not check).
+   * is ignored on 2D entities; an `EntityHandle` says so once, in dev builds
+   * (the raw API does not check).
    */
   mode?: '2d' | '3d';
 }
 
-/** Whether `options` asks for a 2D entity. Throws on an unknown mode. */
+/** Whether `options` asks for a 2D entity. Throws on an unknown mode. Defaults to `'2d'` (Decision 1). */
 export function spawnIs2D(options?: SpawnOptions): boolean {
-  const mode = options?.mode ?? '3d';
+  const mode = options?.mode ?? '2d';
   if (mode !== '2d' && mode !== '3d') throw new Error(`Unknown spawn mode '${String(mode)}': use '2d' or '3d'`);
   return mode === '2d';
 }
@@ -317,6 +429,34 @@ export function validateConfig(config: HyperionConfig): ResolvedConfig {
   if (!Number.isInteger(maxInFlightTicks) || maxInFlightTicks < 1) {
     throw new Error(`maxInFlightTicks must be a positive integer >= 1, got ${String(maxInFlightTicks)}`);
   }
+  const fixedTimestep = config.fixedTimestep ?? FIXED_TIMESTEP;
+  if (!Number.isFinite(fixedTimestep) || fixedTimestep < 0) {
+    throw new Error(`fixedTimestep must be a finite number >= 0, got ${String(fixedTimestep)}`);
+  }
+  const maxSubSteps = config.maxSubSteps ?? 10;
+  if (!Number.isInteger(maxSubSteps) || maxSubSteps < 1) {
+    throw new Error(`maxSubSteps must be a positive integer >= 1, got ${String(maxSubSteps)}`);
+  }
+  const timeScale = config.timeScale ?? 1.0;
+  if (!Number.isFinite(timeScale) || timeScale < 0) {
+    throw new Error(`timeScale must be a finite number >= 0, got ${String(timeScale)}`);
+  }
+  const interpolation = config.interpolation ?? true;
+  if (typeof interpolation !== 'boolean') {
+    throw new Error(`interpolation must be a boolean, got ${String(interpolation)}`);
+  }
+  const maxDeltaTime = config.maxDeltaTime ?? 0.1;
+  if (!Number.isFinite(maxDeltaTime) || maxDeltaTime <= 0) {
+    throw new Error(`maxDeltaTime must be a finite number > 0, got ${String(maxDeltaTime)}`);
+  }
+  const renderMode = config.renderMode ?? 'continuous';
+  if (renderMode !== 'continuous' && renderMode !== 'on-demand') {
+    throw new Error(`Invalid renderMode '${String(renderMode)}': expected 'continuous' or 'on-demand'`);
+  }
+  const entityIdReusePolicy = config.entityIdReusePolicy ?? 'fresh-first';
+  if (entityIdReusePolicy !== 'fresh-first' && entityIdReusePolicy !== 'eager') {
+    throw new Error(`Invalid entityIdReusePolicy '${String(entityIdReusePolicy)}': expected 'fresh-first' or 'eager'`);
+  }
   const physics = config.physics === undefined ? false : config.physics;
   if (physics !== false && physics !== '2d') {
     throw new Error(`Invalid physics option '${String(physics)}': expected false or '2d'`);
@@ -350,6 +490,13 @@ export function validateConfig(config: HyperionConfig): ResolvedConfig {
     powerPreference,
     scatterThreshold,
     maxInFlightTicks,
+    fixedTimestep,
+    maxSubSteps,
+    timeScale,
+    interpolation,
+    maxDeltaTime,
+    renderMode,
+    entityIdReusePolicy,
     physicsConfig: resolvePhysicsConfig(config.physicsConfig),
     physics,
     headless,

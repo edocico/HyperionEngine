@@ -86,6 +86,7 @@ describe('ECS Inspector Plugin', () => {
       renderMeta: new Uint32Array(4),
       texIndices: new Uint32Array(2),
       primParams: new Float32Array(16),
+      slotOf: (id) => (id === 7 ? 0 : id === 9 ? 1 : -1),
     };
     postTickCb!(1 / 60, views);
 

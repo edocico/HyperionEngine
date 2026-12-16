@@ -33,7 +33,6 @@ static PANIC_HOOK_INSTALLED: AtomicBool = AtomicBool::new(false);
 struct EngineSlot {
     engine: Engine,
     cmd_scratch: Vec<u8>,
-    #[cfg(feature = "dev-tools")]
     snapshot_buf: Vec<u8>,
 }
 
@@ -176,7 +175,6 @@ pub extern "C" fn engine_create() -> u32 {
         let new_slot = EngineSlot {
             engine: Engine::new(),
             cmd_scratch: vec![0; INITIAL_CMD_SCRATCH_CAP],
-            #[cfg(feature = "dev-tools")]
             snapshot_buf: Vec::new(),
         };
         for (idx, entry) in slots.iter_mut().enumerate() {
@@ -312,6 +310,42 @@ pub extern "C" fn engine_tick_count(handle: u32) -> u64 {
     with_slot(handle, 0, |slot| slot.engine.tick_count())
 }
 
+/// Returns the current sub-step interpolation factor `[0.0, 1.0]`.
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_interpolation_alpha(handle: u32) -> f32 {
+    with_slot(handle, 1.0, |slot| slot.engine.interpolation_alpha())
+}
+
+/// Enable or disable render interpolation between fixed ticks (`0` = off, non-zero = on).
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_set_interpolation(handle: u32, enabled: u32) {
+    with_slot_mut(handle, (), |slot| slot.engine.set_interpolation(enabled != 0));
+}
+
+/// Configure fixed timestep in seconds (`> 0.0`) or `0.0` for variable-dt mode.
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_set_fixed_timestep(handle: u32, dt: f32) {
+    with_slot_mut(handle, (), |slot| slot.engine.set_fixed_timestep(dt));
+}
+
+/// Configure maximum fixed sub-steps executed per frame (`>= 1`).
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_set_max_sub_steps(handle: u32, max_steps: u32) {
+    with_slot_mut(handle, (), |slot| slot.engine.set_max_sub_steps(max_steps));
+}
+
+/// Configure simulation time scale (`>= 0.0`, `1.0` normal speed).
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_set_time_scale(handle: u32, scale: f32) {
+    with_slot_mut(handle, (), |slot| slot.engine.set_time_scale(scale));
+}
+
+/// Step the simulation synchronously by `ticks` fixed ticks.
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_step_ticks(handle: u32, ticks: u32) {
+    with_slot_mut(handle, (), |slot| slot.engine.step_ticks(ticks));
+}
+
 /// Pointer to the transforms buffer (16 f32 per entity, mat4x4).
 #[unsafe(no_mangle)]
 pub extern "C" fn engine_gpu_transforms_ptr(handle: u32) -> *const f32 {
@@ -388,6 +422,14 @@ pub extern "C" fn engine_gpu_entity_ids_ptr(handle: u32) -> *const u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn engine_gpu_entity_ids_len(handle: u32) -> u32 {
     with_slot(handle, 0, |slot| slot.engine.store.gpu_entity_ids_len())
+}
+
+/// O(1) lookup from external entity ID to dense GPU SoA slot index (`-1` if absent or invalid handle).
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_slot_of(handle: u32, ext_id: u32) -> i32 {
+    with_slot(handle, -1, |slot| {
+        slot.engine.store.entity_map.get(ext_id).map_or(-1, |s| s as i32)
+    })
 }
 
 /// Live rows whose render meta carries the Transparent bit (bit 8).
@@ -497,11 +539,8 @@ pub extern "C" fn engine_compact_render_state(handle: u32) {
             slot.cmd_scratch.truncate(INITIAL_CMD_SCRATCH_CAP);
         }
         slot.cmd_scratch.shrink_to_fit();
-        #[cfg(feature = "dev-tools")]
-        {
-            slot.snapshot_buf.clear();
-            slot.snapshot_buf.shrink_to_fit();
-        }
+        slot.snapshot_buf.clear();
+        slot.snapshot_buf.shrink_to_fit();
     });
 }
 
@@ -815,15 +854,13 @@ pub extern "C" fn engine_debug_generate_lines(
     })
 }
 
-/// Reset the engine to its initial state (dev-tools only).
-#[cfg(feature = "dev-tools")]
+/// Reset the engine to its initial state.
 #[unsafe(no_mangle)]
 pub extern "C" fn engine_reset(handle: u32) {
     with_slot_mut(handle, (), |slot| slot.engine.reset());
 }
 
 /// Create a binary snapshot of the current engine state into the slot's snapshot buffer.
-#[cfg(feature = "dev-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn engine_snapshot_create(handle: u32) -> u32 {
     with_slot_mut(handle, 0, |slot| {
@@ -833,7 +870,6 @@ pub extern "C" fn engine_snapshot_create(handle: u32) -> u32 {
 }
 
 /// Pointer to the internal snapshot buffer after `engine_snapshot_create()`.
-#[cfg(feature = "dev-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn engine_snapshot_ptr(handle: u32) -> *const u8 {
     with_slot(handle, std::ptr::null(), |slot| {
@@ -846,14 +882,12 @@ pub extern "C" fn engine_snapshot_ptr(handle: u32) -> *const u8 {
 }
 
 /// Byte length of the current internal snapshot buffer.
-#[cfg(feature = "dev-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn engine_snapshot_len(handle: u32) -> u32 {
     with_slot(handle, 0, |slot| slot.snapshot_buf.len() as u32)
 }
 
 /// Resize the internal snapshot buffer to `byte_len` bytes for JS upload.
-#[cfg(feature = "dev-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn engine_snapshot_alloc(handle: u32, byte_len: u32) -> *mut u8 {
     with_slot_mut(handle, std::ptr::null_mut(), |slot| {
@@ -867,7 +901,6 @@ pub extern "C" fn engine_snapshot_alloc(handle: u32, byte_len: u32) -> *mut u8 {
 }
 
 /// Restore engine state from the first `byte_len` bytes previously written into `snapshot_buf`.
-#[cfg(feature = "dev-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn engine_snapshot_restore(handle: u32, byte_len: u32) -> u32 {
     with_slot_mut(handle, 0, |slot| {
@@ -891,8 +924,7 @@ pub extern "C" fn engine_physics_debug_f32_len(handle: u32) -> u32 {
     with_slot(handle, 0, |slot| slot.engine.debug_lines.len() as u32)
 }
 
-/// Canonical FNV-1a 64 hash of the simulation state (dev-tools only).
-#[cfg(feature = "dev-tools")]
+/// Canonical FNV-1a 64 hash of the simulation state.
 #[unsafe(no_mangle)]
 pub extern "C" fn engine_state_hash(handle: u32) -> u64 {
     with_slot(handle, 0, |slot| slot.engine.state_hash())
@@ -952,7 +984,6 @@ mod tests {
         assert_eq!(engine_destroy(h), 1);
     }
 
-    #[cfg(feature = "dev-tools")]
     #[test]
     fn snapshot_c_abi_roundtrip() {
         let _guard = FFI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -1041,7 +1072,6 @@ mod tests {
         assert!(!ptr.is_null());
         assert!(engine_cmd_scratch_cap(h) >= 262_144);
 
-        #[cfg(feature = "dev-tools")]
         {
             let alloc_ptr = engine_snapshot_alloc(h, 4096);
             assert!(!alloc_ptr.is_null());
@@ -1075,11 +1105,8 @@ mod tests {
         assert_eq!(engine_cmd_scratch_cap(h), INITIAL_CMD_SCRATCH_CAP as u32);
         with_slot(h, (), |s| assert_eq!(s.cmd_scratch.capacity(), INITIAL_CMD_SCRATCH_CAP));
 
-        #[cfg(feature = "dev-tools")]
-        {
-            assert_eq!(engine_snapshot_len(h), 0);
-            with_slot(h, (), |s| assert_eq!(s.snapshot_buf.capacity(), 0));
-        }
+        assert_eq!(engine_snapshot_len(h), 0);
+        with_slot(h, (), |s| assert_eq!(s.snapshot_buf.capacity(), 0));
 
         #[cfg(feature = "physics-debug")]
         with_slot(h, (), |s| assert_eq!(s.engine.debug_lines.capacity(), 0));
@@ -1153,5 +1180,39 @@ mod tests {
         assert!(std::str::from_utf8(slice).is_ok());
         engine_clear_panic();
         assert_eq!(engine_last_panic_len(), 0);
+    }
+
+    #[test]
+    fn c24_engine_slot_of_tracks_dense_slot_and_swap_remove() {
+        let _guard = FFI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let h = engine_create();
+        assert_eq!(engine_slot_of(0, 10), -1);
+        assert_eq!(engine_slot_of(h, 10), -1);
+
+        // Spawn entities 10 and 20
+        let spawn_pkt = [
+            1u8, 0, 1, 0, 10, 0, 0, 0, 1, 0, 0, 0,
+            1u8, 0, 1, 0, 20, 0, 0, 0, 1, 0, 0, 0,
+        ];
+        let ptr = engine_cmd_scratch_ptr(h);
+        unsafe { std::ptr::copy_nonoverlapping(spawn_pkt.as_ptr(), ptr, spawn_pkt.len()); }
+        engine_process_cmd_scratch(h, spawn_pkt.len() as u32);
+        engine_update(h, 1.0 / 60.0);
+
+        assert_eq!(engine_slot_of(h, 10), 0);
+        assert_eq!(engine_slot_of(h, 20), 1);
+
+        // Despawn 10 -> swap-remove moves 20 into slot 0
+        let despawn_pkt = [2u8, 0, 0, 0, 10, 0, 0, 0];
+        let ptr = engine_cmd_scratch_ptr(h);
+        unsafe { std::ptr::copy_nonoverlapping(despawn_pkt.as_ptr(), ptr, despawn_pkt.len()); }
+        engine_process_cmd_scratch(h, despawn_pkt.len() as u32);
+        engine_update(h, 1.0 / 60.0);
+
+        assert_eq!(engine_slot_of(h, 10), -1);
+        assert_eq!(engine_slot_of(h, 20), 0);
+
+        assert_eq!(engine_destroy(h), 1);
+        assert_eq!(engine_slot_of(h, 20), -1);
     }
 }

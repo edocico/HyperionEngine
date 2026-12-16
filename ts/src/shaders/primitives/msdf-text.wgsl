@@ -55,7 +55,7 @@ fn msdf_shade(in: VertexOutput) -> vec4f {
         discard;
     }
 
-    return vec4f(colorR, colorG, colorB, opacity);
+    return vec4f(colorR, colorG, colorB, opacity * entityAlpha(in.entityIdx));
 }
 
 fn msdf_fs(in: VertexOutput) -> vec4f {

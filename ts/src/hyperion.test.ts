@@ -61,12 +61,18 @@ function mockBridge(): EngineBridge {
       setMeshHandle: vi.fn(() => true),
       setRenderPrimitive: vi.fn(() => true),
       setParent: vi.fn(() => true),
+      unparentKeepWorld: vi.fn(() => true),
+      despawnRecursive: vi.fn(() => true),
+      setAnchor: vi.fn(() => true),
+      setSkew: vi.fn(() => true),
+      setAlpha: vi.fn(() => true),
       setListenerPosition: vi.fn(() => true),
       writeCommand: vi.fn(() => true),
       setAbsentPhysicsHook: vi.fn(),
       flush: vi.fn(),
       setRecordingTap: vi.fn((tap: any) => { recordingTap = tap; }),
       setDespawnWrittenListener: vi.fn(),
+      setDespawnRecursiveWrittenListener: vi.fn(),
       setReferenceGuard: vi.fn(),
       pendingCount: 0,
       overflowCount: 0,
@@ -185,16 +191,16 @@ describe('Hyperion', () => {
     expect(bridge.commandBuffer.spawnEntity).toHaveBeenCalled();
   });
 
-  it('spawn() makes a 3D entity; spawn({ mode: "2d" }) a Transform2D one', () => {
+  it('spawn() makes a Transform2D entity by default (Decision 1); spawn({ mode: "3d" }) makes a 3D entity', () => {
     const bridge = mockBridge();
     const engine = Hyperion.fromParts(defaultConfig(), bridge, mockRenderer());
-    const e3 = engine.spawn();
+    const eDefault = engine.spawn();
     const e2 = engine.spawn({ mode: '2d' });
     const explicit3 = engine.spawn({ mode: '3d' });
-    expect(bridge.commandBuffer.spawnEntity).toHaveBeenNthCalledWith(1, e3.id, false);
+    expect(bridge.commandBuffer.spawnEntity).toHaveBeenNthCalledWith(1, eDefault.id, true);
     expect(bridge.commandBuffer.spawnEntity).toHaveBeenNthCalledWith(2, e2.id, true);
     expect(bridge.commandBuffer.spawnEntity).toHaveBeenNthCalledWith(3, explicit3.id, false);
-    expect([e3.is2D, e2.is2D, explicit3.is2D]).toEqual([false, true, false]);
+    expect([eDefault.is2D, e2.is2D, explicit3.is2D]).toEqual([true, true, false]);
   });
 
   it('spawn rejects an unknown mode without spending an id or a slot', () => {
@@ -819,7 +825,7 @@ describe('Hyperion empty world', () => {
 describe('Hyperion immediate mode', () => {
   it('positionImmediate on spawned entity stores shadow state', () => {
     const engine = Hyperion.fromParts(defaultConfig(), mockBridge(), mockRenderer());
-    const e = engine.spawn();
+    const e = engine.spawn({ mode: '3d' });
     // positionImmediate should not throw and should send position through producer
     e.positionImmediate(10, 20, 30);
     e.destroy();
@@ -829,7 +835,7 @@ describe('Hyperion immediate mode', () => {
   it('spawned entity has immediate state wired through spawn', () => {
     const bridge = mockBridge();
     const engine = Hyperion.fromParts(defaultConfig(), bridge, mockRenderer());
-    const e = engine.spawn();
+    const e = engine.spawn({ mode: '3d' });
     // positionImmediate sends setPosition to the producer (verifies wiring)
     e.positionImmediate(5, 10, 15);
     expect(bridge.commandBuffer.setPosition).toHaveBeenCalledWith(e.id, 5, 10, 15);
@@ -839,7 +845,7 @@ describe('Hyperion immediate mode', () => {
 
   it('destroy clears all immediate state', () => {
     const engine = Hyperion.fromParts(defaultConfig(), mockBridge(), mockRenderer());
-    const e = engine.spawn();
+    const e = engine.spawn({ mode: '3d' });
     e.positionImmediate(1, 2, 3);
     // destroy should not throw even with active immediate overrides
     engine.destroy();
@@ -1612,7 +1618,7 @@ describe('Hyperion entity id reuse (step 1b)', () => {
     const released = vi.fn();
     (engine as unknown as { eventBus: { on(e: string, f: (d: unknown) => void): void } }).eventBus.on('entity:released', released);
     const forgetSensors = vi.spyOn(engine.physics, '_forgetEntity');
-    const a = engine.spawn();
+    const a = engine.spawn({ mode: '3d' });
     engine.selection!.select(a.id);
     a.positionImmediate(1, 2, 3);
     engine.createParticleEmitter({}, a.id);
@@ -3295,6 +3301,344 @@ describe('Hyperion.compact() WASM + shadow wiring (Task 18)', () => {
     expect(engine.picking.hitTest(80, 50)).toBe(77);
     // Underlying shadow bounds restored
     expect(bounds[0]).toBe(0);
+    engine.destroy();
+  });
+
+  it('C2.1: running/paused/stop, loop setters, step/stepTicks, renderMode and requestRender', () => {
+    const rafQueue = new Map<number, FrameRequestCallback>();
+    let nextRaf = 1;
+    vi.stubGlobal('requestAnimationFrame', vi.fn((cb: FrameRequestCallback) => {
+      const id = nextRaf++;
+      rafQueue.set(id, cb);
+      return id;
+    }));
+    vi.stubGlobal('cancelAnimationFrame', vi.fn((id: number) => {
+      rafQueue.delete(id);
+    }));
+
+    const setLoopConfig = vi.fn();
+    const stepTicks = vi.fn();
+    const setRenderMode = vi.fn();
+    const requestRender = vi.fn();
+    const setPaused = vi.fn();
+    const tick = vi.fn();
+    const bridge = mockBridge();
+    bridge.tick = tick;
+    (bridge as { setLoopConfig?: typeof setLoopConfig }).setLoopConfig = setLoopConfig;
+    (bridge as { stepTicks?: typeof stepTicks }).stepTicks = stepTicks;
+    (bridge as { setRenderMode?: typeof setRenderMode }).setRenderMode = setRenderMode;
+    (bridge as { requestRender?: typeof requestRender }).requestRender = requestRender;
+    (bridge as { setPaused?: typeof setPaused }).setPaused = setPaused;
+    (bridge as { interpolationAlpha?: number }).interpolationAlpha = 0.625;
+
+    const engine = Hyperion.fromParts(defaultConfig(), bridge, null);
+    expect(engine.running).toBe(false);
+    expect(engine.paused).toBe(false);
+    expect(engine.timeScale).toBe(1);
+    expect(engine.maxSubSteps).toBe(10);
+    expect(engine.interpolation).toBe(true);
+    expect(engine.interpolationAlpha).toBe(0.625);
+    expect(engine.renderMode).toBe('continuous');
+
+    // start() -> pause() -> stop() clears running & paused cleanly
+    engine.start();
+    expect(engine.running).toBe(true);
+    expect(engine.paused).toBe(false);
+    expect(rafQueue.size).toBe(1);
+
+    engine.pause();
+    expect(engine.running).toBe(true);
+    expect(engine.paused).toBe(true);
+    expect(rafQueue.size).toBe(0);
+
+    engine.stop();
+    expect(engine.running).toBe(false);
+    expect(engine.paused).toBe(false);
+    expect(setPaused).toHaveBeenLastCalledWith(true);
+
+    // Timing & interpolation property validation and forwarding
+    engine.timeScale = 0.5;
+    engine.fixedTimestep = 1 / 120;
+    engine.maxSubSteps = 4;
+    engine.interpolation = false;
+    expect(engine.timeScale).toBe(0.5);
+    expect(engine.fixedTimestep).toBeCloseTo(1 / 120, 6);
+    expect(engine.maxSubSteps).toBe(4);
+    expect(engine.interpolation).toBe(false);
+    expect(setLoopConfig).toHaveBeenCalledWith({ timeScale: 0.5 });
+    expect(setLoopConfig).toHaveBeenCalledWith({ fixedTimestep: 1 / 120 });
+    expect(setLoopConfig).toHaveBeenCalledWith({ maxSubSteps: 4 });
+    expect(setLoopConfig).toHaveBeenCalledWith({ interpolation: false });
+
+    expect(() => { engine.timeScale = -1; }).toThrow(RangeError);
+    expect(() => { engine.fixedTimestep = Number.NaN; }).toThrow(RangeError);
+    expect(() => { engine.maxSubSteps = 0; }).toThrow(RangeError);
+    expect(() => { engine.step(-0.1); }).toThrow(RangeError);
+    expect(() => { engine.stepTicks(1.5); }).toThrow(RangeError);
+
+    // step() & stepTicks() run hooks synchronously without scheduling RAF
+    const phases: string[] = [];
+    engine.addHook('preTick', () => phases.push('pre'));
+    engine.addHook('postTick', () => phases.push('post'));
+    engine.step(0.02);
+    expect(tick).toHaveBeenCalledWith(0.02);
+    expect(phases).toEqual(['pre', 'post']);
+
+    phases.length = 0;
+    engine.stepTicks(5);
+    expect(stepTicks).toHaveBeenCalledWith(5);
+    expect(phases).toEqual(['pre', 'post']);
+
+    // on-demand renderMode + requestRender forwards to loop & bridge
+    engine.renderMode = 'on-demand';
+    expect(engine.renderMode).toBe('on-demand');
+    expect(setRenderMode).toHaveBeenCalledWith('on-demand');
+
+    engine.start();
+    const initialCb = Array.from(rafQueue.values())[0];
+    rafQueue.clear();
+    initialCb(16);
+    // In on-demand mode, frame does NOT self-rearm
+    expect(rafQueue.size).toBe(0);
+
+    engine.requestRender();
+    expect(requestRender).toHaveBeenCalledTimes(1);
+    expect(rafQueue.size).toBe(1);
+
+    engine.destroy();
+  });
+
+  it('C2.2: clear(), reset(), createSnapshot()/restoreSnapshot() with texture URLs, and getStateHash()', async () => {
+    let activeIds: number[] = [];
+    const bridge = mockBridge();
+    const resetSpy = vi.fn(async () => {
+      activeIds = [];
+    });
+    let savedBytes: Uint8Array = new Uint8Array(0);
+    const snapCreateSpy = vi.fn(async () => ({
+      wasmBytes: new Uint8Array([0x48, 0x53, 0x4e, 0x50, 4, 0, 0, 0]),
+      entityIds: [...activeIds],
+    }));
+    const snapRestoreSpy = vi.fn(async (bytes: Uint8Array) => {
+      savedBytes = bytes;
+      return { ok: true, entityIds: [0, 5] };
+    });
+    const setLoopConfig = vi.fn();
+    (bridge as { reset?: typeof resetSpy }).reset = resetSpy;
+    (bridge as { snapshotCreate?: typeof snapCreateSpy }).snapshotCreate = snapCreateSpy;
+    (bridge as { snapshotRestore?: typeof snapRestoreSpy }).snapshotRestore = snapRestoreSpy;
+    (bridge as { setLoopConfig?: typeof setLoopConfig }).setLoopConfig = setLoopConfig;
+    (bridge as { getStateHash?: () => Promise<bigint | null> }).getStateHash = async () => 123456n;
+
+    const engine = Hyperion.fromParts(defaultConfig(), bridge, null);
+    engine.timeScale = 0.25;
+    engine.cam.position(4, 5, 6);
+    const e0 = engine.spawn();
+    activeIds.push(e0.id);
+    expect(engine.stats.entityCount).toBe(1);
+
+    // clear() resets WASM world & entities while preserving timeScale & camera
+    setLoopConfig.mockClear();
+    await engine.clear();
+    expect(resetSpy).toHaveBeenCalledTimes(1);
+    expect(engine.stats.entityCount).toBe(0);
+    expect(engine.timeScale).toBe(0.25);
+    expect(setLoopConfig).toHaveBeenCalledWith(expect.objectContaining({ timeScale: 0.25 }));
+
+    const e1 = engine.spawn();
+    activeIds = [e1.id];
+    const snap = await engine.createSnapshot();
+    expect(snap.version).toBe(1);
+    expect(snap.entityIds).toEqual([e1.id]);
+
+    // reset() also resets loopConfig & camera back to defaults
+    await engine.reset();
+    expect(resetSpy).toHaveBeenCalledTimes(2);
+    expect(engine.timeScale).toBe(1);
+
+    const ok = await engine.restoreSnapshot(snap);
+    expect(ok).toBe(true);
+    expect(savedBytes).toEqual(snap.wasmBytes);
+    expect(engine.stats.entityCount).toBe(2); // entityIds: [0, 5]
+    expect(engine.timeScale).toBe(0.25);
+
+    expect(await engine.getStateHash()).toBe(123456n);
+    engine.destroy();
+  });
+
+  it('C2.3: destroy({ recursive: true }) / despawnRecursive() marks child handles dead, decrements entityCount, and drains descendant quarantine', async () => {
+    const { createRingBuffer, RingBufferProducer } = await import('./ring-buffer');
+    const { BackpressuredProducer } = await import('./backpressure');
+    const sab = createRingBuffer(64 * 1024);
+    const bp = new BackpressuredProducer(new RingBufferProducer(sab));
+    let nextSeq = 0;
+    let processedSeq = 0;
+    let tickCount = 0;
+    const bridge: EngineBridge = {
+      mode: ExecutionMode.SingleThread,
+      commandBuffer: bp,
+      get nextTickSeq() { return nextSeq; },
+      get processed() { return { seq: processedSeq, tickCount }; },
+      tick: vi.fn(() => {
+        bp.flush();
+        nextSeq += 1;
+        processedSeq = nextSeq;
+        tickCount += 1;
+      }),
+      ready: vi.fn(async () => {}),
+      destroy: vi.fn(),
+      latestRenderState: null,
+    };
+
+    const engine = Hyperion.fromParts(defaultConfig(), bridge, null);
+    (engine as unknown as { ids: EntityIdAllocator }).ids = new EntityIdAllocator(2); // 3 IDs total: reuse requires quarantine release
+    const root = engine.spawn();
+    const child = engine.spawn();
+    const grand = engine.spawn();
+    child.parent(root.id);
+    grand.parent(child.id);
+    expect(engine.stats.entityCount).toBe(3);
+
+    root.despawnRecursive();
+    expect(root.alive).toBe(false);
+    expect(child.alive).toBe(false);
+    expect(grand.alive).toBe(false);
+    expect(engine.stats.entityCount).toBe(0);
+
+    // Flush DespawnRecursive & advance two frame ticks so quarantine clears for ALL 3 IDs.
+    engine.step(1 / 60);
+    engine.step(1 / 60);
+    const re1 = engine.spawn();
+    const re2 = engine.spawn();
+    const re3 = engine.spawn();
+    expect([re1.alive, re2.alive, re3.alive]).toEqual([true, true, true]);
+    engine.destroy();
+  });
+
+  it('C2.4: engine.slotOf(), views.slotOf(), engine.getEntity() (including lazy post-restore), and EntityHandle live readback', async () => {
+    const bridge = mockBridge();
+    let tickCount = 1;
+    let entityIdsGen = 1;
+    const renderTransforms = new Float32Array(32);
+    // Entity 100 at slot 0: translation (12, 34, -2), scale (2, 3, 1)
+    renderTransforms[0] = 2; renderTransforms[5] = 3; renderTransforms[10] = 1; renderTransforms[15] = 1;
+    renderTransforms[12] = 12; renderTransforms[13] = 34; renderTransforms[14] = -2;
+    // Entity 200 at slot 1: translation (56, 78, 0), scale (1, 1, 1)
+    renderTransforms[16] = 1; renderTransforms[21] = 1; renderTransforms[26] = 1; renderTransforms[31] = 1;
+    renderTransforms[28] = 56; renderTransforms[29] = 78; renderTransforms[30] = 0;
+
+    const entityIds = new Uint32Array([100, 200]);
+    const renderMeta = new Uint32Array([
+      (7 & 0xffff) | ((0 << 16) >>> 0), (1 << 8) | 4, // slot 0: mesh 7, alpha 1, visible + transparent, prim=4
+      (2 & 0xffff) | ((32768 << 16) >>> 0), (1 << 7), // slot 1: mesh 2, alpha ~0.5, hidden (bit 7), prim=0
+    ]);
+    const texIndices = new Uint32Array([9, 3]);
+    const primParams = new Float32Array(16);
+    primParams[0] = 0.1; primParams[1] = 0.2; primParams[2] = 0.8; primParams[3] = 0.9;
+    primParams[4] = 0.5; primParams[5] = 0.6; primParams[6] = 0.7; primParams[7] = 1;
+
+    const st: any = {
+      entityCount: 2,
+      transforms: renderTransforms,
+      bounds: new Float32Array(8),
+      texIndices,
+      renderMeta,
+      primParams,
+      entityIds,
+      tickCount,
+      transparentCount: 1,
+      entityIdsGeneration: entityIdsGen,
+      ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0,
+    };
+    (bridge as any).latestRenderState = st;
+    (bridge as any).tick = vi.fn(() => {
+      tickCount += 1;
+      st.tickCount = tickCount;
+    });
+    (bridge as any).snapshotRestore = vi.fn(async () => ({ ok: true, entityIds: [100, 200] }));
+
+    const engine = Hyperion.fromParts(defaultConfig(), bridge, null);
+    expect(engine.slotOf(100)).toBe(0);
+    expect(engine.slotOf(200)).toBe(1);
+    expect(engine.slotOf(999)).toBe(-1);
+
+    // Swap-remove simulation: bump entityIdsGeneration -> O(1) cache rebuilds
+    entityIds[0] = 200;
+    entityIds[1] = 100;
+    entityIdsGen = 2;
+    st.entityIdsGeneration = entityIdsGen;
+    expect(engine.slotOf(200)).toBe(0);
+    expect(engine.slotOf(100)).toBe(1);
+
+    // SystemViews.slotOf works inside hooks
+    let hookSlot200 = -1;
+    engine.addHook('postTick', (_dt, views) => {
+      hookSlot200 = views?.slotOf(200) ?? -1;
+    });
+    engine.step(1 / 60);
+    expect(hookSlot200).toBe(0);
+
+    // Snapshot restore: getEntity lazily materializes handle backed by live render state
+    await engine.restoreSnapshot({
+      version: 1,
+      wasmBytes: new Uint8Array([0x48, 0x53, 0x4e, 0x50, 5, 0, 0, 0]),
+      textures: {},
+      entityIds: [100, 200],
+      loopConfig: {},
+    });
+    expect(engine.getEntity(999)).toBeNull();
+    const rawId = engine.raw.spawn();
+    expect(engine.getEntity(rawId)).toBeNull();
+
+    // Put entity 100 back at slot 0 for handle readback check
+    entityIds[0] = 100;
+    entityIds[1] = 200;
+    st.entityIdsGeneration = 3;
+    const h100 = engine.getEntity(100);
+    expect(h100).not.toBeNull();
+    expect(engine.getEntity(100)).toBe(h100); // Cached identity
+    expect(h100!.slot).toBe(0);
+    expect(h100!.getWorldPosition()).toEqual([12, 34, -2]);
+    expect(h100!.getPosition()).toEqual([12, 34, -2]);
+    expect(h100!.getScale()).toEqual([2, 3, 1]);
+    expect(h100!.getTexture()).toBe(9);
+    expect(h100!.getMesh()).toBe(7);
+    expect(h100!.getPrimitive()).toBe(4);
+    expect(h100!.getVisible()).toBe(true);
+    expect(h100!.getTransparent()).toBe(true);
+    expect(h100!.getAlpha()).toBe(1);
+
+    const h200 = engine.getEntity(200)!;
+    expect(h200.getVisible()).toBe(false);
+    expect(h200.getAlpha()).toBeCloseTo(32767 / 65535, 3);
+
+    // Pre-tick mutation updates shadow immediately
+    h100!.position(99, 88);
+    expect(h100!.getPosition()).toEqual([99, 88, 0]);
+    expect(h100!.position()).toEqual([99, 88, 0]);
+
+    // After tick completes, live WASM transform supersedes pre-tick shadow on root entity
+    engine.step(1 / 60);
+    expect(h100!.getPosition()).toEqual([12, 34, -2]);
+
+    engine.destroy();
+  });
+
+  it('C2.5: RawAPI hierarchy integration (setParent + despawnRecursive + unparent keepWorldTransform)', () => {
+    const bridge = mockBridge();
+    const engine = Hyperion.fromParts(defaultConfig(), bridge, null);
+    const parent = engine.raw.spawn();
+    const child = engine.raw.spawn();
+    engine.raw.setParent(child, parent);
+    expect(engine.stats.entityCount).toBe(2);
+
+    engine.raw.despawnRecursive(parent);
+    expect(engine.stats.entityCount).toBe(0);
+    expect(bridge.commandBuffer.despawnRecursive).toHaveBeenCalledWith(parent);
+    // Child was cascade-freed so commands to child now drop cleanly.
+    const callsBefore = (bridge.commandBuffer.setPosition as ReturnType<typeof vi.fn>).mock.calls.length;
+    engine.raw.setPosition(child, 5, 6);
+    expect((bridge.commandBuffer.setPosition as ReturnType<typeof vi.fn>).mock.calls.length).toBe(callsBefore);
     engine.destroy();
   });
 });

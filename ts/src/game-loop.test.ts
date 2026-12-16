@@ -114,6 +114,7 @@ describe('GameLoop', () => {
       renderMeta: new Uint32Array(2),
       primParams: new Float32Array(8),
       entityIds: new Uint32Array(1),
+      slotOf: () => -1,
     });
 
     it('passes SystemViews as second argument to all hook phases', () => {
@@ -561,6 +562,34 @@ describe('GameLoop', () => {
       loop.pause();
       rafCallbacks[2](1016.67);
       expect(onPauseFrame).toHaveBeenCalledTimes(1);
+    });
+
+    it('supports on-demand renderMode, requestFrame coalescing, and stepOnce (C2.1)', () => {
+      const tickFn = vi.fn();
+      const loop = new GameLoop(tickFn, undefined, { renderMode: 'on-demand' });
+      expect(loop.renderMode).toBe('on-demand');
+
+      loop.start();
+      // Initial start schedules 1 frame
+      expect(rafCallbacks.length).toBe(1);
+      rafCallbacks[0](16.67);
+      expect(tickFn).toHaveBeenCalledTimes(1);
+      // In on-demand mode, no second RAF is auto-scheduled
+      expect(rafCallbacks.length).toBe(1);
+
+      // Coalesced requestFrame
+      loop.requestFrame();
+      loop.requestFrame();
+      expect(rafCallbacks.length).toBe(2);
+      rafCallbacks[1](33.34);
+      expect(tickFn).toHaveBeenCalledTimes(2);
+      expect(rafCallbacks.length).toBe(2);
+
+      // stepOnce runs synchronously without scheduling RAF
+      loop.stepOnce(1 / 120);
+      expect(tickFn).toHaveBeenCalledTimes(3);
+      expect(tickFn).toHaveBeenLastCalledWith(1 / 120);
+      expect(rafCallbacks.length).toBe(2);
     });
   });
 });

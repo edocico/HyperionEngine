@@ -1,6 +1,7 @@
 // ts/src/game-loop.ts
 
 import type { SystemViews } from './system-views.js';
+import type { RenderMode } from './types.js';
 
 export type HookPhase = 'preTick' | 'postTick' | 'frameEnd';
 export type HookFn = (dt: number, views?: SystemViews) => void;
@@ -14,6 +15,8 @@ export interface GameLoopOptions {
   maxDeltaTime?: number;
   /** Optional callback invoked if a frame callback fires while paused. */
   onPauseFrame?: () => void;
+  /** Scheduling mode: `'continuous'` (default) or `'on-demand'`. */
+  renderMode?: RenderMode;
 }
 
 /**
@@ -56,6 +59,9 @@ export class GameLoop {
 
   private _running = false;
   private _paused = false;
+  private _renderMode: RenderMode = 'continuous';
+  private frameRequested = false;
+  private inFrame = false;
   private rafId = 0;
   private lastTime = -1;
   private _fps = 0;
@@ -88,6 +94,7 @@ export class GameLoop {
     }
     this.maxDeltaTime = maxDt;
     this.onPauseFrame = resolvedOptions?.onPauseFrame;
+    this._renderMode = resolvedOptions?.renderMode ?? 'continuous';
   }
 
   get running(): boolean {
@@ -96,6 +103,44 @@ export class GameLoop {
 
   get paused(): boolean {
     return this._paused;
+  }
+
+  get renderMode(): RenderMode {
+    return this._renderMode;
+  }
+
+  setRenderMode(mode: RenderMode): void {
+    if (this._renderMode === mode) return;
+    this._renderMode = mode;
+    if (mode === 'continuous' && this._running && !this._paused && this.rafId === 0 && !this.inFrame) {
+      this.rafId = requestAnimationFrame((t) => this.frame(t));
+    }
+  }
+
+  /** Request a single rendered frame when running in `'on-demand'` mode (coalesced). */
+  requestFrame(): void {
+    if (!this._running || this._paused) return;
+    this.frameRequested = true;
+    if (!this.inFrame && this.rafId === 0) {
+      this.rafId = requestAnimationFrame((t) => this.frame(t));
+    }
+  }
+
+  /** Execute one deterministic step with a custom callback synchronously without scheduling RAF. */
+  stepWith(dt: number, fn: () => void): void {
+    const safeDt = Number.isFinite(dt) && dt >= 0 ? dt : 0;
+    const vPre = this._systemViews ?? undefined;
+    this.runHooks('preTick', safeDt, vPre);
+    fn();
+    const vPost = this._systemViews ?? undefined;
+    this.runHooks('postTick', safeDt, vPost);
+    this.runHooks('frameEnd', safeDt, vPost);
+  }
+
+  /** Execute one deterministic step synchronously without scheduling RAF. */
+  stepOnce(dt: number): void {
+    const safeDt = Number.isFinite(dt) && dt >= 0 ? dt : 0;
+    this.stepWith(safeDt, () => this.tickFn(safeDt));
   }
 
   get fps(): number {
@@ -118,6 +163,7 @@ export class GameLoop {
     if (this._running) return;
     this._running = true;
     this._paused = false;
+    this.frameRequested = false;
     this.lastTime = -1;
     this.frameCount = 0;
     this.fpsAccum = 0;
@@ -135,6 +181,8 @@ export class GameLoop {
   stop(): void {
     if (!this._running) return;
     this._running = false;
+    this._paused = false;
+    this.frameRequested = false;
     this.detachVisibilityListener();
     this.cancelScheduledFrame();
   }
@@ -224,52 +272,59 @@ export class GameLoop {
       return;
     }
 
-    const rawDt = this.lastTime < 0 ? DEFAULT_DT : (now - this.lastTime) / 1000;
-    const dt = Math.max(0, Math.min(rawDt, this.maxDeltaTime));
-    this.lastTime = now;
-
-    this._frameDt = dt;
-    this.dtSum += dt;
-    if (dt > this.dtMax) this.dtMax = dt;
-
-    this.frameCount++;
-    this.fpsAccum += dt;
-    if (this.fpsAccum >= 1.0) {
-      this._fps = Math.round(this.frameCount / this.fpsAccum);
-      this._frameTimeAvg = this.frameCount > 0 ? this.dtSum / this.frameCount : 0;
-      this._frameTimeMax = this.dtMax;
-      this.dtSum = 0;
-      this.dtMax = 0;
-      this.frameCount = 0;
-      this.fpsAccum = 0;
-    }
-
-    const vPre = this._systemViews ?? undefined;
-    this.runHooks('preTick', dt, vPre);
+    this.inFrame = true;
+    this.frameRequested = false;
     try {
-      this.tickFn(dt);
-      this.tickFailures = 0;
-    } catch (err) {
-      this.tickFailures++;
-      if (this.tickFailures === 1) {
-        console.error('[Hyperion] tickFn threw:', err);
-      }
-      this.onError?.(err);
-      if (this.tickFailures >= MAX_CONSECUTIVE_HOOK_FAILURES) {
-        console.error(
-          `[Hyperion] GameLoop stopped after ${this.tickFailures} consecutive tick failures. Last error:`,
-          err,
-        );
-        this.stop();
-        return;
-      }
-    }
-    // Re-read: tickFn may update _systemViews with current frame data
-    const vPost = this._systemViews ?? undefined;
-    this.runHooks('postTick', dt, vPost);
-    this.runHooks('frameEnd', dt, vPost);
+      const rawDt = this.lastTime < 0 ? DEFAULT_DT : (now - this.lastTime) / 1000;
+      const dt = Math.max(0, Math.min(rawDt, this.maxDeltaTime));
+      this.lastTime = now;
 
-    if (this._running && !this._paused && this.rafId === 0) {
+      this._frameDt = dt;
+      this.dtSum += dt;
+      if (dt > this.dtMax) this.dtMax = dt;
+
+      this.frameCount++;
+      this.fpsAccum += dt;
+      if (this.fpsAccum >= 1.0) {
+        this._fps = Math.round(this.frameCount / this.fpsAccum);
+        this._frameTimeAvg = this.frameCount > 0 ? this.dtSum / this.frameCount : 0;
+        this._frameTimeMax = this.dtMax;
+        this.dtSum = 0;
+        this.dtMax = 0;
+        this.frameCount = 0;
+        this.fpsAccum = 0;
+      }
+
+      const vPre = this._systemViews ?? undefined;
+      this.runHooks('preTick', dt, vPre);
+      try {
+        this.tickFn(dt);
+        this.tickFailures = 0;
+      } catch (err) {
+        this.tickFailures++;
+        if (this.tickFailures === 1) {
+          console.error('[Hyperion] tickFn threw:', err);
+        }
+        this.onError?.(err);
+        if (this.tickFailures >= MAX_CONSECUTIVE_HOOK_FAILURES) {
+          console.error(
+            `[Hyperion] GameLoop stopped after ${this.tickFailures} consecutive tick failures. Last error:`,
+            err,
+          );
+          this.stop();
+          return;
+        }
+      }
+      // Re-read: tickFn may update _systemViews with current frame data
+      const vPost = this._systemViews ?? undefined;
+      this.runHooks('postTick', dt, vPost);
+      this.runHooks('frameEnd', dt, vPost);
+    } finally {
+      this.inFrame = false;
+    }
+
+    const shouldContinue = this._renderMode === 'continuous' || this.frameRequested;
+    if (this._running && !this._paused && shouldContinue && this.rafId === 0) {
       this.rafId = requestAnimationFrame((t) => this.frame(t));
     }
   }

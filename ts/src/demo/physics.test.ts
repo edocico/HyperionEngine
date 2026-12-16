@@ -428,6 +428,7 @@ function createModelPhysicsEngine(defect: PhysicsDefect, opts: { physicsDebug?: 
       renderMeta: new Uint32Array(live.length * 2),
       primParams: new Float32Array(live.length * 8),
       entityIds,
+      slotOf: (extId) => entityIds.indexOf(extId),
     };
     for (const h of [...postTickHooks]) h(dt, views);
   };

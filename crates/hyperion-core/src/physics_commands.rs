@@ -143,6 +143,15 @@ fn process_single_command_physics(
                 apply_core_command(cmd, store);
             }
         }
+        CommandType::DespawnRecursive => {
+            if store.entity_map.contains(cmd.entity_id) {
+                let ids = store.collect_subtree_ext(cmd.entity_id);
+                for &id in &ids {
+                    despawn_physics_cleanup(id, store, physics);
+                }
+                store.despawn_recursive(cmd.entity_id);
+            }
+        }
         CommandType::CreateRigidBody => {
             if let Some(slot) = store.slot_of(cmd.entity_id) {
                 if physics.body_handles.contains_key(&cmd.entity_id) {
@@ -349,6 +358,9 @@ fn process_single_command_physics(
                 rot,
                 zero_velocity: zero || earlier.is_some_and(|(_, _, _, z)| z),
             });
+            if is_teleport {
+                store.mark_physics_teleport_snap(slot);
+            }
         }
         CommandType::RemoveJoint => {
             let joint_id = u32::from_le_bytes(cmd.payload[0..4].try_into().unwrap());

@@ -1,4 +1,12 @@
 import type { BackpressuredProducer } from './backpressure';
+import type { ImmediateState } from './immediate-state';
+import type { JointHandle, CharacterControllerConfig } from './physics-api';
+import {
+  applyColliderCommand,
+  applyLightCommand,
+  type ColliderOptions,
+  type LightOptions,
+} from './entity-handle';
 import { spawnIs2D, type SpawnOptions } from './types';
 
 /**
@@ -14,9 +22,21 @@ export interface RawIdHooks {
    * throw, e.g. for an id an EntityHandle owns.
    */
   release(id: number): boolean;
+  /** Frees a subtree recursively, emitting `DespawnRecursive` and draining descendant quarantine. */
+  releaseRecursive?: (id: number) => boolean;
+  /** Notifies scene-graph parent/child maps when raw hierarchy links change. */
+  onSetParent?: (id: number, parentId: number) => void;
+  /** Optional ImmediateState shadow store for `*Immediate` / `clearImmediate` methods. */
+  readonly immediateState?: ImmediateState;
   /** Whether commands may still address `id`. */
   isLive(id: number): boolean;
 }
+
+const BODY_TYPE_IDS: Record<'dynamic' | 'static' | 'kinematic', number> = {
+  dynamic: 0,
+  static: 1,
+  kinematic: 2,
+};
 
 /**
  * Low-level numeric ID interface for entity manipulation.
@@ -43,7 +63,7 @@ export class RawAPI {
       : ids;
   }
 
-  /** A 3D entity, or a Transform2D one with `{ mode: '2d' }` (see `SpawnOptions`). */
+  /** Spawn a Transform2D entity by default (Decision 1), or pass `{ mode: '3d' }`. */
   spawn(options?: SpawnOptions): number {
     const is2D = spawnIs2D(options);
     const id = this.ids.allocate();
@@ -52,11 +72,37 @@ export class RawAPI {
   }
 
   despawn(id: number): void {
-    if (this.ids.release(id)) this.producer.despawnEntity(id);
+    if (this.ids.release(id)) {
+      this.ids.immediateState?.clear(id);
+      this.producer.despawnEntity(id);
+    }
   }
+
+  despawnRecursive(id: number): void {
+    if (this.ids.releaseRecursive) {
+      this.ids.releaseRecursive(id);
+      return;
+    }
+    if (this.ids.release(id)) {
+      this.ids.immediateState?.clear(id);
+      this.producer.despawnRecursive(id);
+    }
+  }
+
+  // ── Transforms & Hierarchy ──────────────────────────────
 
   setPosition(id: number, x: number, y: number, z = 0): void {
     if (this.live(id)) this.producer.setPosition(id, x, y, z);
+  }
+
+  setPositionImmediate(id: number, x: number, y: number, z = 0): void {
+    if (!this.live(id)) return;
+    this.producer.setPosition(id, x, y, z);
+    this.ids.immediateState?.set(id, x, y, z);
+  }
+
+  clearImmediate(id: number): void {
+    if (this.live(id)) this.ids.immediateState?.clear(id);
   }
 
   setVelocity(id: number, vx: number, vy: number, vz = 0): void {
@@ -67,9 +113,67 @@ export class RawAPI {
     if (this.live(id)) this.producer.setRotation(id, x, y, z, w);
   }
 
+  setRotation2D(id: number, angle: number): void {
+    if (this.live(id)) this.producer.setRotation2D(id, angle);
+  }
+
+  setRotationImmediate(id: number, angleOrQx: number, qy?: number, qz?: number, qw?: number): void {
+    if (!this.live(id)) return;
+    if (qy === undefined) {
+      this.producer.setRotation2D(id, angleOrQx);
+      this.ids.immediateState?.setTransform(id, { rotZ: angleOrQx });
+    } else {
+      this.producer.setRotation(id, angleOrQx, qy, qz!, qw!);
+      this.ids.immediateState?.setTransform(id, { rotation: [angleOrQx, qy, qz!, qw!] });
+    }
+  }
+
   setScale(id: number, sx: number, sy: number, sz = 1): void {
     if (this.live(id)) this.producer.setScale(id, sx, sy, sz);
   }
+
+  setScaleImmediate(id: number, sx: number, sy: number, sz = 1): void {
+    if (!this.live(id)) return;
+    this.producer.setScale(id, sx, sy, sz);
+    this.ids.immediateState?.setTransform(id, { scaleX: sx, scaleY: sy, scaleZ: sz });
+  }
+
+  setDepth(id: number, depth: number): void {
+    if (this.live(id)) this.producer.setDepth(id, depth);
+  }
+
+  setAnchor(id: number, ax: number, ay: number): void {
+    if (this.live(id)) this.producer.setAnchor(id, ax - 0.5, ay - 0.5);
+  }
+
+  setPivot(id: number, px: number, py: number): void {
+    if (this.live(id)) this.producer.setAnchor(id, px, py);
+  }
+
+  setSkew(id: number, kx: number, ky: number): void {
+    if (this.live(id)) this.producer.setSkew(id, kx, ky);
+  }
+
+  setParent(id: number, parentId: number): void {
+    if (!this.live(id)) return;
+    this.producer.setParent(id, parentId);
+    this.ids.immediateState?.setParent(id, parentId);
+    this.ids.onSetParent?.(id, parentId);
+  }
+
+  unparent(id: number, options?: { keepWorldTransform?: boolean }): void {
+    if (!this.live(id)) return;
+    if (options?.keepWorldTransform) {
+      this.producer.unparentKeepWorld(id);
+      this.ids.immediateState?.clear(id);
+    } else {
+      this.producer.setParent(id, 0xFFFFFFFF);
+      this.ids.immediateState?.setParent(id, 0xFFFFFFFF);
+    }
+    this.ids.onSetParent?.(id, 0xFFFFFFFF);
+  }
+
+  // ── Appearance & Primitives ─────────────────────────────
 
   setTexture(id: number, handle: number): void {
     if (this.live(id)) this.producer.setTextureLayer(id, handle);
@@ -79,16 +183,159 @@ export class RawAPI {
     if (this.live(id)) this.producer.setMeshHandle(id, handle);
   }
 
-  setParent(id: number, parentId: number): void {
-    if (this.live(id)) this.producer.setParent(id, parentId);
-  }
-
   setVisible(id: number, visible: boolean): void {
     if (this.live(id)) this.producer.setVisible(id, visible);
   }
 
   setActive(id: number, active: boolean): void {
     if (this.live(id)) this.producer.setActive(id, active);
+  }
+
+  setAlpha(id: number, alpha: number): void {
+    if (this.live(id)) this.producer.setAlpha(id, alpha);
+  }
+
+  setTransparent(id: number, transparent: boolean): void {
+    if (this.live(id)) this.producer.setTransparent(id, transparent ? 1 : 0);
+  }
+
+  setPrimitive(id: number, primitive: number): void {
+    if (this.live(id)) this.producer.setRenderPrimitive(id, primitive);
+  }
+
+  setPrimParams0(id: number, p0: number, p1: number, p2: number, p3: number): void {
+    if (this.live(id)) this.producer.setPrimParams0(id, p0, p1, p2, p3);
+  }
+
+  setPrimParams1(id: number, p4: number, p5: number, p6: number, p7: number): void {
+    if (this.live(id)) this.producer.setPrimParams1(id, p4, p5, p6, p7);
+  }
+
+  setUvRect(id: number, u0: number, v0: number, u1: number, v1: number): void {
+    if (this.live(id)) this.producer.setPrimParams0(id, u0, v0, u1, v1);
+  }
+
+  setTint(id: number, r: number, g: number, b: number, a = 1): void {
+    if (!this.live(id)) return;
+    const wireA = (r === 0 && g === 0 && b === 0 && a === 0) ? -1 : a;
+    this.producer.setPrimParams1(id, r, g, b, wireA);
+  }
+
+  // ── Lighting ────────────────────────────────────────────
+
+  setLightFlags(id: number, lightType: number | null, blendMode: number | null, mask: number): void {
+    if (this.live(id)) this.producer.setLightFlags(id, lightType, blendMode, mask);
+  }
+
+  setLight(id: number, options: LightOptions): void {
+    if (this.live(id)) applyLightCommand(this.producer, id, options);
+  }
+
+  setCastsShadow(id: number, enabled = true): void {
+    if (this.live(id)) this.producer.setLightingFlags(id, enabled, null);
+  }
+
+  setReceivesLight(id: number, enabled = true): void {
+    if (this.live(id)) this.producer.setLightingFlags(id, null, enabled);
+  }
+
+  setLightLayers(id: number, mask: number): void {
+    if (this.live(id)) this.producer.setLightFlags(id, null, null, mask);
+  }
+
+  // ── Physics 2D ──────────────────────────────────────────
+
+  createRigidBody(id: number, type: 'dynamic' | 'static' | 'kinematic'): void {
+    if (this.live(id)) this.producer.createRigidBody(id, BODY_TYPE_IDS[type]);
+  }
+
+  createCollider(id: number, shape: 'circle', opts: { radius: number } & ColliderOptions): void;
+  createCollider(id: number, shape: 'box', opts: { width: number; height: number } & ColliderOptions): void;
+  createCollider(id: number, shape: 'capsule', opts: { halfHeight: number; radius: number } & ColliderOptions): void;
+  createCollider(id: number, shape: 'segment', opts: { ax: number; ay: number; bx: number; by: number } & ColliderOptions): void;
+  createCollider(id: number, shape: string, opts: Record<string, any> & ColliderOptions): void {
+    if (this.live(id)) applyColliderCommand(this.producer, id, shape, opts);
+  }
+
+  createSegmentCollider(id: number, ax: number, ay: number, bx: number, by: number): void {
+    if (this.live(id)) this.producer.createSegmentCollider(id, ax, ay, bx, by);
+  }
+
+  setGravityScale(id: number, scale: number): void {
+    if (this.live(id)) this.producer.setGravityScale(id, scale);
+  }
+
+  setLinearDamping(id: number, damping: number): void {
+    if (this.live(id)) this.producer.setLinearDamping(id, damping);
+  }
+
+  applyForce(id: number, fx: number, fy: number): void {
+    if (this.live(id)) this.producer.applyForce(id, fx, fy);
+  }
+
+  applyImpulse(id: number, ix: number, iy: number): void {
+    if (this.live(id)) this.producer.applyImpulse(id, ix, iy);
+  }
+
+  applyTorque(id: number, torqueImpulse: number): void {
+    if (this.live(id)) this.producer.applyTorque(id, torqueImpulse);
+  }
+
+  applyTorqueImpulse(id: number, torqueImpulse: number): void {
+    if (this.live(id)) this.producer.applyTorqueImpulse(id, torqueImpulse);
+  }
+
+  addTorque(id: number, torque: number): void {
+    if (this.live(id)) this.producer.addTorque(id, torque);
+  }
+
+  resetForces(id: number): void {
+    if (this.live(id)) this.producer.resetForces(id);
+  }
+
+  createCharacterController(id: number): void {
+    if (this.live(id)) this.producer.createCharacterController(id);
+  }
+
+  setCharacterConfig(id: number, config: CharacterControllerConfig): void {
+    if (this.live(id)) this.producer.setCharacterConfig(id, config);
+  }
+
+  moveCharacter(id: number, dx: number, dy: number): void {
+    if (this.live(id)) this.producer.moveCharacter(id, dx, dy);
+  }
+
+  createRevoluteJoint(
+    entityA: number,
+    entityB: number,
+    opts?: { anchorAx?: number; anchorAy?: number },
+  ): JointHandle | null {
+    if (!this.live(entityA) || !this.live(entityB)) return null;
+    return this.producer.createRevoluteJoint(entityA, entityB, opts?.anchorAx ?? 0, opts?.anchorAy ?? 0);
+  }
+
+  createPrismaticJoint(
+    entityA: number,
+    entityB: number,
+    opts?: { axisX?: number; axisY?: number },
+  ): JointHandle | null {
+    if (!this.live(entityA) || !this.live(entityB)) return null;
+    return this.producer.createPrismaticJoint(entityA, entityB, opts?.axisX ?? 1, opts?.axisY ?? 0);
+  }
+
+  createFixedJoint(entityA: number, entityB: number): JointHandle | null {
+    if (!this.live(entityA) || !this.live(entityB)) return null;
+    return this.producer.createFixedJoint(entityA, entityB);
+  }
+
+  createRopeJoint(entityA: number, entityB: number, maxDist: number): JointHandle | null {
+    if (!this.live(entityA) || !this.live(entityB)) return null;
+    return this.producer.createRopeJoint(entityA, entityB, maxDist);
+  }
+
+  createSpringJoint(entityA: number, entityB: number, restLength: number): JointHandle | null {
+    if (!this.live(entityA) || !this.live(entityB)) return null;
+    return this.producer.createSpringJoint(entityA, entityB, restLength);
   }
 
   private live(id: number): boolean {

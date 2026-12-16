@@ -35,6 +35,14 @@ impl Engine {
     pub fn state_hash(&self) -> u64 {
         let mut h = Fnv(0xcbf2_9ce4_8422_2325);
         h.u64(self.tick_count);
+        for v in self.ambient_light {
+            h.f32(v);
+        }
+        h.byte(self.lighting_backend);
+        h.f32(self.fixed_dt);
+        h.u32(self.max_sub_steps);
+        h.f32(self.time_scale);
+        h.byte(u8::from(self.interpolation_enabled));
 
         let mut kids = Vec::new();
         for (ext_id, slot_u32) in self.store.entity_map.sorted_mapped() {
@@ -65,7 +73,20 @@ impl Engine {
             if self.store.has_depth(s) {
                 h.f32(self.store.pos[s][2]);
             }
-            h.u32(self.store.light_flags_raw(s));
+            h.u32(self.store.gpu_render_meta()[s * 2]);
+            h.u32(self.store.gpu_render_meta()[s * 2 + 1]);
+            h.u32(self.store.gpu_tex_indices()[s]);
+            for i in 0..8 {
+                h.f32(self.store.gpu_prim_params()[s * 8 + i]);
+            }
+            for v in self.store.pivot[s] {
+                h.f32(v);
+            }
+            for v in self.store.skew[s] {
+                h.f32(v);
+            }
+            h.f32(self.store.local_alpha[s]);
+            h.byte(u8::from(self.store.is_local_hidden(s)));
             h.byte(u8::from(self.store.is_hidden(s)));
             h.byte(u8::from(self.store.is_active(s)));
             h.u32(self.store.parent_ext[s]);
@@ -190,5 +211,51 @@ mod tests {
         lf[2..4].copy_from_slice(&0x0002u16.to_le_bytes());
         a.process_commands(&[cmd(CommandType::SetLightFlags, 0, lf)]);
         assert_ne!(after, a.state_hash());
+    }
+
+    #[test]
+    fn c22_state_hash_covers_render_lighting_and_timing() {
+        let mut e = Engine::new();
+        e.process_commands(&[spawn(1)]);
+        let h_base = e.state_hash();
+
+        let mut p = [0u8; 16];
+        p[0] = 3; // Bezier primitive
+        e.process_commands(&[cmd(CommandType::SetRenderPrimitive, 1, p)]);
+        let h_prim = e.state_hash();
+        assert_ne!(h_prim, h_base);
+
+        p = [0u8; 16];
+        p[0..4].copy_from_slice(&2u32.to_le_bytes());
+        e.process_commands(&[cmd(CommandType::SetMeshHandle, 1, p)]);
+        let h_mesh = e.state_hash();
+        assert_ne!(h_mesh, h_prim);
+
+        p = [0u8; 16];
+        p[0..4].copy_from_slice(&5u32.to_le_bytes());
+        e.process_commands(&[cmd(CommandType::SetTextureLayer, 1, p)]);
+        let h_tex = e.state_hash();
+        assert_ne!(h_tex, h_mesh);
+
+        p = [0u8; 16];
+        p[0..4].copy_from_slice(&42.0f32.to_le_bytes());
+        e.process_commands(&[cmd(CommandType::SetPrimParams0, 1, p)]);
+        let h_pp = e.state_hash();
+        assert_ne!(h_pp, h_tex);
+
+        let mut amb = [0u8; 16];
+        amb[0..4].copy_from_slice(&0.25f32.to_le_bytes());
+        amb[12..16].copy_from_slice(&1.0f32.to_le_bytes());
+        e.process_commands(&[cmd(CommandType::SetAmbientLight, 0, amb)]);
+        let h_amb = e.state_hash();
+        assert_ne!(h_amb, h_pp);
+
+        e.set_time_scale(0.5);
+        let h_ts = e.state_hash();
+        assert_ne!(h_ts, h_amb);
+
+        e.set_fixed_timestep(1.0 / 120.0);
+        let h_fdt = e.state_hash();
+        assert_ne!(h_fdt, h_ts);
     }
 }

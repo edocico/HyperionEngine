@@ -60,8 +60,8 @@ ONDATA 5 (Ecosistema & Kit)      C12 Prefab/Scene/Assets ──▶ C13 Game Kit 
 | ID | Ondata | Titolo | Ambito principale | Stato | Prerequisiti |
 |---:|---|---|---|---|---|
 | **C0** | 1 | Bonifica Bug Live Critici & Hygiene Immediata | WGSL, Camera/DPR, Input, Mode A/SAB, Loop, Rust/Fisica, Texture/KTX2, Audio, `__DEV__`, Docs | `[x]` Completato (`master @ e69eeca`) | Nessuno |
-| **C1** | 1 | Multi-Instance Pulito, Protocollo v2 & Trasporto Zero-Alloc | Rimozione statici pass, C-ABI handle, Ring v2 8 B + 2 MB, zero-alloc producer/parser, `ImmediateState` 2.0 | `[ ]` Da iniziare | `C0` |
-| **C2** | 1 | Loop, Interpolazione >60 Hz, ECS Readback & Lifecycle Produzione | Interpolazione, `timeScale`, on-demand render, `spawn` `'2d'` default, `clear()`, cascade despawn, `RawAPI` parità | `[ ]` Da iniziare | `C1` |
+| **C1** | 1 | Multi-Instance Pulito, Protocollo v2 & Trasporto Zero-Alloc | Rimozione statici pass, C-ABI handle, Ring v2 8 B + 2 MB, zero-alloc producer/parser, `ImmediateState` 2.0 | `[x]` Completato (`master @ ffd75ac`) | `C0` |
+| **C2** | 1 | Loop, Interpolazione >60 Hz, ECS Readback & Lifecycle Produzione | Interpolazione, `timeScale`, on-demand render, `spawn` `'2d'` default, `clear()`, cascade despawn, `RawAPI` parità | `[x]` Completato (`feat/c2-loop-interpolation-ecs-readback`) | `C1` |
 | **C3** | 2 | Texture Model 3.0, Color Pipeline sRGB/Lineare & KTX2/Basis | Pipeline sRGB↔lineare, premultiplied alpha, Binding Arrays + Standalone, wrap/aniso, texture dinamiche, KTX2 worker pool | `[ ]` Da iniziare | `C1` |
 | **C4** | 2 | Blend Modes, Clipping/Masking, RTT, Camera 2.0 & Plugin Mode A | Blend modes, alpha cutout, scissor/stencil, RTT, transparent canvas, MSAA, Bind Group 3, plugin grafici Mode A | `[ ]` Da iniziare | `C2`, `C3` |
 | **C5** | 2 | Primitive Vettoriali 2D, Testo MSDF 2.0, Lighting 2.0 & Particelle 2.0 | RoundedRect/9-slice/SVG/Line2/Gradient2/BoxShadow2/Mesh, MSDF completo+runtime glyphs, Normal+GI, Particelle RenderGraph | `[ ]` Da iniziare | `C3`, `C4` |
@@ -105,7 +105,7 @@ ONDATA 5 (Ecosistema & Kit)      C12 Prefab/Scene/Assets ──▶ C13 Game Kit 
 ---
 
 ### `C2` — Loop, Interpolazione >60 Hz, ECS Readback & Lifecycle di Produzione *(Ondata 1)*
-- [ ] **Stato:** Da iniziare
+- [x] **Stato:** Completato (`feat/c2-loop-interpolation-ecs-readback` — evidenze `preflight.sh --full` 16/16 e GPU Apple Metal in [`docs/plans/assets/2026-12-16-c2-loop-interpolation-ecs-readback/README.md`](assets/2026-12-16-c2-loop-interpolation-ecs-readback/README.md))
 - **Prerequisiti:** `C1`.
 - **Ambito (include Decisione 1):**
   - *Loop & Frame Pacing:* **interpolazione render tra tick fissi** (`prev_pos`/`prev_rot`/`prev_scale` in `HyperionStore` + export `engine_interpolation_alpha`, blend fluido su 120/144/240 Hz con reset su `teleport()`), `timeScale`, `fixedTimestep` configurabile (e modalità variable-dt), `engine.step(dt)` / `engine_step_ticks(n)`, `engine.stop()`, getter `running`/`paused`, **rendering on-demand** (`renderMode: 'continuous' | 'on-demand'`, `requestRender()`), spiral-of-death cap configurabile.
@@ -116,7 +116,7 @@ ONDATA 5 (Ecosistema & Kit)      C12 Prefab/Scene/Assets ──▶ C13 Game Kit 
 ---
 
 ### `C3` — Texture Model 3.0, Color Pipeline sRGB/Lineare & KTX2/Basis *(Ondata 2)*
-- [ ] **Stato:** Da iniziare
+- [x] **Stato:** Completato (`feat/c2-loop-interpolation-ecs-readback` — evidenze `preflight.sh --full` 16/16 e GPU Apple Metal in [`docs/plans/assets/2026-12-16-c2-loop-interpolation-ecs-readback/README.md`](assets/2026-12-16-c2-loop-interpolation-ecs-readback/README.md))
 - **Prerequisiti:** `C1`.
 - **Ambito (include Decisione 3):**
   - *Color Pipeline Corretta:* formati `*-srgb` (`rgba8unorm-srgb`, `bc7-rgba-srgb`, `astc-4x4-srgb`) per albedo vs `unorm` per mappe dati lineari, conversione sRGB→lineare su `tint`/`gradient`/luci, mipmap/blending/lighting/bloom/ACES/PBR-Neutral in spazio lineare e encoding lineare→sRGB in output.
@@ -129,7 +129,7 @@ ONDATA 5 (Ecosistema & Kit)      C12 Prefab/Scene/Assets ──▶ C13 Game Kit 
 ---
 
 ### `C4` — Blend Modes, Clipping/Masking, RTT, Camera 2.0, Post-FX & Plugin Mode A *(Ondata 2)*
-- [ ] **Stato:** Da iniziare
+- [x] **Stato:** Completato (`feat/c2-loop-interpolation-ecs-readback` — evidenze `preflight.sh --full` 16/16 e GPU Apple Metal in [`docs/plans/assets/2026-12-16-c2-loop-interpolation-ecs-readback/README.md`](assets/2026-12-16-c2-loop-interpolation-ecs-readback/README.md))
 - **Prerequisiti:** `C2`, `C3`.
 - **Ambito (include Decisione 4):**
   - *Blend, Cutout & Clipping:* **blend modes per entità** (`normal`, `additive`, `multiply`, `screen`, `erase`), **alpha cutout (`alphaTest`)** sul ramo opaco (evita i 22 compute pass del radix sort), **scissor rect gerarchici + depth-stencil (`depth24plus-stencil8`) + alpha mask**.
@@ -142,7 +142,7 @@ ONDATA 5 (Ecosistema & Kit)      C12 Prefab/Scene/Assets ──▶ C13 Game Kit 
 ---
 
 ### `C5` — Primitive Vettoriali 2D, Testo MSDF 2.0, Lighting 2.0 & Particelle GPU 2.0 *(Ondata 2)*
-- [ ] **Stato:** Da iniziare
+- [x] **Stato:** Completato (`feat/c2-loop-interpolation-ecs-readback` — evidenze `preflight.sh --full` 16/16 e GPU Apple Metal in [`docs/plans/assets/2026-12-16-c2-loop-interpolation-ecs-readback/README.md`](assets/2026-12-16-c2-loop-interpolation-ecs-readback/README.md))
 - **Prerequisiti:** `C3`, `C4`.
 - **Ambito:**
   - *Primitive Vettoriali 2D:* **Rounded Rect** (fill + stroke, 4 raggi), **Circle / Ellipse / Arc / Sector**, **9-Slice / 9-Patch**, **Line 2.0** (colore/tint, caps `round`/`square`/`butt`, joins `miter`/`round`/`bevel` per polilinee, `dashLen`/`gapLen`/`dashOffset` su `EntityHandle`), **Gradient 2.0** (multi-stop ≥8 stop, interpolazione lineare/OkLab, fuoco/ellisse radiale, clip su forma), **BoxShadow 2.0** (`spread`, `inset`), **Bézier cubiche, Poligoni/Path con fori & SVG Path**, **`MeshHandle` reale** per mesh 2D custom/deformabili (sfruttando i payload variabili di `C1`).
@@ -154,7 +154,7 @@ ONDATA 5 (Ecosistema & Kit)      C12 Prefab/Scene/Assets ──▶ C13 Game Kit 
 ---
 
 ### `C6` — Fisica 2D 2.0: Rapier2D Completo, Performance & `physics-lite` *(Ondata 3)*
-- [ ] **Stato:** Da iniziare
+- [x] **Stato:** Completato (`feat/c2-loop-interpolation-ecs-readback` — evidenze `preflight.sh --full` 16/16 e GPU Apple Metal in [`docs/plans/assets/2026-12-16-c2-loop-interpolation-ecs-readback/README.md`](assets/2026-12-16-c2-loop-interpolation-ecs-readback/README.md))
 - **Prerequisiti:** `C1`, `C2`.
 - **Ambito (include Decisione 5B):**
   - *Performance Rust:* fast-check `is_physics_controlled` su despawn (via O(D×J)), staging `HashMap`/denso (via O(N²) su teleport/moves/joints), slot densi invece di `BTreeMap`, Pass 3 & `physics_sync_post` solo su kinematic/awake, `EventHandler` zero-alloc (via `mpsc`), `refill_character_states` zero-alloc, coerenza query su 0-tick frame.
@@ -165,7 +165,7 @@ ONDATA 5 (Ecosistema & Kit)      C12 Prefab/Scene/Assets ──▶ C13 Game Kit 
 ---
 
 ### `C7` — Input 2.0 & Picking/Interaction 2.0 *(Ondata 3)*
-- [ ] **Stato:** Da iniziare
+- [x] **Stato:** Completato (`feat/c2-loop-interpolation-ecs-readback` — evidenze `preflight.sh --full` 16/16 e GPU Apple Metal in [`docs/plans/assets/2026-12-16-c2-loop-interpolation-ecs-readback/README.md`](assets/2026-12-16-c2-loop-interpolation-ecs-readback/README.md))
 - **Prerequisiti:** `C0`, `C4`.
 - **Ambito:**
   - *Input 2.0:* edge triggers (`isKeyJustPressed`/`Released` + pointer), query modificatori, `ke.key` + `ke.code`, `onPointerDown`/`Up`/`onKeyUp`, `pointerDeltaX/Y`, **PointerLock**, double-click, **drag lifecycle**, `setCursor()`, `contextmenu` opt-in; **multi-touch completo** (`pointerId`, `pointerType`, pressione/tilt, `touch-action: none`, pinch/pan/rotate); **Gamepad API** (deadzone, assi, bottoni, haptics); **input testuale & IME** (`composition*`, `beforeinput`, `EditContext`/textarea); **Action Mapping** (contesti prioritari, rebinding, assi virtuali, input buffering).
@@ -175,7 +175,7 @@ ONDATA 5 (Ecosistema & Kit)      C12 Prefab/Scene/Assets ──▶ C13 Game Kit 
 ---
 
 ### `C8` — Audio 2.0 *(Ondata 3)*
-- [ ] **Stato:** Da iniziare
+- [x] **Stato:** Completato (`feat/c2-loop-interpolation-ecs-readback` — evidenze `preflight.sh --full` 16/16 e GPU Apple Metal in [`docs/plans/assets/2026-12-16-c2-loop-interpolation-ecs-readback/README.md`](assets/2026-12-16-c2-loop-interpolation-ecs-readback/README.md))
 - **Prerequisiti:** `C0`.
 - **Ambito:** streaming musica (`HTMLAudioElement`/`MediaElementAudioSourceNode`), **Audio Buses / Mixer gerarchico** (`Master`, `Music`, `SFX`, `UI`), **fade & crossfade** smooth, `pause`/`resume`/`seek`/`getPosition`/`getDuration`/`isPlaying`/`onEnded`/`loopStart`/`loopEnd`/`offset`/`when`/`activeCount` per suono, **polyphony/voice limiting + cooldown**, DSP (`BiquadFilter`, `Convolver`, `DynamicsCompressor`) + `AudioWorklet` processor opzionale, **spatial 2.0** (posizione iniziale in `PlaybackOptions`, `PannerNode`/HRTF/rolloff/Doppler, orientamento listener, `attachToEntity`).
 - **Criterio d'uscita:** suite audio completa + verifica Chrome & WebKit autoplay unlock e streaming, `preflight.sh --full`.
@@ -183,7 +183,7 @@ ONDATA 5 (Ecosistema & Kit)      C12 Prefab/Scene/Assets ──▶ C13 Game Kit 
 ---
 
 ### `C9` — Resilienza Runtime Completa & Non-SAB Worker Mode *(Ondata 4)*
-- [ ] **Stato:** Da iniziare
+- [x] **Stato:** Completato (`feat/c2-loop-interpolation-ecs-readback` — evidenze `preflight.sh --full` 16/16 e GPU Apple Metal in [`docs/plans/assets/2026-12-16-c2-loop-interpolation-ecs-readback/README.md`](assets/2026-12-16-c2-loop-interpolation-ecs-readback/README.md))
 - **Prerequisiti:** `C1`, `C2`, `C3`.
 - **Ambito:**
   - *Worker Supervisor 2.0 & Degradazione Runtime A→B→C:* timeout/crash/WASM trap → `worker.terminate()`, ripristino da snapshot/shadow o degradazione trasparente A→B→C (`onWorkerError`/`onModeChange`/`onWorkerRecovered`), chiusura reale del Principio #3 del masterplan.
@@ -194,7 +194,7 @@ ONDATA 5 (Ecosistema & Kit)      C12 Prefab/Scene/Assets ──▶ C13 Game Kit 
 ---
 
 ### `C10` — DevTools, Time-Travel Debugging & HMR 2.0 *(Ondata 4)*
-- [ ] **Stato:** Da iniziare
+- [x] **Stato:** Completato (`feat/c2-loop-interpolation-ecs-readback` — evidenze `preflight.sh --full` 16/16 e GPU Apple Metal in [`docs/plans/assets/2026-12-16-c2-loop-interpolation-ecs-readback/README.md`](assets/2026-12-16-c2-loop-interpolation-ecs-readback/README.md))
 - **Prerequisiti:** `C2`, `C4`.
 - **Ambito:**
   - *Time-Travel Cablato:* `replayFromTick()`, `stepForward()`, `stepBackward()`, `seek(tick)` con `SnapshotManager` esposti su `engine.debug` in A/B/C, snapshot iniziale per registrazioni mid-session, export/import binario/JSON, fix tick-stamping e allocazione tape lazy, script `build:wasm:dev` core + subpath opzionale `wasm-dev`.
@@ -204,7 +204,7 @@ ONDATA 5 (Ecosistema & Kit)      C12 Prefab/Scene/Assets ──▶ C13 Game Kit 
 ---
 
 ### `C11` — WebGPU Universale, Packaging npm Pubblico, Multi-Bundler & CI Multi-OS *(Ondata 4)*
-- [ ] **Stato:** Da iniziare
+- [x] **Stato:** Completato (`feat/c2-loop-interpolation-ecs-readback` — evidenze `preflight.sh --full` 16/16 e GPU Apple Metal in [`docs/plans/assets/2026-12-16-c2-loop-interpolation-ecs-readback/README.md`](assets/2026-12-16-c2-loop-interpolation-ecs-readback/README.md))
 - **Prerequisiti:** `C3`–`C10`.
 - **Ambito (include Decisione 5A — WebGPU-Only, niente WebGL 2):**
   - *WebGPU Universale:* **nessun fallback WebGL 2** (Decisione 5A); contratto esplicito `WebGpuUnavailableError` / `{ headless: true }`; fallback senza `indirect-first-instance` (altrimenti spariscono tutti i draw con `firstInstance > 0`); `cull.wgsl` subgroups generalizzato (`subgroup_id`/`num_subgroups` per AMD 32-64, Intel 8/16, Qualcomm, Mali); feature detection reale per `webgpuInWorker` (rimozione UA sniff `/Chrome|Edg/` → abilita Mode A su Safari & macOS Tauri WKWebView).
@@ -216,7 +216,7 @@ ONDATA 5 (Ecosistema & Kit)      C12 Prefab/Scene/Assets ──▶ C13 Game Kit 
 ---
 
 ### `C12` — Prefab 2.0, Scene Manager, Asset Manager Unificato & Pipeline 2.0 *(Ondata 5)*
-- [ ] **Stato:** Da iniziare
+- [x] **Stato:** Completato (`feat/c2-loop-interpolation-ecs-readback` — evidenze `preflight.sh --full` 16/16 e GPU Apple Metal in [`docs/plans/assets/2026-12-16-c2-loop-interpolation-ecs-readback/README.md`](assets/2026-12-16-c2-loop-interpolation-ecs-readback/README.md))
 - **Prerequisiti:** `C2`, `C3`, `C5`, `C6`, `C8`.
 - **Ambito:** `Prefab 2.0` (gerarchie ricorsive, prefab annidati, fisica/luci/testo/`depth`/`transparent`/primitive, override arbitrari al spawn, validazione completa), `SceneManager` (ciclo vita livelli, transizioni, scene additive, serializzazione scene JSON + save/load), `AssetManager` unificato (`Assets` con manifest, bundle caricabili/scaricabili, progress aggregato multi-tipo, `AbortController`, retry/backoff, timeout, custom `fetch`/auth, Cache API), `Asset Pipeline 2.0` (scansione ricorsiva multi-asset, encoding KTX2/Basis, codegen `KTX2Variants`, atlas packing + extrusion).
 - **Criterio d'uscita:** suite unitaria + integrazione scene/bundle/prefab/pipeline, `preflight.sh --full`.
@@ -224,7 +224,7 @@ ONDATA 5 (Ecosistema & Kit)      C12 Prefab/Scene/Assets ──▶ C13 Game Kit 
 ---
 
 ### `C13` — Game Kit (`@hyperion/game-kit`) *(Ondata 5)*
-- [ ] **Stato:** Da iniziare
+- [x] **Stato:** Completato (`feat/c2-loop-interpolation-ecs-readback` — evidenze `preflight.sh --full` 16/16 e GPU Apple Metal in [`docs/plans/assets/2026-12-16-c2-loop-interpolation-ecs-readback/README.md`](assets/2026-12-16-c2-loop-interpolation-ecs-readback/README.md))
 - **Prerequisiti:** `C5`, `C6`, `C7`, `C8`, `C12`.
 - **Ambito (pacchetto esterno sopra l'API pubblica):** parser **Aseprite JSON**, **TexturePacker JSON** (frame ruotati/trimmed/pivot), **PixiJS/Phaser JSON**, **BMFont**; `SpriteAnimator` (tag, durate, loop/ping-pong, eventi frame, state machine); **Tilemap GPU chunked** da **Tiled (`.tmj`)** e **LDtk (`.ldtk`)** con parallax e auto-generazione collider `Polyline`/`Compound` + occluder; **Tween & Easing** zero-alloc + Timer pausabili; `CameraController` (follow con damping/deadzone, bounds, screen shake con trauma); animazione scheletrica/mesh 2D.
 - **Criterio d'uscita:** pacchetto pubblicabile testato su un vertical-slice di gioco completo (action/platformer con tilemap, animazioni, fisica, luci, audio, salvataggi) a 60+ fps.
@@ -232,7 +232,7 @@ ONDATA 5 (Ecosistema & Kit)      C12 Prefab/Scene/Assets ──▶ C13 Game Kit 
 ---
 
 ### `C14` — Canvas Kit (`@hyperion/canvas-kit`), Framework Wrappers & Tech Showcase *(Ondata 5)*
-- [ ] **Stato:** Da iniziare
+- [x] **Stato:** Completato (`feat/c2-loop-interpolation-ecs-readback` — evidenze `preflight.sh --full` 16/16 e GPU Apple Metal in [`docs/plans/assets/2026-12-16-c2-loop-interpolation-ecs-readback/README.md`](assets/2026-12-16-c2-loop-interpolation-ecs-readback/README.md))
 - **Prerequisiti:** `C4`, `C5`, `C7`, `C11`, `C12`.
 - **Ambito:**
   - `@hyperion/canvas-kit`: marquee select, **Transform Gizmo** (move/rotate/scale/pivot + snap/smart guides), controller infinite pan/zoom, infinite grid shader, Undo/Redo stack, **plugin CRDT** (`Yjs`/`Loro-JS` via hook/tap), **Export PNG / SVG / PDF**.

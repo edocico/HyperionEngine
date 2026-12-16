@@ -3,19 +3,16 @@
 
 use crate::ring_buffer::{Command, CommandType};
 use crate::store::HyperionStore;
-use crate::systems::{transform_and_propagate, update_bounding_radii, velocity_system};
+use crate::systems::{transform_and_propagate_with_alpha, update_bounding_radii, velocity_system};
 
 #[cfg(not(feature = "physics-2d"))]
 use crate::command_processor::process_commands;
 
 #[cfg(feature = "dev-tools")]
 pub mod debug;
-#[cfg(feature = "dev-tools")]
 pub mod snapshot;
-#[cfg(feature = "dev-tools")]
 pub mod state_hash;
 
-#[cfg(feature = "dev-tools")]
 pub use snapshot::SNAPSHOT_VERSION;
 
 /// Fixed timestep: 60 ticks per second.
@@ -33,6 +30,11 @@ pub struct Engine {
     #[cfg(feature = "physics-debug")]
     pub debug_lines: Vec<f32>,
     pub(crate) accumulator: f32,
+    pub(crate) fixed_dt: f32,
+    pub(crate) max_sub_steps: u32,
+    pub(crate) time_scale: f32,
+    pub(crate) interpolation_enabled: bool,
+    pub(crate) last_render_alpha: f32,
     pub(crate) tick_count: u64,
     pub(crate) dropped_command_bytes: u32,
     pub(crate) batch_staging: Vec<Command>,
@@ -68,6 +70,11 @@ impl Engine {
             #[cfg(feature = "physics-debug")]
             debug_lines: Vec::new(),
             accumulator: 0.0,
+            fixed_dt: FIXED_DT,
+            max_sub_steps: 10,
+            time_scale: 1.0,
+            interpolation_enabled: false,
+            last_render_alpha: 1.0,
             tick_count: 0,
             dropped_command_bytes: 0,
             batch_staging: Vec::new(),
@@ -247,20 +254,85 @@ impl Engine {
             self.listener_vel = [0.0; 3];
         }
 
-        if dt.is_finite() && dt > 0.0 {
-            self.accumulator += dt;
-            if self.accumulator > FIXED_DT * 10.0 {
-                self.accumulator = FIXED_DT * 10.0;
-            }
-            while self.accumulator >= FIXED_DT {
-                self.fixed_tick();
-                self.accumulator -= FIXED_DT;
+        let scaled_dt = if dt.is_finite() && dt > 0.0 && self.time_scale > 0.0 {
+            dt * self.time_scale
+        } else {
+            0.0
+        };
+
+        let mut ran_ticks = false;
+        let alpha: f32;
+
+        if self.fixed_dt == 0.0 {
+            // Variable-dt mode: step one frame directly using scaled_dt.
+            if scaled_dt > 0.0 {
+                self.fixed_tick_with_dt(scaled_dt);
                 self.tick_count += 1;
+                ran_ticks = true;
             }
+            self.accumulator = 0.0;
+            self.store.clear_all_interpolation_deltas();
+            alpha = 1.0;
+        } else {
+            if scaled_dt > 0.0 {
+                self.accumulator += scaled_dt;
+                let max_acc = self.fixed_dt * (self.max_sub_steps as f32);
+                if self.accumulator > max_acc {
+                    self.accumulator = max_acc;
+                }
+                let mut steps = 0u32;
+                while self.accumulator >= self.fixed_dt && steps < self.max_sub_steps {
+                    self.store.begin_fixed_tick_interpolation();
+                    self.fixed_tick_with_dt(self.fixed_dt);
+                    self.accumulator -= self.fixed_dt;
+                    self.tick_count += 1;
+                    steps += 1;
+                    ran_ticks = true;
+                }
+            }
+            alpha = if self.interpolation_enabled {
+                (self.accumulator / self.fixed_dt).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
         }
 
+        self.finalize_frame_after_ticks(alpha, ran_ticks, dt);
+    }
+
+    /// Execute `n` exact fixed ticks deterministically (always snapping `alpha = 1.0`).
+    pub fn step_ticks(&mut self, ticks: u32) {
+        #[cfg(feature = "physics-2d")]
+        {
+            self.physics.frame_collision_events.clear();
+            self.physics.frame_contact_force_events.clear();
+        }
+        let step_dt = if self.fixed_dt > 0.0 { self.fixed_dt } else { FIXED_DT };
+        for _ in 0..ticks {
+            self.store.begin_fixed_tick_interpolation();
+            self.fixed_tick_with_dt(step_dt);
+            self.tick_count += 1;
+        }
+        self.accumulator = 0.0;
+        self.store.clear_all_interpolation_deltas();
+        self.finalize_frame_after_ticks(1.0, ticks > 0, step_dt);
+    }
+
+    fn finalize_frame_after_ticks(&mut self, alpha: f32, ran_ticks: bool, raw_dt: f32) {
+        // Re-mark interpolated movers when alpha moved between fixed ticks (e.g., 120 Hz renders).
+        if self.interpolation_enabled
+            && (ran_ticks || (alpha - self.last_render_alpha).abs() > 1e-6)
+            && !self.store.interpolating_slots.is_empty()
+        {
+            for i in 0..self.store.interpolating_slots.len() {
+                let s = self.store.interpolating_slots[i] as usize;
+                self.store.dirty_tracker.mark_transform_dirty(s);
+            }
+        }
+        self.last_render_alpha = alpha;
+
         // Dirty-driven world transform computation & hierarchy propagation (0 HashMaps)
-        transform_and_propagate(&mut self.store);
+        transform_and_propagate_with_alpha(&mut self.store, alpha);
 
         // Dirty-driven bounding radius derivation
         update_bounding_radii(&mut self.store);
@@ -289,23 +361,55 @@ impl Engine {
         }
 
         self.listener_updated_this_frame = false;
-        if dt.is_finite() && dt > 0.0 {
-            self.last_update_dt = dt;
+        if raw_dt.is_finite() && raw_dt > 0.0 {
+            self.last_update_dt = raw_dt;
         }
     }
 
-    fn fixed_tick(&mut self) {
+    fn fixed_tick_with_dt(&mut self, step_dt: f32) {
         #[cfg(feature = "physics-2d")]
         {
-            crate::physics::physics_sync_pre(&mut self.store, &mut self.physics, FIXED_DT);
+            self.physics.integration_parameters.dt = step_dt;
+            crate::physics::physics_sync_pre(&mut self.store, &mut self.physics, step_dt);
             self.physics.step();
             crate::physics::physics_sync_post(&mut self.store, &self.physics);
         }
 
-        velocity_system(&mut self.store, FIXED_DT);
+        velocity_system(&mut self.store, step_dt);
 
         for (pos, &vel) in self.listener_pos.iter_mut().zip(self.listener_vel.iter()) {
-            *pos += vel * FIXED_DT;
+            *pos += vel * step_dt;
+        }
+    }
+
+    pub fn set_interpolation(&mut self, enabled: bool) {
+        self.interpolation_enabled = enabled;
+        if !enabled {
+            self.store.clear_all_interpolation_deltas();
+        }
+    }
+
+    pub fn set_fixed_timestep(&mut self, dt: f32) {
+        if dt.is_finite() && dt >= 0.0 {
+            self.fixed_dt = dt;
+            if dt == 0.0 {
+                self.accumulator = 0.0;
+                self.store.clear_all_interpolation_deltas();
+            }
+            #[cfg(feature = "physics-2d")]
+            if dt > 0.0 {
+                self.physics.integration_parameters.dt = dt;
+            }
+        }
+    }
+
+    pub fn set_max_sub_steps(&mut self, max_steps: u32) {
+        self.max_sub_steps = max_steps.max(1);
+    }
+
+    pub fn set_time_scale(&mut self, scale: f32) {
+        if scale.is_finite() && scale >= 0.0 {
+            self.time_scale = scale;
         }
     }
 
@@ -328,7 +432,11 @@ impl Engine {
     }
 
     pub fn interpolation_alpha(&self) -> f32 {
-        self.accumulator / FIXED_DT
+        if self.fixed_dt > 0.0 {
+            (self.accumulator / self.fixed_dt).clamp(0.0, 1.0)
+        } else {
+            1.0
+        }
     }
 
     pub fn listener_x(&self) -> f32 {
@@ -463,7 +571,6 @@ impl Engine {
     }
 }
 
-#[cfg(feature = "dev-tools")]
 impl Engine {
     pub fn reset(&mut self) {
         self.store = HyperionStore::new();
@@ -477,6 +584,10 @@ impl Engine {
             self.debug_lines.clear();
         }
         self.accumulator = 0.0;
+        self.fixed_dt = FIXED_DT;
+        self.max_sub_steps = 10;
+        self.time_scale = 1.0;
+        self.last_render_alpha = 1.0;
         self.tick_count = 0;
         self.dropped_command_bytes = 0;
         self.batch_staging.clear();
@@ -783,7 +894,6 @@ mod tests {
         assert_eq!(engine.ambient_light(), [1.0, 1.0, 1.0, 1.0]);
     }
 
-    #[cfg(feature = "dev-tools")]
     #[test]
     fn reset_restores_engine_level_lighting() {
         let mut engine = Engine::new();
@@ -1059,7 +1169,6 @@ mod tests {
             }
         }
 
-        #[cfg(feature = "dev-tools")]
         #[test]
         fn reset_bumps_the_generation_and_zeroes_the_count() {
             let mut e = Engine::new();
@@ -1075,7 +1184,6 @@ mod tests {
             assert_eq!(e.ids_generation(), g.wrapping_add(1));
         }
 
-        #[cfg(feature = "dev-tools")]
         #[test]
         fn snapshot_restore_bumps_the_generation_once_and_recounts() {
             let mut e = Engine::new();
@@ -1188,7 +1296,6 @@ mod tests {
             assert!(engine.store.pos[s][0] > 0.5);
         }
 
-        #[cfg(feature = "dev-tools")]
         #[test]
         fn physics_reset_clears_rapier_state() {
             let mut engine = Engine::new();
@@ -1317,7 +1424,6 @@ mod tests {
             assert!(engine.debug_lines.is_empty());
             assert!(!engine.debug_render_enabled);
 
-            #[cfg(feature = "dev-tools")]
             {
                 engine.process_commands(&[set_debug_render_cmd(true)]);
                 engine.update(FIXED_DT);
@@ -1404,5 +1510,225 @@ mod tests {
         engine.process_command_bytes(&bad_wire);
         assert_eq!(engine.dropped_command_bytes(), 12);
         assert_eq!(engine.rejected_command_count(), before + 7);
+    }
+
+    #[test]
+    fn c21_render_interpolation_120hz_and_snap_on_set_position() {
+        let mut engine = Engine::new();
+        engine.set_interpolation(true);
+        let mut vel = [0u8; 16];
+        vel[0..4].copy_from_slice(&60.0f32.to_le_bytes()); // 1 unit/tick
+        engine.process_commands(&[
+            spawn_2d_cmd(1),
+            make_pos(1, 0.0, 0.0, 0.0),
+            cmd(CommandType::SetVelocity, 1, vel),
+        ]);
+        // First fixed tick brings curr x 0 -> 1 (prev=0, curr=1). At alpha=0.0 render shows 0.0.
+        engine.update(FIXED_DT);
+        assert_eq!(engine.tick_count(), 1);
+        let slot = engine.store.slot_of(1).unwrap();
+        assert!((engine.store.model_matrix(slot)[12] - 0.0).abs() < 1e-4);
+
+        // Next half-tick (120 Hz): no tick ran, accumulator=0.5*FIXED_DT -> alpha=0.5 -> 0.5!
+        engine.update(FIXED_DT * 0.5);
+        assert_eq!(engine.tick_count(), 1);
+        assert!((engine.interpolation_alpha() - 0.5).abs() < 1e-4);
+        assert!((engine.store.model_matrix(slot)[12] - 0.5).abs() < 1e-3);
+
+        // Next full-tick: tick 2 runs (1 -> 2), accumulator=0.5*FIXED_DT -> alpha=0.5 -> 1.5!
+        engine.update(FIXED_DT);
+        assert_eq!(engine.tick_count(), 2);
+        assert!((engine.interpolation_alpha() - 0.5).abs() < 1e-4);
+        assert!((engine.store.model_matrix(slot)[12] - 1.5).abs() < 1e-3);
+
+        // SetPosition must snap prev_pos = curr_pos so half-tick does NOT smear from old pos!
+        engine.process_commands(&[make_pos(1, 100.0, 0.0, 0.0)]);
+        engine.update(0.0);
+        assert!((engine.store.model_matrix(slot)[12] - 100.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn c21_time_scale_variable_dt_max_sub_steps_and_step_ticks() {
+        let mut engine = Engine::new();
+        engine.set_time_scale(0.5);
+        engine.update(FIXED_DT);
+        assert_eq!(engine.tick_count(), 0);
+        engine.update(FIXED_DT);
+        assert_eq!(engine.tick_count(), 1);
+
+        engine.set_time_scale(1.0);
+        engine.set_max_sub_steps(2);
+        engine.update(FIXED_DT * 5.0);
+        assert_eq!(engine.tick_count(), 3); // capped at 2 sub-steps
+
+        engine.step_ticks(4);
+        assert_eq!(engine.tick_count(), 7);
+        assert_eq!(engine.interpolation_alpha(), 0.0);
+
+        // Variable-dt mode (fixed_dt = 0)
+        engine.set_fixed_timestep(0.0);
+        let mut vel = [0u8; 16];
+        vel[0..4].copy_from_slice(&10.0f32.to_le_bytes());
+        engine.process_commands(&[spawn_2d_cmd(2), cmd(CommandType::SetVelocity, 2, vel)]);
+        engine.update(0.25);
+        assert_eq!(engine.tick_count(), 8);
+        let s2 = engine.store.slot_of(2).unwrap();
+        assert!((engine.store.model_matrix(s2)[12] - 2.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn c21_shortest_arc_rotation_2d_interpolation() {
+        use std::f32::consts::PI;
+        let mut s = HyperionStore::new();
+        let slot = s.spawn(1, true).unwrap();
+        s.rot[slot][0] = PI - 0.1;
+        s.begin_fixed_tick_interpolation();
+        s.record_prev_before_move(slot);
+        s.rot[slot][0] = -PI + 0.1; // +0.2 rad across +/-PI seam!
+        let m = crate::systems::local_matrix_of_interpolated(&s, slot, 0.5);
+        let angle = m[1].atan2(m[0]);
+        assert!(angle.abs() > 3.0, "interpolated angle {angle} must cross PI instead of going through 0");
+    }
+
+    #[test]
+    fn c23_anchor_pivot_and_skew_2d_affine_matrix() {
+        use std::f32::consts::FRAC_PI_2;
+        let mut engine = Engine::new();
+        let mut anchor_p = [0u8; 16];
+        anchor_p[0..4].copy_from_slice(&1.0f32.to_le_bytes());
+        anchor_p[4..8].copy_from_slice(&0.0f32.to_le_bytes());
+        let mut rot_p = [0u8; 16];
+        rot_p[0..4].copy_from_slice(&FRAC_PI_2.to_le_bytes());
+        engine.process_commands(&[
+            spawn_2d_cmd(1),
+            cmd(CommandType::SetAnchor, 1, anchor_p),
+            cmd(CommandType::SetRotation2D, 1, rot_p),
+        ]);
+        engine.update(FIXED_DT);
+        let s1 = engine.store.slot_of(1).unwrap();
+        let m1 = engine.store.model_matrix(s1);
+        // Rotating +90deg around pivot (1, 0) translates local origin to (0, -1)
+        assert!((m1[12] - 0.0).abs() < 1e-4, "m1[12]={}", m1[12]);
+        assert!((m1[13] - (-1.0)).abs() < 1e-4, "m1[13]={}", m1[13]);
+
+        // Test 2D skew
+        let mut skew_p = [0u8; 16];
+        skew_p[0..4].copy_from_slice(&std::f32::consts::FRAC_PI_4.to_le_bytes()); // tan(pi/4) = 1.0
+        skew_p[4..8].copy_from_slice(&0.0f32.to_le_bytes());
+        engine.process_commands(&[spawn_2d_cmd(2), cmd(CommandType::SetSkew, 2, skew_p)]);
+        engine.update(FIXED_DT);
+        let s2 = engine.store.slot_of(2).unwrap();
+        let m2 = engine.store.model_matrix(s2);
+        // Col 1 x component picks up tan(kx) = 1.0
+        assert!((m2[4] - 1.0).abs() < 1e-4, "m2[4]={}", m2[4]);
+    }
+
+    #[test]
+    fn c23_hierarchy_visible_and_alpha_propagation_and_mesh_bits() {
+        let mut engine = Engine::new();
+        let mut par = [0u8; 16];
+        par[0..4].copy_from_slice(&1u32.to_le_bytes());
+        let mut alpha_half = [0u8; 16];
+        alpha_half[0..4].copy_from_slice(&0.5f32.to_le_bytes());
+        let mut mesh_p = [0u8; 16];
+        mesh_p[0..4].copy_from_slice(&7u32.to_le_bytes());
+        let mut vis_off = [0u8; 16];
+        vis_off[0] = 0;
+        let mut vis_on = [0u8; 16];
+        vis_on[0] = 1;
+
+        engine.process_commands(&[
+            spawn_2d_cmd(1),
+            spawn_2d_cmd(2),
+            cmd(CommandType::SetParent, 2, par),
+            cmd(CommandType::SetMeshHandle, 2, mesh_p),
+            cmd(CommandType::SetAlpha, 1, alpha_half),
+            cmd(CommandType::SetAlpha, 2, alpha_half),
+        ]);
+        engine.update(FIXED_DT);
+
+        let s2 = engine.store.slot_of(2).unwrap();
+        // Child effective_alpha = 0.5 * 0.5 = 0.25 -> packed in word0[16..31], mesh 7 in word0[0..15]
+        let word0 = engine.store.gpu_render_meta()[s2 * 2];
+        assert_eq!(word0 & 0xFFFF, 7);
+        let decoded_alpha = 1.0 - (((word0 >> 16) & 0xFFFF) as f32) / 65535.0;
+        assert!((decoded_alpha - 0.25).abs() < 1e-3, "decoded_alpha={decoded_alpha}");
+        assert!(engine.store.is_transparent(s2));
+
+        // Hide parent -> hides child too; re-show parent -> child visible again
+        engine.process_commands(&[cmd(CommandType::SetVisible, 1, vis_off)]);
+        engine.update(FIXED_DT);
+        assert!(engine.store.is_hidden(engine.store.slot_of(1).unwrap()));
+        assert!(engine.store.is_hidden(engine.store.slot_of(2).unwrap()));
+
+        // Explicitly hide child locally while parent is hidden, then show parent: child stays hidden
+        engine.process_commands(&[
+            cmd(CommandType::SetVisible, 2, vis_off),
+            cmd(CommandType::SetVisible, 1, vis_on),
+        ]);
+        engine.update(FIXED_DT);
+        assert!(!engine.store.is_hidden(engine.store.slot_of(1).unwrap()));
+        assert!(engine.store.is_hidden(engine.store.slot_of(2).unwrap()));
+
+        // Show child and restore alpha=1.0 -> returns to opaque
+        let mut alpha_one = [0u8; 16];
+        alpha_one[0..4].copy_from_slice(&1.0f32.to_le_bytes());
+        engine.process_commands(&[
+            cmd(CommandType::SetVisible, 2, vis_on),
+            cmd(CommandType::SetAlpha, 1, alpha_one),
+            cmd(CommandType::SetAlpha, 2, alpha_one),
+        ]);
+        engine.update(FIXED_DT);
+        let s2_after = engine.store.slot_of(2).unwrap();
+        assert!(!engine.store.is_hidden(s2_after));
+        assert!(!engine.store.is_transparent(s2_after));
+    }
+
+    #[test]
+    fn c23_despawn_recursive_and_unparent_keep_world() {
+        let mut engine = Engine::new();
+        let mut p1 = [0u8; 16];
+        p1[0..4].copy_from_slice(&1u32.to_le_bytes());
+        let mut p2 = [0u8; 16];
+        p2[0..4].copy_from_slice(&2u32.to_le_bytes());
+        let mut pos1 = [0u8; 16];
+        pos1[0..4].copy_from_slice(&10.0f32.to_le_bytes());
+        pos1[4..8].copy_from_slice(&5.0f32.to_le_bytes());
+        let mut pos2 = [0u8; 16];
+        pos2[0..4].copy_from_slice(&3.0f32.to_le_bytes());
+        pos2[4..8].copy_from_slice(&(-2.0f32).to_le_bytes());
+
+        engine.process_commands(&[
+            spawn_2d_cmd(1),
+            spawn_2d_cmd(2),
+            spawn_2d_cmd(3),
+            spawn_2d_cmd(99),
+            cmd(CommandType::SetPosition, 1, pos1),
+            cmd(CommandType::SetPosition, 2, pos2),
+            cmd(CommandType::SetParent, 2, p1),
+            cmd(CommandType::SetParent, 3, p2),
+        ]);
+        engine.update(FIXED_DT);
+        let s2 = engine.store.slot_of(2).unwrap();
+        let before_world = engine.store.model_matrix(s2);
+        assert!((before_world[12] - 13.0).abs() < 1e-4);
+        assert!((before_world[13] - 3.0).abs() < 1e-4);
+
+        engine.process_commands(&[cmd(CommandType::UnparentKeepWorld, 2, [0; 16])]);
+        engine.update(FIXED_DT);
+        let s2_u = engine.store.slot_of(2).unwrap();
+        assert_eq!(engine.store.parent_ext[s2_u], crate::store::NO_LINK);
+        assert!((engine.store.pos[s2_u][0] - 13.0).abs() < 1e-4);
+        assert!((engine.store.pos[s2_u][1] - 3.0).abs() < 1e-4);
+        assert!((engine.store.model_matrix(s2_u)[12] - 13.0).abs() < 1e-4);
+
+        // DespawnRecursive on 2 removes 2 and grandchild 3, leaving 1 and 99 intact
+        engine.process_commands(&[cmd(CommandType::DespawnRecursive, 2, [0; 16])]);
+        engine.update(FIXED_DT);
+        assert!(engine.store.slot_of(2).is_none());
+        assert!(engine.store.slot_of(3).is_none());
+        assert!(engine.store.slot_of(1).is_some());
+        assert!(engine.store.slot_of(99).is_some());
+        assert_eq!(engine.store.len(), 2);
     }
 }

@@ -127,6 +127,7 @@ describe('checkOversize (end-to-end model)', () => {
       spawned.push(rec);
       const h = {
         position: () => h,
+        depth: () => h,
         rotation: () => h,
         scale: () => h,
         receivesLight: () => h,

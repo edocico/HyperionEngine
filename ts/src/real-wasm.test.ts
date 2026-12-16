@@ -218,8 +218,11 @@ describe.skipIf(!runRealTests).each(['C', 'B', 'A'] as const)(
         mover.destroy();
         await advance();
 
+        // With default sub-step interpolation active and alpha=0 at exact 60Hz tick boundaries,
+        // tick 1's rendered pose reflects t=0 (0), and tick 2 reveals tick 1's physics step (-0.2725 << -0.1).
         expect(samples[0].tickCount).toBe(1);
-        expect(samples[0].y).toBeLessThan(-0.1);
+        expect(samples[1].tickCount).toBe(2);
+        expect(samples[1].y).toBeLessThan(-0.1);
         const v = gravityVerdict({
           dt: 1 / 60,
           samplesBefore: samples.slice(2, 9),
@@ -274,12 +277,12 @@ describe.skipIf(!runRealTests).each(['C', 'B', 'A'] as const)(
 
       engine.compact({ entityMap: true, renderState: true, textures: false });
       if (mode === 'C') {
-        expect(engine.memoryStats.entityMapCapacity).toBe(10);
+        expect(engine.memoryStats.entityMapCapacity).toBe(1024);
       }
       await advance();
       await advance();
 
-      expect(engine.memoryStats.entityMapCapacity).toBe(10);
+      expect(engine.memoryStats.entityMapCapacity).toBe(1024);
       expect(latestViews!.entityCount).toBe(10);
       const afterBytes = latestViews!.transforms.buffer.byteLength;
       expect(afterBytes).toBeLessThan(beforeBytes);

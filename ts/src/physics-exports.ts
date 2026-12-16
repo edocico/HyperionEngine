@@ -40,6 +40,12 @@ export const CORE_WASM_EXPORTS: readonly PhysicsExportSpec[] = [
   { name: 'engine_rejected_command_count', arity: 0 },
   { name: 'engine_update', arity: 1 },
   { name: 'engine_tick_count', arity: 0 },
+  { name: 'engine_interpolation_alpha', arity: 0 },
+  { name: 'engine_set_interpolation', arity: 1 },
+  { name: 'engine_set_fixed_timestep', arity: 1 },
+  { name: 'engine_set_max_sub_steps', arity: 1 },
+  { name: 'engine_set_time_scale', arity: 1 },
+  { name: 'engine_step_ticks', arity: 1 },
   { name: 'engine_gpu_transforms_ptr', arity: 0 },
   { name: 'engine_gpu_transforms_f32_len', arity: 0 },
   { name: 'engine_gpu_bounds_ptr', arity: 0 },
@@ -53,6 +59,7 @@ export const CORE_WASM_EXPORTS: readonly PhysicsExportSpec[] = [
   { name: 'engine_gpu_prim_params_f32_len', arity: 0 },
   { name: 'engine_gpu_entity_ids_ptr', arity: 0 },
   { name: 'engine_gpu_entity_ids_len', arity: 0 },
+  { name: 'engine_slot_of', arity: 1 },
   { name: 'engine_gpu_transparent_count', arity: 0 },
   { name: 'engine_gpu_entity_ids_generation', arity: 0 },
   { name: 'engine_gpu_light_slots_ptr', arity: 0 },
@@ -79,6 +86,13 @@ export const CORE_WASM_EXPORTS: readonly PhysicsExportSpec[] = [
   { name: 'engine_ambient_b', arity: 0 },
   { name: 'engine_ambient_intensity', arity: 0 },
   { name: 'engine_lighting_backend', arity: 0 },
+  { name: 'engine_reset', arity: 0 },
+  { name: 'engine_snapshot_create', arity: 0 },
+  { name: 'engine_snapshot_ptr', arity: 0 },
+  { name: 'engine_snapshot_len', arity: 0 },
+  { name: 'engine_snapshot_alloc', arity: 1 },
+  { name: 'engine_snapshot_restore', arity: 1 },
+  { name: 'engine_state_hash', arity: 0 },
 ];
 
 export const HANDLE_BOUND_WASM_EXPORTS: readonly PhysicsExportSpec[] = [
@@ -90,6 +104,12 @@ export const HANDLE_BOUND_WASM_EXPORTS: readonly PhysicsExportSpec[] = [
   { name: 'engine_rejected_command_count', arity: 0 },
   { name: 'engine_update', arity: 1 },
   { name: 'engine_tick_count', arity: 0 },
+  { name: 'engine_interpolation_alpha', arity: 0 },
+  { name: 'engine_set_interpolation', arity: 1 },
+  { name: 'engine_set_fixed_timestep', arity: 1 },
+  { name: 'engine_set_max_sub_steps', arity: 1 },
+  { name: 'engine_set_time_scale', arity: 1 },
+  { name: 'engine_step_ticks', arity: 1 },
   { name: 'engine_gpu_transforms_ptr', arity: 0 },
   { name: 'engine_gpu_transforms_f32_len', arity: 0 },
   { name: 'engine_gpu_bounds_ptr', arity: 0 },
@@ -103,6 +123,7 @@ export const HANDLE_BOUND_WASM_EXPORTS: readonly PhysicsExportSpec[] = [
   { name: 'engine_gpu_prim_params_f32_len', arity: 0 },
   { name: 'engine_gpu_entity_ids_ptr', arity: 0 },
   { name: 'engine_gpu_entity_ids_len', arity: 0 },
+  { name: 'engine_slot_of', arity: 1 },
   { name: 'engine_gpu_transparent_count', arity: 0 },
   { name: 'engine_gpu_entity_ids_generation', arity: 0 },
   { name: 'engine_gpu_light_slots_ptr', arity: 0 },
@@ -159,5 +180,5 @@ export const HANDLE_BOUND_WASM_EXPORTS: readonly PhysicsExportSpec[] = [
   { name: 'engine_state_hash', arity: 0 },
 ];
 
-export const DEV_TOOLS_EXPORT = 'engine_state_hash';
+export const DEV_TOOLS_EXPORT = 'engine_debug_entity_count';
 export const PHYSICS_DEBUG_EXPORT = 'engine_physics_debug_ptr';

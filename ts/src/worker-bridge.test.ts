@@ -2350,4 +2350,162 @@ describe('P8b Mode A RenderWorker Command Channel, SAB growth, RPC lifecycle, an
     expect(ecsA.postMessage.mock.calls.filter((c) => (c[0] as { type: string }).type === 'tick')).toHaveLength(2);
     bA.destroy();
   });
+
+  it('forwards C2.1 loopConfig, stepTicks, interpolationAlpha, and on-demand renderMode across Modes A, B, and C', async () => {
+    vi.stubGlobal('Worker', FakeWorker);
+    vi.stubGlobal('MessageChannel', FakeChannel);
+    vi.stubGlobal('crossOriginIsolated', true);
+    vi.stubGlobal('window', { devicePixelRatio: 1 });
+
+    // Mode B
+    FakeWorker.all = [];
+    const bB = createWorkerBridge({
+      loopConfig: { fixedTimestep: 1 / 120, maxSubSteps: 6, timeScale: 0.5, interpolation: true },
+    });
+    const wB = FakeWorker.all[0];
+    const initB = wB.postMessage.mock.calls.find((c) => (c[0] as { type: string }).type === 'init')?.[0] as Record<string, unknown>;
+    expect(initB.loopConfig).toEqual({ fixedTimestep: 1 / 120, maxSubSteps: 6, timeScale: 0.5, interpolation: true });
+    bB.setLoopConfig?.({ timeScale: 2 });
+    expect(wB.postMessage).toHaveBeenCalledWith({ type: 'loop-config', config: { timeScale: 2 } });
+    bB.stepTicks?.(4);
+    const stepMsgB = wB.postMessage.mock.calls.find((c) => (c[0] as { type: string }).type === 'step-ticks')?.[0] as Record<string, unknown>;
+    expect(stepMsgB.ticks).toBe(4);
+    wB.deliver({ type: 'tick-done', seq: stepMsgB.seq, tickCount: 4, interpolationAlpha: 0.375 });
+    expect(bB.interpolationAlpha).toBeCloseTo(0.375, 5);
+    bB.destroy();
+
+    // Mode A on-demand + heartbeat supervisor expectation
+    vi.useFakeTimers();
+    try {
+      FakeWorker.all = [];
+      const canvas = {
+        clientWidth: 800,
+        clientHeight: 600,
+        transferControlToOffscreen: () => ({}),
+      } as unknown as HTMLCanvasElement;
+      const timeouts: number[] = [];
+      const bA = createFullIsolationBridge(canvas, {
+        renderMode: 'on-demand',
+        loopConfig: { fixedTimestep: 0, interpolation: false },
+        onWorkerTimeout: (id) => timeouts.push(id),
+      });
+      const ecsA = FakeWorker.all.find((w) => w.url.href.includes('engine-worker'))!;
+      const renderA = FakeWorker.all.find((w) => w.url.href.includes('render-worker'))!;
+
+      const initA = ecsA.postMessage.mock.calls.find((c) => (c[0] as { type: string }).type === 'init')?.[0] as Record<string, unknown>;
+      expect(initA.loopConfig).toEqual({ fixedTimestep: 0, interpolation: false });
+
+      ecsA.deliver({ type: 'ready', features: { physics2d: false, compiled: true } });
+      renderA.deliver({ type: 'prepared', gpuProfilingSupported: false });
+      expect(renderA.postMessage).toHaveBeenCalledWith({ type: 'set-render-mode', mode: 'on-demand' });
+
+      // Advance supervisor >3s without RenderWorker RAF frames: Worker 2 must NOT timeout while on-demand
+      vi.advanceTimersByTime(5000);
+      expect(timeouts).not.toContain(2);
+
+      bA.requestRender?.();
+      expect(renderA.postMessage).toHaveBeenCalledWith({ type: 'request-render' });
+      bA.setRenderMode?.('continuous');
+      expect(renderA.postMessage).toHaveBeenCalledWith({ type: 'set-render-mode', mode: 'continuous' });
+
+      bA.stepTicks?.(3);
+      const stepMsgA = ecsA.postMessage.mock.calls.find((c) => (c[0] as { type: string }).type === 'step-ticks')?.[0] as Record<string, unknown>;
+      expect(stepMsgA.ticks).toBe(3);
+      ecsA.deliver({ type: 'tick-done', seq: stepMsgA.seq, tickCount: 3, interpolationAlpha: 0.75 });
+      expect(bA.interpolationAlpha).toBeCloseTo(0.75, 5);
+      bA.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // Mode C
+    const glue = fakeWasmModule(1);
+    const setFixed = vi.fn();
+    const setMaxSub = vi.fn();
+    const setScale = vi.fn();
+    const setInterp = vi.fn();
+    const stepWasm = vi.fn();
+    (glue as Record<string, unknown>).engine_set_fixed_timestep = setFixed;
+    (glue as Record<string, unknown>).engine_set_max_sub_steps = setMaxSub;
+    (glue as Record<string, unknown>).engine_set_time_scale = setScale;
+    (glue as Record<string, unknown>).engine_set_interpolation = setInterp;
+    (glue as Record<string, unknown>).engine_step_ticks = stepWasm;
+    (glue as Record<string, unknown>).engine_interpolation_alpha = () => 0.25;
+
+    const bC = await createDirectBridge(async () => ({ glue, output: {} }), {
+      loopConfig: { fixedTimestep: 1 / 120, maxSubSteps: 8, timeScale: 0.5, interpolation: true },
+    });
+    expect(setFixed).toHaveBeenCalledWith(1 / 120);
+    expect(setMaxSub).toHaveBeenCalledWith(8);
+    expect(setScale).toHaveBeenCalledWith(0.5);
+    expect(setInterp).toHaveBeenCalledWith(1);
+
+    bC.stepTicks?.(2);
+    expect(stepWasm).toHaveBeenCalledWith(2);
+    expect(bC.interpolationAlpha).toBeCloseTo(0.25, 5);
+    bC.destroy();
+  });
+
+  it('C2.2: reset(), snapshotCreate(), and snapshotRestore() work across Modes A, B, and C', async () => {
+    vi.stubGlobal('Worker', FakeWorker);
+    vi.stubGlobal('MessageChannel', FakeChannel);
+    vi.stubGlobal('crossOriginIsolated', true);
+    vi.stubGlobal('window', { devicePixelRatio: 1 });
+
+    // Mode B
+    FakeWorker.all = [];
+    const bB = createWorkerBridge();
+    const wB = FakeWorker.all[0];
+    const pResetB = bB.reset!();
+    const resetMsgB = wB.postMessage.mock.calls.find((c) => (c[0] as { type: string }).type === 'reset')![0] as { requestId: number };
+    wB.deliver({ type: 'reset-done', requestId: resetMsgB.requestId });
+    await pResetB;
+
+    const pCreateB = bB.snapshotCreate!();
+    const createMsgB = wB.postMessage.mock.calls.find((c) => (c[0] as { type: string }).type === 'snapshot-create')![0] as { requestId: number };
+    wB.deliver({
+      type: 'snapshot-create-result',
+      requestId: createMsgB.requestId,
+      ok: true,
+      data: new Uint8Array([9, 8, 7]).buffer,
+      entityIds: [0, 2],
+    });
+    const snapB = await pCreateB;
+    expect(snapB?.wasmBytes).toEqual(new Uint8Array([9, 8, 7]));
+    expect(snapB?.entityIds).toEqual([0, 2]);
+
+    const pRestoreB = bB.snapshotRestore!(new Uint8Array([9, 8, 7]));
+    const restoreMsgB = wB.postMessage.mock.calls.find((c) => (c[0] as { type: string }).type === 'snapshot-restore')![0] as { requestId: number };
+    wB.deliver({ type: 'snapshot-restore-result', requestId: restoreMsgB.requestId, ok: true, entityIds: [0, 2] });
+    expect(await pRestoreB).toEqual({ ok: true, entityIds: [0, 2] });
+    bB.destroy();
+
+    // Mode A
+    FakeWorker.all = [];
+    const canvas = { clientWidth: 800, clientHeight: 600, transferControlToOffscreen: () => ({}) } as unknown as HTMLCanvasElement;
+    const bA = createFullIsolationBridge(canvas);
+    const ecsA = FakeWorker.all.find((w) => w.url.href.includes('engine-worker'))!;
+    const pResetA = bA.reset!();
+    const resetMsgA = ecsA.postMessage.mock.calls.find((c) => (c[0] as { type: string }).type === 'reset')![0] as { requestId: number };
+    ecsA.deliver({ type: 'reset-done', requestId: resetMsgA.requestId });
+    await pResetA;
+    bA.destroy();
+
+    // Mode C
+    const glue = fakeWasmModule(1);
+    const resetWasm = vi.fn();
+    const restoreWasm = vi.fn(() => true);
+    (glue as Record<string, unknown>).engine_reset = resetWasm;
+    (glue as Record<string, unknown>).snapshotCreate = () => new Uint8Array([5, 6]);
+    (glue as Record<string, unknown>).snapshotRestore = restoreWasm;
+    const bC = await createDirectBridge(async () => ({ glue, output: {} }));
+    await bC.reset!();
+    expect(resetWasm).toHaveBeenCalledTimes(1);
+    const snapC = await bC.snapshotCreate!();
+    expect(snapC?.wasmBytes).toEqual(new Uint8Array([5, 6]));
+    const resC = await bC.snapshotRestore!(new Uint8Array([5, 6]));
+    expect(resC.ok).toBe(true);
+    expect(restoreWasm).toHaveBeenCalledWith(new Uint8Array([5, 6]));
+    bC.destroy();
+  });
 });

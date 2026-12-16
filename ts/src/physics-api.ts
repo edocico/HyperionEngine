@@ -454,6 +454,18 @@ export class PhysicsAPI {
     this._sensorExit.delete(entityId);
   }
 
+  /** @internal Clear runtime physics state & sensor subscriptions on engine clear/reset without destroying ports. */
+  _clear(clearListeners: boolean): void {
+    this._characterStates = new Uint32Array(0);
+    this._sensorEnter.clear();
+    this._sensorExit.clear();
+    if (clearListeners) {
+      this._startCbs.length = 0;
+      this._endCbs.length = 0;
+      this._forceCbs.length = 0;
+    }
+  }
+
   destroy(): void {
     this._destroyed = true;
     this._port = null;

@@ -79,7 +79,7 @@ fn boxshadow_shade(in: VertexOutput) -> vec4f {
 
     let localPos = (in.uv - 0.5) * vec2f(rectW + blur * 4.0, rectH + blur * 4.0);
     let alpha = boxshadow_box2d(localPos, vec2f(rectW, rectH), cornerRadius, blur);
-    return vec4f(colorR, colorG, colorB, colorA * alpha);
+    return vec4f(colorR, colorG, colorB, colorA * alpha * entityAlpha(in.entityIdx));
 }
 
 fn boxshadow_fs(in: VertexOutput) -> vec4f {

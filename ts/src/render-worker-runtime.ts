@@ -18,7 +18,7 @@ import {
 } from './render-worker-protocol';
 import { HEARTBEAT_W2_OFFSET } from './ring-buffer';
 import { snapshotTextureState, takeFetchedErrorBytes } from './texture-manager';
-import type { PostProcessingOptions, TextureHandle, TextureInfo } from './types';
+import type { PostProcessingOptions, RenderMode, TextureHandle, TextureInfo } from './types';
 import { collectRecyclableWorkerBuffers, type WorkerRenderState } from './worker-render-state';
 
 export type { RenderWorkerInMessage, RenderWorkerOutMessage };
@@ -111,6 +111,7 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
   let lastFrameTimeMs: number | null = null;
   let deviceLost = false;
   let paused = false;
+  let renderMode: RenderMode = 'continuous';
   let shutDown = false;
   let loopStarted = false;
   let pendingRafId: number | null = null;
@@ -281,7 +282,9 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
     const dt = Number.isFinite(rawDt) ? Math.min(0.1, Math.max(0, rawDt)) : 1 / 60;
 
     drawFrame(dt);
-    scheduleNextFrame();
+    if (renderMode === 'continuous') {
+      scheduleNextFrame();
+    }
   }
 
   function applySelectionOp(op: 'select' | 'deselect' | 'clear', entityId?: number): void {
@@ -612,6 +615,9 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
               if (recyclable.length > 0 && typeof msg.ecsPort.postMessage === 'function') {
                 msg.ecsPort.postMessage({ type: 'recycle', buffers: recyclable }, recyclable);
               }
+              if (renderMode === 'on-demand' && loopStarted) {
+                scheduleNextFrame();
+              }
             } else if (e.data && e.data.type === 'compact-shadow') {
               shadow.compact(e.data.liveCount, e.data.aggressive === true);
             }
@@ -670,12 +676,17 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
           // Repaint once with dt = 0 while paused because resizing clears the swapchain.
           if (paused && !deviceLost && !shutDown && renderer && shadow.hasReceivedFrame) {
             drawFrame(0);
+          } else if (renderMode === 'on-demand' && loopStarted) {
+            scheduleNextFrame();
           }
           return Promise.resolve();
         }
         case 'camera-update': {
           remoteCamera.viewProjection.set(msg.viewProjection);
           hasRemoteCamera = true;
+          if (renderMode === 'on-demand' && loopStarted) {
+            scheduleNextFrame();
+          }
           return Promise.resolve();
         }
         case 'lighting-quality': {
@@ -779,6 +790,9 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
               });
             }
           }
+          if (renderMode === 'on-demand' && loopStarted) {
+            scheduleNextFrame();
+          }
           return Promise.resolve();
         }
         case 'recompile-shader': {
@@ -825,7 +839,22 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
           if (paused) {
             lastFrameTimeMs = null;
             stopLoop();
-          } else if (loopStarted) {
+          } else if (loopStarted && renderMode === 'continuous') {
+            scheduleNextFrame();
+          }
+          return Promise.resolve();
+        }
+        case 'set-render-mode': {
+          renderMode = msg.mode;
+          if (renderMode === 'continuous' && loopStarted && !paused && pendingRafId === null) {
+            scheduleNextFrame();
+          }
+          return Promise.resolve();
+        }
+        case 'request-render': {
+          if (paused && !deviceLost && !shutDown && renderer && shadow.hasReceivedFrame) {
+            drawFrame(0);
+          } else if (loopStarted && !paused && !deviceLost && !shutDown) {
             scheduleNextFrame();
           }
           return Promise.resolve();

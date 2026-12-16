@@ -55,7 +55,7 @@ fn gradient_shade(in: VertexOutput) -> vec4f {
     }
 
     let s = clamp((t - stop0Pos) / max(stop1Pos - stop0Pos, 0.001), 0.0, 1.0);
-    return vec4f(mix(stop0, stop1, s), mix(a0, a1, s));
+    return vec4f(mix(stop0, stop1, s), mix(a0, a1, s) * entityAlpha(in.entityIdx));
 }
 
 fn gradient_fs(in: VertexOutput) -> vec4f {

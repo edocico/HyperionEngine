@@ -123,4 +123,33 @@ describe('EntityIdAllocator', () => {
     expect(ids.advance(3, 12)).toEqual([1]);
     expect([ids.allocate('raw'), ids.allocate('raw')]).toEqual([4, 1]);
   });
+
+  it('C2.2: supports eager reusePolicy, reset(), and resyncLive()', () => {
+    const ids = new EntityIdAllocator(100, 'eager');
+    const a = ids.allocate('handle');
+    const b = ids.allocate('raw');
+    expect([a, b]).toEqual([0, 1]);
+    expect(ids.willReuseNext).toBe(false);
+
+    ids.free(a);
+    ids.written(a, 1);
+    ids.advance(1, 5);
+    expect(ids.advance(1, 6)).toEqual([0]);
+    expect(ids.willReuseNext).toBe(true);
+    // In eager mode, pool ID 0 is reused immediately before climbing to 2
+    expect(ids.allocate('handle')).toBe(0);
+    expect(ids.willReuseNext).toBe(false);
+    expect(ids.allocate('handle')).toBe(2);
+
+    ids.resyncLive([10, 42], 'handle');
+    expect(ids.isLive(0)).toBe(false);
+    expect(ids.isLive(10)).toBe(true);
+    expect(ids.isLive(42)).toBe(true);
+    expect(ids.ownerOf(42)).toBe('handle');
+    expect(ids.allocate('raw')).toBe(43);
+
+    ids.reset();
+    expect(ids.isLive(10)).toBe(false);
+    expect(ids.allocate('handle')).toBe(0);
+  });
 });

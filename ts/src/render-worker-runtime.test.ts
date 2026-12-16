@@ -1650,4 +1650,86 @@ describe('createRenderWorkerRuntime (Step 10)', () => {
     rafQueue.shift()?.(32);
     expect(camSeen[1]).toBe(2.5);
   });
+
+  it('C2.1: renders only when dirty in on-demand mode and resumes auto-RAF when switched to continuous', async () => {
+    const rafQueue: FrameRequestCallback[] = [];
+    const renderSpy = vi.fn();
+    const mockRenderer = {
+      render: renderSpy,
+      resize: vi.fn(),
+      setLightingQuality: vi.fn(),
+      setPostProcessing: vi.fn(),
+      particleSystem: { update: vi.fn(), forgetEntity: vi.fn(), destroy: vi.fn() },
+      textureManager: { getTierUtilization: () => [], getLayerCount: () => 1, getAllocatedLayers: () => 1, getOverflowLayerCount: () => 0, getOverflowAllocatedLayers: () => 0, compressedFormat: null },
+      device: { addEventListener: vi.fn(), removeEventListener: vi.fn(), destroy: vi.fn() },
+      destroy: vi.fn(),
+    } as unknown as Renderer;
+
+    const runtime = createRenderWorkerRuntime({
+      post: vi.fn(),
+      acquireDevice: async () => ({
+        adapter: {} as GPUAdapter,
+        device: mockRenderer.device as unknown as GPUDevice,
+        compressedFormat: null,
+        useSubgroups: false,
+        hasSubgroupId: false,
+        timestampSupported: false,
+      }),
+      createRenderer: async () => mockRenderer,
+      requestFrame: (cb) => {
+        rafQueue.push(cb);
+        return rafQueue.length;
+      },
+      cancelFrame: () => {},
+    });
+
+    const ecsPort = { onmessage: null as ((ev: any) => void) | null, postMessage: vi.fn() };
+    await runtime.onMessage({ type: 'set-render-mode', mode: 'on-demand' });
+    await runtime.onMessage({ type: 'prepare' });
+    await runtime.onMessage({
+      type: 'attach-canvas',
+      canvas: { width: 400, height: 300 } as unknown as OffscreenCanvas,
+      width: 400,
+      height: 300,
+      ecsPort: ecsPort as unknown as MessagePort,
+    });
+
+    // Initial RAF scheduled once; running it does NOT auto-rearm RAF
+    expect(rafQueue).toHaveLength(1);
+    rafQueue.shift()?.(16);
+    expect(rafQueue).toHaveLength(0);
+
+    // request-render schedules 1 coalesced RAF
+    await runtime.onMessage({ type: 'request-render' });
+    await runtime.onMessage({ type: 'request-render' });
+    expect(rafQueue).toHaveLength(1);
+    rafQueue.shift()?.(32);
+    expect(rafQueue).toHaveLength(0);
+
+    // ECS frame triggers 1 RAF
+    ecsPort.onmessage?.({
+      data: {
+        renderState: {
+          kind: 'full', entityCount: 1, tickSeq: 1,
+          transforms: new Float32Array(16).buffer,
+          bounds: new Float32Array(4).buffer,
+          renderMeta: new Uint32Array(2).buffer,
+          texIndices: new Uint32Array(1).buffer,
+          primParams: new Float32Array(8).buffer,
+          entityIds: new Uint32Array([1]).buffer,
+          listenerX: 0, listenerY: 0, listenerZ: 0,
+          ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0,
+          transparentCount: 0, entityIdsGeneration: 1,
+        },
+      },
+    });
+    expect(rafQueue).toHaveLength(1);
+    rafQueue.shift()?.(48);
+    expect(renderSpy).toHaveBeenCalledTimes(1);
+    expect(rafQueue).toHaveLength(0);
+
+    // Switching back to continuous rearms RAF immediately
+    await runtime.onMessage({ type: 'set-render-mode', mode: 'continuous' });
+    expect(rafQueue).toHaveLength(1);
+  });
 });

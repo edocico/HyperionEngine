@@ -258,6 +258,7 @@ describe('edgePopVerdict', () => {
 interface FakeHandle {
   destroyed: boolean;
   position(): FakeHandle;
+  depth(): FakeHandle;
   rotation(): FakeHandle;
   scale(): FakeHandle;
   castsShadow(): FakeHandle;
@@ -286,6 +287,7 @@ function fakeEngine(
     const h: FakeHandle = {
       destroyed: false,
       position: () => h,
+      depth: () => h,
       rotation: () => h,
       scale: () => h,
       castsShadow: () => h,

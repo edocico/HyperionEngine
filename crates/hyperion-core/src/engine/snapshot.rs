@@ -5,13 +5,13 @@ use std::collections::HashMap;
 use crate::components::*;
 use crate::engine::Engine;
 use crate::store::{
-    FLAG_ACTIVE, FLAG_BOUNDS_OVERRIDE, FLAG_HAS_DEPTH, FLAG_HAS_LIGHT_FLAGS, FLAG_IS_2D,
-    HyperionStore, NO_LINK,
+    FLAG_ACTIVE, FLAG_BOUNDS_OVERRIDE, FLAG_EXPLICIT_TRANSPARENT, FLAG_HAS_DEPTH,
+    FLAG_HAS_LIGHT_FLAGS, FLAG_IS_2D, FLAG_LOCAL_HIDDEN, HyperionStore, NO_LINK,
 };
 
-/// Snapshot format version written by `snapshot_create` (`P3`: HSNP v4).
-/// v1, v2, and v3 snapshots remain readable on restore.
-pub const SNAPSHOT_VERSION: u32 = 4;
+/// Snapshot format version written by `snapshot_create` (`C2.3`: HSNP v5).
+/// v1, v2, v3, and v4 snapshots remain readable on restore.
+pub const SNAPSHOT_VERSION: u32 = 5;
 
 struct ParsedEntity {
     pos: [f32; 3],
@@ -33,6 +33,11 @@ struct ParsedEntity {
     light_flags: Option<u32>,
     hidden: bool,
     bounds_override: bool,
+    pivot: [f32; 2],
+    skew: [f32; 2],
+    local_alpha: f32,
+    local_hidden: bool,
+    explicit_transparent: bool,
 }
 
 impl Engine {
@@ -203,6 +208,39 @@ impl Engine {
             // bit 21: BoundsOverride (0 B, P3)
             if self.store.is_bounds_override(s) {
                 mask |= 1 << 21;
+            }
+
+            // bit 22: Pivot (8 B, v5)
+            let pv = self.store.pivot[s];
+            if pv[0] != 0.0 || pv[1] != 0.0 {
+                mask |= 1 << 22;
+                buf.extend_from_slice(&pv[0].to_le_bytes());
+                buf.extend_from_slice(&pv[1].to_le_bytes());
+            }
+
+            // bit 23: Skew (8 B, v5)
+            let sk = self.store.skew[s];
+            if sk[0] != 0.0 || sk[1] != 0.0 {
+                mask |= 1 << 23;
+                buf.extend_from_slice(&sk[0].to_le_bytes());
+                buf.extend_from_slice(&sk[1].to_le_bytes());
+            }
+
+            // bit 24: LocalAlpha (4 B, v5)
+            let la = self.store.local_alpha[s];
+            if la != 1.0 {
+                mask |= 1 << 24;
+                buf.extend_from_slice(&la.to_le_bytes());
+            }
+
+            // bit 25: LocalHidden flag (0 B, v5)
+            if self.store.is_local_hidden(s) {
+                mask |= 1 << 25;
+            }
+
+            // bit 26: ExplicitTransparent flag (0 B, v5)
+            if self.store.is_explicit_transparent(s) {
+                mask |= 1 << 26;
             }
 
             buf[mask_offset..mask_offset + 4].copy_from_slice(&mask.to_le_bytes());
@@ -468,6 +506,45 @@ impl Engine {
                 false
             };
             let bounds_override = mask & (1 << 21) != 0;
+            let pivot = if mask & (1 << 22) != 0 {
+                let x = read_pod!(f32);
+                let y = read_pod!(f32);
+                if !x.is_finite() || !y.is_finite() {
+                    return false;
+                }
+                [x, y]
+            } else {
+                [0.0, 0.0]
+            };
+            let skew = if mask & (1 << 23) != 0 {
+                let x = read_pod!(f32);
+                let y = read_pod!(f32);
+                if !x.is_finite() || !y.is_finite() {
+                    return false;
+                }
+                [x, y]
+            } else {
+                [0.0, 0.0]
+            };
+            let local_alpha = if mask & (1 << 24) != 0 {
+                let a = read_pod!(f32);
+                if !a.is_finite() || a < 0.0 {
+                    return false;
+                }
+                a.clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let local_hidden = if version >= 5 {
+                mask & (1 << 25) != 0
+            } else {
+                hidden
+            };
+            let explicit_transparent = if version >= 5 {
+                mask & (1 << 26) != 0
+            } else {
+                transparent
+            };
 
             let (pos, rot, scale, is_2d) = if let Some(t2d) = transform_2d {
                 (
@@ -502,6 +579,11 @@ impl Engine {
                     light_flags,
                     hidden,
                     bounds_override,
+                    pivot,
+                    skew,
+                    local_alpha,
+                    local_hidden,
+                    explicit_transparent,
                 },
             );
         }
@@ -533,10 +615,19 @@ impl Engine {
             if rec.light_flags.is_some() {
                 flags |= FLAG_HAS_LIGHT_FLAGS;
             }
+            if rec.local_hidden {
+                flags |= FLAG_LOCAL_HIDDEN;
+            }
+            if rec.explicit_transparent {
+                flags |= FLAG_EXPLICIT_TRANSPARENT;
+            }
             new_store.flags[slot] = flags;
             new_store.pos[slot] = rec.pos;
             new_store.rot[slot] = rec.rot;
             new_store.scale[slot] = rec.scale;
+            new_store.pivot[slot] = rec.pivot;
+            new_store.skew[slot] = rec.skew;
+            new_store.local_alpha[slot] = rec.local_alpha;
             new_store.set_velocity(slot, rec.vel);
             new_store.set_model_matrix(slot, &rec.model_matrix);
             new_store.set_bounding_radius_raw(slot, rec.bounding_radius);
@@ -550,13 +641,14 @@ impl Engine {
             if rec.hidden {
                 word1 |= RENDER_META_HIDDEN_BIT;
             }
-            if rec.transparent {
+            if rec.transparent || rec.local_alpha < 1.0 {
                 word1 |= RENDER_META_TRANSPARENT_BIT;
             }
             if let Some(lf) = rec.light_flags {
                 word1 |= lf & LIGHT_FLAGS_MASK;
             }
             new_store.set_render_meta_word1(slot, word1);
+            new_store.sync_effective_visibility_and_alpha(slot, rec.hidden, rec.local_alpha);
 
             if rec.parent != NO_LINK {
                 parent_links.push((ext_id, rec.parent));
@@ -569,6 +661,7 @@ impl Engine {
         for (child_ext, parent_ext) in parent_links {
             let _ = new_store.set_parent(child_ext, parent_ext);
         }
+        new_store.propagate_hierarchy_visibility_and_alpha();
 
         // Physics section
         let physics_section: Option<(usize, usize)> = if v2 {
@@ -736,7 +829,7 @@ mod tests {
         e.update(FIXED_DT);
         let snap = e.snapshot_create();
         let ver = u32::from_le_bytes(snap[4..8].try_into().unwrap());
-        assert_eq!(ver, 4);
+        assert_eq!(ver, SNAPSHOT_VERSION);
 
         let mut e2 = Engine::new();
         e2.note_dropped_command_bytes(99);
@@ -1185,6 +1278,49 @@ mod tests {
                 e.state_hash()
             };
             assert_eq!(run_cc(&cc_snap), run_cc(&cc_snap));
+        }
+
+        #[test]
+        fn c23_snapshot_v5_preserves_pivot_skew_alpha_and_local_hidden() {
+            assert_eq!(SNAPSHOT_VERSION, 5);
+            let mut e = Engine::new();
+            let mut anchor_p = [0u8; 16];
+            anchor_p[0..4].copy_from_slice(&0.5f32.to_le_bytes());
+            anchor_p[4..8].copy_from_slice(&(-0.25f32).to_le_bytes());
+            let mut skew_p = [0u8; 16];
+            skew_p[0..4].copy_from_slice(&0.15f32.to_le_bytes());
+            skew_p[4..8].copy_from_slice(&0.2f32.to_le_bytes());
+            let mut alpha_p = [0u8; 16];
+            alpha_p[0..4].copy_from_slice(&0.4f32.to_le_bytes());
+            let mut par_p = [0u8; 16];
+            par_p[0..4].copy_from_slice(&1u32.to_le_bytes());
+            let mut vis_off = [0u8; 16];
+            vis_off[0] = 0;
+
+            e.process_commands(&[
+                spawn(1, true),
+                spawn(2, true),
+                cmd(CommandType::SetParent, 2, par_p),
+                cmd(CommandType::SetAnchor, 2, anchor_p),
+                cmd(CommandType::SetSkew, 2, skew_p),
+                cmd(CommandType::SetAlpha, 1, alpha_p),
+                cmd(CommandType::SetAlpha, 2, alpha_p),
+                cmd(CommandType::SetVisible, 1, vis_off),
+            ]);
+            e.update(FIXED_DT);
+            let h_before = e.state_hash();
+            let bytes = e.snapshot_create();
+
+            let mut e2 = Engine::new();
+            assert!(e2.snapshot_restore(&bytes));
+            assert_eq!(e2.state_hash(), h_before);
+            let s2 = e2.store.slot_of(2).unwrap();
+            assert!((e2.store.pivot[s2][0] - 0.5).abs() < 1e-6);
+            assert!((e2.store.skew[s2][1] - 0.2).abs() < 1e-6);
+            assert!((e2.store.local_alpha[s2] - 0.4).abs() < 1e-6);
+            assert!((e2.store.effective_alpha(s2) - 0.16).abs() < 1e-5);
+            assert!(e2.store.is_hidden(s2));
+            assert!(!e2.store.is_local_hidden(s2));
         }
     }
 }

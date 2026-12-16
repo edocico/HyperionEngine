@@ -95,10 +95,86 @@ export const CommandType = {
   ResetForces: 60,
   AddTorque: 61,
   SetActive: 62,
+  SetAnchor: 63,
+  SetSkew: 128,
+  SetAlpha: 129,
+  DespawnRecursive: 130,
+  UnparentKeepWorld: 131,
 } as const;
 export type CommandType = (typeof CommandType)[keyof typeof CommandType];
 
-export const MAX_COMMAND_TYPE = 63;
+export const MAX_COMMAND_TYPE = 132;
+
+export const CORE_COMMAND_IDS: readonly number[] = [
+  CommandType.Noop,
+  CommandType.SpawnEntity,
+  CommandType.DespawnEntity,
+  CommandType.SetPosition,
+  CommandType.SetRotation,
+  CommandType.SetScale,
+  CommandType.SetVelocity,
+  CommandType.SetTextureLayer,
+  CommandType.SetMeshHandle,
+  CommandType.SetRenderPrimitive,
+  CommandType.SetParent,
+  CommandType.SetPrimParams0,
+  CommandType.SetPrimParams1,
+  CommandType.SetListenerPosition,
+  CommandType.SetRotation2D,
+  CommandType.SetTransparent,
+  CommandType.SetDepth,
+  CommandType.CreateRigidBody,
+  CommandType.DestroyRigidBody,
+  CommandType.CreateCollider,
+  CommandType.DestroyCollider,
+  CommandType.SetLinearDamping,
+  CommandType.SetAngularDamping,
+  CommandType.SetGravityScale,
+  CommandType.SetCCDEnabled,
+  CommandType.ApplyForce,
+  CommandType.ApplyImpulse,
+  CommandType.ApplyTorque,
+  CommandType.SetColliderSensor,
+  CommandType.SetColliderDensity,
+  CommandType.SetColliderRestitution,
+  CommandType.SetColliderFriction,
+  CommandType.SetCollisionGroups,
+  CommandType.CreateRevoluteJoint,
+  CommandType.CreatePrismaticJoint,
+  CommandType.CreateFixedJoint,
+  CommandType.CreateRopeJoint,
+  CommandType.RemoveJoint,
+  CommandType.SetJointMotor,
+  CommandType.SetJointLimits,
+  CommandType.CreateSpringJoint,
+  CommandType.SetSpringParams,
+  CommandType.SetJointAnchorB,
+  CommandType.SetJointAnchorA,
+  CommandType.CreateCharacterController,
+  CommandType.SetCharacterConfig,
+  CommandType.MoveCharacter,
+  CommandType.SetPhysicsDebugRender,
+  CommandType.SetColliderEvents,
+  CommandType.TeleportBody,
+  CommandType.SetBoundingRadius,
+  CommandType.DestroyCharacterController,
+  CommandType.SetCharacterUp,
+  CommandType.SetLightFlags,
+  CommandType.SetLightingFlags,
+  CommandType.SetAmbientLight,
+  CommandType.SetLightingBackend,
+  CommandType.SetGravity,
+  CommandType.SetVisible,
+  CommandType.CreateSegmentCollider,
+  CommandType.ResetForces,
+  CommandType.AddTorque,
+  CommandType.SetActive,
+  CommandType.SetAnchor,
+  CommandType.SetSkew,
+  CommandType.SetAlpha,
+  CommandType.DespawnRecursive,
+  CommandType.UnparentKeepWorld,
+];
 
 export const PAYLOAD_SIZES: Record<CommandType, number> = {
   [CommandType.Noop]: 0,
@@ -164,6 +240,11 @@ export const PAYLOAD_SIZES: Record<CommandType, number> = {
   [CommandType.ResetForces]: 0,
   [CommandType.AddTorque]: 4,
   [CommandType.SetActive]: 1,
+  [CommandType.SetAnchor]: 8,
+  [CommandType.SetSkew]: 8,
+  [CommandType.SetAlpha]: 4,
+  [CommandType.DespawnRecursive]: 0,
+  [CommandType.UnparentKeepWorld]: 0,
 };
 
 export const ENGINE_LEVEL_COMMANDS: ReadonlySet<number> = new Set<number>([
@@ -242,6 +323,8 @@ export const NON_COALESCABLE_COMMANDS: ReadonlySet<number> = new Set<number>([
   CommandType.CreateSegmentCollider,
   CommandType.ResetForces,
   CommandType.AddTorque,
+  CommandType.DespawnRecursive,
+  CommandType.UnparentKeepWorld,
 ]);
 
 export const PARTIAL_UPDATE_COMMANDS: ReadonlySet<number> = new Set<number>([
@@ -275,6 +358,9 @@ export const LAST_SORTED_TYPE = 5;
 export const LIGHT2D = 6;
 
 export const RENDER_META_PRIM_TYPE_MASK = 0x7F;
+export const RENDER_META0_MESH_MASK = 0xFFFF;
+export const RENDER_META0_ALPHA_SHIFT = 16;
+export const RENDER_META0_ALPHA_MASK = 0xFFFF;
 export const RENDER_META_HIDDEN_BIT = 1 << 7;
 export const RENDER_META_TRANSPARENT_BIT = 1 << 8;
 export const RENDER_META_CASTS_SHADOW_BIT = 1 << 9;
@@ -358,6 +444,13 @@ export interface OptionalCoreWasmExports {
   engine_clear_panic?(): void;
   engine_dropped_command_bytes?(): number;
   engine_rejected_command_count?(): number;
+  engine_interpolation_alpha?(): number;
+  engine_set_interpolation?(enabled: number): void;
+  engine_set_fixed_timestep?(dt: number): void;
+  engine_set_max_sub_steps?(maxSteps: number): void;
+  engine_set_time_scale?(scale: number): void;
+  engine_step_ticks?(ticks: number): void;
+  engine_slot_of?(extId: number): number;
   engine_gpu_transparent_count?(): number;
   engine_gpu_entity_ids_generation?(): number;
   engine_gpu_light_slots_ptr?(): number;
@@ -372,6 +465,13 @@ export interface OptionalCoreWasmExports {
   engine_ambient_b?(): number;
   engine_ambient_intensity?(): number;
   engine_lighting_backend?(): number;
+  engine_reset?(): void;
+  engine_snapshot_create?(): number;
+  engine_snapshot_ptr?(): number;
+  engine_snapshot_len?(): number;
+  engine_snapshot_alloc?(byteLen: number): number;
+  engine_snapshot_restore?(byteLen: number): number;
+  engine_state_hash?(): bigint;
 }
 
 export interface CmdScratchWasmExports {
@@ -423,13 +523,6 @@ export interface DevToolsWasmExports {
   engine_debug_list_entities?(outPtr: number, outLen: number, flags: number): number;
   engine_debug_get_components?(entityId: number, outPtr: number, outLen: number): number;
   engine_debug_generate_lines?(vertPtr: number, colorPtr: number, maxVerts: number): number;
-  engine_reset?(): void;
-  engine_snapshot_create?(): number;
-  engine_snapshot_ptr?(): number;
-  engine_snapshot_len?(): number;
-  engine_snapshot_alloc?(byteLen: number): number;
-  engine_snapshot_restore?(byteLen: number): number;
-  engine_state_hash?(): bigint;
   snapshotCreate?(): Uint8Array;
   snapshotRestore?(data: Uint8Array): boolean;
 }
@@ -485,6 +578,8 @@ export const RENDER_WORKER_COMMANDS = [
   'debug-probe-sort',
   'set-debug-overlay',
   'set-paused',
+  'set-render-mode',
+  'request-render',
   'shutdown',
 ] as const;
 export type RenderWorkerCommandType = (typeof RENDER_WORKER_COMMANDS)[number];

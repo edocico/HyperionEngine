@@ -586,7 +586,7 @@ export async function checkSprite(
     fitView(engine, cx, cy, SUB_HALF_WIDTH);
     let k!: EntityHandle;
     engine.batch(() => {
-      keep(engine.spawn().position(cx, cy, -0.5).scale(200, 100, 1).receivesLight(true));
+      keep(engine.spawn().position(cx, cy).depth(0.5).scale(200, 100, 1).receivesLight(true));
       k = keep(engine.spawn({ mode: '2d' }).position(...at(K_AT)).scale(3, 0.5).rotation(COOKIE_THETAS[0]).light(sprite(K_RANGE)).texture(cookie));
       keep(engine.spawn({ mode: '2d' }).position(...at(L_AT)).rotation(L_THETA).light(sprite(L_RANGE, 1)).texture(cookie));
       keep(engine.spawn().position(...at(W_AT), 0).scale(W_SIZE[0], W_SIZE[1], 1).castsShadow(true));

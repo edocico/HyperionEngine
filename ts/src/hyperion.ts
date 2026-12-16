@@ -30,10 +30,11 @@ import type {
   ResolvedConfig, HyperionConfig, TextureHandle, HyperionStats, MemoryStats,
   CompactOptions, SpawnOptions, LoadTextureOptions, TextureInfo,
   TiledTexture, StandaloneTexture, KTX2Variants, PostProcessingOptions,
+  RenderMode, HyperionSnapshot, SnapshotTextureRecord, LoopConfigUpdate,
 } from './types';
-import { WebGpuUnavailableError, validateConfig, spawnIs2D, FIXED_TIMESTEP } from './types';
+import { WebGpuUnavailableError, validateConfig, spawnIs2D, FIXED_TIMESTEP, MAX_EXTERNAL_ID } from './types';
 import { EntityIdAllocator, type IdOwner } from './entity-id-allocator';
-import { EntityHandle } from './entity-handle';
+import { EntityHandle, type EntityHierarchyHooks, type EntityReadbackContext } from './entity-handle';
 import { GameLoop } from './game-loop';
 import { Camera } from './camera';
 import { CameraAPI } from './camera-api';
@@ -124,7 +125,17 @@ export class Hyperion implements Disposable {
   private readonly remoteSelection: SelectionManager | null;
 
   /** External entity ids, reused under quarantine (not readonly: tests shrink it). */
-  private ids = new EntityIdAllocator();
+  private ids: EntityIdAllocator;
+  private readonly handlesById = new Map<number, EntityHandle>();
+  private readonly parentOf = new Map<number, number>();
+  private readonly childrenOf = new Map<number, Set<number>>();
+  private readonly pendingRecursiveDespawns = new Map<number, number[][]>();
+  private readonly loadedTextures = new Map<number, SnapshotTextureRecord>();
+  private slotCache = new Map<number, number>();
+  private slotCacheGen = -1;
+  private slotCacheIdsRef: Uint32Array | null = null;
+  private slotCacheCount = -1;
+  private readbackTick = 0;
   private warnedRawDespawn = false;
   private warnedAbsentPhysics = false;
   private entityCount = 0;
@@ -138,6 +149,10 @@ export class Hyperion implements Disposable {
   private lastImmediateVersion = -1;
   private lastRejectedCommands = 0;
   private lastDroppedCommandBytes = 0;
+  private _timeScale: number;
+  private _fixedTimestep: number;
+  private _maxSubSteps: number;
+  private _interpolation: boolean;
 
   private constructor(
     config: ResolvedConfig,
@@ -166,19 +181,32 @@ export class Hyperion implements Disposable {
     this.camera = new Camera();
     this.cameraApi = new CameraAPI(this.camera);
     this.leakDetector = new LeakDetector();
+    this.immediateState = new ImmediateState();
     this.rawApi = new RawAPI(bridge.commandBuffer, {
       allocate: () => this.allocateRawId(),
       release: (id) => this.releaseRawId(id),
+      releaseRecursive: (id) => this.releaseRawSubtree(id),
+      onSetParent: (id, parentId) => this.recordParentLink(id, parentId),
+      immediateState: this.immediateState,
       isLive: (id) => this.ids.isLive(id),
     });
     // The quarantine of a freed id starts when its DespawnEntity is WRITTEN:
     // it is consumed by the next tick the bridge sends at the latest.
     bridge.commandBuffer.setDespawnWrittenListener((id) =>
       this.ids.written(id, bridge.nextTickSeq ?? Number.POSITIVE_INFINITY));
+    bridge.commandBuffer.setDespawnRecursiveWrittenListener?.((rootId) => {
+      const seq = this.bridge.nextTickSeq ?? Number.POSITIVE_INFINITY;
+      this.ids.written(rootId, seq);
+      const q = this.pendingRecursiveDespawns.get(rootId);
+      const desc = q?.shift();
+      if (q && q.length === 0) this.pendingRecursiveDespawns.delete(rootId);
+      if (desc) {
+        for (const cid of desc) this.ids.written(cid, seq);
+      }
+    });
     bridge.commandBuffer.setReferenceGuard((id) => !this.ids.isQuarantined(id));
     this.pluginRegistry = new PluginRegistry();
     this.inputManager = new InputManager();
-    this.immediateState = new ImmediateState();
     this.audioManager = new AudioManager({ spatial: config.spatialConfig });
     this.eventBus = new EventBus();
     this.physicsApi = new PhysicsAPI();
@@ -213,7 +241,21 @@ export class Hyperion implements Disposable {
       ? new SelectionManager(config.maxEntities, (op, id) => bridge.setSelection!(op, id))
       : null;
     this.prefabRegistry = new PrefabRegistry(this);
-    this.loop = new GameLoop((dt) => this.tick(dt), config.onError);
+    this.ids = new EntityIdAllocator(MAX_EXTERNAL_ID, config.entityIdReusePolicy ?? 'fresh-first');
+    this._timeScale = config.timeScale ?? 1;
+    this._fixedTimestep = config.fixedTimestep ?? FIXED_TIMESTEP;
+    this._maxSubSteps = config.maxSubSteps ?? 10;
+    this._interpolation = config.interpolation ?? true;
+    this.bridge.setLoopConfig?.({
+      fixedTimestep: this._fixedTimestep,
+      maxSubSteps: this._maxSubSteps,
+      timeScale: this._timeScale,
+      interpolation: this._interpolation,
+    });
+    this.loop = new GameLoop((dt) => this.tick(dt), config.onError, {
+      maxDeltaTime: config.maxDeltaTime,
+      renderMode: config.renderMode,
+    });
   }
 
   /** Logical canvas pixel dimensions `[width, height]` preserved across Mode A OffscreenCanvas transfer. */
@@ -276,6 +318,13 @@ export class Hyperion implements Disposable {
       scatterThreshold: config.scatterThreshold,
       maxInFlightTicks: config.maxInFlightTicks,
       maxEntities: config.maxEntities,
+      loopConfig: {
+        fixedTimestep: config.fixedTimestep,
+        maxSubSteps: config.maxSubSteps,
+        timeScale: config.timeScale,
+        interpolation: config.interpolation,
+      },
+      renderMode: config.renderMode,
     };
 
     let bridge: EngineBridge | null = null;
@@ -739,9 +788,89 @@ export class Hyperion implements Disposable {
     this.bridge.commandBuffer.spawnEntity(id, is2D);
     this.entityCount++;
 
-    const handle = new EntityHandle(id, this.bridge.commandBuffer, this.immediateState, this.releaseHandle, is2D);
+    const hierarchyHooks: EntityHierarchyHooks = {
+      onSetParent: (cid, pid) => this.recordParentLink(cid, pid),
+      onDestroyRecursive: (h) => this.releaseSubtree(h),
+    };
+    const handle = new EntityHandle(
+      id,
+      this.bridge.commandBuffer,
+      this.immediateState,
+      this.releaseHandle,
+      is2D,
+      hierarchyHooks,
+      this.createReadbackContext(),
+    );
+    this.handlesById.set(id, handle);
     this.leakDetector.register(handle, id);
     return handle;
+  }
+
+  /**
+   * O(1) lookup from external entity ID to dense GPU SoA slot (`-1` if absent or before first upload).
+   * Rebuilds an internal hash map only when `entityIdsGeneration` (or backing buffer identity) changes.
+   */
+  slotOf(extId: number): number {
+    this.checkDestroyed();
+    const state = this.bridge.latestRenderState;
+    if (!state || state.entityCount <= 0) return -1;
+    const gen = state.entityIdsGeneration ?? 0;
+    if (
+      gen !== this.slotCacheGen
+      || state.entityIds !== this.slotCacheIdsRef
+      || state.entityCount !== this.slotCacheCount
+    ) {
+      this.slotCache.clear();
+      const ids = state.entityIds;
+      const n = Math.min(state.entityCount, ids.length);
+      for (let i = 0; i < n; i++) {
+        this.slotCache.set(ids[i], i);
+      }
+      this.slotCacheGen = gen;
+      this.slotCacheIdsRef = ids;
+      this.slotCacheCount = state.entityCount;
+    }
+    return this.slotCache.get(extId) ?? -1;
+  }
+
+  /**
+   * Return the {@link EntityHandle} for a live handle-owned entity ID, lazily materializing
+   * one after `restoreSnapshot()`. Returns `null` for dead, unknown, or `RawAPI`-owned IDs.
+   */
+  getEntity(id: number): EntityHandle | null {
+    this.checkDestroyed();
+    if (this.ids.ownerOf(id) !== 'handle') return null;
+    const existing = this.handlesById.get(id);
+    if (existing && existing.alive) return existing;
+    const hierarchyHooks: EntityHierarchyHooks = {
+      onSetParent: (cid, pid) => this.recordParentLink(cid, pid),
+      onDestroyRecursive: (h) => this.releaseSubtree(h),
+    };
+    const handle = new EntityHandle(
+      id,
+      this.bridge.commandBuffer,
+      this.immediateState,
+      this.releaseHandle,
+      spawnIs2D(),
+      hierarchyHooks,
+      this.createReadbackContext(),
+    );
+    this.handlesById.set(id, handle);
+    this.leakDetector.register(handle, id);
+    return handle;
+  }
+
+  private createReadbackContext(): EntityReadbackContext {
+    return {
+      slotOf: (id) => this.slotOf(id),
+      getRenderState: () => this.bridge.latestRenderState,
+      getTickCount: () => this.readbackTick,
+      getParentId: (id) => this.parentOf.get(id) ?? 0xFFFFFFFF,
+      getChildren: (id) => {
+        const set = this.childrenOf.get(id);
+        return set ? [...set] : [];
+      },
+    };
   }
 
   /**
@@ -751,10 +880,85 @@ export class Hyperion implements Disposable {
    */
   private readonly releaseHandle = (handle: EntityHandle): void => {
     this.leakDetector.unregister(handle);
+    this.handlesById.delete(handle.id);
+    this.unlinkEntityFromHierarchy(handle.id);
     this.entityCount--;
     this.ids.free(handle.id);
     this.forgetId(handle.id);
   };
+
+  private recordParentLink(childId: number, parentId: number): void {
+    const prev = this.parentOf.get(childId);
+    if (prev !== undefined) {
+      const siblings = this.childrenOf.get(prev);
+      siblings?.delete(childId);
+      if (siblings && siblings.size === 0) this.childrenOf.delete(prev);
+      this.parentOf.delete(childId);
+    }
+    if (parentId === 0xFFFFFFFF || parentId === childId) return;
+    // Reject cycles on TS side so subtree traversal never loops.
+    let cur: number | undefined = parentId;
+    while (cur !== undefined) {
+      if (cur === childId) return;
+      cur = this.parentOf.get(cur);
+    }
+    this.parentOf.set(childId, parentId);
+    let children = this.childrenOf.get(parentId);
+    if (!children) {
+      children = new Set();
+      this.childrenOf.set(parentId, children);
+    }
+    children.add(childId);
+  }
+
+  private unlinkEntityFromHierarchy(id: number): void {
+    this.recordParentLink(id, 0xFFFFFFFF);
+    const children = this.childrenOf.get(id);
+    if (children) {
+      for (const cid of children) {
+        if (this.parentOf.get(cid) === id) this.parentOf.delete(cid);
+      }
+      this.childrenOf.delete(id);
+    }
+  }
+
+  private collectDescendantsBfs(rootId: number): number[] {
+    const descendants: number[] = [];
+    const visited = new Set<number>([rootId]);
+    const queue: number[] = [rootId];
+    for (let i = 0; i < queue.length; i++) {
+      const cur = queue[i];
+      const children = this.childrenOf.get(cur);
+      if (!children) continue;
+      for (const cid of children) {
+        if (!visited.has(cid)) {
+          visited.add(cid);
+          descendants.push(cid);
+          queue.push(cid);
+        }
+      }
+    }
+    return descendants;
+  }
+
+  private releaseSubtree(rootHandle: EntityHandle): void {
+    this.freeSubtreeEntities(rootHandle.id, rootHandle);
+  }
+
+  private clearHierarchyAndHandles(): void {
+    for (const handle of this.handlesById.values()) {
+      this.leakDetector.unregister(handle);
+      handle._markCascadeDestroyed();
+    }
+    this.handlesById.clear();
+    this.parentOf.clear();
+    this.childrenOf.clear();
+    this.pendingRecursiveDespawns.clear();
+    this.slotCache.clear();
+    this.slotCacheGen = -1;
+    this.slotCacheIdsRef = null;
+    this.slotCacheCount = -1;
+  }
 
   /**
    * Allocates an external id. A reused one is scrubbed again first: state can
@@ -763,7 +967,7 @@ export class Hyperion implements Disposable {
    * entity.
    */
   private allocateId(owner: IdOwner): number {
-    const reused = !this.ids.hasFreshIds;
+    const reused = this.ids.willReuseNext;
     const id = this.ids.allocate(owner);
     if (reused) {
       this.forgetId(id);
@@ -797,10 +1001,53 @@ export class Hyperion implements Disposable {
       }
       return false;
     }
+    this.unlinkEntityFromHierarchy(id);
     this.entityCount--;
     this.ids.free(id);
     this.forgetId(id);
     return true;
+  }
+
+  /** `raw.despawnRecursive(id)`: frees root + descendants and emits DespawnRecursive. */
+  private releaseRawSubtree(rootId: number): boolean {
+    const owner = this.ids.ownerOf(rootId);
+    if (owner === 'handle') {
+      throw new Error(`Entity ${rootId} belongs to an EntityHandle: destroy it with handle.despawnRecursive(), not raw.despawnRecursive().`);
+    }
+    if (owner === null) {
+      if (!this.warnedRawDespawn && typeof __DEV__ !== 'undefined' && __DEV__) {
+        this.warnedRawDespawn = true;
+        console.warn(`[Hyperion] raw.despawnRecursive(${rootId}): not a live entity (already despawned, or never spawned). Ignored; further ones are silent.`);
+      }
+      return false;
+    }
+    this.freeSubtreeEntities(rootId, null);
+    return true;
+  }
+
+  private freeSubtreeEntities(rootId: number, rootHandle: EntityHandle | null): void {
+    const descendants = this.collectDescendantsBfs(rootId);
+    const queue = this.pendingRecursiveDespawns.get(rootId) ?? [];
+    queue.push(descendants);
+    this.pendingRecursiveDespawns.set(rootId, queue);
+
+    // Emit command BEFORE freeing/clearing so setDespawnRecursiveWrittenListener finds queued descendants.
+    this.bridge.commandBuffer.despawnRecursive(rootId);
+
+    for (const id of [rootId, ...descendants]) {
+      const h = id === rootId ? rootHandle : this.handlesById.get(id);
+      if (h) {
+        this.leakDetector.unregister(h);
+        this.handlesById.delete(id);
+        h._markCascadeDestroyed();
+      }
+      this.unlinkEntityFromHierarchy(id);
+      if (this.ids.isLive(id)) {
+        this.entityCount--;
+        this.ids.free(id);
+        this.forgetId(id);
+      }
+    }
   }
 
   /**
@@ -840,16 +1087,30 @@ export class Hyperion implements Disposable {
    */
   async loadTexture(url: string, tierOrOpts?: number | LoadTextureOptions): Promise<TextureHandle> {
     this.checkDestroyed();
-    if (this.renderer) return this.renderer.textureManager.loadTexture(url, tierOrOpts);
-    if (this.bridge.loadTexture) return this.bridge.loadTexture(url, tierOrOpts);
-    throw new Error('Cannot load textures: no renderer available');
+    let handle: TextureHandle;
+    if (this.renderer) handle = await this.renderer.textureManager.loadTexture(url, tierOrOpts);
+    else if (this.bridge.loadTexture) handle = await this.bridge.loadTexture(url, tierOrOpts);
+    else throw new Error('Cannot load textures: no renderer available');
+    const opts: LoadTextureOptions | undefined = typeof tierOrOpts === 'number'
+      ? { tier: tierOrOpts }
+      : tierOrOpts;
+    this.loadedTextures.set(Number(handle) >>> 0, {
+      url,
+      ...(opts !== undefined ? { opts } : {}),
+    });
+    return handle;
   }
 
   /** Decrement refcount and free a loaded texture layer when unused. Returns `false` if stale or without a renderer. */
   unloadTexture(handle: TextureHandle): boolean {
     this.checkDestroyed();
-    if (this.renderer) return this.renderer.textureManager.unloadTexture(handle);
-    return this.bridge.unloadTexture?.(handle) ?? false;
+    const removed = this.renderer
+      ? this.renderer.textureManager.unloadTexture(handle)
+      : (this.bridge.unloadTexture?.(handle) ?? false);
+    if (removed) {
+      this.loadedTextures.delete(Number(handle) >>> 0);
+    }
+    return removed;
   }
 
   /** Return dimensions, normalized UV sub-rect, and mip/filter metadata for a live {@link TextureHandle}. */
@@ -944,12 +1205,281 @@ export class Hyperion implements Disposable {
     return results;
   }
 
+  /** Whether the game loop is currently started (`start()` called without `stop()`). */
+  get running(): boolean {
+    return this.loop.running;
+  }
+
+  /** Whether the game loop is currently paused. */
+  get paused(): boolean {
+    return this.loop.paused;
+  }
+
+  /** Simulation time multiplier (`>= 0`, `1` = normal speed, `0` = frozen simulation). */
+  get timeScale(): number {
+    return this._timeScale;
+  }
+
+  set timeScale(value: number) {
+    this.checkDestroyed();
+    if (!Number.isFinite(value) || value < 0) {
+      throw new RangeError(`Hyperion.timeScale must be finite >= 0, got ${String(value)}`);
+    }
+    this._timeScale = value;
+    this.bridge.setLoopConfig?.({ timeScale: value });
+  }
+
+  /** Fixed simulation timestep in seconds (`> 0`), or `0` for variable-dt mode. */
+  get fixedTimestep(): number {
+    return this._fixedTimestep;
+  }
+
+  set fixedTimestep(value: number) {
+    this.checkDestroyed();
+    if (!Number.isFinite(value) || value < 0) {
+      throw new RangeError(`Hyperion.fixedTimestep must be finite >= 0, got ${String(value)}`);
+    }
+    this._fixedTimestep = value;
+    this.bridge.setLoopConfig?.({ fixedTimestep: value });
+  }
+
+  /** Maximum fixed sub-steps executed per frame (spiral-of-death cap, integer `>= 1`). */
+  get maxSubSteps(): number {
+    return this._maxSubSteps;
+  }
+
+  set maxSubSteps(value: number) {
+    this.checkDestroyed();
+    if (!Number.isInteger(value) || value < 1) {
+      throw new RangeError(`Hyperion.maxSubSteps must be an integer >= 1, got ${String(value)}`);
+    }
+    this._maxSubSteps = value;
+    this.bridge.setLoopConfig?.({ maxSubSteps: value });
+  }
+
+  /** Whether sub-step render transform interpolation between fixed ticks is enabled. */
+  get interpolation(): boolean {
+    return this._interpolation;
+  }
+
+  set interpolation(enabled: boolean) {
+    this.checkDestroyed();
+    this._interpolation = Boolean(enabled);
+    this.bridge.setLoopConfig?.({ interpolation: this._interpolation });
+  }
+
+  /** Latest sub-step interpolation factor `[0, 1]` produced by the simulation engine. */
+  get interpolationAlpha(): number {
+    return this.bridge.interpolationAlpha ?? 1;
+  }
+
+  /** Scheduling mode: `'continuous'` (RAF loop) or `'on-demand'` (explicit `requestRender`). */
+  get renderMode(): RenderMode {
+    return this.loop.renderMode;
+  }
+
+  set renderMode(mode: RenderMode) {
+    this.checkDestroyed();
+    if (mode !== 'continuous' && mode !== 'on-demand') {
+      throw new RangeError(`Hyperion.renderMode must be 'continuous' or 'on-demand', got ${String(mode)}`);
+    }
+    this.loop.setRenderMode(mode);
+    this.bridge.setRenderMode?.(mode);
+  }
+
   /** Start the game loop (requestAnimationFrame). */
   start(): void {
     this.checkDestroyed();
     const wasRunning = this.loop.running;
     this.loop.start();
     if (!wasRunning) this.bridge.setPaused?.(false);
+  }
+
+  /** Stop the game loop and cancel any scheduled frame. */
+  stop(): void {
+    this.loop.stop();
+    this.inputManager.resetFrame();
+    void this.audioManager.suspend();
+    if (!this.destroyed) this.bridge.setPaused?.(true);
+  }
+
+  /** Request a single rendered frame when running in `'on-demand'` renderMode. */
+  requestRender(): void {
+    this.checkDestroyed();
+    this.loop.requestFrame();
+    this.bridge.requestRender?.();
+  }
+
+  /** Advance simulation + hooks + render synchronously by `dt` seconds without RAF. */
+  step(dt: number): void {
+    this.checkDestroyed();
+    if (!Number.isFinite(dt) || dt < 0) {
+      throw new RangeError(`Hyperion.step(dt) must be finite >= 0, got ${String(dt)}`);
+    }
+    this.loop.stepOnce(dt);
+  }
+
+  /** Advance simulation synchronously by an exact integer number of fixed ticks. */
+  stepTicks(ticks: number): void {
+    this.checkDestroyed();
+    if (!Number.isInteger(ticks) || ticks < 0) {
+      throw new RangeError(`Hyperion.stepTicks(ticks) must be an integer >= 0, got ${String(ticks)}`);
+    }
+    const tickDt = this._fixedTimestep > 0 ? this._fixedTimestep : FIXED_TIMESTEP;
+    const totalDt = ticks * tickDt;
+    this.loop.stepWith(totalDt, () => {
+      this.runTickStep(0, () => {
+        if (this.bridge.stepTicks) {
+          this.bridge.stepTicks(ticks);
+        } else {
+          for (let i = 0; i < ticks; i++) {
+            this.bridge.tick(tickDt);
+          }
+        }
+      });
+    });
+  }
+
+  /**
+   * Clear all entities and transient world state in WASM & JS while preserving
+   * loaded textures, camera state, and current loop configuration.
+   */
+  async clear(): Promise<void> {
+    this.checkDestroyed();
+    await this.clearWorldState(false);
+  }
+
+  /**
+   * Reset the engine back to a clean initial state (empty world, default loop
+   * timing, and camera reset at origin).
+   */
+  async reset(): Promise<void> {
+    this.checkDestroyed();
+    await this.clearWorldState(true);
+  }
+
+  private async clearWorldState(resetLoopAndCamera: boolean): Promise<void> {
+    if (!this.bridge.reset) {
+      throw new Error('Active bridge does not support reset()');
+    }
+    await this.bridge.reset();
+    this.clearHierarchyAndHandles();
+    this.entityCount = 0;
+    this.ids.reset();
+    this.immediateState.clearAll();
+    this.selection?.clear();
+    this.physicsApi._clear(resetLoopAndCamera);
+    if (resetLoopAndCamera) {
+      this._timeScale = this.config.timeScale ?? 1;
+      this._fixedTimestep = this.config.fixedTimestep ?? FIXED_TIMESTEP;
+      this._maxSubSteps = this.config.maxSubSteps ?? 10;
+      this._interpolation = this.config.interpolation ?? true;
+      this.cameraApi.position(0, 0, 0);
+    }
+    this.bridge.setLoopConfig?.({
+      fixedTimestep: this._fixedTimestep,
+      maxSubSteps: this._maxSubSteps,
+      timeScale: this._timeScale,
+      interpolation: this._interpolation,
+    });
+  }
+
+  /** Capture a portable snapshot of WASM simulation state, texture asset URLs, and loop config. */
+  async createSnapshot(): Promise<HyperionSnapshot> {
+    this.checkDestroyed();
+    if (!this.bridge.snapshotCreate) {
+      throw new Error('Active bridge does not support snapshotCreate()');
+    }
+    const result = await this.bridge.snapshotCreate();
+    if (!result) {
+      throw new Error('Failed to create WASM engine snapshot');
+    }
+    const textures: Record<number, SnapshotTextureRecord> = {};
+    for (const [handle, rec] of this.loadedTextures) {
+      textures[handle] = { ...rec };
+    }
+    return {
+      version: 1,
+      wasmBytes: result.wasmBytes,
+      textures,
+      entityIds: [...result.entityIds],
+      loopConfig: {
+        fixedTimestep: this._fixedTimestep,
+        maxSubSteps: this._maxSubSteps,
+        timeScale: this._timeScale,
+        interpolation: this._interpolation,
+      },
+    };
+  }
+
+  /** Restore engine state from a {@link HyperionSnapshot}, resyncing IDs and reloading texture URLs if needed. */
+  async restoreSnapshot(snapshot: HyperionSnapshot): Promise<boolean> {
+    this.checkDestroyed();
+    if (snapshot.version !== 1) {
+      throw new Error(`Unsupported snapshot version: ${String(snapshot.version)}`);
+    }
+    if (!this.bridge.snapshotRestore) {
+      throw new Error('Active bridge does not support snapshotRestore()');
+    }
+    const res = await this.bridge.snapshotRestore(snapshot.wasmBytes);
+    if (!res.ok) return false;
+
+    const restoredIds = res.entityIds.length > 0 ? res.entityIds : snapshot.entityIds;
+    this.clearHierarchyAndHandles();
+    this.ids.resyncLive(restoredIds, 'handle');
+    this.entityCount = restoredIds.length;
+    this.immediateState.clearAll();
+    this.selection?.clear();
+    this.physicsApi._clear(false);
+
+    const cfg: LoopConfigUpdate = snapshot.loopConfig ?? {};
+    if (cfg.fixedTimestep !== undefined) this._fixedTimestep = cfg.fixedTimestep;
+    if (cfg.maxSubSteps !== undefined) this._maxSubSteps = cfg.maxSubSteps;
+    if (cfg.timeScale !== undefined) this._timeScale = cfg.timeScale;
+    if (cfg.interpolation !== undefined) this._interpolation = cfg.interpolation;
+    this.bridge.setLoopConfig?.({
+      fixedTimestep: this._fixedTimestep,
+      maxSubSteps: this._maxSubSteps,
+      timeScale: this._timeScale,
+      interpolation: this._interpolation,
+    });
+
+    const texEntries = Object.entries(snapshot.textures);
+    if (texEntries.length > 0 && this.hasRenderer) {
+      const remap = new Map<number, number>();
+      for (const [oldStr, rec] of texEntries) {
+        const oldHandle = Number(oldStr) >>> 0;
+        const existing = this.loadedTextures.get(oldHandle);
+        if (existing && existing.url === rec.url) continue;
+        const newHandle = await this.loadTexture(rec.url, rec.opts);
+        const newVal = Number(newHandle) >>> 0;
+        if (newVal !== oldHandle) {
+          remap.set(oldHandle, newVal);
+        }
+      }
+      if (remap.size > 0 && this.bridge.latestRenderState) {
+        const st = this.bridge.latestRenderState;
+        let remappedAny = false;
+        for (let i = 0; i < st.entityCount; i++) {
+          const oldTex = st.texIndices[i] >>> 0;
+          const nextTex = remap.get(oldTex);
+          if (nextTex !== undefined) {
+            this.bridge.commandBuffer.setTextureLayer(st.entityIds[i], nextTex);
+            remappedAny = true;
+          }
+        }
+        if (remappedAny) {
+          this.step(0);
+        }
+      }
+    }
+    return true;
+  }
+
+  /** Compute the canonical 64-bit FNV-1a simulation state hash (available in production too). */
+  getStateHash(): Promise<bigint | null> {
+    this.checkDestroyed();
+    return this.bridge.getStateHash?.() ?? Promise.resolve(null);
   }
 
   /** Pause the game loop (stops scheduling frames and skips ticks until resumed). */
@@ -1001,6 +1531,8 @@ export class Hyperion implements Disposable {
     // Mode B/C skips ticks while paused; repaint immediately so the resized swapchain is not stale.
     if (this.renderer && this.loop.paused && this.bridge.latestRenderState) {
       this.renderFrame(this.bridge.latestRenderState, 0);
+    } else if (this.renderer && this.loop.running && !this.loop.paused && this.loop.renderMode === 'on-demand') {
+      this.loop.requestFrame();
     }
   }
 
@@ -1284,6 +1816,10 @@ export class Hyperion implements Disposable {
 
   /** Per-frame tick: advance the ECS then render if state is available. */
   private tick(dt: number): void {
+    this.runTickStep(dt, () => this.bridge.tick(dt));
+  }
+
+  private runTickStep(dt: number, advanceBridge: () => void): void {
     // Send camera position to WASM before tick so it can extrapolate during simulation
     if (this.audioManager.autoFollowCamera) {
       this.bridge.commandBuffer.setListenerPosition(this.cameraApi.x, this.cameraApi.y, 0);
@@ -1295,8 +1831,9 @@ export class Hyperion implements Disposable {
       if (this.destroyed) return;
     }
 
-    this.bridge.tick(dt);
+    advanceBridge();
     if (this.destroyed) return;
+    this.readbackTick += 1;
     this.checkCommandRejectionCounters();
 
     const postFrames = this.bridge.takePhysicsFrames?.();
@@ -1327,6 +1864,7 @@ export class Hyperion implements Disposable {
         renderMeta: state.renderMeta,
         primParams: state.primParams,
         entityIds: state.entityIds,
+        slotOf: (extId) => this.slotOf(extId),
       });
     }
 

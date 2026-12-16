@@ -14,4 +14,6 @@ export interface SystemViews {
   readonly renderMeta: Uint32Array;    // 2 u32/entity (meshHandle + renderPrimitive)
   readonly primParams: Float32Array;   // 8 f32/entity
   readonly entityIds: Uint32Array;     // 1 u32/entity (external IDs, always populated)
+  /** O(1) generation-cached lookup from external entity ID to dense GPU SoA slot (`-1` if absent). */
+  readonly slotOf: (extId: number) => number;
 }

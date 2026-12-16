@@ -573,6 +573,10 @@ mod tests {
     #[test]
     fn every_declared_command_type_is_decodable_and_fits_the_wire() {
         for v in 0..MAX_COMMAND_TYPE {
+            if (PLUGIN_OPCODE_MIN..=PLUGIN_OPCODE_MAX).contains(&v) {
+                assert!(CommandType::from_u8(v).is_none(), "reserved plugin opcode {v} must not be core");
+                continue;
+            }
             let ct = CommandType::from_u8(v)
                 .unwrap_or_else(|| panic!("discriminant {v} has no from_u8 arm"));
             assert!(
@@ -607,7 +611,7 @@ mod tests {
 
     #[test]
     fn reset_forces_and_add_torque_protocol_entries_match_wire_contract() {
-        assert_eq!(MAX_COMMAND_TYPE, 63);
+        assert_eq!(MAX_COMMAND_TYPE, 132);
         assert_eq!(CommandType::from_u8(60), Some(CommandType::ResetForces));
         assert_eq!(CommandType::ResetForces.payload_size(), 0);
         assert_eq!(CommandType::ResetForces.message_size(), 8);
@@ -623,6 +627,26 @@ mod tests {
         assert_eq!(CommandType::from_u8(62), Some(CommandType::SetActive));
         assert_eq!(CommandType::SetActive.payload_size(), 1);
         assert_eq!(CommandType::SetActive.message_size(), 12);
+
+        assert_eq!(CommandType::from_u8(63), Some(CommandType::SetAnchor));
+        assert_eq!(CommandType::SetAnchor.payload_size(), 8);
+        assert_eq!(CommandType::SetAnchor.message_size(), 16);
+
+        assert_eq!(CommandType::from_u8(128), Some(CommandType::SetSkew));
+        assert_eq!(CommandType::SetSkew.payload_size(), 8);
+        assert_eq!(CommandType::SetSkew.message_size(), 16);
+
+        assert_eq!(CommandType::from_u8(129), Some(CommandType::SetAlpha));
+        assert_eq!(CommandType::SetAlpha.payload_size(), 4);
+        assert_eq!(CommandType::SetAlpha.message_size(), 12);
+
+        assert_eq!(CommandType::from_u8(130), Some(CommandType::DespawnRecursive));
+        assert_eq!(CommandType::DespawnRecursive.payload_size(), 0);
+        assert_eq!(CommandType::DespawnRecursive.message_size(), 8);
+
+        assert_eq!(CommandType::from_u8(131), Some(CommandType::UnparentKeepWorld));
+        assert_eq!(CommandType::UnparentKeepWorld.payload_size(), 0);
+        assert_eq!(CommandType::UnparentKeepWorld.message_size(), 8);
         assert!(!CommandType::SetActive.is_physics_only());
         assert!(!CommandType::SetActive.is_engine_level());
     }

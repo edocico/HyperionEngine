@@ -316,6 +316,30 @@ export class RingBufferProducer {
   setVisible(entityId: number, visible: boolean): boolean {
     return this.writeCommand(CommandType.SetVisible, entityId, new Uint8Array([visible ? 1 : 0]));
   }
+
+  setActive(entityId: number, active: boolean): boolean {
+    return this.writeCommand(CommandType.SetActive, entityId, new Uint8Array([active ? 1 : 0]));
+  }
+
+  setAnchor(entityId: number, px: number, py: number): boolean {
+    return this.writeCommand(CommandType.SetAnchor, entityId, new Float32Array([px, py]));
+  }
+
+  setSkew(entityId: number, kx: number, ky: number): boolean {
+    return this.writeCommand(CommandType.SetSkew, entityId, new Float32Array([kx, ky]));
+  }
+
+  setAlpha(entityId: number, alpha: number): boolean {
+    return this.writeCommand(CommandType.SetAlpha, entityId, new Float32Array([alpha]));
+  }
+
+  despawnRecursive(entityId: number): boolean {
+    return this.writeCommand(CommandType.DespawnRecursive, entityId);
+  }
+
+  unparentKeepWorld(entityId: number): boolean {
+    return this.writeCommand(CommandType.UnparentKeepWorld, entityId);
+  }
 }
 
 export function createRingBuffer(capacity: number): SharedArrayBuffer | ArrayBuffer {
