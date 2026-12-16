@@ -63,4 +63,11 @@ describe('P9 package contract, Node 24 pinning, and public API exports', () => {
     expect(src).toMatch(/export\s+type\s+\{[^}]*RenderPass[^}]*FrameState[^}]*\}\s+from\s+'\.\/render\/render-pass'/);
     expect(src).toMatch(/export\s+type\s+\{[^}]*ResourcePool[^}]*\}\s+from\s+'\.\/render\/resource-pool'/);
   });
+
+  it('does not include src/vite-env.d.ts in tsconfig.lib.json so published .d.ts files never depend on vite/client', () => {
+    const tsconfigLib = JSON.parse(readFileSync(join(TS_ROOT, 'tsconfig.lib.json'), 'utf8')) as {
+      include?: string[];
+    };
+    expect(tsconfigLib.include ?? []).not.toContain('src/vite-env.d.ts');
+  });
 });

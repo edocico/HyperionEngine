@@ -1323,6 +1323,18 @@ describe('Hyperion.create', () => {
 });
 
 describe('debug API', () => {
+  it('returns null when __DEV__ is false or undefined (production / unconfigured runtime)', () => {
+    const engine = Hyperion.fromParts(defaultConfig(), mockBridge(), null);
+    vi.stubGlobal('__DEV__', false);
+    try {
+      expect(engine.debug).toBeNull();
+      vi.stubGlobal('__DEV__', undefined);
+      expect(engine.debug).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('probe and readEntityTransforms reject without a main-thread renderer (Mode A, headless)', async () => {
     const engine = Hyperion.fromParts(defaultConfig(), mockBridge(), null);
     await expect(engine.debug!.probe({ target: 'scene-hdr', uv: [[0.5, 0.5]] })).rejects.toThrow(/renderer/);

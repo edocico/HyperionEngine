@@ -127,7 +127,8 @@ export function parseKTX2(buffer: ArrayBuffer): KTX2Container {
   if (
     orientation !== undefined &&
     (orientation.length >= 2 ? orientation[1] === 'u' : orientation === 'u') &&
-    (typeof __DEV__ === 'undefined' || __DEV__)
+    typeof __DEV__ !== 'undefined' &&
+    __DEV__
   ) {
     console.warn(
       `[Hyperion] KTX2 orientation "${orientation}" is bottom-up; Hyperion expects top-down ('rd') textures`,

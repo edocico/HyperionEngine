@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { RingBufferProducer, CommandType, IS_LITTLE_ENDIAN, extractUnread, PAYLOAD_SIZES } from "./ring-buffer";
+import { RingBufferProducer, CommandType, IS_LITTLE_ENDIAN, extractUnread, PAYLOAD_SIZES, createRingBuffer } from "./ring-buffer";
 
 const HEADER_SIZE = 32;
 const CAPACITY = 256;
@@ -517,5 +517,22 @@ describe('P7 SetVisible (58) command type', () => {
     expect(bytes[5]).toBe(0);
     expect(bytes[6]).toBe(CommandType.SetVisible);
     expect(bytes[11]).toBe(1);
+  });
+});
+
+describe('createRingBuffer', () => {
+  it('falls back to ArrayBuffer when crossOriginIsolated is absent (Node / non-browser runtime)', () => {
+    const hadOwn = Object.prototype.hasOwnProperty.call(globalThis, 'crossOriginIsolated');
+    const prevDesc = Object.getOwnPropertyDescriptor(globalThis, 'crossOriginIsolated');
+    Reflect.deleteProperty(globalThis, 'crossOriginIsolated');
+    try {
+      const buf = createRingBuffer(64);
+      expect(buf).toBeInstanceOf(ArrayBuffer);
+      expect(buf.byteLength).toBe(HEADER_SIZE + 64);
+    } finally {
+      if (hadOwn && prevDesc) {
+        Object.defineProperty(globalThis, 'crossOriginIsolated', prevDesc);
+      }
+    }
   });
 });

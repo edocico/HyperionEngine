@@ -241,7 +241,7 @@ export class RingBufferProducer {
 
 export function createRingBuffer(capacity: number): SharedArrayBuffer | ArrayBuffer {
   const totalSize = HEADER_SIZE + capacity;
-  if (typeof SharedArrayBuffer !== "undefined" && crossOriginIsolated) {
+  if (typeof SharedArrayBuffer !== "undefined" && typeof crossOriginIsolated !== "undefined" && crossOriginIsolated) {
     return new SharedArrayBuffer(totalSize);
   }
   return new ArrayBuffer(totalSize);

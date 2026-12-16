@@ -470,7 +470,7 @@ export class Hyperion implements Disposable {
    * tree-shaking of debug/replay modules.
    */
   get debug() {
-    if (typeof __DEV__ !== 'undefined' && !__DEV__) return null;
+    if (typeof __DEV__ === 'undefined' || !__DEV__) return null;
     const self = this;
     return {
       get isRecording(): boolean {

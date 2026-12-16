@@ -86,7 +86,7 @@ export function hyperionVite(options: HyperionViteOptions = {}) {
   const exclude = ['hyperion-engine', ...(options.exclude ?? [])];
   return {
     name: 'hyperion-vite',
-    config() {
+    config(_config?: Record<string, unknown>, env?: { command?: string }) {
       return {
         ...(iso
           ? {
@@ -94,6 +94,9 @@ export function hyperionVite(options: HyperionViteOptions = {}) {
               preview: { headers: { ...COOP_COEP_HEADERS } },
             }
           : {}),
+        define: {
+          __DEV__: JSON.stringify(env?.command === 'serve'),
+        },
         worker: { format: 'es' as const },
         optimizeDeps: { exclude },
       };

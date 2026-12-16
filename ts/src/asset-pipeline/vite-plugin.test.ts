@@ -54,12 +54,12 @@ describe('hyperionAssets', () => {
     expect(typeof plugin.configureServer).toBe('function');
   });
 
-  it('hyperionVite configures COOP/COEP headers, es workers, and hyperion-engine optimizeDeps exclusion', async () => {
+  it('hyperionVite configures COOP/COEP headers, es workers, define.__DEV__, and hyperion-engine optimizeDeps exclusion', async () => {
     const mod = await import('./vite-plugin');
     const hyperionVite = (mod as Record<string, unknown>).hyperionVite as
       | ((opts?: { crossOriginIsolation?: boolean; exclude?: string[] }) => {
           name: string;
-          config?: () => Record<string, unknown>;
+          config?: (config?: Record<string, unknown>, env?: { command?: string }) => Record<string, unknown>;
         })
       | undefined;
     expect(typeof hyperionVite).toBe('function');
@@ -69,6 +69,7 @@ describe('hyperionAssets', () => {
     const cfg = plugin.config!() as {
       server: { headers: Record<string, string> };
       preview: { headers: Record<string, string> };
+      define: { __DEV__: string };
       worker: { format: string };
       optimizeDeps: { exclude: string[] };
     };
@@ -77,16 +78,25 @@ describe('hyperionAssets', () => {
       'Cross-Origin-Embedder-Policy': 'require-corp',
     });
     expect(cfg.preview.headers).toEqual(cfg.server.headers);
+    expect(cfg.define.__DEV__).toBe('false');
     expect(cfg.worker.format).toBe('es');
     expect(cfg.optimizeDeps.exclude).toContain('hyperion-engine');
+
+    const serveCfg = plugin.config!({}, { command: 'serve' }) as { define: { __DEV__: string } };
+    expect(serveCfg.define.__DEV__).toBe('true');
+
+    const buildCfg = plugin.config!({}, { command: 'build' }) as { define: { __DEV__: string } };
+    expect(buildCfg.define.__DEV__).toBe('false');
 
     const custom = hyperionVite!({ crossOriginIsolation: false, exclude: ['extra-pkg'] }).config!() as {
       server?: unknown;
       preview?: unknown;
+      define: { __DEV__: string };
       optimizeDeps: { exclude: string[] };
     };
     expect(custom.server).toBeUndefined();
     expect(custom.preview).toBeUndefined();
+    expect(custom.define.__DEV__).toBe('false');
     expect(custom.optimizeDeps.exclude).toEqual(['hyperion-engine', 'extra-pkg']);
   });
 });
