@@ -3,6 +3,8 @@ import { AudioManager } from './audio-manager';
 import type { PlaybackId } from './audio-types';
 
 vi.stubGlobal('fetch', vi.fn(async () => ({
+  ok: true,
+  status: 200,
   arrayBuffer: vi.fn(async () => new ArrayBuffer(1024)),
 })));
 
@@ -250,6 +252,64 @@ describe('AudioManager lifecycle', () => {
     expect(() => am.setMasterVolume(0.5)).not.toThrow();
     expect(() => am.mute()).not.toThrow();
     expect(() => am.unmute()).not.toThrow();
+  });
+
+  it('applies pre-init setMasterVolume and mute when AudioContext is created', async () => {
+    const ctx = mockAudioContext();
+    const am = new AudioManager({ contextFactory: () => ctx as any });
+    am.setMasterVolume(0.3);
+    am.mute();
+
+    await am.load('test.mp3');
+
+    const masterGain = ctx.createGain.mock.results[0].value;
+    expect(masterGain.gain.value).toBe(0);
+
+    am.unmute();
+    expect(masterGain.gain.value).toBe(0.3);
+  });
+
+  it('applies pre-init setMasterVolume without mute when AudioContext is created', () => {
+    const ctx = mockAudioContext();
+    const am = new AudioManager({ contextFactory: () => ctx as any });
+    am.setMasterVolume(0.3);
+    am.init();
+
+    const masterGain = ctx.createGain.mock.results[0].value;
+    expect(masterGain.gain.value).toBe(0.3);
+  });
+
+  it('applies setSpatialConfig before and after init', async () => {
+    const ctx = mockAudioContext();
+    const am = new AudioManager({
+      contextFactory: () => ctx as any,
+      spatial: { maxDistance: 50 },
+    });
+    am.setSpatialConfig({ rolloff: 5 });
+    const h = await am.load('test.mp3');
+    const id = am.play(h)!;
+    const soundGain = ctx.createGain.mock.results[1].value;
+
+    am.setListenerPosition(0, 0);
+    am.setSoundPosition(id, 25, 0);
+    // (1 / (1 + 25/5)) * (1 - 25/50) = (1/6) * 0.5 = 1/12
+    expect(soundGain.gain.value).toBeCloseTo(1 / 12, 5);
+
+    am.setSpatialConfig({ maxDistance: 20 });
+    expect(soundGain.gain.value).toBe(0);
+  });
+
+  it('rejects fetch with non-ok status (e.g. 404) before calling decodeAudioData', async () => {
+    const ctx = mockAudioContext();
+    const am = new AudioManager({ contextFactory: () => ctx as any });
+    vi.mocked(fetch).mockResolvedValueOnce({
+      ok: false,
+      status: 404,
+      arrayBuffer: vi.fn(async () => new ArrayBuffer(0)),
+    } as any);
+
+    await expect(am.load('missing.wav')).rejects.toThrow(/404/);
+    expect(ctx.decodeAudioData).not.toHaveBeenCalled();
   });
 
   it('unload delegates to registry', async () => {

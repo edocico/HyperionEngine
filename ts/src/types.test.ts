@@ -191,3 +191,23 @@ describe('headless config option and WebGpuUnavailableError (Task 11, Decision 5
     expect(err.cause).toBe(cause);
   });
 });
+
+describe('spatialConfig option (Task 22)', () => {
+  const canvas = {} as HTMLCanvasElement;
+
+  it('forwards valid partial spatialConfig and omits when unset', () => {
+    expect(validateConfig({ canvas }).spatialConfig).toBeUndefined();
+    const spatialConfig = { panSpread: 40, maxDistance: 200 };
+    const resolved = validateConfig({ canvas, spatialConfig });
+    expect(resolved.spatialConfig).toEqual({ panSpread: 40, maxDistance: 200 });
+    expect(resolved.spatialConfig).not.toBe(spatialConfig);
+  });
+
+  it('throws on non-finite or non-positive spatialConfig values', () => {
+    for (const bad of [0, -10, Number.NaN, Infinity]) {
+      expect(() => validateConfig({ canvas, spatialConfig: { panSpread: bad } })).toThrow(/panSpread/);
+      expect(() => validateConfig({ canvas, spatialConfig: { rolloff: bad } })).toThrow(/rolloff/);
+      expect(() => validateConfig({ canvas, spatialConfig: { maxDistance: bad } })).toThrow(/maxDistance/);
+    }
+  });
+});

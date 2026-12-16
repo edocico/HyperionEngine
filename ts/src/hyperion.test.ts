@@ -838,6 +838,14 @@ describe('Hyperion audio', () => {
     const engine = Hyperion.fromParts(defaultConfig(), mockBridge(), mockRenderer());
     expect(engine.audio).toBe(engine.audio);
   });
+
+  it('forwards spatialConfig from config to AudioManager', () => {
+    const cfg = defaultConfig();
+    cfg.spatialConfig = { maxDistance: 250, rolloff: 25 };
+    const engine = Hyperion.fromParts(cfg, mockBridge(), mockRenderer());
+    expect((engine.audio as unknown as { spatialConfig: { maxDistance: number; rolloff: number } }).spatialConfig)
+      .toMatchObject({ maxDistance: 250, rolloff: 25 });
+  });
 });
 
 describe('Hyperion audio lifecycle', () => {

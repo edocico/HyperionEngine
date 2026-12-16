@@ -1,5 +1,7 @@
 import type { BackpressureMode } from './backpressure';
 import type { UvRect } from './sprite-atlas';
+import type { SpatialConfig } from './audio-types';
+export type { SpatialConfig } from './audio-types';
 import {
   DEFAULT_PHYSICS_GRAVITY_X,
   DEFAULT_PHYSICS_GRAVITY_Y,
@@ -174,6 +176,8 @@ export interface HyperionConfig {
    * (`engine.hasRenderer === false`). Default `false`.
    */
   headless?: boolean;
+  /** Spatial audio configuration forwarded to `AudioManager`. */
+  spatialConfig?: Partial<SpatialConfig>;
 }
 
 /** The physics world's scale and gravity, both optional (`physicsConfig`). */
@@ -215,6 +219,7 @@ export interface ResolvedConfig {
   physicsConfig: ResolvedPhysicsConfig;
   physics: false | '2d';
   headless: boolean;
+  spatialConfig?: Partial<SpatialConfig>;
 }
 
 /** Live engine statistics. */
@@ -321,6 +326,7 @@ export function validateConfig(config: HyperionConfig): ResolvedConfig {
   if (typeof headless !== 'boolean') {
     throw new Error(`Invalid headless option '${String(headless)}': expected boolean`);
   }
+  const spatialConfig = resolveSpatialConfig(config.spatialConfig);
   return {
     canvas: config.canvas,
     maxEntities,
@@ -337,7 +343,19 @@ export function validateConfig(config: HyperionConfig): ResolvedConfig {
     physicsConfig: resolvePhysicsConfig(config.physicsConfig),
     physics,
     headless,
+    ...(spatialConfig !== undefined ? { spatialConfig } : {}),
   };
+}
+
+function resolveSpatialConfig(options?: Partial<SpatialConfig>): Partial<SpatialConfig> | undefined {
+  if (!options) return undefined;
+  for (const key of ['panSpread', 'rolloff', 'maxDistance'] as const) {
+    const value = options[key];
+    if (value !== undefined && (!Number.isFinite(value) || value <= 0)) {
+      throw new Error(`spatialConfig.${key} must be a finite number above 0, got ${String(value)}`);
+    }
+  }
+  return { ...options };
 }
 
 /**

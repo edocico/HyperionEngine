@@ -178,7 +178,7 @@ export class Hyperion implements Disposable {
     this.pluginRegistry = new PluginRegistry();
     this.inputManager = new InputManager();
     this.immediateState = new ImmediateState();
-    this.audioManager = new AudioManager();
+    this.audioManager = new AudioManager({ spatial: config.spatialConfig });
     this.eventBus = new EventBus();
     this.physicsApi = new PhysicsAPI();
     this.physicsApi._initProducer(bridge.commandBuffer);

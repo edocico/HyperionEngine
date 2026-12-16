@@ -204,6 +204,28 @@ describe('PlaybackEngine pitch + looping', () => {
     eng.play(mockBuffer(), { pitch: 0.5 });
     expect(source.playbackRate.value).toBe(0.5);
   });
+
+  it('play clamps volume to [0, 1] and pitch >= 0.01', () => {
+    const ctx = mockAudioContext();
+    const source = mockSourceNode();
+    const gainNode = mockGainNode();
+    ctx.createBufferSource = vi.fn(() => source) as any;
+    ctx.createGain = vi.fn(() => gainNode) as any;
+    const eng = new PlaybackEngine(ctx as any);
+
+    const id1 = eng.play(mockBuffer(), { volume: 5, pitch: -2 });
+    expect(gainNode.gain.value).toBe(1);
+    expect(source.playbackRate.value).toBe(0.01);
+
+    // Clamped baseVolume is preserved in spatial attenuation
+    eng.setListenerPosition(0, 0);
+    eng.setSoundPosition(id1, 0, 0);
+    expect(gainNode.gain.value).toBe(1);
+
+    eng.play(mockBuffer(), { volume: -0.5, pitch: 0 });
+    expect(gainNode.gain.value).toBe(0);
+    expect(source.playbackRate.value).toBe(0.01);
+  });
 });
 
 describe('PlaybackEngine spatial audio', () => {
@@ -229,7 +251,7 @@ describe('PlaybackEngine spatial audio', () => {
     expect(panner.pan.value).toBeCloseTo(1.0, 5);
   });
 
-  it('setSoundPosition attenuates volume by distance', () => {
+  it('setSoundPosition attenuates volume by distance with continuous edge fade', () => {
     const ctx = mockAudioContext();
     const gainNode = mockGainNode();
     ctx.createGain = vi.fn(() => gainNode) as any;
@@ -237,7 +259,14 @@ describe('PlaybackEngine spatial audio', () => {
     const id = eng.play(mockBuffer(), { volume: 1 });
     eng.setListenerPosition(0, 0);
     eng.setSoundPosition(id, 10, 0);
-    expect(gainNode.gain.value).toBeCloseTo(0.5, 5);
+    // (1 / (1 + 10/10)) * (1 - 10/100) = 0.5 * 0.9 = 0.45
+    expect(gainNode.gain.value).toBeCloseTo(0.45, 5);
+
+    eng.setSoundPosition(id, 99, 0);
+    expect(gainNode.gain.value).toBeCloseTo((1 / (1 + 99 / 10)) * (1 - 99 / 100), 5);
+
+    eng.setSoundPosition(id, 100, 0);
+    expect(gainNode.gain.value).toBe(0);
   });
 
   it('setSoundPosition silences sounds beyond maxDistance', () => {

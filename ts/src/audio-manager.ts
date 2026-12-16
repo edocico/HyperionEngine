@@ -21,12 +21,14 @@ export class AudioManager {
   private registry: SoundRegistry | null = null;
   private engine: PlaybackEngine | null = null;
   private readonly contextFactory: () => AudioContext;
-  private readonly spatialConfig: SpatialConfig;
+  private spatialConfig: SpatialConfig;
   private readonly unlockTarget: EventTarget | null;
   private userSuspended = false;
   private detachUnlock: (() => void) | null = null;
   private _autoFollowCamera = true;
   private pendingListenerPos: [number, number] | null = null;
+  private pendingMasterVolume = 1;
+  private pendingMuted = false;
 
   constructor(opts?: AudioManagerOptions) {
     this.contextFactory = opts?.contextFactory ?? (() => new AudioContext());
@@ -101,10 +103,17 @@ export class AudioManager {
       (data) => this.ctx!.decodeAudioData(data),
       async (url) => {
         const resp = await fetch(url);
+        if (!resp.ok) {
+          throw new Error(`Failed to fetch audio ${url}: ${resp.status}`);
+        }
         return resp.arrayBuffer();
       },
     );
     this.engine = new PlaybackEngine(this.ctx, this.spatialConfig);
+    this.engine.setMasterVolume(this.pendingMasterVolume);
+    if (this.pendingMuted) {
+      this.engine.mute();
+    }
     if (this.pendingListenerPos) {
       this.engine.setListenerPosition(this.pendingListenerPos[0], this.pendingListenerPos[1]);
       this.pendingListenerPos = null;
@@ -154,6 +163,12 @@ export class AudioManager {
     this.engine?.setSoundPosition(id, x, y);
   }
 
+  /** Update spatial audio configuration (pan spread, rolloff, max distance). */
+  setSpatialConfig(partial: Partial<SpatialConfig>): void {
+    this.spatialConfig = { ...this.spatialConfig, ...partial };
+    this.engine?.setSpatialConfig(partial);
+  }
+
   setListenerPosition(x: number, y: number): void {
     this._autoFollowCamera = false;
     if (this.engine) {
@@ -188,6 +203,8 @@ export class AudioManager {
     this.clearUnlockListeners();
     this.userSuspended = false;
     this.pendingListenerPos = null;
+    this.pendingMasterVolume = 1;
+    this.pendingMuted = false;
     if (!this.ctx) return;
     const ctx = this.ctx;
     this.ctx = null;
@@ -199,15 +216,28 @@ export class AudioManager {
   }
 
   setMasterVolume(volume: number): void {
-    this.engine?.setMasterVolume(volume);
+    const clamped = Math.max(0, Math.min(1, volume));
+    if (this.engine) {
+      this.engine.setMasterVolume(clamped);
+    } else {
+      this.pendingMasterVolume = clamped;
+    }
   }
 
   mute(): void {
-    this.engine?.mute();
+    if (this.engine) {
+      this.engine.mute();
+    } else {
+      this.pendingMuted = true;
+    }
   }
 
   unmute(): void {
-    this.engine?.unmute();
+    if (this.engine) {
+      this.engine.unmute();
+    } else {
+      this.pendingMuted = false;
+    }
   }
 
   unload(handle: SoundHandle): void {
