@@ -370,6 +370,12 @@ export async function createHeadlessRealEngine(opts: {
     commandBufferSize: resolved.commandBufferSize,
     backpressure: resolved.backpressure,
     onOverflow: resolved.onOverflow,
+    loopConfig: {
+      fixedTimestep: resolved.fixedTimestep,
+      maxSubSteps: resolved.maxSubSteps,
+      timeScale: resolved.timeScale,
+      interpolation: resolved.interpolation,
+    },
   };
 
   let bridge: EngineBridge;

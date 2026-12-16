@@ -246,6 +246,12 @@ export class Hyperion implements Disposable {
     this._fixedTimestep = config.fixedTimestep ?? FIXED_TIMESTEP;
     this._maxSubSteps = config.maxSubSteps ?? 10;
     this._interpolation = config.interpolation ?? true;
+    this.bridge.setLoopConfig?.({
+      fixedTimestep: this._fixedTimestep,
+      maxSubSteps: this._maxSubSteps,
+      timeScale: this._timeScale,
+      interpolation: this._interpolation,
+    });
     this.loop = new GameLoop((dt) => this.tick(dt), config.onError, {
       maxDeltaTime: config.maxDeltaTime,
       renderMode: config.renderMode,
