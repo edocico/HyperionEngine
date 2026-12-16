@@ -4,6 +4,8 @@
 //! Every live entity occupies a dense slot `0..count`, relocated in `O(1)` via
 //! swap-remove on despawn while preserving external IDs through `EntityMap`.
 
+use glam::Mat4;
+
 use crate::components::{
     PRIM_TYPE_LIGHT2D, RENDER_META_CASTS_SHADOW_BIT, RENDER_META_HIDDEN_BIT,
     RENDER_META_LIGHT_MASK_MASK, RENDER_META_LIGHT_MASK_SHIFT, RENDER_META_PRIM_TYPE_MASK,
@@ -11,6 +13,9 @@ use crate::components::{
 };
 use crate::dirty_tracker::DirtyTracker;
 use crate::entity_map::{EntityMap, MAX_EXTERNAL_ID};
+use crate::protocol_gen::{
+    RENDER_META0_ALPHA_MASK, RENDER_META0_ALPHA_SHIFT, RENDER_META0_MESH_MASK,
+};
 
 pub use crate::protocol_gen::STAGING_STRIDE;
 pub const MAX_HIERARCHY_DEPTH: usize = 64;
@@ -25,6 +30,8 @@ pub const FLAG_HAS_LIGHT_FLAGS: u32 = 1 << 5;
 pub const FLAG_HAS_VELOCITY: u32 = 1 << 6;
 pub const FLAG_INTERP_SNAP: u32 = 1 << 7;
 pub const FLAG_HAS_PREV_DELTA: u32 = 1 << 8;
+pub const FLAG_LOCAL_HIDDEN: u32 = 1 << 9;
+pub const FLAG_EXPLICIT_TRANSPARENT: u32 = 1 << 10;
 
 const IDENTITY_MAT4: [f32; 16] = [
     1.0, 0.0, 0.0, 0.0, // col 0
@@ -54,6 +61,10 @@ pub struct HyperionStore {
     /// 3D: `Scale [sx, sy, sz]`. 2D: `[sx, sy, 1.0]`.
     pub(crate) scale: Vec<[f32; 3]>,
     pub(crate) velocity: Vec<[f32; 3]>,
+    pub(crate) pivot: Vec<[f32; 2]>,
+    pub(crate) skew: Vec<[f32; 2]>,
+    pub(crate) local_alpha: Vec<f32>,
+    pub(crate) effective_alpha: Vec<f32>,
     pub(crate) prev_pos: Vec<[f32; 3]>,
     pub(crate) prev_rot: Vec<[f32; 4]>,
     pub(crate) prev_scale: Vec<[f32; 3]>,
@@ -108,6 +119,10 @@ impl HyperionStore {
             rot: Vec::new(),
             scale: Vec::new(),
             velocity: Vec::new(),
+            pivot: Vec::new(),
+            skew: Vec::new(),
+            local_alpha: Vec::new(),
+            effective_alpha: Vec::new(),
             prev_pos: Vec::new(),
             prev_rot: Vec::new(),
             prev_scale: Vec::new(),
@@ -153,6 +168,10 @@ impl HyperionStore {
         self.rot.reserve(additional);
         self.scale.reserve(additional);
         self.velocity.reserve(additional);
+        self.pivot.reserve(additional);
+        self.skew.reserve(additional);
+        self.local_alpha.reserve(additional);
+        self.effective_alpha.reserve(additional);
         self.prev_pos.reserve(additional);
         self.prev_rot.reserve(additional);
         self.prev_scale.reserve(additional);
@@ -280,8 +299,23 @@ impl HyperionStore {
     }
 
     #[inline]
+    pub fn is_local_hidden(&self, slot: usize) -> bool {
+        self.flags[slot] & FLAG_LOCAL_HIDDEN != 0
+    }
+
+    #[inline]
+    pub fn is_explicit_transparent(&self, slot: usize) -> bool {
+        self.flags[slot] & FLAG_EXPLICIT_TRANSPARENT != 0
+    }
+
+    #[inline]
+    pub fn effective_alpha(&self, slot: usize) -> f32 {
+        self.effective_alpha[slot]
+    }
+
+    #[inline]
     pub fn mesh_handle(&self, slot: usize) -> u32 {
-        self.gpu_render_meta[slot * 2]
+        self.gpu_render_meta[slot * 2] & RENDER_META0_MESH_MASK
     }
 
     #[inline]
@@ -431,6 +465,10 @@ impl HyperionStore {
         self.rot.push([0.0, 0.0, 0.0, 1.0]);
         self.scale.push([1.0; 3]);
         self.velocity.push([0.0; 3]);
+        self.pivot.push([0.0, 0.0]);
+        self.skew.push([0.0, 0.0]);
+        self.local_alpha.push(1.0);
+        self.effective_alpha.push(1.0);
         self.prev_pos.push([0.0; 3]);
         self.prev_rot.push([0.0, 0.0, 0.0, 1.0]);
         self.prev_scale.push([1.0; 3]);
@@ -469,6 +507,9 @@ impl HyperionStore {
                 self.prev_sibling_ext[cs] = NO_LINK;
                 self.next_sibling_ext[cs] = NO_LINK;
                 self.parented_count -= 1;
+                let ch_hidden = self.is_local_hidden(cs);
+                let ch_alpha = self.local_alpha[cs];
+                self.sync_effective_visibility_and_alpha(cs, ch_hidden, ch_alpha);
                 self.dirty_tracker.mark_transform_dirty(cs);
                 child_ext = next;
             } else {
@@ -530,6 +571,10 @@ impl HyperionStore {
         self.rot[dst] = self.rot[src];
         self.scale[dst] = self.scale[src];
         self.velocity[dst] = self.velocity[src];
+        self.pivot[dst] = self.pivot[src];
+        self.skew[dst] = self.skew[src];
+        self.local_alpha[dst] = self.local_alpha[src];
+        self.effective_alpha[dst] = self.effective_alpha[src];
         self.prev_pos[dst] = self.prev_pos[src];
         self.prev_rot[dst] = self.prev_rot[src];
         self.prev_scale[dst] = self.prev_scale[src];
@@ -556,6 +601,10 @@ impl HyperionStore {
         self.rot.truncate(new_count);
         self.scale.truncate(new_count);
         self.velocity.truncate(new_count);
+        self.pivot.truncate(new_count);
+        self.skew.truncate(new_count);
+        self.local_alpha.truncate(new_count);
+        self.effective_alpha.truncate(new_count);
         self.prev_pos.truncate(new_count);
         self.prev_rot.truncate(new_count);
         self.prev_scale.truncate(new_count);
@@ -718,9 +767,236 @@ impl HyperionStore {
     }
 
     pub fn set_mesh_handle(&mut self, slot: usize, handle: u32) {
-        if self.gpu_render_meta[slot * 2] != handle {
-            self.gpu_render_meta[slot * 2] = handle;
+        let old = self.gpu_render_meta[slot * 2];
+        let next = (old & !RENDER_META0_MESH_MASK) | (handle & RENDER_META0_MESH_MASK);
+        if old != next {
+            self.gpu_render_meta[slot * 2] = next;
             self.dirty_tracker.mark_meta_dirty(slot);
+        }
+    }
+
+    /// Synchronize resolved `effective_hidden` and `effective_alpha` into GPU renderMeta & transparent counter.
+    pub fn sync_effective_visibility_and_alpha(
+        &mut self,
+        slot: usize,
+        eff_hidden: bool,
+        eff_alpha: f32,
+    ) {
+        let eff_alpha = eff_alpha.clamp(0.0, 1.0);
+        self.effective_alpha[slot] = eff_alpha;
+
+        let inv_alpha = ((1.0 - eff_alpha) * 65535.0).round().clamp(0.0, 65535.0) as u32;
+        let old_w0 = self.gpu_render_meta[slot * 2];
+        let new_w0 =
+            (old_w0 & RENDER_META0_MESH_MASK) | ((inv_alpha & RENDER_META0_ALPHA_MASK) << RENDER_META0_ALPHA_SHIFT);
+        if old_w0 != new_w0 {
+            self.gpu_render_meta[slot * 2] = new_w0;
+            self.dirty_tracker.mark_meta_dirty(slot);
+        }
+
+        let eff_transparent = (self.flags[slot] & FLAG_EXPLICIT_TRANSPARENT != 0) || eff_alpha < 1.0;
+        let old_w1 = self.gpu_render_meta[slot * 2 + 1];
+        let mut new_w1 = old_w1;
+        if eff_hidden {
+            new_w1 |= RENDER_META_HIDDEN_BIT;
+        } else {
+            new_w1 &= !RENDER_META_HIDDEN_BIT;
+        }
+        if eff_transparent {
+            new_w1 |= RENDER_META_TRANSPARENT_BIT;
+        } else {
+            new_w1 &= !RENDER_META_TRANSPARENT_BIT;
+        }
+        self.set_render_meta_word1(slot, new_w1);
+    }
+
+    pub fn set_local_visible(&mut self, slot: usize, visible: bool) {
+        if visible {
+            self.flags[slot] &= !FLAG_LOCAL_HIDDEN;
+        } else {
+            self.flags[slot] |= FLAG_LOCAL_HIDDEN;
+        }
+        if self.parent_ext[slot] == NO_LINK {
+            let eff_alpha = self.local_alpha[slot];
+            self.sync_effective_visibility_and_alpha(slot, !visible, eff_alpha);
+        } else {
+            self.dirty_tracker.mark_transform_dirty(slot);
+        }
+        if self.first_child_ext[slot] != NO_LINK {
+            self.dirty_tracker.mark_transform_dirty(slot);
+        }
+    }
+
+    pub fn set_local_alpha(&mut self, slot: usize, alpha: f32) {
+        self.local_alpha[slot] = alpha.clamp(0.0, 1.0);
+        if self.parent_ext[slot] == NO_LINK {
+            let eff_hidden = self.is_local_hidden(slot);
+            let eff_alpha = self.local_alpha[slot];
+            self.sync_effective_visibility_and_alpha(slot, eff_hidden, eff_alpha);
+        } else {
+            self.dirty_tracker.mark_transform_dirty(slot);
+        }
+        if self.first_child_ext[slot] != NO_LINK {
+            self.dirty_tracker.mark_transform_dirty(slot);
+        }
+    }
+
+    pub fn set_explicit_transparent(&mut self, slot: usize, on: bool) {
+        if on {
+            self.flags[slot] |= FLAG_EXPLICIT_TRANSPARENT;
+        } else {
+            self.flags[slot] &= !FLAG_EXPLICIT_TRANSPARENT;
+        }
+        let eff_hidden = self.is_hidden(slot);
+        let eff_alpha = self.effective_alpha[slot];
+        self.sync_effective_visibility_and_alpha(slot, eff_hidden, eff_alpha);
+    }
+
+    /// Collect `root_ext` and all descendants in pre-order (bounded by MAX_HIERARCHY_DEPTH).
+    pub fn collect_subtree_ext(&self, root_ext: u32) -> Vec<u32> {
+        let mut out = Vec::new();
+        if self.entity_map.get(root_ext).is_none() {
+            return out;
+        }
+        let mut stack: Vec<(u32, usize)> = vec![(root_ext, 0)];
+        while let Some((ext_id, depth)) = stack.pop() {
+            let Some(slot_u32) = self.entity_map.get(ext_id) else {
+                continue;
+            };
+            out.push(ext_id);
+            if depth >= MAX_HIERARCHY_DEPTH {
+                continue;
+            }
+            let mut c_ext = self.first_child_ext[slot_u32 as usize];
+            while c_ext != NO_LINK {
+                stack.push((c_ext, depth + 1));
+                c_ext = self
+                    .entity_map
+                    .get(c_ext)
+                    .map_or(NO_LINK, |cs| self.next_sibling_ext[cs as usize]);
+            }
+        }
+        out
+    }
+
+    /// Recursively despawn `root_ext` and all its descendants, returning all despawned external IDs.
+    pub fn despawn_recursive(&mut self, root_ext: u32) -> Vec<u32> {
+        let ids = self.collect_subtree_ext(root_ext);
+        // Despawn children before ancestors so no orphan relink work is wasted.
+        for &id in ids.iter().rev() {
+            self.despawn(id);
+        }
+        ids
+    }
+
+    /// Detach `ext_id` from its parent while keeping its computed world transform intact.
+    pub fn unparent_keep_world(&mut self, ext_id: u32) -> bool {
+        let Some(slot_u32) = self.entity_map.get(ext_id) else {
+            return false;
+        };
+        let slot = slot_u32 as usize;
+        if self.parent_ext[slot] == NO_LINK {
+            return true;
+        }
+
+        // Compute world matrix by walking ancestors up to the root so un-ticked batch transforms are current.
+        let mut chain = Vec::new();
+        let mut cursor = ext_id;
+        for _ in 0..=MAX_HIERARCHY_DEPTH {
+            let Some(s_u32) = self.entity_map.get(cursor) else {
+                break;
+            };
+            let s = s_u32 as usize;
+            chain.push(s);
+            let p_ext = self.parent_ext[s];
+            if p_ext == NO_LINK {
+                break;
+            }
+            cursor = p_ext;
+        }
+        let mut world = Mat4::IDENTITY;
+        for &s in chain.iter().rev() {
+            let local = Mat4::from_cols_array(&crate::systems::local_matrix_of(self, s));
+            world *= local;
+        }
+        let w = world.to_cols_array();
+
+        self.unlink_from_parent(slot);
+        if self.is_2d(slot) {
+            let a = w[0];
+            let b = w[1];
+            let c = w[4];
+            let d = w[5];
+            let tx = w[12];
+            let ty = w[13];
+            let tz = w[14];
+            let sx = (a * a + b * b).sqrt();
+            let angle = if sx > 1e-6 { b.atan2(a) } else { 0.0 };
+            let sy = if sx > 1e-6 {
+                (a * d - b * c) / sx
+            } else {
+                (c * c + d * d).sqrt()
+            };
+            let pv = self.pivot[slot];
+            let new_x = tx + a * pv[0] + c * pv[1];
+            let new_y = ty + b * pv[0] + d * pv[1];
+            self.pos[slot][0] = new_x;
+            self.pos[slot][1] = new_y;
+            if tz.abs() > 1e-6 || self.has_depth(slot) {
+                self.pos[slot][2] = -tz;
+                if tz.abs() > 1e-6 {
+                    self.flags[slot] |= FLAG_HAS_DEPTH;
+                }
+            }
+            self.rot[slot][0] = angle;
+            self.scale[slot][0] = sx;
+            self.scale[slot][1] = sy;
+        } else {
+            let (sc, r, p) = world.to_scale_rotation_translation();
+            self.pos[slot] = p.to_array();
+            self.rot[slot] = r.to_array();
+            self.scale[slot] = sc.to_array();
+        }
+
+        let local_hidden = self.is_local_hidden(slot);
+        let local_alpha = self.local_alpha[slot];
+        self.sync_effective_visibility_and_alpha(slot, local_hidden, local_alpha);
+        self.snap_interpolation(slot);
+        self.dirty_tracker.mark_transform_dirty(slot);
+        true
+    }
+
+    /// Recompute hierarchical effective `hidden` and `alpha` top-down across all live trees
+    /// without advancing ticks or clearing `dirty_tracker` (used after `snapshot_restore`).
+    pub fn propagate_hierarchy_visibility_and_alpha(&mut self) {
+        if self.parented_count == 0 || self.count == 0 {
+            return;
+        }
+        let mut stack: Vec<(usize, bool, f32)> = Vec::new();
+        for s in 0..self.count as usize {
+            if self.parent_ext[s] == NO_LINK && self.first_child_ext[s] != NO_LINK {
+                let eh = self.is_local_hidden(s);
+                let ea = self.local_alpha[s];
+                self.sync_effective_visibility_and_alpha(s, eh, ea);
+                stack.push((s, eh, ea));
+            }
+        }
+        while let Some((p_slot, p_hidden, p_alpha)) = stack.pop() {
+            let mut c_ext = self.first_child_ext[p_slot];
+            while c_ext != NO_LINK {
+                let Some(cs_u32) = self.entity_map.get(c_ext) else {
+                    break;
+                };
+                let cs = cs_u32 as usize;
+                let next = self.next_sibling_ext[cs];
+                let eh = p_hidden || self.is_local_hidden(cs);
+                let ea = p_alpha * self.local_alpha[cs];
+                self.sync_effective_visibility_and_alpha(cs, eh, ea);
+                if self.first_child_ext[cs] != NO_LINK {
+                    stack.push((cs, eh, ea));
+                }
+                c_ext = next;
+            }
         }
     }
 
@@ -863,6 +1139,9 @@ impl HyperionStore {
 
         if parent_ext == NO_LINK {
             self.unlink_from_parent(child_slot);
+            let ch_hidden = self.is_local_hidden(child_slot);
+            let ch_alpha = self.local_alpha[child_slot];
+            self.sync_effective_visibility_and_alpha(child_slot, ch_hidden, ch_alpha);
             self.dirty_tracker.mark_transform_dirty(child_slot);
             return true;
         }
@@ -949,6 +1228,10 @@ impl HyperionStore {
         self.rot.shrink_to_fit();
         self.scale.shrink_to_fit();
         self.velocity.shrink_to_fit();
+        self.pivot.shrink_to_fit();
+        self.skew.shrink_to_fit();
+        self.local_alpha.shrink_to_fit();
+        self.effective_alpha.shrink_to_fit();
         self.prev_pos.shrink_to_fit();
         self.prev_rot.shrink_to_fit();
         self.prev_scale.shrink_to_fit();

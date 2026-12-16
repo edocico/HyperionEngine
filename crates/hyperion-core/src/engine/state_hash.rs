@@ -79,6 +79,14 @@ impl Engine {
             for i in 0..8 {
                 h.f32(self.store.gpu_prim_params()[s * 8 + i]);
             }
+            for v in self.store.pivot[s] {
+                h.f32(v);
+            }
+            for v in self.store.skew[s] {
+                h.f32(v);
+            }
+            h.f32(self.store.local_alpha[s]);
+            h.byte(u8::from(self.store.is_local_hidden(s)));
             h.byte(u8::from(self.store.is_hidden(s)));
             h.byte(u8::from(self.store.is_active(s)));
             h.u32(self.store.parent_ext[s]);

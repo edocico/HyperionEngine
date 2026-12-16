@@ -88,10 +88,15 @@ pub enum CommandType {
     ResetForces = 60,
     AddTorque = 61,
     SetActive = 62,
+    SetAnchor = 63,
+    SetSkew = 128,
+    SetAlpha = 129,
+    DespawnRecursive = 130,
+    UnparentKeepWorld = 131,
 }
 
 /// One past the highest `CommandType` discriminant.
-pub const MAX_COMMAND_TYPE: u8 = 63;
+pub const MAX_COMMAND_TYPE: u8 = 132;
 
 impl CommandType {
     /// Try to convert a raw byte into a `CommandType`.
@@ -160,6 +165,11 @@ impl CommandType {
             60 => Some(Self::ResetForces),
             61 => Some(Self::AddTorque),
             62 => Some(Self::SetActive),
+            63 => Some(Self::SetAnchor),
+            128 => Some(Self::SetSkew),
+            129 => Some(Self::SetAlpha),
+            130 => Some(Self::DespawnRecursive),
+            131 => Some(Self::UnparentKeepWorld),
             _ => None,
         }
     }
@@ -230,6 +240,11 @@ impl CommandType {
             Self::ResetForces => 0,
             Self::AddTorque => 4,
             Self::SetActive => 1,
+            Self::SetAnchor => 8,
+            Self::SetSkew => 8,
+            Self::SetAlpha => 4,
+            Self::DespawnRecursive => 0,
+            Self::UnparentKeepWorld => 0,
         }
     }
 
@@ -302,6 +317,9 @@ pub const PRIM_TYPE_BOX_SHADOW: u8 = 5;
 pub const PRIM_TYPE_LIGHT2D: u8 = 6;
 
 pub const RENDER_META_PRIM_TYPE_MASK: u32 = 0x0000_007F;
+pub const RENDER_META0_MESH_MASK: u32 = 0x0000_FFFF;
+pub const RENDER_META0_ALPHA_SHIFT: u32 = 16;
+pub const RENDER_META0_ALPHA_MASK: u32 = 0x0000_FFFF;
 pub const RENDER_META_HIDDEN_BIT: u32 = 1 << 7;
 pub const RENDER_META_TRANSPARENT_BIT: u32 = 1 << 8;
 pub const RENDER_META_CASTS_SHADOW_BIT: u32 = 1 << 9;

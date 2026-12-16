@@ -61,12 +61,18 @@ function mockBridge(): EngineBridge {
       setMeshHandle: vi.fn(() => true),
       setRenderPrimitive: vi.fn(() => true),
       setParent: vi.fn(() => true),
+      unparentKeepWorld: vi.fn(() => true),
+      despawnRecursive: vi.fn(() => true),
+      setAnchor: vi.fn(() => true),
+      setSkew: vi.fn(() => true),
+      setAlpha: vi.fn(() => true),
       setListenerPosition: vi.fn(() => true),
       writeCommand: vi.fn(() => true),
       setAbsentPhysicsHook: vi.fn(),
       flush: vi.fn(),
       setRecordingTap: vi.fn((tap: any) => { recordingTap = tap; }),
       setDespawnWrittenListener: vi.fn(),
+      setDespawnRecursiveWrittenListener: vi.fn(),
       setReferenceGuard: vi.fn(),
       pendingCount: 0,
       overflowCount: 0,
@@ -3457,6 +3463,55 @@ describe('Hyperion.compact() WASM + shadow wiring (Task 18)', () => {
     expect(engine.timeScale).toBe(0.25);
 
     expect(await engine.getStateHash()).toBe(123456n);
+    engine.destroy();
+  });
+
+  it('C2.3: destroy({ recursive: true }) / despawnRecursive() marks child handles dead, decrements entityCount, and drains descendant quarantine', async () => {
+    const { createRingBuffer, RingBufferProducer } = await import('./ring-buffer');
+    const { BackpressuredProducer } = await import('./backpressure');
+    const sab = createRingBuffer(64 * 1024);
+    const bp = new BackpressuredProducer(new RingBufferProducer(sab));
+    let nextSeq = 0;
+    let processedSeq = 0;
+    let tickCount = 0;
+    const bridge: EngineBridge = {
+      mode: ExecutionMode.SingleThread,
+      commandBuffer: bp,
+      get nextTickSeq() { return nextSeq; },
+      get processed() { return { seq: processedSeq, tickCount }; },
+      tick: vi.fn(() => {
+        bp.flush();
+        nextSeq += 1;
+        processedSeq = nextSeq;
+        tickCount += 1;
+      }),
+      ready: vi.fn(async () => {}),
+      destroy: vi.fn(),
+      latestRenderState: null,
+    };
+
+    const engine = Hyperion.fromParts(defaultConfig(), bridge, null);
+    (engine as unknown as { ids: EntityIdAllocator }).ids = new EntityIdAllocator(2); // 3 IDs total: reuse requires quarantine release
+    const root = engine.spawn();
+    const child = engine.spawn();
+    const grand = engine.spawn();
+    child.parent(root.id);
+    grand.parent(child.id);
+    expect(engine.stats.entityCount).toBe(3);
+
+    root.despawnRecursive();
+    expect(root.alive).toBe(false);
+    expect(child.alive).toBe(false);
+    expect(grand.alive).toBe(false);
+    expect(engine.stats.entityCount).toBe(0);
+
+    // Flush DespawnRecursive & advance two frame ticks so quarantine clears for ALL 3 IDs.
+    engine.step(1 / 60);
+    engine.step(1 / 60);
+    const re1 = engine.spawn();
+    const re2 = engine.spawn();
+    const re3 = engine.spawn();
+    expect([re1.alive, re2.alive, re3.alive]).toEqual([true, true, true]);
     engine.destroy();
   });
 });

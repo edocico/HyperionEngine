@@ -93,7 +93,12 @@
     { "id": 59, "name": "CreateSegmentCollider", "payloadBytes": 16, "engineLevel": false, "physicsOnly": true, "coalescing": "none" },
     { "id": 60, "name": "ResetForces", "payloadBytes": 0, "engineLevel": false, "physicsOnly": true, "coalescing": "none" },
     { "id": 61, "name": "AddTorque", "payloadBytes": 4, "engineLevel": false, "physicsOnly": true, "coalescing": "none" },
-    { "id": 62, "name": "SetActive", "payloadBytes": 1, "engineLevel": false, "physicsOnly": false, "coalescing": "overwrite" }
+    { "id": 62, "name": "SetActive", "payloadBytes": 1, "engineLevel": false, "physicsOnly": false, "coalescing": "overwrite" },
+    { "id": 63, "name": "SetAnchor", "payloadBytes": 8, "engineLevel": false, "physicsOnly": false, "coalescing": "overwrite" },
+    { "id": 128, "name": "SetSkew", "payloadBytes": 8, "engineLevel": false, "physicsOnly": false, "coalescing": "overwrite" },
+    { "id": 129, "name": "SetAlpha", "payloadBytes": 4, "engineLevel": false, "physicsOnly": false, "coalescing": "overwrite" },
+    { "id": 130, "name": "DespawnRecursive", "payloadBytes": 0, "engineLevel": false, "physicsOnly": false, "coalescing": "none" },
+    { "id": 131, "name": "UnparentKeepWorld", "payloadBytes": 0, "engineLevel": false, "physicsOnly": false, "coalescing": "none" }
   ],
   "primitives": {
     "bucketsPerType": 2,
@@ -107,6 +112,11 @@
       { "id": 5, "name": "BoxShadow", "constName": "BOX_SHADOW" },
       { "id": 6, "name": "Light2D", "constName": "LIGHT2D" }
     ]
+  },
+  "renderMetaWord0": {
+    "meshHandleBits": 16,
+    "alphaShift": 16,
+    "alphaBits": 16
   },
   "renderMeta": {
     "primTypeBits": 7,

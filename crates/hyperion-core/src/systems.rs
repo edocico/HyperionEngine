@@ -68,24 +68,48 @@ pub fn local_matrix_of_interpolated(store: &HyperionStore, s: usize, alpha: f32)
         };
         let (sin, cos) = angle.sin_cos();
         let z = if store.has_depth(s) { 0.0 - curr_p[2] } else { 0.0 };
-        [
-            sx * cos,
-            sx * sin,
-            0.0,
-            0.0,
-            -sy * sin,
-            sy * cos,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            1.0,
-            0.0,
-            px,
-            py,
-            z,
-            1.0,
-        ]
+        let sk = store.skew[s];
+        let pv = store.pivot[s];
+        if sk[0] == 0.0 && sk[1] == 0.0 && pv[0] == 0.0 && pv[1] == 0.0 {
+            [
+                sx * cos,
+                sx * sin,
+                0.0,
+                0.0,
+                -sy * sin,
+                sy * cos,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                1.0,
+                0.0,
+                px,
+                py,
+                z,
+                1.0,
+            ]
+        } else {
+            // 2D affine: T(pos) * R(angle) * Skew(kx, ky) * S(sx, sy) * T(-pivot)
+            let tx_s = if sk[0] != 0.0 { sk[0].tan() } else { 0.0 };
+            let ty_s = if sk[1] != 0.0 { sk[1].tan() } else { 0.0 };
+            // Skew * S = [ [sx, sx * tan(kx)], [sy * tan(ky), sy] ] -> wait: column vectors:
+            // Skew = [ [1, tan(kx)], [tan(ky), 1] ], so column 0 = (sx, sx*tan(ky)), column 1 = (sy*tan(kx), sy)?
+            // Let's verify: Skew(kx, ky) applied to S*(x,y) = (sx*x + tan(kx)*sy*y, tan(ky)*sx*x + sy*y)
+            // -> col 0 of Skew*S = (sx, sx * ty_s), col 1 of Skew*S = (sy * tx_s, sy).
+            let m00 = (cos - sin * ty_s) * sx;
+            let m10 = (sin + cos * ty_s) * sx;
+            let m01 = (cos * tx_s - sin) * sy;
+            let m11 = (sin * tx_s + cos) * sy;
+            let tx = px - (m00 * pv[0] + m01 * pv[1]);
+            let ty = py - (m10 * pv[0] + m11 * pv[1]);
+            [
+                m00, m10, 0.0, 0.0,
+                m01, m11, 0.0, 0.0,
+                0.0, 0.0, 1.0, 0.0,
+                tx,  ty,  z,   1.0,
+            ]
+        }
     } else if interp {
         let p = Vec3::from_array(store.prev_pos[s]).lerp(Vec3::from_array(store.pos[s]), alpha);
         let r0 = Quat::from_array(store.prev_rot[s]).normalize();
@@ -132,6 +156,9 @@ pub fn transform_and_propagate_with_alpha(store: &mut HyperionStore, alpha: f32)
             }
             let mat = local_matrix_of_interpolated(store, s, alpha);
             store.set_model_matrix(s, &mat);
+            let local_hidden = store.is_local_hidden(s);
+            let local_alpha = store.local_alpha[s];
+            store.sync_effective_visibility_and_alpha(s, local_hidden, local_alpha);
         }
         return;
     }
@@ -163,6 +190,15 @@ pub fn transform_and_propagate_with_alpha(store: &mut HyperionStore, alpha: f32)
         if store.parent_ext[s] == NO_LINK || store.is_physics_controlled(s) {
             let mat = local_matrix_of_interpolated(store, s, alpha);
             store.set_model_matrix(s, &mat);
+            if store.parent_ext[s] == NO_LINK {
+                let lh = store.is_local_hidden(s);
+                let la = store.local_alpha[s];
+                store.sync_effective_visibility_and_alpha(s, lh, la);
+            } else if let Some(ps) = store.slot_of(store.parent_ext[s]) {
+                let eh = store.is_hidden(ps) || store.is_local_hidden(s);
+                let ea = store.effective_alpha(ps) * store.local_alpha[s];
+                store.sync_effective_visibility_and_alpha(s, eh, ea);
+            }
             if store.first_child_ext[s] != NO_LINK {
                 store.hier_roots.push((s as u32, 0));
             }
@@ -222,6 +258,9 @@ pub fn transform_and_propagate_with_alpha(store: &mut HyperionStore, alpha: f32)
         let local_mat = Mat4::from_cols_array(&local_matrix_of_interpolated(store, s, alpha));
         let world_mat = (parent_mat * local_mat).to_cols_array();
         store.set_model_matrix(s, &world_mat);
+        let eff_hidden = store.is_hidden(parent_slot) || store.is_local_hidden(s);
+        let eff_alpha = store.effective_alpha(parent_slot) * store.local_alpha[s];
+        store.sync_effective_visibility_and_alpha(s, eff_hidden, eff_alpha);
         if store.first_child_ext[s] != NO_LINK && depth < MAX_HIERARCHY_DEPTH {
             store.hier_roots.push((s as u32, depth as u8));
         }
@@ -239,6 +278,8 @@ pub fn transform_and_propagate_with_alpha(store: &mut HyperionStore, alpha: f32)
         }
         let p_slot = p_slot_u32 as usize;
         let parent_mat = Mat4::from_cols_array(store.model_matrix(p_slot));
+        let parent_hidden = store.is_hidden(p_slot);
+        let parent_alpha = store.effective_alpha(p_slot);
         let mut child_ext = store.first_child_ext[p_slot];
         while child_ext != NO_LINK {
             let Some(cs) = store.slot_of(child_ext) else {
@@ -251,6 +292,9 @@ pub fn transform_and_propagate_with_alpha(store: &mut HyperionStore, alpha: f32)
             let local_mat = Mat4::from_cols_array(&local_matrix_of_interpolated(store, cs, alpha));
             let world_mat = (parent_mat * local_mat).to_cols_array();
             store.set_model_matrix(cs, &world_mat);
+            let eff_hidden = parent_hidden || store.is_local_hidden(cs);
+            let eff_alpha = parent_alpha * store.local_alpha[cs];
+            store.sync_effective_visibility_and_alpha(cs, eff_hidden, eff_alpha);
             store.dirty_tracker.mark_transform_dirty(cs);
             if store.first_child_ext[cs] != NO_LINK {
                 store.hier_stack.push((cs as u32, p_depth + 1));

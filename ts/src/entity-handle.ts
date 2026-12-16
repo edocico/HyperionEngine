@@ -269,12 +269,19 @@ const DEFAULT_LIGHT_CONE: readonly [number, number, number] = [-1, -1, 1];
  * can never alias a newer entity. `destroy()` hands the handle to its release
  * callback, which is how the engine frees the entity's slot.
  */
+/** Hierarchy callbacks wired by {@link Hyperion} to keep the TS scene graph & ID quarantine in sync. */
+export interface EntityHierarchyHooks {
+  readonly onSetParent?: (id: number, parentId: number) => void;
+  readonly onDestroyRecursive?: (rootHandle: EntityHandle) => void;
+}
+
 export class EntityHandle implements Disposable {
   private readonly _id: number;
   private _alive = true;
   private _producer: BackpressuredProducer | null;
   private _immediateState: ImmediateState | null;
   private _onRelease: ((handle: EntityHandle) => void) | null;
+  private _hierarchyHooks: EntityHierarchyHooks | null;
   private _data: Map<string, unknown> | null = null;
   /**
    * primParams slots 4-6 (innerCos, outerCos, falloff) as `light()` last wrote
@@ -292,6 +299,7 @@ export class EntityHandle implements Disposable {
    * @param onRelease - Called once, by the first `destroy()`. The engine
    *   passes the callback that frees the entity's slot.
    * @param is2D - The entity is a Transform2D one (`spawn({ mode: '2d' })`).
+   * @param hierarchyHooks - Internal callbacks wired by {@link Hyperion}.
    */
   constructor(
     id: number,
@@ -299,12 +307,14 @@ export class EntityHandle implements Disposable {
     immediateState?: ImmediateState,
     onRelease?: (handle: EntityHandle) => void,
     is2D = false,
+    hierarchyHooks?: EntityHierarchyHooks,
   ) {
     this._id = id;
     this._producer = producer;
     this._immediateState = immediateState ?? null;
     this._onRelease = onRelease ?? null;
     this._is2D = is2D;
+    this._hierarchyHooks = hierarchyHooks ?? null;
   }
 
   /** The numeric entity ID this handle wraps. */
@@ -568,11 +578,34 @@ export class EntityHandle implements Disposable {
     return this;
   }
 
-  /** Set Quad opacity multiplier while preserving existing RGB `tint()`. Returns `this`. */
+  /** Set entity opacity multiplier in `[0, 1]` (hierarchical, all primitives). Returns `this`. */
   alpha(a: number): this {
     this.check();
-    this._tintA = a;
-    this.flushTint();
+    this._producer!.setAlpha(this._id, a);
+    return this;
+  }
+
+  /** Set local rotation/scale pivot offset in entity-local units. Returns `this`. */
+  pivot(px: number, py: number): this {
+    this.check();
+    this._producer!.setAnchor(this._id, px, py);
+    return this;
+  }
+
+  /**
+   * Set normalized `[0..1]` centered anchor (`(0.5, 0.5)` = entity center,
+   * `(0, 0)` = bottom-left `(-0.5, -0.5)`). Returns `this`.
+   */
+  anchor(ax: number, ay: number): this {
+    this.check();
+    this._producer!.setAnchor(this._id, ax - 0.5, ay - 0.5);
+    return this;
+  }
+
+  /** Set 2D skew angles `[kx, ky]` in radians (`tan(kx)`, `tan(ky)`). Returns `this`. */
+  skew(kx: number, ky: number): this {
+    this.check();
+    this._producer!.setSkew(this._id, kx, ky);
     return this;
   }
 
@@ -604,14 +637,25 @@ export class EntityHandle implements Disposable {
     this.check();
     this._producer!.setParent(this._id, parentId);
     this._immediateState?.setParent(this._id, parentId);
+    this._hierarchyHooks?.onSetParent?.(this._id, parentId);
     return this;
   }
 
-  /** Remove this entity from its parent (sends SetParent with MAX sentinel). Returns `this` for chaining. */
-  unparent(): this {
+  /**
+   * Remove this entity from its parent.
+   * When `{ keepWorldTransform: true }` is passed, promotes current world pose into
+   * local coordinates inside WASM before detaching. Returns `this` for chaining.
+   */
+  unparent(options?: { keepWorldTransform?: boolean }): this {
     this.check();
-    this._producer!.setParent(this._id, 0xFFFFFFFF);
-    this._immediateState?.setParent(this._id, 0xFFFFFFFF);
+    if (options?.keepWorldTransform) {
+      this._producer!.unparentKeepWorld(this._id);
+      this._immediateState?.clear(this._id);
+    } else {
+      this._producer!.setParent(this._id, 0xFFFFFFFF);
+      this._immediateState?.setParent(this._id, 0xFFFFFFFF);
+    }
+    this._hierarchyHooks?.onSetParent?.(this._id, 0xFFFFFFFF);
     return this;
   }
 
@@ -1136,16 +1180,55 @@ export class EntityHandle implements Disposable {
   }
 
   /**
-   * Destroy the entity: sends DespawnEntity and marks the handle dead.
+   * Mark this handle dead during a parent's recursive despawn or world clear without
+   * emitting an extra command or invoking `_onRelease`.
+   * @internal
+   */
+  _markCascadeDestroyed(): void {
+    if (!this._alive) return;
+    this._immediateState?.clear(this._id);
+    this._alive = false;
+    this._producer = null;
+    this._immediateState = null;
+    this._onRelease = null;
+    this._hierarchyHooks = null;
+  }
+
+  /** Destroy this entity and all of its descendants (`destroy({ recursive: true })`). */
+  despawnRecursive(): void {
+    this.destroy({ recursive: true });
+  }
+
+  /**
+   * Destroy the entity: sends `DespawnEntity` (or `DespawnRecursive` when
+   * `{ recursive: true }`) and marks the handle dead.
    * Idempotent — calling twice does not throw or send a second despawn.
    */
-  destroy(): void {
+  destroy(options?: { recursive?: boolean }): void {
     if (!this._alive) return;
+    if (options?.recursive) {
+      const hook = this._hierarchyHooks?.onDestroyRecursive;
+      if (hook) {
+        hook(this);
+        return;
+      }
+      this._immediateState?.clear(this._id);
+      this._producer!.despawnRecursive(this._id);
+      this._alive = false;
+      this._producer = null;
+      this._immediateState = null;
+      this._hierarchyHooks = null;
+      const release = this._onRelease;
+      this._onRelease = null;
+      release?.(this);
+      return;
+    }
     this._immediateState?.clear(this._id);
     this._producer!.despawnEntity(this._id);
     this._alive = false;
     this._producer = null;
     this._immediateState = null;
+    this._hierarchyHooks = null;
     const release = this._onRelease;
     this._onRelease = null;
     release?.(this);

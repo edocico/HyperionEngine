@@ -5,14 +5,20 @@
 use glam::Quat;
 
 use crate::components::{
-    LIGHT_FLAGS_MASK, RENDER_META_HIDDEN_BIT, RENDER_META_LIGHT_TYPE_MASK,
-    RENDER_META_LIGHT_TYPE_SHIFT, RENDER_META_PRIM_TYPE_MASK, RENDER_META_TRANSPARENT_BIT,
-    Rotation,
+    LIGHT_FLAGS_MASK, RENDER_META_LIGHT_TYPE_MASK, RENDER_META_LIGHT_TYPE_SHIFT,
+    RENDER_META_PRIM_TYPE_MASK, Rotation,
 };
 use crate::ring_buffer::{Command, CommandType};
 use crate::store::{
     FLAG_HAS_DEPTH, FLAG_HAS_LIGHT_FLAGS, HyperionStore, MAX_HIERARCHY_DEPTH as STORE_MAX_DEPTH,
 };
+
+#[inline]
+pub(crate) fn read_vec2(payload: &[u8; 16]) -> Option<[f32; 2]> {
+    let x = f32::from_le_bytes(payload[0..4].try_into().unwrap());
+    let y = f32::from_le_bytes(payload[4..8].try_into().unwrap());
+    (x.is_finite() && y.is_finite()).then_some([x, y])
+}
 
 /// Maximum hierarchy chain depth tolerated during cycle checking / propagation.
 pub const MAX_HIERARCHY_DEPTH: usize = STORE_MAX_DEPTH;
@@ -217,13 +223,7 @@ pub fn apply_core_command(cmd: &Command, store: &mut HyperionStore) {
                 store.entity_map.note_rejected_id();
                 return;
             };
-            let old = store.gpu_render_meta()[s * 2 + 1];
-            let new_w = if on {
-                old | RENDER_META_TRANSPARENT_BIT
-            } else {
-                old & !RENDER_META_TRANSPARENT_BIT
-            };
-            store.set_render_meta_word1(s, new_w);
+            store.set_explicit_transparent(s, on);
         }
         CommandType::SetVisible => {
             let visible = cmd.payload[0] != 0;
@@ -231,13 +231,52 @@ pub fn apply_core_command(cmd: &Command, store: &mut HyperionStore) {
                 store.entity_map.note_rejected_id();
                 return;
             };
-            let old = store.gpu_render_meta()[s * 2 + 1];
-            let new_w = if visible {
-                old & !RENDER_META_HIDDEN_BIT
-            } else {
-                old | RENDER_META_HIDDEN_BIT
+            store.set_local_visible(s, visible);
+        }
+        CommandType::SetAnchor => {
+            let Some([px, py]) = read_vec2(&cmd.payload) else {
+                store.entity_map.note_rejected_id();
+                return;
             };
-            store.set_render_meta_word1(s, new_w);
+            let Some(s) = store.slot_of(cmd.entity_id) else {
+                store.entity_map.note_rejected_id();
+                return;
+            };
+            store.pivot[s] = [px, py];
+            store.dirty_tracker.mark_transform_dirty(s);
+        }
+        CommandType::SetSkew => {
+            let Some([kx, ky]) = read_vec2(&cmd.payload) else {
+                store.entity_map.note_rejected_id();
+                return;
+            };
+            let Some(s) = store.slot_of(cmd.entity_id) else {
+                store.entity_map.note_rejected_id();
+                return;
+            };
+            store.skew[s] = [kx, ky];
+            store.dirty_tracker.mark_transform_dirty(s);
+        }
+        CommandType::SetAlpha => {
+            let Some(alpha) = read_f32(&cmd.payload) else {
+                store.entity_map.note_rejected_id();
+                return;
+            };
+            if alpha < 0.0 {
+                store.entity_map.note_rejected_id();
+                return;
+            }
+            let Some(s) = store.slot_of(cmd.entity_id) else {
+                store.entity_map.note_rejected_id();
+                return;
+            };
+            store.set_local_alpha(s, alpha);
+        }
+        CommandType::DespawnRecursive => {
+            store.despawn_recursive(cmd.entity_id);
+        }
+        CommandType::UnparentKeepWorld => {
+            store.unparent_keep_world(cmd.entity_id);
         }
         CommandType::SetActive => {
             let Some(&raw_active) = cmd.payload.first() else {
@@ -569,7 +608,12 @@ mod tests {
         let baseline_transforms = s.gpu_transforms().to_vec();
 
         for raw in 0..crate::ring_buffer::MAX_COMMAND_TYPE {
-            let cmd_type = CommandType::from_u8(raw).expect("contiguous opcode");
+            if (crate::protocol_gen::PLUGIN_OPCODE_MIN..=crate::protocol_gen::PLUGIN_OPCODE_MAX)
+                .contains(&raw)
+            {
+                continue;
+            }
+            let cmd_type = CommandType::from_u8(raw).expect("contiguous core opcode");
             if !cmd_type.is_physics_only() {
                 continue;
             }

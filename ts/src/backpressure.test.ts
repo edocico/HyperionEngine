@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { PrioritizedCommandQueue, BackpressuredProducer, PHYSICS_ONLY_COMMANDS } from './backpressure';
 import { PHYSICS_ONLY_COMMANDS as PROTO_PHYSICS_ONLY } from './protocol.generated';
-import { RingBufferProducer, CommandType, extractUnread, PAYLOAD_SIZES, OVERFLOW_COUNTER_OFFSET } from './ring-buffer';
+import { createRingBuffer, RingBufferProducer, CommandType, extractUnread, PAYLOAD_SIZES, OVERFLOW_COUNTER_OFFSET } from './ring-buffer';
 
 describe('PrioritizedCommandQueue', () => {
   it('should enqueue critical commands and never drop them', () => {
@@ -1761,5 +1761,22 @@ describe('PHYSICS_ONLY_COMMANDS and setAbsentPhysicsHook (P14)', () => {
     } finally {
       warnSpy.mockRestore();
     }
+  });
+
+  it('C2.3: purges high-band opcodes via CORE_COMMAND_IDS and notifies despawnRecursive listener', () => {
+    const rb = new RingBufferProducer(createRingBuffer(16384));
+    const bp = new BackpressuredProducer(rb);
+    const writtenRec = vi.fn();
+    bp.setDespawnRecursiveWrittenListener(writtenRec);
+
+    bp.spawnEntity(5, true);
+    bp.setSkew(5, 0.2, 0.3);
+    bp.setAlpha(5, 0.5);
+    bp.setAnchor(5, 1, 2);
+    bp.despawnRecursive(5);
+    // High-band SetSkew (128), SetAlpha (129), SetAnchor (63) should be purged on DespawnRecursive
+    const stats = bp.flush();
+    expect(stats.purgedByDespawn).toBeGreaterThanOrEqual(3);
+    expect(writtenRec).toHaveBeenCalledWith(5);
   });
 });

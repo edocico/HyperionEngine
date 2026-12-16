@@ -136,7 +136,7 @@ fn line_shade(in: VertexOutput) -> vec4f {
     // Centred on the edge: alpha is 0.5 exactly there, so the stroke keeps its
     // full width and every fragment of the quad has alpha >= 0.5 (the occluder
     // seed then covers the whole stroke).
-    color.a *= 1.0 - smoothstep(1.0 - edgeAA * 0.5, 1.0 + edgeAA * 0.5, edge);
+    color.a *= (1.0 - smoothstep(1.0 - edgeAA * 0.5, 1.0 + edgeAA * 0.5, edge)) * entityAlpha(in.entityIdx);
 
     return color;
 }

@@ -1589,4 +1589,146 @@ mod tests {
         let angle = m[1].atan2(m[0]);
         assert!(angle.abs() > 3.0, "interpolated angle {angle} must cross PI instead of going through 0");
     }
+
+    #[test]
+    fn c23_anchor_pivot_and_skew_2d_affine_matrix() {
+        use std::f32::consts::FRAC_PI_2;
+        let mut engine = Engine::new();
+        let mut anchor_p = [0u8; 16];
+        anchor_p[0..4].copy_from_slice(&1.0f32.to_le_bytes());
+        anchor_p[4..8].copy_from_slice(&0.0f32.to_le_bytes());
+        let mut rot_p = [0u8; 16];
+        rot_p[0..4].copy_from_slice(&FRAC_PI_2.to_le_bytes());
+        engine.process_commands(&[
+            spawn_2d_cmd(1),
+            cmd(CommandType::SetAnchor, 1, anchor_p),
+            cmd(CommandType::SetRotation2D, 1, rot_p),
+        ]);
+        engine.update(FIXED_DT);
+        let s1 = engine.store.slot_of(1).unwrap();
+        let m1 = engine.store.model_matrix(s1);
+        // Rotating +90deg around pivot (1, 0) translates local origin to (0, -1)
+        assert!((m1[12] - 0.0).abs() < 1e-4, "m1[12]={}", m1[12]);
+        assert!((m1[13] - (-1.0)).abs() < 1e-4, "m1[13]={}", m1[13]);
+
+        // Test 2D skew
+        let mut skew_p = [0u8; 16];
+        skew_p[0..4].copy_from_slice(&std::f32::consts::FRAC_PI_4.to_le_bytes()); // tan(pi/4) = 1.0
+        skew_p[4..8].copy_from_slice(&0.0f32.to_le_bytes());
+        engine.process_commands(&[spawn_2d_cmd(2), cmd(CommandType::SetSkew, 2, skew_p)]);
+        engine.update(FIXED_DT);
+        let s2 = engine.store.slot_of(2).unwrap();
+        let m2 = engine.store.model_matrix(s2);
+        // Col 1 x component picks up tan(kx) = 1.0
+        assert!((m2[4] - 1.0).abs() < 1e-4, "m2[4]={}", m2[4]);
+    }
+
+    #[test]
+    fn c23_hierarchy_visible_and_alpha_propagation_and_mesh_bits() {
+        let mut engine = Engine::new();
+        let mut par = [0u8; 16];
+        par[0..4].copy_from_slice(&1u32.to_le_bytes());
+        let mut alpha_half = [0u8; 16];
+        alpha_half[0..4].copy_from_slice(&0.5f32.to_le_bytes());
+        let mut mesh_p = [0u8; 16];
+        mesh_p[0..4].copy_from_slice(&7u32.to_le_bytes());
+        let mut vis_off = [0u8; 16];
+        vis_off[0] = 0;
+        let mut vis_on = [0u8; 16];
+        vis_on[0] = 1;
+
+        engine.process_commands(&[
+            spawn_2d_cmd(1),
+            spawn_2d_cmd(2),
+            cmd(CommandType::SetParent, 2, par),
+            cmd(CommandType::SetMeshHandle, 2, mesh_p),
+            cmd(CommandType::SetAlpha, 1, alpha_half),
+            cmd(CommandType::SetAlpha, 2, alpha_half),
+        ]);
+        engine.update(FIXED_DT);
+
+        let s2 = engine.store.slot_of(2).unwrap();
+        // Child effective_alpha = 0.5 * 0.5 = 0.25 -> packed in word0[16..31], mesh 7 in word0[0..15]
+        let word0 = engine.store.gpu_render_meta()[s2 * 2];
+        assert_eq!(word0 & 0xFFFF, 7);
+        let decoded_alpha = 1.0 - (((word0 >> 16) & 0xFFFF) as f32) / 65535.0;
+        assert!((decoded_alpha - 0.25).abs() < 1e-3, "decoded_alpha={decoded_alpha}");
+        assert!(engine.store.is_transparent(s2));
+
+        // Hide parent -> hides child too; re-show parent -> child visible again
+        engine.process_commands(&[cmd(CommandType::SetVisible, 1, vis_off)]);
+        engine.update(FIXED_DT);
+        assert!(engine.store.is_hidden(engine.store.slot_of(1).unwrap()));
+        assert!(engine.store.is_hidden(engine.store.slot_of(2).unwrap()));
+
+        // Explicitly hide child locally while parent is hidden, then show parent: child stays hidden
+        engine.process_commands(&[
+            cmd(CommandType::SetVisible, 2, vis_off),
+            cmd(CommandType::SetVisible, 1, vis_on),
+        ]);
+        engine.update(FIXED_DT);
+        assert!(!engine.store.is_hidden(engine.store.slot_of(1).unwrap()));
+        assert!(engine.store.is_hidden(engine.store.slot_of(2).unwrap()));
+
+        // Show child and restore alpha=1.0 -> returns to opaque
+        let mut alpha_one = [0u8; 16];
+        alpha_one[0..4].copy_from_slice(&1.0f32.to_le_bytes());
+        engine.process_commands(&[
+            cmd(CommandType::SetVisible, 2, vis_on),
+            cmd(CommandType::SetAlpha, 1, alpha_one),
+            cmd(CommandType::SetAlpha, 2, alpha_one),
+        ]);
+        engine.update(FIXED_DT);
+        let s2_after = engine.store.slot_of(2).unwrap();
+        assert!(!engine.store.is_hidden(s2_after));
+        assert!(!engine.store.is_transparent(s2_after));
+    }
+
+    #[test]
+    fn c23_despawn_recursive_and_unparent_keep_world() {
+        let mut engine = Engine::new();
+        let mut p1 = [0u8; 16];
+        p1[0..4].copy_from_slice(&1u32.to_le_bytes());
+        let mut p2 = [0u8; 16];
+        p2[0..4].copy_from_slice(&2u32.to_le_bytes());
+        let mut pos1 = [0u8; 16];
+        pos1[0..4].copy_from_slice(&10.0f32.to_le_bytes());
+        pos1[4..8].copy_from_slice(&5.0f32.to_le_bytes());
+        let mut pos2 = [0u8; 16];
+        pos2[0..4].copy_from_slice(&3.0f32.to_le_bytes());
+        pos2[4..8].copy_from_slice(&(-2.0f32).to_le_bytes());
+
+        engine.process_commands(&[
+            spawn_2d_cmd(1),
+            spawn_2d_cmd(2),
+            spawn_2d_cmd(3),
+            spawn_2d_cmd(99),
+            cmd(CommandType::SetPosition, 1, pos1),
+            cmd(CommandType::SetPosition, 2, pos2),
+            cmd(CommandType::SetParent, 2, p1),
+            cmd(CommandType::SetParent, 3, p2),
+        ]);
+        engine.update(FIXED_DT);
+        let s2 = engine.store.slot_of(2).unwrap();
+        let before_world = engine.store.model_matrix(s2);
+        assert!((before_world[12] - 13.0).abs() < 1e-4);
+        assert!((before_world[13] - 3.0).abs() < 1e-4);
+
+        engine.process_commands(&[cmd(CommandType::UnparentKeepWorld, 2, [0; 16])]);
+        engine.update(FIXED_DT);
+        let s2_u = engine.store.slot_of(2).unwrap();
+        assert_eq!(engine.store.parent_ext[s2_u], crate::store::NO_LINK);
+        assert!((engine.store.pos[s2_u][0] - 13.0).abs() < 1e-4);
+        assert!((engine.store.pos[s2_u][1] - 3.0).abs() < 1e-4);
+        assert!((engine.store.model_matrix(s2_u)[12] - 13.0).abs() < 1e-4);
+
+        // DespawnRecursive on 2 removes 2 and grandchild 3, leaving 1 and 99 intact
+        engine.process_commands(&[cmd(CommandType::DespawnRecursive, 2, [0; 16])]);
+        engine.update(FIXED_DT);
+        assert!(engine.store.slot_of(2).is_none());
+        assert!(engine.store.slot_of(3).is_none());
+        assert!(engine.store.slot_of(1).is_some());
+        assert!(engine.store.slot_of(99).is_some());
+        assert_eq!(engine.store.len(), 2);
+    }
 }

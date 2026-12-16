@@ -1,7 +1,7 @@
 import { RingBufferProducer, CommandType, CMD_FLAG_BATCH_CONT } from './ring-buffer';
 import type { JointHandle, CharacterControllerConfig } from './physics-api';
 import {
-  MAX_COMMAND_TYPE,
+  CORE_COMMAND_IDS,
   ENGINE_LEVEL_COMMANDS,
   PHYSICS_ONLY_COMMANDS,
   NON_COALESCABLE_COMMANDS,
@@ -109,6 +109,7 @@ const SUPERSEDES: Partial<Record<number, readonly number[]>> = {
 // inlined, and each use is a property load; these run once per queued command.
 const SET_PARENT: number = CommandType.SetParent;
 const DESPAWN: number = CommandType.DespawnEntity;
+const DESPAWN_RECURSIVE: number = CommandType.DespawnRecursive;
 
 /** `SetParent`'s payload value that means "remove the parent". */
 const UNPARENT = 0xFFFFFFFF;
@@ -395,7 +396,7 @@ export class PrioritizedCommandQueue {
   }
 
   private criticalLimitFor(cmd: CommandType): number {
-    return cmd === DESPAWN
+    return cmd === DESPAWN || cmd === DESPAWN_RECURSIVE
       ? this.maxCriticalCap + CRITICAL_DESPAWN_HEADROOM
       : this.maxCriticalCap;
   }
@@ -453,7 +454,7 @@ export class PrioritizedCommandQueue {
       for (let i = 0; i < sup.length; i++) {
         if (this.deleteOverwrite(entityId * 256 + sup[i])) this._coalescedCount++;
       }
-      if (cmd === DESPAWN) {
+      if (cmd === DESPAWN || cmd === DESPAWN_RECURSIVE) {
         this.purgeEntity(entityId);
         this.purgeChildrenOf(entityId);
       }
@@ -578,10 +579,11 @@ export class PrioritizedCommandQueue {
 
   /**
    * Purge ALL pending overwrites for a given entity.
-   * O(MAX_COMMAND_TYPE) per despawn — not O(map.size).
+   * Uses `CORE_COMMAND_IDS` so plugin opcodes (`64..=127`) are untouched.
    */
   private purgeEntity(entityId: number): void {
-    for (let cmdType = 0; cmdType < MAX_COMMAND_TYPE; cmdType++) {
+    for (let i = 0; i < CORE_COMMAND_IDS.length; i++) {
+      const cmdType = CORE_COMMAND_IDS[i];
       // Engine-level commands share the `entity_id = 0` sentinel with real
       // entity 0; despawning it must not take them down as collateral.
       if (entityId === 0 && ENGINE_LEVEL_COMMANDS.has(cmdType)) continue;
@@ -654,6 +656,7 @@ export class PrioritizedCommandQueue {
     tap?: ((type: number, entityId: number, payload: Uint8Array, flags?: number) => void) | null,
     onDespawnWritten?: ((entityId: number) => void) | null,
     mode: BackpressureMode = 'retry-queue',
+    onDespawnRecursiveWritten?: ((entityId: number) => void) | null,
   ): FlushStats {
     const stats: FlushStats = {
       writtenCount: 0,
@@ -679,6 +682,7 @@ export class PrioritizedCommandQueue {
         tap(cmd, entityId, this.pool.copyTapBytes(slot));
       }
       if (cmd === DESPAWN) onDespawnWritten?.(entityId);
+      else if (cmd === DESPAWN_RECURSIVE) onDespawnRecursiveWritten?.(entityId);
       this.pool.free(slot);
     }
     if (writtenCrit > 0) {
@@ -753,6 +757,7 @@ export class PrioritizedCommandQueue {
           }
         }
         if (cmd === DESPAWN) onDespawnWritten?.(entityId);
+        else if (cmd === DESPAWN_RECURSIVE) onDespawnRecursiveWritten?.(entityId);
         this.pool.free(slot);
       }
       if (j < batch.length) {
@@ -805,6 +810,7 @@ export class BackpressuredProducer {
   private _totalDroppedCount = 0;
   private recordingTap: ((type: number, entityId: number, payload: Uint8Array, flags?: number) => void) | null = null;
   private despawnWritten: ((entityId: number) => void) | null = null;
+  private despawnRecursiveWritten: ((entityId: number) => void) | null = null;
   private referenceGuard: ((entityId: number) => boolean) | null = null;
   private absentPhysicsHook: (() => void) | null = null;
   /** True from a flush that left commands queued until one drains the queue (noteDeferral). */
@@ -872,6 +878,14 @@ export class BackpressuredProducer {
   }
 
   /**
+   * Called with the root entity id of each DespawnRecursive when written to the
+   * ring buffer so `Hyperion` can advance quarantine for all subtree descendants.
+   */
+  setDespawnRecursiveWrittenListener(listener: ((entityId: number) => void) | null): void {
+    this.despawnRecursiveWritten = listener;
+  }
+
+  /**
    * Refuses a payload reference to an entity (SetParent's parent) for which
    * `guard` returns false: an id in quarantine, whose SetParent could otherwise
    * wait in the queue until the id belongs to another entity.
@@ -913,7 +927,13 @@ export class BackpressuredProducer {
   }
 
   flush(): FlushStats {
-    const stats = this.queue.drainTo(this.inner, this.recordingTap, this.despawnWritten, this.mode);
+    const stats = this.queue.drainTo(
+      this.inner,
+      this.recordingTap,
+      this.despawnWritten,
+      this.mode,
+      this.despawnRecursiveWritten,
+    );
     if (stats.droppedCount > 0) {
       this._totalDroppedCount += stats.droppedCount;
       this.inner.recordOverflow(stats.droppedCount);
@@ -1074,6 +1094,31 @@ export class BackpressuredProducer {
   setActive(entityId: number, active: boolean): boolean {
     this._u8_1[0] = active ? 1 : 0;
     return this.writeCommand(CommandType.SetActive, entityId, this._u8_1);
+  }
+
+  setAnchor(entityId: number, px: number, py: number): boolean {
+    this._f32_2[0] = px;
+    this._f32_2[1] = py;
+    return this.writeCommand(CommandType.SetAnchor, entityId, this._f32_2);
+  }
+
+  setSkew(entityId: number, kx: number, ky: number): boolean {
+    this._f32_2[0] = kx;
+    this._f32_2[1] = ky;
+    return this.writeCommand(CommandType.SetSkew, entityId, this._f32_2);
+  }
+
+  setAlpha(entityId: number, alpha: number): boolean {
+    this._f32_1[0] = alpha;
+    return this.writeCommand(CommandType.SetAlpha, entityId, this._f32_1);
+  }
+
+  despawnRecursive(entityId: number): boolean {
+    return this.writeCommand(CommandType.DespawnRecursive, entityId);
+  }
+
+  unparentKeepWorld(entityId: number): boolean {
+    return this.writeCommand(CommandType.UnparentKeepWorld, entityId);
   }
 
   // ── Physics: body ──

@@ -20,8 +20,13 @@ function mockProducer(): BackpressuredProducer {
     setMeshHandle: vi.fn(() => true),
     setRenderPrimitive: vi.fn(() => true),
     setParent: vi.fn(() => true),
+    unparentKeepWorld: vi.fn(() => true),
     setPrimParams0: vi.fn(() => true),
     setPrimParams1: vi.fn(() => true),
+    setAnchor: vi.fn(() => true),
+    setSkew: vi.fn(() => true),
+    setAlpha: vi.fn(() => true),
+    despawnRecursive: vi.fn(() => true),
     writeCommand: vi.fn(() => true),
     createRigidBody: vi.fn(() => true),
     createCollider: vi.fn(() => true),
@@ -365,17 +370,19 @@ describe('EntityHandle', () => {
       expect(h.tint(0.5, 0.25, 1)).toBe(h);
       expect(p.setPrimParams1).toHaveBeenLastCalledWith(3, 0.5, 0.25, 1, 1);
 
-      // .alpha() preserves existing RGB tint; .tint() without alpha preserves existing alpha
-      expect(h.alpha(0.4)).toBe(h);
+      // tint() takes an optional explicit alpha, while standalone .alpha() routes to SetAlpha (hierarchical opacity)
+      expect(h.tint(0.5, 0.25, 1, 0.4)).toBe(h);
       expect(p.setPrimParams1).toHaveBeenLastCalledWith(3, 0.5, 0.25, 1, 0.4);
       expect(h.tint(1, 0, 0)).toBe(h);
       expect(p.setPrimParams1).toHaveBeenLastCalledWith(3, 1, 0, 0, 0.4);
+      expect(h.alpha(0.4)).toBe(h);
+      expect((p as any).setAlpha).toHaveBeenLastCalledWith(3, 0.4);
 
       expect(h.spriteFrame(1, 2, 4, 4)).toBe(h);
       expect(p.setPrimParams0).toHaveBeenLastCalledWith(3, 0.25, 0.5, 0.5, 0.75);
     });
 
-    it('tint(0, 0, 0, 0) and tint(0, 0, 0).alpha(0) encode sentinel a = -1 instead of [0, 0, 0, 0]', () => {
+    it('tint(0, 0, 0, 0) encodes sentinel a = -1 instead of [0, 0, 0, 0]', () => {
       const p = mockProducer();
 
       const h1 = new EntityHandle(3, p);
@@ -386,13 +393,11 @@ describe('EntityHandle', () => {
       h1.tint(0.5, 0.5, 0.5);
       expect(p.setPrimParams1).toHaveBeenLastCalledWith(3, 0.5, 0.5, 0.5, 0);
 
+      // .alpha(0) uses SetAlpha directly rather than Quad tint primParams1
       const h2 = new EntityHandle(4, p);
       h2.tint(0, 0, 0).alpha(0);
-      expect(p.setPrimParams1).toHaveBeenLastCalledWith(4, 0, 0, 0, -1);
-
-      const h3 = new EntityHandle(5, p);
-      h3.alpha(0).tint(0, 0, 0);
-      expect(p.setPrimParams1).toHaveBeenLastCalledWith(5, 0, 0, 0, -1);
+      expect(p.setPrimParams1).toHaveBeenLastCalledWith(4, 0, 0, 0, 1);
+      expect((p as any).setAlpha).toHaveBeenLastCalledWith(4, 0);
 
       // Non-zero RGB with alpha 0 does not need the sentinel
       const h4 = new EntityHandle(6, p);
@@ -1012,6 +1017,7 @@ describe('EntityHandle — depth (2D only, z = -depth)', () => {
   });
 
   it('a depth() after positionImmediate() is not frozen by the shadow (it carries no z)', () => {
+    // a depth() after positionImmediate()
     const imm = new ImmediateState();
     const h = new EntityHandle(6, mockProducer(), imm, undefined, true);
     h.positionImmediate(1, 2).depth(2.5);
@@ -1019,5 +1025,25 @@ describe('EntityHandle — depth (2D only, z = -depth)', () => {
     transforms[14] = -2.5; // what the engine draws after the depth
     imm.patchTransforms(transforms, new Uint32Array([6]), 1);
     expect(transforms[14]).toBe(-2.5);
+  });
+
+  it('C2.3: anchor(), pivot(), skew(), alpha(), unparent({ keepWorldTransform }), and despawnRecursive()', () => {
+    const p = mockProducer();
+    const h = new EntityHandle(9, p, undefined, undefined, true);
+    expect(h.anchor(0, 0)).toBe(h);
+    expect((p as any).setAnchor).toHaveBeenLastCalledWith(9, -0.5, -0.5);
+    expect(h.pivot(2, 3)).toBe(h);
+    expect((p as any).setAnchor).toHaveBeenLastCalledWith(9, 2, 3);
+    expect(h.skew(0.1, 0.2)).toBe(h);
+    expect((p as any).setSkew).toHaveBeenLastCalledWith(9, 0.1, 0.2);
+    expect(h.alpha(0.4)).toBe(h);
+    expect((p as any).setAlpha).toHaveBeenLastCalledWith(9, 0.4);
+
+    expect(h.unparent({ keepWorldTransform: true })).toBe(h);
+    expect((p as any).unparentKeepWorld).toHaveBeenLastCalledWith(9);
+
+    h.destroy({ recursive: true });
+    expect((p as any).despawnRecursive).toHaveBeenCalledWith(9);
+    expect(h.alive).toBe(false);
   });
 });

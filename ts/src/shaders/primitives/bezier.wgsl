@@ -138,7 +138,7 @@ fn bezier_shade(in: VertexOutput) -> vec4f {
     // stroke's coverage below still applies.
     var color = sampleTierOrWhite(in);
 
-    color.a *= aa;
+    color.a *= aa * entityAlpha(in.entityIdx);
     return color;
 }
 

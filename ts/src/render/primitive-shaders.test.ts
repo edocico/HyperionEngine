@@ -775,6 +775,7 @@ function evalWgslMsdfShade(
   const length = (v: { x: number; y: number }) => Math.hypot(v.x, v.y);
   const clamp = (x: number, lo: number, hi: number) => Math.min(Math.max(x, lo), hi);
   const sampleTier = () => ({ r: opts.msdf[0], g: opts.msdf[1], b: opts.msdf[2] });
+  const entityAlpha = () => 1;
   const msdf_median3 = evalMedian;
   const inVertex = {
     entityIdx: 0,
@@ -785,6 +786,7 @@ function evalWgslMsdfShade(
     'vIn',
     'primParams',
     'sampleTier',
+    'entityAlpha',
     'msdf_median3',
     'vec2f',
     'vec4f',
@@ -797,6 +799,7 @@ function evalWgslMsdfShade(
     inV: typeof inVertex,
     pp: number[],
     st: typeof sampleTier,
+    ea: typeof entityAlpha,
     m3: typeof msdf_median3,
     v2: typeof vec2f,
     v4: typeof vec4f,
@@ -810,6 +813,7 @@ function evalWgslMsdfShade(
     inVertex,
     primParams,
     sampleTier,
+    entityAlpha,
     msdf_median3,
     vec2f,
     vec4f,
@@ -865,7 +869,8 @@ describe('msdf_shade', () => {
 function evalWgslQuadTint(src: string, tintSlots: [number, number, number, number]): [number, number, number, number] {
   const shadeBody = stripComments(functionBody(src, 'quad_shade')!);
   const start = shadeBody.indexOf('let tintR');
-  const end = shadeBody.indexOf('return ', start);
+  const colorIdx = shadeBody.indexOf('let color', start);
+  const end = colorIdx >= 0 ? colorIdx : shadeBody.indexOf('return ', start);
   expect(start).toBeGreaterThanOrEqual(0);
   expect(end).toBeGreaterThan(start);
   const tintSnippet = shadeBody

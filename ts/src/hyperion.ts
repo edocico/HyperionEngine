@@ -34,7 +34,7 @@ import type {
 } from './types';
 import { WebGpuUnavailableError, validateConfig, spawnIs2D, FIXED_TIMESTEP, MAX_EXTERNAL_ID } from './types';
 import { EntityIdAllocator, type IdOwner } from './entity-id-allocator';
-import { EntityHandle } from './entity-handle';
+import { EntityHandle, type EntityHierarchyHooks } from './entity-handle';
 import { GameLoop } from './game-loop';
 import { Camera } from './camera';
 import { CameraAPI } from './camera-api';
@@ -126,6 +126,10 @@ export class Hyperion implements Disposable {
 
   /** External entity ids, reused under quarantine (not readonly: tests shrink it). */
   private ids: EntityIdAllocator;
+  private readonly handlesById = new Map<number, EntityHandle>();
+  private readonly parentOf = new Map<number, number>();
+  private readonly childrenOf = new Map<number, Set<number>>();
+  private readonly pendingRecursiveDespawns = new Map<number, number[][]>();
   private readonly loadedTextures = new Map<number, SnapshotTextureRecord>();
   private warnedRawDespawn = false;
   private warnedAbsentPhysics = false;
@@ -181,6 +185,16 @@ export class Hyperion implements Disposable {
     // it is consumed by the next tick the bridge sends at the latest.
     bridge.commandBuffer.setDespawnWrittenListener((id) =>
       this.ids.written(id, bridge.nextTickSeq ?? Number.POSITIVE_INFINITY));
+    bridge.commandBuffer.setDespawnRecursiveWrittenListener?.((rootId) => {
+      const seq = this.bridge.nextTickSeq ?? Number.POSITIVE_INFINITY;
+      this.ids.written(rootId, seq);
+      const q = this.pendingRecursiveDespawns.get(rootId);
+      const desc = q?.shift();
+      if (q && q.length === 0) this.pendingRecursiveDespawns.delete(rootId);
+      if (desc) {
+        for (const cid of desc) this.ids.written(cid, seq);
+      }
+    });
     bridge.commandBuffer.setReferenceGuard((id) => !this.ids.isQuarantined(id));
     this.pluginRegistry = new PluginRegistry();
     this.inputManager = new InputManager();
@@ -760,7 +774,19 @@ export class Hyperion implements Disposable {
     this.bridge.commandBuffer.spawnEntity(id, is2D);
     this.entityCount++;
 
-    const handle = new EntityHandle(id, this.bridge.commandBuffer, this.immediateState, this.releaseHandle, is2D);
+    const hierarchyHooks: EntityHierarchyHooks = {
+      onSetParent: (cid, pid) => this.recordParentLink(cid, pid),
+      onDestroyRecursive: (h) => this.releaseSubtree(h),
+    };
+    const handle = new EntityHandle(
+      id,
+      this.bridge.commandBuffer,
+      this.immediateState,
+      this.releaseHandle,
+      is2D,
+      hierarchyHooks,
+    );
+    this.handlesById.set(id, handle);
     this.leakDetector.register(handle, id);
     return handle;
   }
@@ -772,10 +798,103 @@ export class Hyperion implements Disposable {
    */
   private readonly releaseHandle = (handle: EntityHandle): void => {
     this.leakDetector.unregister(handle);
+    this.handlesById.delete(handle.id);
+    this.unlinkEntityFromHierarchy(handle.id);
     this.entityCount--;
     this.ids.free(handle.id);
     this.forgetId(handle.id);
   };
+
+  private recordParentLink(childId: number, parentId: number): void {
+    const prev = this.parentOf.get(childId);
+    if (prev !== undefined) {
+      const siblings = this.childrenOf.get(prev);
+      siblings?.delete(childId);
+      if (siblings && siblings.size === 0) this.childrenOf.delete(prev);
+      this.parentOf.delete(childId);
+    }
+    if (parentId === 0xFFFFFFFF || parentId === childId) return;
+    // Reject cycles on TS side so subtree traversal never loops.
+    let cur: number | undefined = parentId;
+    while (cur !== undefined) {
+      if (cur === childId) return;
+      cur = this.parentOf.get(cur);
+    }
+    this.parentOf.set(childId, parentId);
+    let children = this.childrenOf.get(parentId);
+    if (!children) {
+      children = new Set();
+      this.childrenOf.set(parentId, children);
+    }
+    children.add(childId);
+  }
+
+  private unlinkEntityFromHierarchy(id: number): void {
+    this.recordParentLink(id, 0xFFFFFFFF);
+    const children = this.childrenOf.get(id);
+    if (children) {
+      for (const cid of children) {
+        if (this.parentOf.get(cid) === id) this.parentOf.delete(cid);
+      }
+      this.childrenOf.delete(id);
+    }
+  }
+
+  private collectDescendantsBfs(rootId: number): number[] {
+    const descendants: number[] = [];
+    const visited = new Set<number>([rootId]);
+    const queue: number[] = [rootId];
+    for (let i = 0; i < queue.length; i++) {
+      const cur = queue[i];
+      const children = this.childrenOf.get(cur);
+      if (!children) continue;
+      for (const cid of children) {
+        if (!visited.has(cid)) {
+          visited.add(cid);
+          descendants.push(cid);
+          queue.push(cid);
+        }
+      }
+    }
+    return descendants;
+  }
+
+  private releaseSubtree(rootHandle: EntityHandle): void {
+    const rootId = rootHandle.id;
+    const descendants = this.collectDescendantsBfs(rootId);
+    const queue = this.pendingRecursiveDespawns.get(rootId) ?? [];
+    queue.push(descendants);
+    this.pendingRecursiveDespawns.set(rootId, queue);
+
+    // Emit command BEFORE freeing/clearing so setDespawnRecursiveWrittenListener (when called inline) finds queued descendants.
+    this.bridge.commandBuffer.despawnRecursive(rootId);
+
+    for (const id of [rootId, ...descendants]) {
+      const h = id === rootId ? rootHandle : this.handlesById.get(id);
+      if (h) {
+        this.leakDetector.unregister(h);
+        this.handlesById.delete(id);
+        h._markCascadeDestroyed();
+      }
+      this.unlinkEntityFromHierarchy(id);
+      if (this.ids.isLive(id)) {
+        this.entityCount--;
+        this.ids.free(id);
+        this.forgetId(id);
+      }
+    }
+  }
+
+  private clearHierarchyAndHandles(): void {
+    for (const handle of this.handlesById.values()) {
+      this.leakDetector.unregister(handle);
+      handle._markCascadeDestroyed();
+    }
+    this.handlesById.clear();
+    this.parentOf.clear();
+    this.childrenOf.clear();
+    this.pendingRecursiveDespawns.clear();
+  }
 
   /**
    * Allocates an external id. A reused one is scrubbed again first: state can
@@ -818,6 +937,7 @@ export class Hyperion implements Disposable {
       }
       return false;
     }
+    this.unlinkEntityFromHierarchy(id);
     this.entityCount--;
     this.ids.free(id);
     this.forgetId(id);
@@ -1137,6 +1257,7 @@ export class Hyperion implements Disposable {
       throw new Error('Active bridge does not support reset()');
     }
     await this.bridge.reset();
+    this.clearHierarchyAndHandles();
     this.entityCount = 0;
     this.ids.reset();
     this.immediateState.clearAll();
@@ -1198,6 +1319,7 @@ export class Hyperion implements Disposable {
     if (!res.ok) return false;
 
     const restoredIds = res.entityIds.length > 0 ? res.entityIds : snapshot.entityIds;
+    this.clearHierarchyAndHandles();
     this.ids.resyncLive(restoredIds, 'handle');
     this.entityCount = restoredIds.length;
     this.immediateState.clearAll();
