@@ -602,7 +602,7 @@ export async function checkMix(
     let q!: EntityHandle;
     engine.batch(() => {
       // A receiver in view: without one there is no light group.
-      keep(engine.spawn().position(cx, cy, -0.5).scale(200, 100, 1).receivesLight(true));
+      keep(engine.spawn().position(cx, cy).depth(0.5).scale(200, 100, 1).receivesLight(true));
       m = keep(engine.spawn({ mode: '2d' }).position(...at(M_AT)).light(mPoint(0)));
       keep(engine.spawn({ mode: '2d' }).position(...at(R_AT)).depth(R_DEPTH)
         .light({ type: 'point', blend: 'add', color: R_COLOR, energy: 1, range: R_RANGE, falloff: 0 }));

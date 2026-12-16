@@ -88,7 +88,7 @@ describe('EntityHandle', () => {
 
   it('fluent position returns this', () => {
     const p = mockProducer();
-    const h = new EntityHandle(0, p);
+    const h = new EntityHandle(0, p, undefined, undefined, false);
     const result = h.position(1, 2, 3);
     expect(result).toBe(h);
     expect(p.setPosition).toHaveBeenCalledWith(0, 1, 2, 3);
@@ -96,7 +96,7 @@ describe('EntityHandle', () => {
 
   it('fluent velocity returns this', () => {
     const p = mockProducer();
-    const h = new EntityHandle(0, p);
+    const h = new EntityHandle(0, p, undefined, undefined, false);
     const result = h.velocity(4, 5, 6);
     expect(result).toBe(h);
     expect(p.setVelocity).toHaveBeenCalledWith(0, 4, 5, 6);
@@ -104,7 +104,7 @@ describe('EntityHandle', () => {
 
   it('fluent scale returns this', () => {
     const p = mockProducer();
-    const h = new EntityHandle(0, p);
+    const h = new EntityHandle(0, p, undefined, undefined, false);
     const result = h.scale(2, 2, 2);
     expect(result).toBe(h);
     expect(p.setScale).toHaveBeenCalledWith(0, 2, 2, 2);
@@ -254,7 +254,7 @@ describe('EntityHandle', () => {
     it('positionImmediate sends setPosition to producer', () => {
       const p = mockProducer();
       const imm = new ImmediateState();
-      const h = new EntityHandle(7, p, imm);
+      const h = new EntityHandle(7, p, imm, undefined, false);
       const result = h.positionImmediate(10, 20, 30);
       expect(result).toBe(h); // fluent
       expect(p.setPosition).toHaveBeenCalledWith(7, 10, 20, 30);
@@ -263,7 +263,7 @@ describe('EntityHandle', () => {
     it('positionImmediate updates immediate state', () => {
       const p = mockProducer();
       const imm = new ImmediateState();
-      const h = new EntityHandle(7, p, imm);
+      const h = new EntityHandle(7, p, imm, undefined, false);
       h.positionImmediate(10, 20, 30);
       expect(imm.has(7)).toBe(true);
       expect(imm.get(7)).toEqual([10, 20, 30]);
@@ -271,7 +271,7 @@ describe('EntityHandle', () => {
 
     it('positionImmediate works without immediate state (optional)', () => {
       const p = mockProducer();
-      const h = new EntityHandle(7, p); // no ImmediateState
+      const h = new EntityHandle(7, p, undefined, undefined, false); // no ImmediateState
       expect(() => h.positionImmediate(1, 2, 3)).not.toThrow();
       expect(p.setPosition).toHaveBeenCalledWith(7, 1, 2, 3);
     });
@@ -279,7 +279,7 @@ describe('EntityHandle', () => {
     it('clearImmediate removes override', () => {
       const p = mockProducer();
       const imm = new ImmediateState();
-      const h = new EntityHandle(7, p, imm);
+      const h = new EntityHandle(7, p, imm, undefined, false);
       h.positionImmediate(10, 20, 30);
       expect(imm.has(7)).toBe(true);
       const result = h.clearImmediate();
@@ -290,7 +290,7 @@ describe('EntityHandle', () => {
     it('destroy clears immediate state', () => {
       const p = mockProducer();
       const imm = new ImmediateState();
-      const h = new EntityHandle(7, p, imm);
+      const h = new EntityHandle(7, p, imm, undefined, false);
       h.positionImmediate(10, 20, 30);
       expect(imm.has(7)).toBe(true);
       h.destroy();
@@ -300,7 +300,7 @@ describe('EntityHandle', () => {
     it('positionImmediate throws after destroy', () => {
       const p = mockProducer();
       const imm = new ImmediateState();
-      const h = new EntityHandle(7, p, imm);
+      const h = new EntityHandle(7, p, imm, undefined, false);
       h.destroy();
       expect(() => h.positionImmediate(1, 2, 3)).toThrow('destroyed');
     });
@@ -308,7 +308,7 @@ describe('EntityHandle', () => {
     it('clearImmediate throws after destroy', () => {
       const p = mockProducer();
       const imm = new ImmediateState();
-      const h = new EntityHandle(7, p, imm);
+      const h = new EntityHandle(7, p, imm, undefined, false);
       h.destroy();
       expect(() => h.clearImmediate()).toThrow('destroyed');
     });
@@ -923,9 +923,9 @@ describe('EntityHandle — lighting (Phase 17)', () => {
 describe('EntityHandle — 2D entities (spawn({ mode: "2d" }))', () => {
   const quat = (angle: number) => [0, 0, Math.sin(angle / 2), Math.cos(angle / 2)] as const;
 
-  it('is 3D by default; is2D when built for a 2D entity', () => {
-    expect(new EntityHandle(1, mockProducer()).is2D).toBe(false);
-    expect(new EntityHandle(1, mockProducer(), undefined, undefined, true).is2D).toBe(true);
+  it('is 2D by default (Decision 1); is2D === false when built for a 3D entity', () => {
+    expect(new EntityHandle(1, mockProducer()).is2D).toBe(true);
+    expect(new EntityHandle(1, mockProducer(), undefined, undefined, false).is2D).toBe(false);
   });
 
   it('z is optional for every handle: position/velocity default 0, scale sz 1', () => {
@@ -973,7 +973,7 @@ describe('EntityHandle — 2D entities (spawn({ mode: "2d" }))', () => {
   it('a 3D handle never warns for z, sz, vz or a tilt', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
-      new EntityHandle(9, mockProducer()).position(1, 2, 5).scale(1, 1, 3).velocity(0, 0, 2).rotation(0.3, 0, 0, 0.95);
+      new EntityHandle(9, mockProducer(), undefined, undefined, false).position(1, 2, 5).scale(1, 1, 3).velocity(0, 0, 2).rotation(0.3, 0, 0, 0.95);
       expect(warn).not.toHaveBeenCalled();
     } finally {
       warn.mockRestore();
@@ -1008,7 +1008,7 @@ describe('EntityHandle — depth (2D only, z = -depth)', () => {
   it('depth() on a 3D handle warns once in dev: a 3D entity takes its z from position()', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
-      const h = new EntityHandle(5, mockProducer());
+      const h = new EntityHandle(5, mockProducer(), undefined, undefined, false);
       h.depth(3).depth(4);
       expect(warn).toHaveBeenCalledTimes(1);
       expect(String(warn.mock.calls[0][0])).toMatch(/3D entity 5.*depth\(\).*position\(\)/);

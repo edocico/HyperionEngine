@@ -23,20 +23,20 @@ function mockProducer(): BackpressuredProducer {
 }
 
 describe('RawAPI', () => {
-  it('spawn allocates a numeric ID and sends command', () => {
+  it('spawn allocates a numeric ID and sends Transform2D command by default (Decision 1)', () => {
     const p = mockProducer();
     let nextId = 0;
     const raw = new RawAPI(p, () => nextId++);
     const id = raw.spawn();
     expect(id).toBe(0);
-    expect(p.spawnEntity).toHaveBeenCalledWith(0, false);
+    expect(p.spawnEntity).toHaveBeenCalledWith(0, true);
   });
 
-  it('spawn({ mode: "2d" }) spawns a Transform2D entity', () => {
+  it('spawn({ mode: "3d" }) spawns a 3D entity explicitly', () => {
     const p = mockProducer();
     const raw = new RawAPI(p, () => 4);
-    raw.spawn({ mode: '2d' });
-    expect(p.spawnEntity).toHaveBeenCalledWith(4, true);
+    raw.spawn({ mode: '3d' });
+    expect(p.spawnEntity).toHaveBeenCalledWith(4, false);
   });
 
   it('spawn rejects an unknown mode before allocating an id', () => {
@@ -141,5 +141,132 @@ describe('RawAPI with id hooks (id reuse)', () => {
     raw.despawn(id);
     (raw as unknown as { setActive(id: number, active: boolean): void }).setActive(id, true);
     expect(p.setActive).toHaveBeenCalledTimes(1);
+  });
+
+  it('C2.5: full RawAPI parity methods forward when live and drop when not live', () => {
+    const p = {
+      ...mockProducer(),
+      setRotation2D: vi.fn(() => true),
+      setDepth: vi.fn(() => true),
+      setAnchor: vi.fn(() => true),
+      setSkew: vi.fn(() => true),
+      setAlpha: vi.fn(() => true),
+      setTransparent: vi.fn(() => true),
+      setPrimParams0: vi.fn(() => true),
+      setPrimParams1: vi.fn(() => true),
+      unparentKeepWorld: vi.fn(() => true),
+      despawnRecursive: vi.fn(() => true),
+      setLightFlags: vi.fn(() => true),
+      setLightingFlags: vi.fn(() => true),
+      createRigidBody: vi.fn(() => true),
+      createCollider: vi.fn(() => true),
+      createSegmentCollider: vi.fn(() => true),
+      setGravityScale: vi.fn(() => true),
+      setLinearDamping: vi.fn(() => true),
+      applyForce: vi.fn(() => true),
+      applyImpulse: vi.fn(() => true),
+      applyTorque: vi.fn(() => true),
+      applyTorqueImpulse: vi.fn(() => true),
+      addTorque: vi.fn(() => true),
+      resetForces: vi.fn(() => true),
+      createCharacterController: vi.fn(() => true),
+      setCharacterConfig: vi.fn(() => true),
+      moveCharacter: vi.fn(() => true),
+      createRevoluteJoint: vi.fn((a: number, b: number) => ({ __brand: 'JointHandle' as const, _jointId: 1, _entityA: a + b })),
+      createPrismaticJoint: vi.fn((a: number) => ({ __brand: 'JointHandle' as const, _jointId: 2, _entityA: a })),
+      createFixedJoint: vi.fn((a: number) => ({ __brand: 'JointHandle' as const, _jointId: 3, _entityA: a })),
+      createRopeJoint: vi.fn((a: number) => ({ __brand: 'JointHandle' as const, _jointId: 4, _entityA: a })),
+      createSpringJoint: vi.fn((a: number) => ({ __brand: 'JointHandle' as const, _jointId: 5, _entityA: a })),
+    } as unknown as BackpressuredProducer & Record<string, ReturnType<typeof vi.fn>>;
+
+    const live = new Set<number>();
+    const imm = {
+      set: vi.fn(),
+      setTransform: vi.fn(),
+      clear: vi.fn(),
+      setParent: vi.fn(),
+    };
+    let next = 0;
+    const raw = new RawAPI(p, {
+      allocate: () => { const id = next++; live.add(id); return id; },
+      release: (id) => live.delete(id),
+      isLive: (id) => live.has(id),
+      immediateState: imm as any,
+    });
+    const a = raw.spawn();
+    const b = raw.spawn();
+
+    raw.setPositionImmediate(a, 1, 2);
+    expect(p.setPosition).toHaveBeenLastCalledWith(a, 1, 2, 0);
+    expect(imm.set).toHaveBeenCalledWith(a, 1, 2, 0);
+    raw.clearImmediate(a);
+    expect(imm.clear).toHaveBeenCalledWith(a);
+    raw.setRotation2D(a, 0.5);
+    expect(p.setRotation2D).toHaveBeenCalledWith(a, 0.5);
+    raw.setRotationImmediate(a, 0.25);
+    expect(imm.setTransform).toHaveBeenLastCalledWith(a, { rotZ: 0.25 });
+    raw.setScaleImmediate(a, 2, 3);
+    expect(imm.setTransform).toHaveBeenLastCalledWith(a, { scaleX: 2, scaleY: 3, scaleZ: 1 });
+    raw.setDepth(a, 4);
+    expect(p.setDepth).toHaveBeenCalledWith(a, 4);
+    raw.setAnchor(a, 0.25, 0.75);
+    expect(p.setAnchor).toHaveBeenLastCalledWith(a, -0.25, 0.25);
+    raw.setPivot(a, 3, 4);
+    expect(p.setAnchor).toHaveBeenLastCalledWith(a, 3, 4);
+    raw.setSkew(a, 0.1, 0.2);
+    expect(p.setSkew).toHaveBeenCalledWith(a, 0.1, 0.2);
+    raw.setAlpha(a, 0.5);
+    expect(p.setAlpha).toHaveBeenCalledWith(a, 0.5);
+    raw.setTransparent(a, true);
+    expect(p.setTransparent).toHaveBeenCalledWith(a, 1);
+    raw.setPrimitive(a, 1);
+    expect(p.setRenderPrimitive).toHaveBeenCalledWith(a, 1);
+    raw.setPrimParams0(a, 1, 2, 3, 4);
+    raw.setPrimParams1(a, 5, 6, 7, 8);
+    raw.setUvRect(a, 0, 0, 0.5, 0.5);
+    raw.setTint(a, 0, 0, 0, 0);
+    expect(p.setPrimParams1).toHaveBeenLastCalledWith(a, 0, 0, 0, -1);
+
+    raw.setLightFlags(a, 0, 1, 0b11);
+    raw.setLight(a, { type: 'point', color: [1, 0.5, 0], energy: 2, range: 10 });
+    raw.setCastsShadow(a, true);
+    raw.setReceivesLight(a, true);
+    raw.setLightLayers(a, 0b10);
+    expect(p.setLightingFlags).toHaveBeenCalled();
+
+    raw.createRigidBody(a, 'dynamic');
+    raw.createCollider(a, 'circle', { radius: 1 });
+    raw.createSegmentCollider(a, 0, 0, 1, 0);
+    raw.setGravityScale(a, 0.5);
+    raw.setLinearDamping(a, 0.2);
+    raw.applyForce(a, 1, 2);
+    raw.applyImpulse(a, 3, 4);
+    raw.applyTorque(a, 5);
+    raw.applyTorqueImpulse(a, 6);
+    raw.addTorque(a, 7);
+    raw.resetForces(a);
+    raw.createCharacterController(a);
+    raw.setCharacterConfig(a, { maxSlopeClimbAngle: 0.5 });
+    raw.moveCharacter(a, 1, 0);
+    expect(raw.createRevoluteJoint(a, b)).toBeTruthy();
+    expect(raw.createPrismaticJoint(a, b)).toBeTruthy();
+    expect(raw.createFixedJoint(a, b)).toBeTruthy();
+    expect(raw.createRopeJoint(a, b, 5)).toBeTruthy();
+    expect(raw.createSpringJoint(a, b, 2)).toBeTruthy();
+
+    raw.unparent(a, { keepWorldTransform: true });
+    expect(p.unparentKeepWorld).toHaveBeenCalledWith(a);
+    raw.unparent(a);
+    expect(p.setParent).toHaveBeenCalledWith(a, 0xFFFFFFFF);
+    raw.despawnRecursive(a);
+    expect(p.despawnRecursive).toHaveBeenCalledWith(a);
+
+    // Dead IDs drop commands cleanly
+    live.delete(b);
+    const alphaSpy = p.setAlpha as unknown as ReturnType<typeof vi.fn>;
+    const alphaBefore = alphaSpy.mock.calls.length;
+    raw.setAlpha(b, 0.1);
+    expect(alphaSpy.mock.calls.length).toBe(alphaBefore);
+    expect(raw.createFixedJoint(a, b)).toBeNull();
   });
 });

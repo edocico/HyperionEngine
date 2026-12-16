@@ -484,6 +484,7 @@ function modelEngine(defect: Defect = 'none', opts: { modeA?: boolean; productio
     const api = {
       get id() { return h.id; },
       position: (x: number, y: number) => { h.x = x; h.y = y; return api; },
+      depth: () => api,
       scale: (sx: number, sy: number) => { size = [sx, sy]; h.sx = sx; h.sy = sy; return api; },
       rotation: (t: number) => { h.theta = t; return api; },
       receivesLight: () => api,

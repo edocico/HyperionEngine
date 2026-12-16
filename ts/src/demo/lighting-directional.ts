@@ -337,7 +337,7 @@ export async function checkDirectional(
     let sun!: EntityHandle;
     engine.batch(() => {
       // A receiver in view: without one there is no light group, and no SDF set.
-      keep(engine.spawn().position(cx, cy, -0.5).scale(200, 100, 1).receivesLight(true));
+      keep(engine.spawn().position(cx, cy).depth(0.5).scale(200, 100, 1).receivesLight(true));
       keep(engine.spawn().position(cx, cy).rotation(SUN_ROTATION).scale(...WALL_A).castsShadow(true));
       sun = keep(engine.spawn().rotation(SUN_ROTATION).light(sunLight()));
     });

@@ -369,22 +369,21 @@ export interface MemoryStats {
 /** Options of `engine.spawn()`, `engine.raw.spawn()` and a prefab template. */
 export interface SpawnOptions {
   /**
-   * `'3d'` (the default): Position + Rotation + Scale. `'2d'`: the compact
-   * Transform2D archetype (x, y, angle, sx, sy — 20 bytes of ECS component,
-   * against 40), drawn at z = -depth (`handle.depth()`, 0 by default). The
-   * GPU upload does not shrink: every row is still a 16-float matrix (a root
-   * 2D row travels as scatter "format 0" in Mode C, rebuilt on the GPU from 6
-   * of those words — x, y, z, angle, sx, sy — but in the same 16).
+   * `'2d'` (the default, Decision 1): the compact Transform2D archetype
+   * (x, y, angle, sx, sy — 20 bytes of ECS component, against 40), drawn at
+   * z = -depth (`handle.depth()`, 0 by default). Pass `{ mode: '3d' }` for the
+   * 3D Position + Rotation + Scale archetype (`position()` z, `sz`, `vz`, tilted
+   * quaternions).
    * What only 3D has — a z, `sz`, `vz`, a quaternion tilted off the Z axis —
-   * is ignored on it; an `EntityHandle` says so once, in dev builds (the raw
-   * API does not check).
+   * is ignored on 2D entities; an `EntityHandle` says so once, in dev builds
+   * (the raw API does not check).
    */
   mode?: '2d' | '3d';
 }
 
-/** Whether `options` asks for a 2D entity. Throws on an unknown mode. */
+/** Whether `options` asks for a 2D entity. Throws on an unknown mode. Defaults to `'2d'` (Decision 1). */
 export function spawnIs2D(options?: SpawnOptions): boolean {
-  const mode = options?.mode ?? '3d';
+  const mode = options?.mode ?? '2d';
   if (mode !== '2d' && mode !== '3d') throw new Error(`Unknown spawn mode '${String(mode)}': use '2d' or '3d'`);
   return mode === '2d';
 }

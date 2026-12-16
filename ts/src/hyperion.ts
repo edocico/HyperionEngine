@@ -181,9 +181,13 @@ export class Hyperion implements Disposable {
     this.camera = new Camera();
     this.cameraApi = new CameraAPI(this.camera);
     this.leakDetector = new LeakDetector();
+    this.immediateState = new ImmediateState();
     this.rawApi = new RawAPI(bridge.commandBuffer, {
       allocate: () => this.allocateRawId(),
       release: (id) => this.releaseRawId(id),
+      releaseRecursive: (id) => this.releaseRawSubtree(id),
+      onSetParent: (id, parentId) => this.recordParentLink(id, parentId),
+      immediateState: this.immediateState,
       isLive: (id) => this.ids.isLive(id),
     });
     // The quarantine of a freed id starts when its DespawnEntity is WRITTEN:
@@ -203,7 +207,6 @@ export class Hyperion implements Disposable {
     bridge.commandBuffer.setReferenceGuard((id) => !this.ids.isQuarantined(id));
     this.pluginRegistry = new PluginRegistry();
     this.inputManager = new InputManager();
-    this.immediateState = new ImmediateState();
     this.audioManager = new AudioManager({ spatial: config.spatialConfig });
     this.eventBus = new EventBus();
     this.physicsApi = new PhysicsAPI();
@@ -933,29 +936,7 @@ export class Hyperion implements Disposable {
   }
 
   private releaseSubtree(rootHandle: EntityHandle): void {
-    const rootId = rootHandle.id;
-    const descendants = this.collectDescendantsBfs(rootId);
-    const queue = this.pendingRecursiveDespawns.get(rootId) ?? [];
-    queue.push(descendants);
-    this.pendingRecursiveDespawns.set(rootId, queue);
-
-    // Emit command BEFORE freeing/clearing so setDespawnRecursiveWrittenListener (when called inline) finds queued descendants.
-    this.bridge.commandBuffer.despawnRecursive(rootId);
-
-    for (const id of [rootId, ...descendants]) {
-      const h = id === rootId ? rootHandle : this.handlesById.get(id);
-      if (h) {
-        this.leakDetector.unregister(h);
-        this.handlesById.delete(id);
-        h._markCascadeDestroyed();
-      }
-      this.unlinkEntityFromHierarchy(id);
-      if (this.ids.isLive(id)) {
-        this.entityCount--;
-        this.ids.free(id);
-        this.forgetId(id);
-      }
-    }
+    this.freeSubtreeEntities(rootHandle.id, rootHandle);
   }
 
   private clearHierarchyAndHandles(): void {
@@ -1019,6 +1000,48 @@ export class Hyperion implements Disposable {
     this.ids.free(id);
     this.forgetId(id);
     return true;
+  }
+
+  /** `raw.despawnRecursive(id)`: frees root + descendants and emits DespawnRecursive. */
+  private releaseRawSubtree(rootId: number): boolean {
+    const owner = this.ids.ownerOf(rootId);
+    if (owner === 'handle') {
+      throw new Error(`Entity ${rootId} belongs to an EntityHandle: destroy it with handle.despawnRecursive(), not raw.despawnRecursive().`);
+    }
+    if (owner === null) {
+      if (!this.warnedRawDespawn && typeof __DEV__ !== 'undefined' && __DEV__) {
+        this.warnedRawDespawn = true;
+        console.warn(`[Hyperion] raw.despawnRecursive(${rootId}): not a live entity (already despawned, or never spawned). Ignored; further ones are silent.`);
+      }
+      return false;
+    }
+    this.freeSubtreeEntities(rootId, null);
+    return true;
+  }
+
+  private freeSubtreeEntities(rootId: number, rootHandle: EntityHandle | null): void {
+    const descendants = this.collectDescendantsBfs(rootId);
+    const queue = this.pendingRecursiveDespawns.get(rootId) ?? [];
+    queue.push(descendants);
+    this.pendingRecursiveDespawns.set(rootId, queue);
+
+    // Emit command BEFORE freeing/clearing so setDespawnRecursiveWrittenListener finds queued descendants.
+    this.bridge.commandBuffer.despawnRecursive(rootId);
+
+    for (const id of [rootId, ...descendants]) {
+      const h = id === rootId ? rootHandle : this.handlesById.get(id);
+      if (h) {
+        this.leakDetector.unregister(h);
+        this.handlesById.delete(id);
+        h._markCascadeDestroyed();
+      }
+      this.unlinkEntityFromHierarchy(id);
+      if (this.ids.isLive(id)) {
+        this.entityCount--;
+        this.ids.free(id);
+        this.forgetId(id);
+      }
+    }
   }
 
   /**

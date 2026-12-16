@@ -134,7 +134,7 @@ export async function checkOversize(
     let wOff!: EntityHandle;
     let sun!: EntityHandle;
     engine.batch(() => {
-      keep(engine.spawn().position(cx, cy, -0.5).scale(200, 100, 1).receivesLight(true));
+      keep(engine.spawn().position(cx, cy).depth(0.5).scale(200, 100, 1).receivesLight(true));
       wOff = keep(engine.spawn().position(xL - 1.5, cy).scale(0.6, 2).castsShadow(true));
       sun = keep(engine.spawn().rotation(0).light({
         type: 'directional', color: SUN_COLOR, energy: 1, shadowIntensity: 1, range: 100,

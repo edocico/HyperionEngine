@@ -73,7 +73,7 @@ async function checkLineOccluder(
   try {
     fitView(engine, cx, cy, SCENE_HALF_WIDTH);
     engine.batch(() => {
-      keep(engine.spawn().position(cx, cy, -0.5).scale(200, 100, 1).receivesLight(true));
+      keep(engine.spawn().position(cx, cy).depth(0.5).scale(200, 100, 1).receivesLight(true));
       // Vertical line occluder at x = -3 (screenUV.x < 0.5) and point light at x = 2.
       keep(engine.spawn().position(-3, cy, 0).line(0, -2.5, 0, 2.5, 0.5).castsShadow(true));
       keep(engine.spawn().position(2, cy, 0).light({
@@ -122,7 +122,7 @@ const section: DemoSection = {
     let spot!: EntityHandle;
     let global!: EntityHandle;
     engine.batch(() => {
-      entities.push(engine.spawn().position(0, 0, -0.5).scale(40, 18, 1).receivesLight(true));
+      entities.push(engine.spawn().position(0, 0).depth(0.5).scale(40, 18, 1).receivesLight(true));
 
       // Occluders: two walls. Unlit, so they read as solid shapes.
       entities.push(engine.spawn().position(-3, 2.5, 0).scale(0.8, 5, 1).castsShadow(true));

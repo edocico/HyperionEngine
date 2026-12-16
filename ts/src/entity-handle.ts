@@ -383,7 +383,7 @@ export class EntityHandle implements Disposable {
     producer: BackpressuredProducer,
     immediateState?: ImmediateState,
     onRelease?: (handle: EntityHandle) => void,
-    is2D = false,
+    is2D = true,
     hierarchyHooks?: EntityHierarchyHooks,
     readback?: EntityReadbackContext,
   ) {
@@ -1241,40 +1241,7 @@ export class EntityHandle implements Disposable {
   collider(shape: 'segment', opts: { ax: number; ay: number; bx: number; by: number } & ColliderOptions): this;
   collider(shape: string, opts: Record<string, any> & ColliderOptions): this {
     this.check();
-    if (shape === 'segment') {
-      this._producer!.createSegmentCollider(this._id, opts.ax, opts.ay, opts.bx, opts.by);
-    } else {
-      const shapeMap: Record<string, number> = { circle: 0, box: 1, capsule: 2 };
-      const st = shapeMap[shape] ?? 0;
-      let p0 = 0, p1 = 0, p2 = 0;
-      switch (shape) {
-        case 'circle': p0 = opts.radius; break;
-        case 'box': p0 = opts.width; p1 = opts.height; break;
-        case 'capsule': p0 = opts.halfHeight; p1 = opts.radius; break;
-      }
-      this._producer!.createCollider(this._id, st, p0, p1, p2);
-    }
-
-    const o: ColliderOptions = opts;
-    if (o.sensor !== undefined) this._producer!.setColliderSensor(this._id, o.sensor);
-    if (o.density !== undefined) this._producer!.setColliderDensity(this._id, o.density);
-    if (o.friction !== undefined) this._producer!.setColliderFriction(this._id, o.friction);
-    if (o.restitution !== undefined) {
-      this._producer!.setColliderRestitution(this._id, o.restitution);
-    }
-    if (o.groups !== undefined) {
-      this._producer!.setCollisionGroups(this._id, o.groups.membership, o.groups.filter);
-    }
-    // A sensor with no events reports nothing, which is never what anyone wants,
-    // so sensors opt into collision events unless told otherwise.
-    const wantsEvents = o.events ?? (o.sensor === true ? { collision: true } : undefined);
-    if (wantsEvents !== undefined) {
-      this._producer!.setColliderEvents(
-        this._id,
-        wantsEvents.collision ?? false,
-        wantsEvents.contactForce ?? false,
-      );
-    }
+    applyColliderCommand(this._producer!, this._id, shape, opts);
     return this;
   }
 
@@ -1376,40 +1343,7 @@ export class EntityHandle implements Disposable {
    */
   light(options: LightOptions): this {
     this.check();
-    const [r, g, b] = normalizeColor(options.color ?? '#ffffff');
-    const energy = options.energy ?? 1;
-    const type = options.type ?? 'point';
-    // A sun's `range` is its shadows' length, sent clamped to the finite f32
-    // range (see F32_MAX): Infinity means endless ones, -Infinity none. NaN
-    // passes through, as any range of the other types does.
-    const range = type === 'directional'
-      ? Math.max(-F32_MAX, Math.min(options.range ?? 100, F32_MAX))
-      : options.range ?? 100;
-
-    this._producer!.setRenderPrimitive(this._id, RenderPrimitiveType.Light2D);
-    this._producer!.setLightFlags(
-      this._id,
-      LIGHT_TYPE_IDS[type],
-      LIGHT_BLEND_IDS[options.blend ?? 'add'],
-      options.layers ?? 0xffff,
-    );
-    // Premultiply at the wire boundary, not in the API surface.
-    this._producer!.setPrimParams0(this._id, r * energy, g * energy, b * energy, range);
-    // Cone angles are stored as cosines: the shader compares against a dot
-    // product, so converting here keeps a trig call out of the fragment loop.
-    // A point light gets inner=outer=-1, i.e. "every direction is inside".
-    const isSpot = type === 'spot';
-    const innerCos = isSpot ? Math.cos(((options.innerAngle ?? 30) * Math.PI) / 180) : -1;
-    const outerCos = isSpot ? Math.cos(((options.outerAngle ?? 45) * Math.PI) / 180) : -1;
-    const falloff = options.falloff ?? 1;
-    this._lightCone = [innerCos, outerCos, falloff];
-    this._producer!.setPrimParams1(
-      this._id,
-      innerCos,
-      outerCos,
-      falloff,
-      options.shadowIntensity ?? 0,
-    );
+    this._lightCone = applyLightCommand(this._producer!, this._id, options);
     return this;
   }
 
@@ -1704,4 +1638,66 @@ export class EntityHandle implements Disposable {
   [Symbol.dispose](): void {
     this.destroy();
   }
+}
+
+/** Shared collider command builder used by {@link EntityHandle} and {@link RawAPI}. @internal */
+export function applyColliderCommand(
+  producer: BackpressuredProducer,
+  id: number,
+  shape: string,
+  opts: Record<string, any> & ColliderOptions,
+): void {
+  if (shape === 'segment') {
+    producer.createSegmentCollider(id, opts.ax, opts.ay, opts.bx, opts.by);
+  } else {
+    const shapeMap: Record<string, number> = { circle: 0, box: 1, capsule: 2 };
+    const st = shapeMap[shape] ?? 0;
+    let p0 = 0, p1 = 0, p2 = 0;
+    switch (shape) {
+      case 'circle': p0 = opts.radius; break;
+      case 'box': p0 = opts.width; p1 = opts.height; break;
+      case 'capsule': p0 = opts.halfHeight; p1 = opts.radius; break;
+    }
+    producer.createCollider(id, st, p0, p1, p2);
+  }
+
+  const o: ColliderOptions = opts;
+  if (o.sensor !== undefined) producer.setColliderSensor(id, o.sensor);
+  if (o.density !== undefined) producer.setColliderDensity(id, o.density);
+  if (o.friction !== undefined) producer.setColliderFriction(id, o.friction);
+  if (o.restitution !== undefined) producer.setColliderRestitution(id, o.restitution);
+  if (o.groups !== undefined) producer.setCollisionGroups(id, o.groups.membership, o.groups.filter);
+  const wantsEvents = o.events ?? (o.sensor === true ? { collision: true } : undefined);
+  if (wantsEvents !== undefined) {
+    producer.setColliderEvents(id, wantsEvents.collision ?? false, wantsEvents.contactForce ?? false);
+  }
+}
+
+/** Shared light command builder used by {@link EntityHandle} and {@link RawAPI}. @internal */
+export function applyLightCommand(
+  producer: BackpressuredProducer,
+  id: number,
+  options: LightOptions,
+): [number, number, number] {
+  const [r, g, b] = normalizeColor(options.color ?? '#ffffff');
+  const energy = options.energy ?? 1;
+  const type = options.type ?? 'point';
+  const range = type === 'directional'
+    ? Math.max(-F32_MAX, Math.min(options.range ?? 100, F32_MAX))
+    : options.range ?? 100;
+
+  producer.setRenderPrimitive(id, RenderPrimitiveType.Light2D);
+  producer.setLightFlags(
+    id,
+    LIGHT_TYPE_IDS[type],
+    LIGHT_BLEND_IDS[options.blend ?? 'add'],
+    options.layers ?? 0xffff,
+  );
+  producer.setPrimParams0(id, r * energy, g * energy, b * energy, range);
+  const isSpot = type === 'spot';
+  const innerCos = isSpot ? Math.cos(((options.innerAngle ?? 30) * Math.PI) / 180) : -1;
+  const outerCos = isSpot ? Math.cos(((options.outerAngle ?? 45) * Math.PI) / 180) : -1;
+  const falloff = options.falloff ?? 1;
+  producer.setPrimParams1(id, innerCos, outerCos, falloff, options.shadowIntensity ?? 0);
+  return [innerCos, outerCos, falloff];
 }

@@ -191,16 +191,16 @@ describe('Hyperion', () => {
     expect(bridge.commandBuffer.spawnEntity).toHaveBeenCalled();
   });
 
-  it('spawn() makes a 3D entity; spawn({ mode: "2d" }) a Transform2D one', () => {
+  it('spawn() makes a Transform2D entity by default (Decision 1); spawn({ mode: "3d" }) makes a 3D entity', () => {
     const bridge = mockBridge();
     const engine = Hyperion.fromParts(defaultConfig(), bridge, mockRenderer());
-    const e3 = engine.spawn();
+    const eDefault = engine.spawn();
     const e2 = engine.spawn({ mode: '2d' });
     const explicit3 = engine.spawn({ mode: '3d' });
-    expect(bridge.commandBuffer.spawnEntity).toHaveBeenNthCalledWith(1, e3.id, false);
+    expect(bridge.commandBuffer.spawnEntity).toHaveBeenNthCalledWith(1, eDefault.id, true);
     expect(bridge.commandBuffer.spawnEntity).toHaveBeenNthCalledWith(2, e2.id, true);
     expect(bridge.commandBuffer.spawnEntity).toHaveBeenNthCalledWith(3, explicit3.id, false);
-    expect([e3.is2D, e2.is2D, explicit3.is2D]).toEqual([false, true, false]);
+    expect([eDefault.is2D, e2.is2D, explicit3.is2D]).toEqual([true, true, false]);
   });
 
   it('spawn rejects an unknown mode without spending an id or a slot', () => {
@@ -825,7 +825,7 @@ describe('Hyperion empty world', () => {
 describe('Hyperion immediate mode', () => {
   it('positionImmediate on spawned entity stores shadow state', () => {
     const engine = Hyperion.fromParts(defaultConfig(), mockBridge(), mockRenderer());
-    const e = engine.spawn();
+    const e = engine.spawn({ mode: '3d' });
     // positionImmediate should not throw and should send position through producer
     e.positionImmediate(10, 20, 30);
     e.destroy();
@@ -835,7 +835,7 @@ describe('Hyperion immediate mode', () => {
   it('spawned entity has immediate state wired through spawn', () => {
     const bridge = mockBridge();
     const engine = Hyperion.fromParts(defaultConfig(), bridge, mockRenderer());
-    const e = engine.spawn();
+    const e = engine.spawn({ mode: '3d' });
     // positionImmediate sends setPosition to the producer (verifies wiring)
     e.positionImmediate(5, 10, 15);
     expect(bridge.commandBuffer.setPosition).toHaveBeenCalledWith(e.id, 5, 10, 15);
@@ -845,7 +845,7 @@ describe('Hyperion immediate mode', () => {
 
   it('destroy clears all immediate state', () => {
     const engine = Hyperion.fromParts(defaultConfig(), mockBridge(), mockRenderer());
-    const e = engine.spawn();
+    const e = engine.spawn({ mode: '3d' });
     e.positionImmediate(1, 2, 3);
     // destroy should not throw even with active immediate overrides
     engine.destroy();
@@ -1618,7 +1618,7 @@ describe('Hyperion entity id reuse (step 1b)', () => {
     const released = vi.fn();
     (engine as unknown as { eventBus: { on(e: string, f: (d: unknown) => void): void } }).eventBus.on('entity:released', released);
     const forgetSensors = vi.spyOn(engine.physics, '_forgetEntity');
-    const a = engine.spawn();
+    const a = engine.spawn({ mode: '3d' });
     engine.selection!.select(a.id);
     a.positionImmediate(1, 2, 3);
     engine.createParticleEmitter({}, a.id);
@@ -3621,6 +3621,24 @@ describe('Hyperion.compact() WASM + shadow wiring (Task 18)', () => {
     engine.step(1 / 60);
     expect(h100!.getPosition()).toEqual([12, 34, -2]);
 
+    engine.destroy();
+  });
+
+  it('C2.5: RawAPI hierarchy integration (setParent + despawnRecursive + unparent keepWorldTransform)', () => {
+    const bridge = mockBridge();
+    const engine = Hyperion.fromParts(defaultConfig(), bridge, null);
+    const parent = engine.raw.spawn();
+    const child = engine.raw.spawn();
+    engine.raw.setParent(child, parent);
+    expect(engine.stats.entityCount).toBe(2);
+
+    engine.raw.despawnRecursive(parent);
+    expect(engine.stats.entityCount).toBe(0);
+    expect(bridge.commandBuffer.despawnRecursive).toHaveBeenCalledWith(parent);
+    // Child was cascade-freed so commands to child now drop cleanly.
+    const callsBefore = (bridge.commandBuffer.setPosition as ReturnType<typeof vi.fn>).mock.calls.length;
+    engine.raw.setPosition(child, 5, 6);
+    expect((bridge.commandBuffer.setPosition as ReturnType<typeof vi.fn>).mock.calls.length).toBe(callsBefore);
     engine.destroy();
   });
 });
