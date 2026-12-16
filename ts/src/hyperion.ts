@@ -950,6 +950,9 @@ export class Hyperion implements Disposable {
     } else {
       this.cameraApi.applyDefaultOrthographic(20 * aspect, 20);
     }
+    // Sync camera, immediate overrides, and lighting quality before Mode A resize
+    // so an immediate paused repaint in RenderWorker sees the updated projection.
+    this.syncRenderWorkerState();
     // In Mode A the canvas is owned by the render worker — forward resize there.
     // In Mode B/C the main thread owns the canvas — set dimensions directly.
     if (this.bridge.resize) {
@@ -958,7 +961,6 @@ export class Hyperion implements Disposable {
       this.config.canvas.width = width;
       this.config.canvas.height = height;
     }
-    this.syncRenderWorkerState();
     // Mode B/C skips ticks while paused; repaint immediately so the resized swapchain is not stale.
     if (this.renderer && this.loop.paused && this.bridge.latestRenderState) {
       this.renderFrame(this.bridge.latestRenderState, 0);

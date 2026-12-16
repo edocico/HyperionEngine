@@ -538,6 +538,24 @@ describe('Hyperion', () => {
     expect(renderer.render).toHaveBeenCalledWith(bridge.latestRenderState, expect.anything(), 0, false);
   });
 
+  it('resize() in Mode A syncs camera-update before posting bridge.resize so paused worker repaint sees updated projection', () => {
+    const order: string[] = [];
+    const bridge: EngineBridge = {
+      ...mockBridge(),
+      mode: ExecutionMode.FullIsolation,
+      resize: vi.fn(() => { order.push('resize'); }),
+      setCameraViewProjection: vi.fn(() => { order.push('camera-update'); }),
+    };
+    const engine = Hyperion.fromParts(defaultConfig(), bridge, null);
+    try {
+      engine.pause();
+      engine.resize(1920, 1080);
+      expect(order).toEqual(['camera-update', 'resize']);
+    } finally {
+      engine.destroy();
+    }
+  });
+
   it('compact() is callable', () => {
     const engine = Hyperion.fromParts(defaultConfig(), mockBridge(), mockRenderer());
     expect(() => engine.compact()).not.toThrow();

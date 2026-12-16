@@ -600,8 +600,10 @@ describe('SharedRenderState triple-buffered SAB (P8b / C0.3)', () => {
     const cap = 16;
     const entityCount = 4;
     const totalTicks = 2000;
+    const burstSize = 100;
     const sab = new SharedArrayBuffer(computeSharedRenderStateByteLength(cap));
-    const control = new Int32Array(new SharedArrayBuffer(16)); // [0]=started, [1]=done, [2]=error
+    // [0]=started, [1]=done, [2]=error/abort, [3]=readerObservedDistinctReads, [4]=cadenceYieldSlot
+    const control = new Int32Array(new SharedArrayBuffer(20));
     const reader = new SharedRenderStateReader(sab, cap);
     const moduleUrl = new URL('./shared-render-state.ts', import.meta.url).href;
 
@@ -609,7 +611,7 @@ describe('SharedRenderState triple-buffered SAB (P8b / C0.3)', () => {
       import { workerData } from 'node:worker_threads';
       import { SharedRenderStateWriter } from ${JSON.stringify(moduleUrl)};
 
-      const { sab, cap, entityCount, totalTicks, controlBuf } = workerData;
+      const { sab, cap, entityCount, totalTicks, burstSize, controlBuf } = workerData;
       const control = new Int32Array(controlBuf);
       const memory = new WebAssembly.Memory({ initial: 2 });
       let cur = 4096;
@@ -710,7 +712,18 @@ describe('SharedRenderState triple-buffered SAB (P8b / C0.3)', () => {
         }
         writer.writeFromWasm(wasm, mode, tick);
         // Yield slightly every 3 writes to vary 2:1 / 3:1 contention cadence.
-        if (tick % 3 === 0) Atomics.wait(control, 3, 0, 0);
+        if (tick % 3 === 0) Atomics.wait(control, 4, 0, 0);
+        // Pace at burst checkpoints so heavy CI CPU load cannot starve the reader
+        // below 1 read per burst while keeping each 100-tick burst tightly contended.
+        if (tick % burstSize === 0 && tick < totalTicks) {
+          const requiredReads = tick / burstSize;
+          while (Atomics.load(control, 2) === 0) {
+            const seen = Atomics.load(control, 3);
+            if (seen >= requiredReads) break;
+            Atomics.wait(control, 3, seen, 50);
+          }
+          if (Atomics.load(control, 2) !== 0) break;
+        }
       }
 
       Atomics.store(control, 1, 1);
@@ -723,6 +736,7 @@ describe('SharedRenderState triple-buffered SAB (P8b / C0.3)', () => {
         cap,
         entityCount,
         totalTicks,
+        burstSize,
         controlBuf: control.buffer,
       },
     });
@@ -730,6 +744,8 @@ describe('SharedRenderState triple-buffered SAB (P8b / C0.3)', () => {
     worker.on('error', () => {
       Atomics.store(control, 2, 1);
       Atomics.store(control, 1, 1);
+      Atomics.notify(control, 0);
+      Atomics.notify(control, 3);
     });
 
     try {
@@ -747,11 +763,11 @@ describe('SharedRenderState triple-buffered SAB (P8b / C0.3)', () => {
           throw new Error(`Timed out waiting for contention test (lastTick=${lastTick})`);
         }
         const state = reader.read();
-        if (!state) continue;
+        if (!state || state.tickCount === lastTick) continue;
 
         observedReads++;
         const tick = state.tickCount;
-        expect(tick).toBeGreaterThanOrEqual(lastTick);
+        expect(tick).toBeGreaterThan(lastTick);
         lastTick = tick;
 
         // Unsigned generations >= 0x80000000 must never become NaN
@@ -780,11 +796,15 @@ describe('SharedRenderState triple-buffered SAB (P8b / C0.3)', () => {
             while (performance.now() < spinUntil) {}
           }
         }
+        Atomics.store(control, 3, observedReads);
+        Atomics.notify(control, 3);
       }
 
       expect(observedReads).toBeGreaterThan(10);
       expect(lastTick).toBe(totalTicks);
     } finally {
+      Atomics.store(control, 2, 1);
+      Atomics.notify(control, 3);
       await worker.terminate();
     }
   });

@@ -231,6 +231,31 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
     );
   }
 
+  function drawFrame(dt: number): void {
+    if (!renderer || !shadow.hasReceivedFrame) return;
+    const state = shadow.toGPURenderState();
+    if (boundsVisualizerEnabled && boundsVisualizerPass) {
+      boundsVisualizerPass.generateFromBounds(state.bounds, state.entityCount, state.renderMeta);
+    }
+    let patchedImmediate = false;
+    if (state.entityIds && immediateState.count > 0) {
+      patchedImmediate = immediateState.patchAndCapture(
+        state.transforms,
+        state.bounds,
+        state.entityIds,
+        state.entityCount,
+      );
+    }
+    const forceFull = patchedImmediate || hadImmediateOverrides;
+    hadImmediateOverrides = patchedImmediate;
+    renderer.render(state, activeCamera(), dt, forceFull);
+    if (patchedImmediate) {
+      immediateState.restore(state.transforms, state.bounds);
+    }
+    reportGpuBytesIfChanged();
+    reportGpuTimingsIfUpdated();
+  }
+
   function renderFrame(now = 0): void {
     if (deviceLost || paused || shutDown) return;
     if (heartbeatHeader) {
@@ -240,29 +265,7 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
     lastFrameTimeMs = now;
     const dt = Number.isFinite(rawDt) ? Math.min(0.1, Math.max(0, rawDt)) : 1 / 60;
 
-    if (renderer && shadow.hasReceivedFrame) {
-      const state = shadow.toGPURenderState();
-      if (boundsVisualizerEnabled && boundsVisualizerPass) {
-        boundsVisualizerPass.generateFromBounds(state.bounds, state.entityCount, state.renderMeta);
-      }
-      let patchedImmediate = false;
-      if (state.entityIds && immediateState.count > 0) {
-        patchedImmediate = immediateState.patchAndCapture(
-          state.transforms,
-          state.bounds,
-          state.entityIds,
-          state.entityCount,
-        );
-      }
-      const forceFull = patchedImmediate || hadImmediateOverrides;
-      hadImmediateOverrides = patchedImmediate;
-      renderer.render(state, activeCamera(), dt, forceFull);
-      if (patchedImmediate) {
-        immediateState.restore(state.transforms, state.bounds);
-      }
-      reportGpuBytesIfChanged();
-      reportGpuTimingsIfUpdated();
-    }
+    drawFrame(dt);
     scheduleNextFrame();
   }
 
@@ -645,6 +648,10 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
             offscreenCanvas.height = h;
           }
           updateOrtho(fallbackCamera, msg.width, msg.height);
+          // Repaint once with dt = 0 while paused because resizing clears the swapchain.
+          if (paused && !deviceLost && !shutDown && renderer && shadow.hasReceivedFrame) {
+            drawFrame(0);
+          }
           return Promise.resolve();
         }
         case 'camera-update': {

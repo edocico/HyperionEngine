@@ -574,9 +574,13 @@ fn process_single_command_physics(
                     | CommandType::AddTorque
                     | CommandType::ResetForces
             );
-            // Buffer forces/impulses/torques/resets while a collider is pending so
-            // Rapier computes mass and angular inertia before impulses apply.
-            let live_handle = if is_force_cmd && physics.pending_colliders.contains_key(&cmd.entity_id) {
+            // Buffer forces/impulses/torques/resets while a collider is pending or
+            // earlier force commands are already staged for Pass 2a so Rapier computes
+            // mass/inertia first and same-batch chronology holds across DestroyCollider.
+            let live_handle = if is_force_cmd
+                && (physics.pending_colliders.contains_key(&cmd.entity_id)
+                    || physics.pending_body_forces.contains_key(&cmd.entity_id))
+            {
                 None
             } else {
                 physics.body_handles.get(&cmd.entity_id).copied()
@@ -1187,5 +1191,64 @@ mod tests {
         let w2 = physics.rigid_body_set[h].angvel();
         assert!((v2 - v1).abs() < 1e-5);
         assert!((w2 - w1).abs() < 1e-5);
+    }
+
+    #[test]
+    fn reset_forces_after_destroy_collider_preserves_batch_chronology() {
+        let mut store = HyperionStore::new();
+        let mut physics = HyperionPhysicsWorld::new();
+        physics.gravity = rapier2d::math::Vector::new(0.0, 0.0);
+        store.spawn(0, true);
+        physics.pending_bodies.insert(0, PendingRigidBody::new(0));
+        physics.pending_colliders.insert(0, PendingCollider::new(0, [5.0, 0.0, 0.0, 0.0]));
+        physics_sync_pre(&mut store, &mut physics, 1.0 / 60.0);
+
+        let mut p_col = [0u8; 16];
+        p_col[0] = 0;
+        p_col[1..5].copy_from_slice(&1.0f32.to_le_bytes());
+        let mut p_force = [0u8; 16];
+        p_force[0..4].copy_from_slice(&50.0f32.to_le_bytes());
+        let mut p_trq = [0u8; 16];
+        p_trq[0..4].copy_from_slice(&12.0f32.to_le_bytes());
+
+        // Case A: [CreateCollider, ApplyForce, AddTorque, DestroyCollider, ResetForces]
+        // ResetForces must clear the earlier staged force/torque even though DestroyCollider
+        // cleared pending_colliders before ResetForces ran.
+        process_commands_with_physics(
+            &[
+                Command { cmd_type: CommandType::CreateCollider, entity_id: 0, payload: p_col },
+                Command { cmd_type: CommandType::ApplyForce, entity_id: 0, payload: p_force },
+                Command { cmd_type: CommandType::AddTorque, entity_id: 0, payload: p_trq },
+                Command { cmd_type: CommandType::DestroyCollider, entity_id: 0, payload: [0; 16] },
+                Command { cmd_type: CommandType::ResetForces, entity_id: 0, payload: [0; 16] },
+            ],
+            &mut store,
+            &mut physics,
+        );
+        physics_sync_pre(&mut store, &mut physics, 1.0 / 60.0);
+
+        let h = physics.body_handles[&0];
+        let rb = physics.rigid_body_set.get(h).unwrap();
+        assert_eq!(rb.user_force().x, 0.0);
+        assert_eq!(rb.user_force().y, 0.0);
+        assert_eq!(rb.user_torque(), 0.0);
+
+        // Case B: [CreateCollider, ResetForces, DestroyCollider, ApplyForce]
+        // ApplyForce after DestroyCollider must be staged after the earlier pending reset
+        // rather than applied eagerly to rb and wiped in Pass 2a.
+        process_commands_with_physics(
+            &[
+                Command { cmd_type: CommandType::CreateCollider, entity_id: 0, payload: p_col },
+                Command { cmd_type: CommandType::ResetForces, entity_id: 0, payload: [0; 16] },
+                Command { cmd_type: CommandType::DestroyCollider, entity_id: 0, payload: [0; 16] },
+                Command { cmd_type: CommandType::ApplyForce, entity_id: 0, payload: p_force },
+            ],
+            &mut store,
+            &mut physics,
+        );
+        physics_sync_pre(&mut store, &mut physics, 1.0 / 60.0);
+
+        let rb = physics.rigid_body_set.get(h).unwrap();
+        assert!((rb.user_force().x - 50.0).abs() < 1e-5);
     }
 }

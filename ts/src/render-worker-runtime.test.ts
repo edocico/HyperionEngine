@@ -1426,4 +1426,144 @@ describe('createRenderWorkerRuntime (Step 10)', () => {
     expect(tiledRetryMsg.bytes).toBe(rawBytes);
     expect(transfers[tiledRetryIdx]).toEqual([rawBytes]);
   });
+
+  it('repaints once with dt = 0 on resize while paused without re-arming RAF, and skips when uninitialized, deviceLost, or shutDown', async () => {
+    const rafQueue = new Map<number, FrameRequestCallback>();
+    let nextRafId = 1;
+    let lostCb: ((reason: string) => void) | undefined;
+    const renderCalls: Array<{ dt: number | undefined; aspect: number }> = [];
+    const mockRenderer = {
+      render: vi.fn((_state: any, cam: any, dt?: number) => {
+        renderCalls.push({
+          dt,
+          aspect: cam.viewProjection[5] / cam.viewProjection[0],
+        });
+      }),
+      setLightingQuality: vi.fn(),
+      setPostProcessing: vi.fn(),
+      destroy: vi.fn(),
+    } as unknown as Renderer;
+
+    const createRuntime = () => {
+      rafQueue.clear();
+      renderCalls.length = 0;
+      (mockRenderer.render as ReturnType<typeof vi.fn>).mockClear();
+      return createRenderWorkerRuntime({
+        post: () => {},
+        acquireDevice: async () => makeFakeDevice(),
+        createRenderer: async (_canvas, onLost) => {
+          lostCb = onLost;
+          return mockRenderer;
+        },
+        requestFrame: (cb) => {
+          const id = nextRafId++;
+          rafQueue.set(id, cb);
+          return id;
+        },
+        cancelFrame: (id) => {
+          rafQueue.delete(id);
+        },
+      });
+    };
+
+    const deliverFrame = (ecsPort: { onmessage: ((ev: any) => void) | null }) => {
+      ecsPort.onmessage?.({
+        data: {
+          renderState: {
+            kind: 'full',
+            entityCount: 1,
+            transforms: new Float32Array(16).buffer,
+            bounds: new Float32Array(4).buffer,
+            renderMeta: new Uint32Array(2).buffer,
+            texIndices: new Uint32Array(1).buffer,
+            primParams: new Float32Array(8).buffer,
+            entityIds: new Uint32Array([1]).buffer,
+            listenerX: 0, listenerY: 0, listenerZ: 0,
+            ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0,
+            transparentCount: 0, entityIdsGeneration: 1,
+          },
+        },
+      });
+    };
+
+    // Case 1: skip before shadow.hasReceivedFrame, repaint once on resize once frame received, skip after deviceLost
+    const runtime1 = createRuntime();
+    const sab = new SharedArrayBuffer(64);
+    const header = new Int32Array(sab, 0, 8);
+    const ecsPort1 = { onmessage: null as ((ev: any) => void) | null, postMessage: vi.fn() };
+    const canvas1 = { width: 800, height: 600 } as unknown as OffscreenCanvas;
+
+    await runtime1.onMessage({ type: 'prepare' });
+    await runtime1.onMessage({
+      type: 'attach-canvas',
+      canvas: canvas1,
+      width: 800,
+      height: 600,
+      ecsPort: ecsPort1 as unknown as MessagePort,
+      commandBuffer: sab,
+    });
+    await runtime1.onMessage({ type: 'set-paused', paused: true });
+    expect(rafQueue.size).toBe(0);
+
+    // No frame received yet -> resize updates canvas but does not render
+    await runtime1.onMessage({ type: 'resize', width: 1024, height: 512 });
+    expect(canvas1.width).toBe(1024);
+    expect(canvas1.height).toBe(512);
+    expect(mockRenderer.render).not.toHaveBeenCalled();
+    expect(rafQueue.size).toBe(0);
+
+    // Frame arrives while paused -> still no draw until resize
+    deliverFrame(ecsPort1);
+    expect(mockRenderer.render).not.toHaveBeenCalled();
+
+    // Resize while paused with received frame -> single render with dt = 0, zero RAF armed, zero heartbeat bump
+    await runtime1.onMessage({ type: 'resize', width: 1280, height: 720 });
+    expect(canvas1.width).toBe(1280);
+    expect(canvas1.height).toBe(720);
+    expect(mockRenderer.render).toHaveBeenCalledTimes(1);
+    expect(renderCalls[0].dt).toBe(0);
+    expect(renderCalls[0].aspect).toBeCloseTo(1280 / 720, 5);
+    expect(rafQueue.size).toBe(0);
+    expect(Atomics.load(header, HEARTBEAT_W2_OFFSET)).toBe(0);
+
+    // Camera-update followed by resize while paused uses updated remoteCamera projection
+    const customVp = new Float32Array([0.25, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+    await runtime1.onMessage({ type: 'camera-update', viewProjection: customVp });
+    await runtime1.onMessage({ type: 'resize', width: 1600, height: 800 });
+    expect(mockRenderer.render).toHaveBeenCalledTimes(2);
+    expect(renderCalls[1].dt).toBe(0);
+    expect(renderCalls[1].aspect).toBeCloseTo(0.5 / 0.25, 5);
+    expect(rafQueue.size).toBe(0);
+
+    // Unpaused resize must NOT paint synchronously; next RAF renders instead
+    await runtime1.onMessage({ type: 'set-paused', paused: false });
+    expect(rafQueue.size).toBe(1);
+    await runtime1.onMessage({ type: 'resize', width: 1024, height: 768 });
+    expect(mockRenderer.render).toHaveBeenCalledTimes(2);
+
+    // Re-pause and trigger deviceLost -> resize skips render
+    await runtime1.onMessage({ type: 'set-paused', paused: true });
+    lostCb?.('GPU lost');
+    await runtime1.onMessage({ type: 'resize', width: 640, height: 480 });
+    expect(mockRenderer.render).toHaveBeenCalledTimes(2);
+    expect(rafQueue.size).toBe(0);
+
+    // Case 2: shutDown while paused -> resize skips render
+    const runtime2 = createRuntime();
+    const ecsPort2 = { onmessage: null as ((ev: any) => void) | null, postMessage: vi.fn() };
+    await runtime2.onMessage({ type: 'prepare' });
+    await runtime2.onMessage({
+      type: 'attach-canvas',
+      canvas: { width: 800, height: 600 } as unknown as OffscreenCanvas,
+      width: 800,
+      height: 600,
+      ecsPort: ecsPort2 as unknown as MessagePort,
+    });
+    await runtime2.onMessage({ type: 'set-paused', paused: true });
+    deliverFrame(ecsPort2);
+    await runtime2.onMessage({ type: 'shutdown' });
+    await runtime2.onMessage({ type: 'resize', width: 640, height: 480 });
+    expect(mockRenderer.render).not.toHaveBeenCalled();
+    expect(rafQueue.size).toBe(0);
+  });
 });
