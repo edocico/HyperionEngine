@@ -115,9 +115,8 @@ export { RenderPrimitiveType, type LightType, type LightBlendMode };
  *   layer loaded with another texture lights that one, without a warning:
  *   handles are valid only in the session that loaded them, and a tape or a
  *   snapshot recorded elsewhere names layers this page may hold differently.
- *   In Mode A textures do not load (`loadTexture` throws) and the render
- *   worker's arrays hold one layer, so every sprite light lights nothing
- *   there, and the render worker warns once.
+ *   In Mode A textures load via the Render Worker Command Channel (`bridge.loadTexture`)
+ *   and `RemoteTextureMirror` mirrors the worker's layer counts to the main thread.
  *
  * The axis of a spot, directional or sprite light is its local +x in world
  * space: a spot or a sun shines TOWARD it, and a sprite light's square turns

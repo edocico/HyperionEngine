@@ -219,10 +219,10 @@ export interface Renderer {
    */
   readonly lightingEnabled: boolean;
   /**
-   * Lighting quality (`LightingAPI.setQuality`). `shadowSteps` and `sdfOversize`
-   * apply from the next frame (`sdfOversize` defaults to `1.0` and pads the SDF
-   * symmetrically within `device.limits.maxTextureDimension2D`). `bufferScale`
-   * is fixed at `0.5` for now; a different value is reported once.
+   * Lighting quality (`LightingAPI.setQuality`). `bufferScale`, `shadowSteps`,
+   * and `sdfOversize` apply from the next frame (`bufferScale` scales the
+   * light buffer in `(0, 1]`, defaulting to `0.5`; `sdfOversize` defaults to
+   * `1.0` and pads the SDF symmetrically within `device.limits.maxTextureDimension2D`).
    */
   setLightingQuality(quality: LightingQuality): void;
   /**
@@ -940,7 +940,7 @@ export async function createRenderer(
         for (const key of fresh) reportedQuality.add(key);
         console.warn(
           `[Hyperion] Lighting quality ${fresh.join(', ')} not supported yet: ` +
-          'the light buffer stays at half resolution.',
+          'defaulting unsupported fields to their baseline behaviour.',
         );
       }
     },

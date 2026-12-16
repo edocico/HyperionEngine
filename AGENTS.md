@@ -1,6 +1,6 @@
 # AGENTS.md: Hyperion Engine
 
-Hyperion is a web game engine. The simulation is Rust compiled to WASM (`crates/hyperion-core`: hecs, with Rapier2D behind the `physics-2d` feature). Browser integration and WebGPU rendering are TypeScript (`ts/`). The engine runs in three execution modes, A, B and C.
+Hyperion is a web game engine. The simulation is Rust compiled to WASM (`crates/hyperion-core`: `HyperionStore` GPU-native dense SoA, with Rapier2D behind the `physics-2d` feature). Browser integration and WebGPU rendering are TypeScript (`ts/`). The engine runs in three execution modes, A, B and C.
 
 `CLAUDE.md` is the project's knowledge base: architecture, every build and test command, and the gotchas. It was written for Claude Code; the handoff maps its Claude Code tooling to Antigravity.
 

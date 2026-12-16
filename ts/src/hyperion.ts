@@ -790,15 +790,12 @@ export class Hyperion implements Disposable {
    * tiers. `tier` (0-3), when given, forces the tier of a load that fetches:
    * a PNG or JPEG is then resized to that tier's square whatever its own size
    * (a 512-px image loaded with tier 0 is stored at 64 px; a KTX2 is never
-   * resized). The URL is the cache key once a load has resolved: a load
-   * started after one of the same URL has resolved fetches nothing and
-   * returns the cached handle (that of the latest load to resolve), valid in
-   * this session only, whatever `tier` it passes (then neither applied nor
-   * checked). Loads of one URL in flight at the same time are not merged:
-   * each fetches the file, takes a layer of its own and resolves to a handle
-   * of its own. So await one load, before the spawn chain that uses it, and
-   * reuse its handle (`const cookie = await engine.loadTexture(url)` before
-   * the spawns: see `LightType`'s `sprite`).
+   * resized). The URL + options (`cacheKey`) deduplicate both resolved and
+   * in-flight loads: a cached or concurrent load sharing the same `cacheKey`
+   * reuses one fetch and one texture layer (incrementing its refcount), valid
+   * in this session only. So await the handle before the spawn chain that
+   * uses it (`const cookie = await engine.loadTexture(url)` before the spawns:
+   * see `LightType`'s `sprite`).
    * Throws if headless (no renderer and no Mode A Render Worker Command Channel)
    * or when the target array of that tier (primary, or the rgba8 overflow array
    * on a device with a compressed format) already holds 255 textures (256
