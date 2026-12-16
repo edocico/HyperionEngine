@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterEach, vi } from "vitest";
 import { selectTier, TIER_SIZES, packTextureIndex, unpackTextureIndex, TextureManager, mipLevelCount, mipCopyExtent } from "./texture-manager";
-import { KTX2_MAGIC } from './ktx2-parser';
+import { KTX2_MAGIC, VK_FORMAT } from './ktx2-parser';
+import { BasisTranscoder } from './basis-transcoder';
 
 // Polyfill GPUTextureUsage for Node/vitest environment (browser global)
 beforeAll(() => {
@@ -1298,5 +1299,395 @@ describe("Task 20: TextureManager inFlight dedup options, freeList zeroing, and 
     expect(info.width).toBe(256);
     expect(info.height).toBe(256);
     expect(info.uvRect).toEqual([0, 0, 1, 1]);
+  });
+});
+
+describe("Task 21: KTX2 direct upload (compressed mips, rgba8 overflow, NPOT 4x4, format rejection)", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  function buildMultiMipKTX2(opts: {
+    vkFormat: number;
+    width: number;
+    height: number;
+    levelCount: number;
+    supercompressionScheme?: number;
+    isCompressed?: boolean;
+  }): ArrayBuffer {
+    const {
+      vkFormat,
+      width,
+      height,
+      levelCount,
+      supercompressionScheme = 0,
+      isCompressed = true,
+    } = opts;
+    const headerSize = 80;
+    const levelIndexSize = levelCount * 24;
+    const levelByteSizes: number[] = [];
+    for (let mip = 0; mip < levelCount; mip++) {
+      const rw = Math.max(1, width >> mip);
+      const rh = Math.max(1, height >> mip);
+      if (isCompressed) {
+        levelByteSizes.push(Math.ceil(rw / 4) * Math.ceil(rh / 4) * 16);
+      } else {
+        levelByteSizes.push(rw * rh * 4);
+      }
+    }
+    const totalDataBytes = levelByteSizes.reduce((a, b) => a + b, 0);
+    const buf = new ArrayBuffer(headerSize + levelIndexSize + totalDataBytes);
+    const view = new DataView(buf);
+    new Uint8Array(buf).set(KTX2_MAGIC, 0);
+    view.setUint32(12, vkFormat, true);
+    view.setUint32(16, 1, true);
+    view.setUint32(20, width, true);
+    view.setUint32(24, height, true);
+    view.setUint32(28, 0, true);
+    view.setUint32(32, 0, true);
+    view.setUint32(36, 1, true);
+    view.setUint32(40, levelCount, true);
+    view.setUint32(44, supercompressionScheme, true);
+
+    let offset = headerSize + levelIndexSize;
+    for (let mip = 0; mip < levelCount; mip++) {
+      const len = levelByteSizes[mip];
+      const base = headerSize + mip * 24;
+      view.setBigUint64(base, BigInt(offset), true);
+      view.setBigUint64(base + 8, BigInt(len), true);
+      view.setBigUint64(base + 16, BigInt(len), true);
+      offset += len;
+    }
+    return buf;
+  }
+
+  function createKtx2TrackingDevice() {
+    const createdTextures: Array<{ desc: GPUTextureDescriptor; tex: any }> = [];
+    const writes: Array<{
+      textureDesc: GPUTextureDescriptor;
+      mipLevel: number;
+      layer: number;
+      bytesPerRow: number | undefined;
+      rowsPerImage: number | undefined;
+      width: number;
+      height: number;
+      data: Uint8Array;
+    }> = [];
+    const copies: Array<{
+      srcMip: number;
+      dstMip: number;
+      width: number;
+      height: number;
+      layers: number;
+    }> = [];
+    const device = {
+      createSampler: () => ({}),
+      createShaderModule: () => ({}),
+      createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+      createBindGroup: () => ({}),
+      createTexture: (desc: GPUTextureDescriptor) => {
+        const tex = { desc, createView: () => ({}), destroy: () => {} };
+        createdTextures.push({ desc, tex });
+        return tex;
+      },
+      queue: {
+        writeTexture: (dst: any, data: Uint8Array, layout: any, size: any) => {
+          writes.push({
+            textureDesc: dst.texture.desc,
+            mipLevel: dst.mipLevel ?? 0,
+            layer: dst.origin?.z ?? 0,
+            bytesPerRow: layout.bytesPerRow,
+            rowsPerImage: layout.rowsPerImage,
+            width: size.width,
+            height: size.height,
+            data,
+          });
+        },
+        copyExternalImageToTexture: () => {},
+        submit: () => {},
+      },
+      createCommandEncoder: () => ({
+        copyTextureToTexture: (src: any, dst: any, size: any) => {
+          copies.push({
+            srcMip: src.mipLevel ?? 0,
+            dstMip: dst.mipLevel ?? 0,
+            width: size.width,
+            height: size.height,
+            layers: size.depthOrArrayLayers,
+          });
+        },
+        beginRenderPass: () => ({ setPipeline() {}, setBindGroup() {}, draw() {}, end() {} }),
+        finish: () => ({}),
+      }),
+    } as unknown as GPUDevice;
+    return { device, createdTextures, writes, copies };
+  }
+
+  it("mipCopyExtent rounds NPOT compressed mips up to multiples of 4 while keeping uncompressed mips exact", () => {
+    expect(mipCopyExtent(100, 1, true)).toBe(52);
+    expect(mipCopyExtent(100, 2, true)).toBe(28);
+    expect(mipCopyExtent(100, 5, true)).toBe(4);
+    expect(mipCopyExtent(100, 6, true)).toBe(4);
+    expect(mipCopyExtent(100, 1, false)).toBe(50);
+  });
+
+  it("uploads all 4 mip levels of a BC7 KTX2 to a BC7 compressed tier (allocating full mip chain)", async () => {
+    const buf = buildMultiMipKTX2({
+      vkFormat: VK_FORMAT.BC7_UNORM_BLOCK,
+      width: 64,
+      height: 64,
+      levelCount: 4,
+    });
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, arrayBuffer: async () => buf })));
+
+    const { device, createdTextures, writes } = createKtx2TrackingDevice();
+    const tm = new TextureManager(device, { compressedFormat: "bc7-rgba-unorm" });
+
+    const h = await tm.loadTexture("bc7-4mips.ktx2");
+    const info = tm.getTextureInfo(h)!;
+    expect(info.mipCount).toBe(4);
+    expect(createdTextures[0].desc.format).toBe("bc7-rgba-unorm");
+    expect(createdTextures[0].desc.mipLevelCount).toBe(mipLevelCount(64));
+
+    expect(writes).toHaveLength(4);
+    expect(writes.map((w) => ({
+      mip: w.mipLevel,
+      w: w.width,
+      h: w.height,
+      bytesPerRow: w.bytesPerRow,
+      rowsPerImage: w.rowsPerImage,
+    }))).toEqual([
+      { mip: 0, w: 64, h: 64, bytesPerRow: 256, rowsPerImage: 16 },
+      { mip: 1, w: 32, h: 32, bytesPerRow: 128, rowsPerImage: 8 },
+      { mip: 2, w: 16, h: 16, bytesPerRow: 64, rowsPerImage: 4 },
+      { mip: 3, w: 8, h: 8, bytesPerRow: 32, rowsPerImage: 2 },
+    ]);
+  });
+
+  it("upgrades an already-allocated 1-mip compressed tier when a multi-mip BC7 KTX2 arrives", async () => {
+    const buf1 = buildMultiMipKTX2({
+      vkFormat: VK_FORMAT.BC7_UNORM_BLOCK,
+      width: 64,
+      height: 64,
+      levelCount: 1,
+    });
+    const buf4 = buildMultiMipKTX2({
+      vkFormat: VK_FORMAT.BC7_UNORM_BLOCK,
+      width: 64,
+      height: 64,
+      levelCount: 4,
+    });
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce({ ok: true, arrayBuffer: async () => buf1 })
+      .mockResolvedValueOnce({ ok: true, arrayBuffer: async () => buf4 }));
+
+    const { device, createdTextures, writes, copies } = createKtx2TrackingDevice();
+    const tm = new TextureManager(device, { compressedFormat: "bc7-rgba-unorm" });
+    const viewsChanged = vi.fn();
+    tm.onViewsChanged = viewsChanged;
+
+    const h1 = await tm.loadTexture("one-mip.ktx2");
+    expect(tm.getTextureInfo(h1)!.mipCount).toBe(1);
+    expect(createdTextures[0].desc.mipLevelCount).toBe(1);
+
+    writes.length = 0;
+    const h2 = await tm.loadTexture("four-mips.ktx2");
+    expect(tm.getTextureInfo(h2)!.mipCount).toBe(4);
+    expect(createdTextures.at(-1)!.desc.mipLevelCount).toBe(mipLevelCount(64));
+    expect(copies).toEqual([{ srcMip: 0, dstMip: 0, width: 64, height: 64, layers: 2 }]);
+    expect(viewsChanged).toHaveBeenCalledTimes(2);
+    expect(writes.map((w) => w.mipLevel)).toEqual([0, 1, 2, 3]);
+  });
+
+  it("rounds NPOT compressed mip extents to 4x4 blocks and passes rowsPerImage = ceil(h / 4) in both direct and transcoded paths", async () => {
+    const npotBuf = buildMultiMipKTX2({
+      vkFormat: VK_FORMAT.BC7_UNORM_BLOCK,
+      width: 100,
+      height: 80,
+      levelCount: 4,
+    });
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, arrayBuffer: async () => npotBuf })));
+
+    const { device, writes } = createKtx2TrackingDevice();
+    const tm = new TextureManager(device, { compressedFormat: "bc7-rgba-unorm" });
+
+    const h = await tm.loadTexture("npot-bc7.ktx2", { preserveAspect: true });
+    expect(tm.getTextureInfo(h)!.tier).toBe(1); // 128px tier
+    expect(writes.map((w) => ({
+      mip: w.mipLevel,
+      w: w.width,
+      h: w.height,
+      bytesPerRow: w.bytesPerRow,
+      rowsPerImage: w.rowsPerImage,
+    }))).toEqual([
+      { mip: 0, w: 100, h: 80, bytesPerRow: 400, rowsPerImage: 20 },
+      { mip: 1, w: 52, h: 40, bytesPerRow: 208, rowsPerImage: 10 },
+      { mip: 2, w: 28, h: 20, bytesPerRow: 112, rowsPerImage: 5 },
+      { mip: 3, w: 12, h: 12, bytesPerRow: 48, rowsPerImage: 3 },
+    ]);
+
+    // Transcoded NPOT path (50x30 -> 52x32 block-aligned, rowsPerImage = 8)
+    const basisBuf = buildMultiMipKTX2({
+      vkFormat: VK_FORMAT.UNDEFINED,
+      width: 50,
+      height: 30,
+      levelCount: 1,
+      supercompressionScheme: 1,
+    });
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, arrayBuffer: async () => basisBuf })));
+    vi.spyOn(BasisTranscoder, "getInstance").mockResolvedValue({
+      transcode: () => ({
+        width: 50,
+        height: 30,
+        data: new Uint8Array(13 * 8 * 16),
+        format: "bc7-rgba-unorm",
+      }),
+    } as unknown as BasisTranscoder);
+
+    writes.length = 0;
+    const hBasis = await tm.loadTexture("npot-basis.ktx2", { preserveAspect: true });
+    expect(tm.getTextureInfo(hBasis)!.width).toBe(50);
+    expect(tm.getTextureInfo(hBasis)!.height).toBe(30);
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toMatchObject({
+      mipLevel: 0,
+      width: 52,
+      height: 32,
+      bytesPerRow: 208,
+      rowsPerImage: 8,
+    });
+  });
+
+  it("routes R8G8B8A8_UNORM / R8G8B8A8_SRGB KTX2 to overflow tier when GPU has compressedFormat and clears recycled partial slots", async () => {
+    const rgbaBuf = buildMultiMipKTX2({
+      vkFormat: VK_FORMAT.R8G8B8A8_UNORM,
+      width: 64,
+      height: 64,
+      levelCount: 1,
+      isCompressed: false,
+    });
+    const smallSrgbBuf = buildMultiMipKTX2({
+      vkFormat: VK_FORMAT.R8G8B8A8_SRGB,
+      width: 40,
+      height: 20,
+      levelCount: 1,
+      isCompressed: false,
+    });
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce({ ok: true, arrayBuffer: async () => rgbaBuf })
+      .mockResolvedValueOnce({ ok: true, arrayBuffer: async () => rgbaBuf })
+      .mockResolvedValueOnce({ ok: true, arrayBuffer: async () => smallSrgbBuf }));
+
+    const { device, writes } = createKtx2TrackingDevice();
+    const tm = new TextureManager(device, { compressedFormat: "bc7-rgba-unorm" });
+
+    const h1 = await tm.loadTexture("rgba8.ktx2");
+    const u1 = unpackTextureIndex(h1);
+    expect(u1.overflow).toBe(true);
+    expect(u1.tier).toBe(0);
+    expect(u1.layer).toBe(1);
+    expect(tm.getOverflowLayerCount(0)).toBe(2);
+    expect(tm.getLayerCount(0)).toBe(0);
+    expect(tm.getTextureInfo(h1)!.overflow).toBe(true);
+    // Overflow upload write (after layer 0 white placeholder) must use rgba8unorm bytesPerRow = 64 * 4 = 256
+    const uploadWrite = writes.find((w) => w.layer === 1)!;
+    expect(uploadWrite.textureDesc.format).toBe("rgba8unorm");
+    expect(uploadWrite.bytesPerRow).toBe(256);
+    expect(uploadWrite.rowsPerImage).toBe(64);
+
+    // Keep layer 2 busy, unload layer 1, then reuse layer 1 with partial 40x20 R8G8B8A8_SRGB KTX2
+    await tm.loadTexture("rgba8-2.ktx2");
+    expect(tm.unloadTexture(h1)).toBe(true);
+    writes.length = 0;
+
+    const hSmall = await tm.loadTexture("small-srgb.ktx2", { preserveAspect: true });
+    const uSmall = unpackTextureIndex(hSmall);
+    expect(uSmall.overflow).toBe(true);
+    expect(uSmall.layer).toBe(1);
+
+    const layer1Writes = writes.filter((w) => w.layer === 1);
+    expect(layer1Writes).toHaveLength(2);
+    expect(layer1Writes[0]).toMatchObject({ width: 64, height: 64 });
+    expect(layer1Writes[0].data.every((b) => b === 0)).toBe(true);
+    expect(layer1Writes[1]).toMatchObject({
+      width: 40,
+      height: 20,
+      bytesPerRow: 160,
+      rowsPerImage: 20,
+    });
+  });
+
+  it("rejects BC3 KTX2 on rgba8unorm GPU (formatMatchesTier must only accept R8G8B8A8)", async () => {
+    const bc3Buf = buildMultiMipKTX2({
+      vkFormat: 137, // VK_FORMAT_BC3_UNORM_BLOCK
+      width: 64,
+      height: 64,
+      levelCount: 1,
+    });
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, arrayBuffer: async () => bc3Buf })));
+
+    const tm = new TextureManager(createMockDevice(), { compressedFormat: null });
+    await expect(tm.loadTexture("bc3.ktx2")).rejects.toThrow(/does not match/);
+  });
+
+  it("uploads multi-mip R8G8B8A8 KTX2 to overflow tier, supports ASTC 4x4 multi-mip, and rejects KTX2 larger than target tier", async () => {
+    const rgbaMultiBuf = buildMultiMipKTX2({
+      vkFormat: VK_FORMAT.R8G8B8A8_UNORM,
+      width: 64,
+      height: 64,
+      levelCount: 3,
+      isCompressed: false,
+    });
+    const astcBuf = buildMultiMipKTX2({
+      vkFormat: VK_FORMAT.ASTC_4x4_SRGB_BLOCK,
+      width: 64,
+      height: 64,
+      levelCount: 4,
+    });
+    const hugeBuf = buildMultiMipKTX2({
+      vkFormat: VK_FORMAT.ASTC_4x4_UNORM_BLOCK,
+      width: 1024,
+      height: 1024,
+      levelCount: 1,
+    });
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce({ ok: true, arrayBuffer: async () => rgbaMultiBuf })
+      .mockResolvedValueOnce({ ok: true, arrayBuffer: async () => astcBuf })
+      .mockResolvedValueOnce({ ok: true, arrayBuffer: async () => hugeBuf }));
+
+    const { device, writes } = createKtx2TrackingDevice();
+    const tm = new TextureManager(device, { compressedFormat: "astc-4x4-unorm" });
+
+    // Multi-mip RGBA8 on compressed GPU -> overflow tier with 3 uploaded mips
+    const hRgba = await tm.loadTexture("rgba-3mips.ktx2");
+    expect(tm.getTextureInfo(hRgba)!.overflow).toBe(true);
+    expect(tm.getTextureInfo(hRgba)!.mipCount).toBe(3);
+    const overflowWrites = writes.filter((w) => w.layer === 1 && w.textureDesc.format === "rgba8unorm");
+    expect(overflowWrites.map((w) => ({ mip: w.mipLevel, w: w.width, h: w.height }))).toEqual([
+      { mip: 0, w: 64, h: 64 },
+      { mip: 1, w: 32, h: 32 },
+      { mip: 2, w: 16, h: 16 },
+    ]);
+
+    // Multi-mip ASTC 4x4 -> primary tier with 4 uploaded mips and 4x4 block layout
+    writes.length = 0;
+    const hAstc = await tm.loadTexture("astc-4mips.ktx2");
+    expect(tm.getTextureInfo(hAstc)!.overflow).toBe(false);
+    expect(tm.getTextureInfo(hAstc)!.mipCount).toBe(4);
+    expect(writes.map((w) => ({
+      mip: w.mipLevel,
+      bytesPerRow: w.bytesPerRow,
+      rowsPerImage: w.rowsPerImage,
+    }))).toEqual([
+      { mip: 0, bytesPerRow: 256, rowsPerImage: 16 },
+      { mip: 1, bytesPerRow: 128, rowsPerImage: 8 },
+      { mip: 2, bytesPerRow: 64, rowsPerImage: 4 },
+      { mip: 3, bytesPerRow: 32, rowsPerImage: 2 },
+    ]);
+
+    // 1024x1024 KTX2 exceeds max tier 512px -> rejects cleanly without allocating
+    await expect(tm.loadTexture("too-large.ktx2")).rejects.toThrow(/exceed tier/i);
+    expect(tm.getLayerCount(3)).toBe(0);
   });
 });
