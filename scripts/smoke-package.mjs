@@ -20,6 +20,7 @@ import {
   mkdtempSync,
   mkdirSync,
   readdirSync,
+  readFileSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -131,6 +132,25 @@ try {
   mkdirSync(join(consumerDir, 'src'), { recursive: true });
 
   execFileSync('tar', ['-xzf', tgzPath, '--strip-components=1', '-C', pkgInstallDir]);
+
+  // Verify published .d.ts files contain no vite/client references or ambient __DEV__
+  const verifyTypesDir = (dir) => {
+    for (const item of readdirSync(dir, { withFileTypes: true })) {
+      const fullPath = join(dir, item.name);
+      if (item.isDirectory()) {
+        verifyTypesDir(fullPath);
+      } else if (item.name.endsWith('.d.ts')) {
+        const dts = readFileSync(fullPath, 'utf8');
+        if (dts.includes('vite/client')) {
+          throw new Error(`Published declaration leaks vite/client reference: ${fullPath}`);
+        }
+        if (/\bdeclare\s+const\s+__DEV__\b/.test(dts)) {
+          throw new Error(`Published declaration leaks ambient __DEV__: ${fullPath}`);
+        }
+      }
+    }
+  };
+  verifyTypesDir(join(pkgInstallDir, 'dist-lib/types'));
 
   // Symlink toolchain/peer packages from ts/node_modules for 100% offline execution
   const tsNodeModules = resolve(TS_ROOT, 'node_modules');
@@ -293,7 +313,26 @@ assert.equal(physics.glue.engine_tick_count(), 1n);
 const plugin = hyperionVite();
 assert.equal(plugin.name, 'hyperion-vite');
 assert.equal(plugin.config().worker.format, 'es');
+assert.equal(plugin.config({}, { command: 'serve' }).define.__DEV__, 'true');
+assert.equal(plugin.config({}, { command: 'build' }).define.__DEV__, 'false');
 assert.ok(generateAssetCode([]).includes('export const Textures'));
+
+const stubCanvas = {
+  width: 256,
+  height: 256,
+  clientWidth: 256,
+  clientHeight: 256,
+  addEventListener() {},
+  removeEventListener() {},
+};
+const engine = await Hyperion.create({
+  canvas: stubCanvas,
+  preferredMode: 'C',
+  headless: true,
+});
+assert.equal(engine.hasRenderer, false);
+assert.equal(engine.debug, null, 'Production dist-lib build must have engine.debug === null');
+engine.destroy();
 
 let blocked = false;
 try {

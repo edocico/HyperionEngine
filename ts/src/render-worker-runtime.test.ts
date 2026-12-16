@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import type { LightingQuality } from './lighting-api';
 import type { AcquiredWebGpuDevice, Renderer } from './renderer';
+import { BoundsVisualizerPass } from './debug/bounds-visualizer';
+import { DebugLinePass } from './render/passes/debug-line-pass';
+import { RenderPrimitiveType } from './protocol.generated';
 import {
   createRenderWorkerRuntime,
 } from './render-worker-runtime';
@@ -76,7 +79,7 @@ function makeHarness(overrides?: {
 
   const postedPort: Array<{ msg: any; transfer: any }> = [];
   const ecsPort = {
-    onmessage: null as ((ev: { data: { renderState?: unknown } }) => void) | null,
+    onmessage: null as ((ev: { data: { renderState?: unknown; type?: string; liveCount?: number; aggressive?: boolean } }) => void) | null,
     postMessage: vi.fn((msg: any, transfer?: any) => {
       postedPort.push({ msg, transfer });
     }),
@@ -803,5 +806,764 @@ describe('createRenderWorkerRuntime (Step 10)', () => {
       fn({ error: { message: 'Validation error in worker' }, type: 'uncapturederror' });
     }
     expect(posted.some((m) => m.type === 'gpu-uncaptured-error' && m.message === 'Validation error in worker')).toBe(true);
+  });
+
+  it('forwards state.renderMeta to BoundsVisualizerPass.generateFromBounds in Mode A render loop', async () => {
+    const addedPasses: Array<BoundsVisualizerPass | DebugLinePass> = [];
+    const h = makeHarness({
+      createRenderer: async () => ({
+        render: vi.fn(),
+        setLightingQuality: vi.fn(),
+        setPostProcessing: vi.fn(),
+        addPass: vi.fn((pass: any) => addedPasses.push(pass)),
+        removePass: vi.fn(),
+        destroy: vi.fn(),
+      } as unknown as Renderer),
+    });
+
+    await h.runtime.onMessage({ type: 'prepare' });
+    await h.runtime.onMessage({
+      type: 'attach-canvas',
+      canvas: { width: 800, height: 600 } as unknown as OffscreenCanvas,
+      width: 800,
+      height: 600,
+      ecsPort: h.ecsPort as unknown as MessagePort,
+    });
+
+    await h.runtime.onMessage({
+      type: 'set-debug-overlay',
+      overlay: 'bounds-visualizer',
+      enabled: true,
+      maxItems: 16,
+    });
+    const bvPass = addedPasses[0] as BoundsVisualizerPass;
+
+    // Frame contains a Light2D (primType 6, r = f32::MAX) + a visible Quad (primType 0, r = 1)
+    h.ecsPort.onmessage?.({
+      data: {
+        renderState: {
+          kind: 'full',
+          entityCount: 2,
+          transforms: new Float32Array(2 * 16).buffer,
+          bounds: new Float32Array([0, 0, 0, 3.4028235e38, 2, 3, 0, 1]).buffer,
+          renderMeta: new Uint32Array([0, RenderPrimitiveType.Light2D, 0, RenderPrimitiveType.Quad]).buffer,
+          texIndices: new Uint32Array(2).buffer,
+          primParams: new Float32Array(2 * 8).buffer,
+          entityIds: new Uint32Array([1, 2]).buffer,
+          listenerX: 0, listenerY: 0, listenerZ: 0,
+          ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0,
+          transparentCount: 0, entityIdsGeneration: 1,
+        },
+      },
+    });
+    h.flushFrame();
+    expect(bvPass.stagedVertexCount).toBe(32);
+  });
+
+  it('removes and destroys bounds-visualizer and physics-debug passes on disable and recreates with new maxItems', async () => {
+    const addedPasses: Array<BoundsVisualizerPass | DebugLinePass> = [];
+    const addPass = vi.fn((pass: any) => {
+      addedPasses.push(pass);
+    });
+    const removePass = vi.fn();
+
+    const h = makeHarness({
+      createRenderer: async () => ({
+        render: vi.fn(),
+        setLightingQuality: vi.fn(),
+        setPostProcessing: vi.fn(),
+        addPass,
+        removePass,
+        destroy: vi.fn(),
+      } as unknown as Renderer),
+    });
+
+    await h.runtime.onMessage({ type: 'prepare' });
+    await h.runtime.onMessage({
+      type: 'attach-canvas',
+      canvas: { width: 800, height: 600 } as unknown as OffscreenCanvas,
+      width: 800,
+      height: 600,
+      ecsPort: h.ecsPort as unknown as MessagePort,
+    });
+
+    // Enable bounds-visualizer with maxItems = 16
+    await h.runtime.onMessage({
+      type: 'set-debug-overlay',
+      overlay: 'bounds-visualizer',
+      enabled: true,
+      maxItems: 16,
+    });
+    expect(addPass).toHaveBeenCalledTimes(1);
+    const bvPass1 = addedPasses[0] as BoundsVisualizerPass;
+    expect(bvPass1).toBeInstanceOf(BoundsVisualizerPass);
+    expect((bvPass1 as any).maxVerts).toBe(16 * 32);
+    const bvDestroy1 = vi.spyOn(bvPass1, 'destroy');
+
+    // Disable bounds-visualizer -> must removePass('bounds-visualizer') + destroy()
+    await h.runtime.onMessage({
+      type: 'set-debug-overlay',
+      overlay: 'bounds-visualizer',
+      enabled: false,
+    });
+    expect(removePass).toHaveBeenCalledWith('bounds-visualizer');
+    expect(bvDestroy1).toHaveBeenCalledTimes(1);
+
+    // Re-enable with new maxItems = 64 -> must create a fresh BoundsVisualizerPass with new capacity
+    await h.runtime.onMessage({
+      type: 'set-debug-overlay',
+      overlay: 'bounds-visualizer',
+      enabled: true,
+      maxItems: 64,
+    });
+    expect(addPass).toHaveBeenCalledTimes(2);
+    const bvPass2 = addedPasses[1] as BoundsVisualizerPass;
+    expect(bvPass2).not.toBe(bvPass1);
+    expect((bvPass2 as any).maxVerts).toBe(64 * 32);
+
+    // Enable physics-debug with maxItems = 100
+    await h.runtime.onMessage({
+      type: 'set-debug-overlay',
+      overlay: 'physics-debug',
+      enabled: true,
+      maxItems: 100,
+    });
+    expect(addPass).toHaveBeenCalledTimes(3);
+    const pdPass1 = addedPasses[2] as DebugLinePass;
+    expect(pdPass1).toBeInstanceOf(DebugLinePass);
+    expect((pdPass1 as any).maxVerts).toBe(100 * 2);
+    const pdDestroy1 = vi.spyOn(pdPass1, 'destroy');
+
+    // Disable physics-debug -> must removePass('physics-debug') + destroy()
+    await h.runtime.onMessage({
+      type: 'set-debug-overlay',
+      overlay: 'physics-debug',
+      enabled: false,
+    });
+    expect(removePass).toHaveBeenCalledWith('physics-debug');
+    expect(pdDestroy1).toHaveBeenCalledTimes(1);
+
+    // Re-enable physics-debug with new maxItems = 250 -> must recreate with new capacity
+    await h.runtime.onMessage({
+      type: 'set-debug-overlay',
+      overlay: 'physics-debug',
+      enabled: true,
+      maxItems: 250,
+    });
+    expect(addPass).toHaveBeenCalledTimes(4);
+    const pdPass2 = addedPasses[3] as DebugLinePass;
+    expect(pdPass2).not.toBe(pdPass1);
+    expect((pdPass2 as any).maxVerts).toBe(250 * 2);
+  });
+
+  it('Task 12: pauses and resumes RAF loop, particle simulation, and heartbeat on set-paused without losing state, and destroys renderer on shutdown', async () => {
+    const posted: RenderWorkerOutMessage[] = [];
+    const rafQueue = new Map<number, FrameRequestCallback>();
+    let nextRafId = 1;
+    const cancelFrame = vi.fn((id: number) => {
+      rafQueue.delete(id);
+    });
+    const particleUpdate = vi.fn();
+    const renderSpy = vi.fn((_state: any, _cam: any, dt?: number) => {
+      particleUpdate(dt);
+    });
+    const destroySpy = vi.fn();
+    const removePass = vi.fn();
+    const addedPasses: Array<BoundsVisualizerPass | DebugLinePass> = [];
+
+    const mockRenderer = {
+      render: renderSpy,
+      setLightingQuality: vi.fn(),
+      setPostProcessing: vi.fn(),
+      addPass: vi.fn((p: any) => addedPasses.push(p)),
+      removePass,
+      destroy: destroySpy,
+    } as unknown as Renderer;
+
+    const runtime = createRenderWorkerRuntime({
+      post: (msg) => posted.push(msg),
+      acquireDevice: async () => makeFakeDevice(),
+      createRenderer: async () => mockRenderer,
+      requestFrame: (cb) => {
+        const id = nextRafId++;
+        rafQueue.set(id, cb);
+        return id;
+      },
+      cancelFrame,
+    });
+
+    const sab = new SharedArrayBuffer(64);
+    const header = new Int32Array(sab, 0, 8);
+    const ecsPort = { onmessage: null as ((ev: any) => void) | null, postMessage: vi.fn() };
+
+    await runtime.onMessage({ type: 'prepare' });
+    await runtime.onMessage({
+      type: 'attach-canvas',
+      canvas: { width: 800, height: 600 } as unknown as OffscreenCanvas,
+      width: 800,
+      height: 600,
+      ecsPort: ecsPort as unknown as MessagePort,
+      commandBuffer: sab,
+    });
+    await runtime.onMessage({
+      type: 'set-debug-overlay',
+      overlay: 'bounds-visualizer',
+      enabled: true,
+      maxItems: 8,
+    });
+    const bvDestroySpy = vi.spyOn(addedPasses[0], 'destroy');
+
+    // Deliver render state and run 1 frame before pause
+    ecsPort.onmessage?.({
+      data: {
+        renderState: {
+          kind: 'full',
+          entityCount: 1,
+          transforms: new Float32Array(16).buffer,
+          bounds: new Float32Array(4).buffer,
+          renderMeta: new Uint32Array(2).buffer,
+          texIndices: new Uint32Array(1).buffer,
+          primParams: new Float32Array(8).buffer,
+          entityIds: new Uint32Array([1]).buffer,
+          listenerX: 0, listenerY: 0, listenerZ: 0,
+          ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0,
+          transparentCount: 0, entityIdsGeneration: 1,
+        },
+      },
+    });
+
+    const flushNext = (now = 16) => {
+      const first = rafQueue.entries().next();
+      if (first.done) return false;
+      const [id, cb] = first.value;
+      rafQueue.delete(id);
+      cb(now);
+      return true;
+    };
+
+    expect(flushNext(16)).toBe(true);
+    expect(renderSpy).toHaveBeenCalledTimes(1);
+    expect(particleUpdate).toHaveBeenCalledTimes(1);
+    expect(Atomics.load(header, HEARTBEAT_W2_OFFSET)).toBe(1);
+    expect(rafQueue.size).toBe(1);
+
+    // Pause: cancels pending RAF, stops loop, skips render/particles/heartbeat
+    await runtime.onMessage({ type: 'set-paused', paused: true });
+    expect(cancelFrame).toHaveBeenCalledTimes(1);
+    expect(rafQueue.size).toBe(0);
+    expect(flushNext(1000)).toBe(false);
+    expect(renderSpy).toHaveBeenCalledTimes(1);
+    expect(particleUpdate).toHaveBeenCalledTimes(1);
+    expect(Atomics.load(header, HEARTBEAT_W2_OFFSET)).toBe(1);
+
+    // Resume (without new ecsPort frame): restarts RAF and renders preserved shadow state
+    await runtime.onMessage({ type: 'set-paused', paused: false });
+    expect(rafQueue.size).toBe(1);
+    // Duplicate resume must not double-schedule
+    await runtime.onMessage({ type: 'set-paused', paused: false });
+    expect(rafQueue.size).toBe(1);
+
+    expect(flushNext(1016)).toBe(true);
+    expect(renderSpy).toHaveBeenCalledTimes(2);
+    expect(particleUpdate).toHaveBeenCalledTimes(2);
+    expect(particleUpdate).toHaveBeenLastCalledWith(1 / 60);
+    expect(Atomics.load(header, HEARTBEAT_W2_OFFSET)).toBe(2);
+    expect(rafQueue.size).toBe(1);
+
+    // Shutdown: stops RAF loop, destroys overlays and renderer
+    await runtime.onMessage({ type: 'shutdown' });
+    expect(rafQueue.size).toBe(0);
+    expect(removePass).toHaveBeenCalledWith('bounds-visualizer');
+    expect(bvDestroySpy).toHaveBeenCalledTimes(1);
+    expect(destroySpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('Task 12: handles pre-attach pause and shutdown while lifecycle attach-canvas is in flight', async () => {
+    const rafQueue: FrameRequestCallback[] = [];
+    const acquired = makeFakeDevice('in-flight');
+    let resolveRenderer!: (r: Renderer) => void;
+    const lateRenderer = {
+      render: vi.fn(),
+      setLightingQuality: vi.fn(),
+      setPostProcessing: vi.fn(),
+      destroy: vi.fn(),
+    } as unknown as Renderer;
+
+    // Case 1: pause before attach-canvas suppresses initial RAF until resumed
+    const h1 = makeHarness();
+    await h1.runtime.onMessage({ type: 'set-paused', paused: true });
+    await h1.runtime.onMessage({ type: 'prepare' });
+    await h1.runtime.onMessage({
+      type: 'attach-canvas',
+      canvas: { width: 300, height: 150 } as unknown as OffscreenCanvas,
+      width: 300,
+      height: 150,
+      ecsPort: h1.ecsPort as unknown as MessagePort,
+    });
+    expect(h1.rafQueue).toHaveLength(0);
+    await h1.runtime.onMessage({ type: 'set-paused', paused: false });
+    expect(h1.rafQueue).toHaveLength(1);
+
+    // Case 2: shutdown while createRenderer is awaiting destroys the late renderer cleanly
+    const h2 = makeHarness({
+      acquireDevice: async () => acquired,
+      createRenderer: () => new Promise<Renderer>((r) => {
+        resolveRenderer = r;
+      }),
+    });
+    await h2.runtime.onMessage({ type: 'prepare' });
+    const attachPromise = h2.runtime.onMessage({
+      type: 'attach-canvas',
+      canvas: { width: 300, height: 150 } as unknown as OffscreenCanvas,
+      width: 300,
+      height: 150,
+      ecsPort: h2.ecsPort as unknown as MessagePort,
+    });
+    await Promise.resolve();
+    await h2.runtime.onMessage({ type: 'shutdown' });
+    resolveRenderer(lateRenderer);
+    await attachPromise;
+    expect(lateRenderer.destroy).toHaveBeenCalledTimes(1);
+    expect(h2.posted.some((m) => m.type === 'ready')).toBe(false);
+    void rafQueue;
+  });
+
+  it('Task 18: handles compact-shadow over ecsPort to shrink RenderWorker shadow buffers', async () => {
+    const h = makeHarness();
+    await h.runtime.onMessage({ type: 'prepare' });
+    await h.runtime.onMessage({
+      type: 'attach-canvas',
+      canvas: { width: 800, height: 600 } as unknown as OffscreenCanvas,
+      width: 800,
+      height: 600,
+      ecsPort: h.ecsPort as unknown as MessagePort,
+    });
+
+    h.ecsPort.onmessage?.({
+      data: {
+        renderState: {
+          kind: 'full',
+          entityCount: 200,
+          transforms: new Float32Array(200 * 16).buffer,
+          bounds: new Float32Array(200 * 4).buffer,
+          renderMeta: new Uint32Array(200 * 2).buffer,
+          texIndices: new Uint32Array(200).buffer,
+          primParams: new Float32Array(200 * 8).buffer,
+          entityIds: new Uint32Array(200).buffer,
+          listenerX: 0, listenerY: 0, listenerZ: 0,
+          ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0,
+          transparentCount: 0, entityIdsGeneration: 1,
+        },
+      },
+    });
+    h.flushFrame();
+    const firstState = (h.renderer.render as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0];
+    expect(firstState.transforms.buffer.byteLength).toBe(256 * 16 * 4);
+
+    h.ecsPort.onmessage?.({
+      data: {
+        renderState: {
+          kind: 'unchanged',
+          entityCount: 4,
+          listenerX: 0, listenerY: 0, listenerZ: 0,
+          ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0,
+          transparentCount: 0, entityIdsGeneration: 2,
+        },
+      },
+    });
+    h.ecsPort.onmessage?.({
+      data: { type: 'compact-shadow', liveCount: 4 },
+    });
+    h.flushFrame();
+    const afterState = (h.renderer.render as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0];
+    expect(afterState.entityCount).toBe(4);
+    expect(afterState.transforms.buffer.byteLength).toBe(64 * 16 * 4);
+  });
+
+  it('Task 19: does NOT set retryWithMainThreadBitmap for KTX2/Basis errors containing decode or not supported', async () => {
+    vi.stubGlobal('createImageBitmap', vi.fn());
+    const loadTexture = vi.fn()
+      .mockRejectedValueOnce(new Error('KTX2 supercompression decode failed'))
+      .mockRejectedValueOnce(new Error('Basis transcoder not supported on this target'))
+      .mockRejectedValueOnce(new Error('BasisTranscoder: failed to decode image'))
+      .mockRejectedValueOnce(new Error('Invalid KTX2: vkFormat 157 is not supported'))
+      .mockRejectedValueOnce(new Error('The source image could not be decoded.'));
+
+    const posted: RenderWorkerOutMessage[] = [];
+    const runtime = createRenderWorkerRuntime({
+      post: (msg) => posted.push(msg),
+      acquireDevice: async () => makeFakeDevice(),
+      createRenderer: async () => ({
+        render: vi.fn(),
+        setLightingQuality: vi.fn(),
+        setPostProcessing: vi.fn(),
+        destroy: vi.fn(),
+        textureManager: {
+          compressedFormat: null,
+          getLayerCount: () => 0,
+          getAllocatedLayers: () => 0,
+          getOverflowLayerCount: () => 0,
+          getOverflowAllocatedLayers: () => 0,
+          getTierUtilization: () => [0, 0, 0, 0],
+          loadTexture,
+          getTextureInfo: () => null,
+        },
+      } as unknown as Renderer),
+      requestFrame: () => 1,
+    });
+
+    await runtime.onMessage({ type: 'prepare' });
+    await runtime.onMessage({
+      type: 'attach-canvas',
+      canvas: { width: 800, height: 600 } as unknown as OffscreenCanvas,
+      width: 800,
+      height: 600,
+      ecsPort: { onmessage: null, postMessage: vi.fn() } as unknown as MessagePort,
+    });
+
+    await runtime.onMessage({ type: 'load-texture', requestId: 1, url: 'a.ktx2' });
+    await runtime.onMessage({ type: 'load-texture', requestId: 2, url: 'b.ktx2' });
+    await runtime.onMessage({ type: 'load-texture', requestId: 3, url: 'c.ktx2' });
+    await runtime.onMessage({ type: 'load-texture', requestId: 4, url: 'd.ktx2' });
+    await runtime.onMessage({ type: 'load-texture', requestId: 5, url: 'bad.png' });
+
+    for (const id of [1, 2, 3, 4]) {
+      const res = posted.find((m) => m.type === 'texture-result' && m.requestId === id) as Extract<RenderWorkerOutMessage, { type: 'texture-result'; ok: false }>;
+      expect(res.ok, `request ${id}`).toBe(false);
+      expect(res.retryWithMainThreadBitmap, `request ${id} (${res.error})`).toBeUndefined();
+    }
+    const pngRes = posted.find((m) => m.type === 'texture-result' && m.requestId === 5) as Extract<RenderWorkerOutMessage, { type: 'texture-result'; ok: false }>;
+    expect(pngRes.ok).toBe(false);
+    expect(pngRes.retryWithMainThreadBitmap).toBe(true);
+  });
+
+  it('Task 19: load-tiled-texture requests main-thread bitmap fallback without createImageBitmap and uploads tiledBitmaps', async () => {
+    vi.stubGlobal('createImageBitmap', undefined);
+    const posted: RenderWorkerOutMessage[] = [];
+    const loadTiledTexture = vi.fn();
+    const loadTiledTextureFromBitmaps = vi.fn(async (_url: string, data: any) => ({
+      width: data.width,
+      height: data.height,
+      cols: data.cols,
+      rows: data.rows,
+      tileSize: data.tileSize,
+      tiles: [{ handle: 1 as any, col: 0, row: 0, width: 512, height: 400, uvRect: [0, 0, 1, 400 / 512] }],
+      unload: vi.fn(),
+    }));
+
+    const runtime = createRenderWorkerRuntime({
+      post: (msg) => posted.push(msg),
+      acquireDevice: async () => makeFakeDevice(),
+      createRenderer: async () => ({
+        render: vi.fn(),
+        setLightingQuality: vi.fn(),
+        setPostProcessing: vi.fn(),
+        destroy: vi.fn(),
+        textureManager: {
+          compressedFormat: null,
+          getLayerCount: () => 2,
+          getAllocatedLayers: () => 16,
+          getOverflowLayerCount: () => 0,
+          getOverflowAllocatedLayers: () => 0,
+          getTierUtilization: () => [0, 0, 0, 0.1],
+          loadTiledTexture,
+          loadTiledTextureFromBitmaps,
+          getTextureInfo: () => ({
+            width: 512, height: 400, tier: 3, layer: 1, overflow: false,
+            nearest: false, generation: 0, uvRect: [0, 0, 1, 400 / 512], mipCount: 1,
+          }),
+        },
+      } as unknown as Renderer),
+      requestFrame: () => 1,
+    });
+
+    await runtime.onMessage({ type: 'prepare' });
+    await runtime.onMessage({
+      type: 'attach-canvas',
+      canvas: { width: 800, height: 600 } as unknown as OffscreenCanvas,
+      width: 800,
+      height: 600,
+      ecsPort: { onmessage: null, postMessage: vi.fn() } as unknown as MessagePort,
+    });
+
+    // Step 1: without createImageBitmap, load-tiled-texture asks main thread for fallback instead of failing outright
+    await runtime.onMessage({ type: 'load-tiled-texture', requestId: 40, url: 'world.png' });
+    expect(loadTiledTexture).not.toHaveBeenCalled();
+    const retryRes = posted.find((m) => m.type === 'tiled-texture-result' && m.requestId === 40) as any;
+    expect(retryRes.ok).toBe(false);
+    expect(retryRes.retryWithMainThreadBitmap).toBe(true);
+
+    // Step 2: main thread sends pre-cropped tiledBitmaps back
+    const tileBmp = { width: 512, height: 400, close: vi.fn() } as unknown as ImageBitmap;
+    await runtime.onMessage({
+      type: 'load-tiled-texture',
+      requestId: 40,
+      url: 'world.png',
+      tiledBitmaps: {
+        width: 512,
+        height: 400,
+        cols: 1,
+        rows: 1,
+        tileSize: 512,
+        tiles: [{ col: 0, row: 0, sw: 512, sh: 400, uvRect: [0, 0, 1, 400 / 512], bitmap: tileBmp }],
+      },
+    } as any);
+    expect(loadTiledTextureFromBitmaps).toHaveBeenCalledTimes(1);
+    const okRes = posted.filter((m) => m.type === 'tiled-texture-result' && m.requestId === 40).at(-1) as any;
+    expect(okRes.ok).toBe(true);
+    expect(okRes.tiles).toHaveLength(1);
+  });
+
+  it('Task 19: allows .ktx2 URLs in worker without createImageBitmap and transfers fetched error bytes on bitmap fallback', async () => {
+    vi.stubGlobal('createImageBitmap', undefined);
+    const posted: RenderWorkerOutMessage[] = [];
+    const transfers: Transferable[][] = [];
+    const ktx2Handle = 0x0000_0005 as any;
+    const rawBytes = new Uint8Array([1, 2, 3, 4]).buffer;
+
+    const { takeFetchedErrorBytes } = await import('./texture-manager');
+    void takeFetchedErrorBytes;
+
+    const loadTexture = vi.fn(async (url: string) => {
+      if (/\.ktx2(?:[?#]|$)/i.test(url)) return ktx2Handle;
+      throw new Error('ImageBitmap decode failed');
+    });
+
+    const runtime = createRenderWorkerRuntime({
+      post: (msg, transfer = []) => {
+        posted.push(msg);
+        transfers.push(transfer);
+      },
+      acquireDevice: async () => makeFakeDevice(),
+      createRenderer: async () => ({
+        render: vi.fn(),
+        setLightingQuality: vi.fn(),
+        setPostProcessing: vi.fn(),
+        destroy: vi.fn(),
+        textureManager: {
+          compressedFormat: 'bc7-rgba-unorm',
+          getLayerCount: () => 2,
+          getAllocatedLayers: () => 16,
+          getOverflowLayerCount: () => 0,
+          getOverflowAllocatedLayers: () => 0,
+          getTierUtilization: () => [0.1, 0, 0, 0],
+          loadTexture,
+          getTextureInfo: () => null,
+        },
+      } as unknown as Renderer),
+      requestFrame: () => 1,
+    });
+
+    await runtime.onMessage({ type: 'prepare' });
+    await runtime.onMessage({
+      type: 'attach-canvas',
+      canvas: { width: 800, height: 600 } as unknown as OffscreenCanvas,
+      width: 800,
+      height: 600,
+      ecsPort: { onmessage: null, postMessage: vi.fn() } as unknown as MessagePort,
+    });
+
+    // .ktx2 must bypass the worker !createImageBitmap short-circuit and run in worker
+    await runtime.onMessage({ type: 'load-texture', requestId: 50, url: 'https://cdn.example.com/tex/hero.ktx2?v=1' });
+    expect(loadTexture).toHaveBeenCalledWith('https://cdn.example.com/tex/hero.ktx2?v=1', undefined);
+    const ktx2Res = posted.find((m) => m.type === 'texture-result' && m.requestId === 50) as any;
+    expect(ktx2Res.ok).toBe(true);
+    expect(ktx2Res.handle).toBe(ktx2Handle);
+
+    // Real TextureManager.loadTexture failing on decode must attach fetched bytes for zero-re-fetch transfer
+    vi.stubGlobal('createImageBitmap', vi.fn(async () => {
+      throw new Error('EncodingError: The source image could not be decoded.');
+    }));
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      arrayBuffer: async () => rawBytes,
+    })));
+    const { TextureManager } = await import('./texture-manager');
+    const mockDev = {
+      createSampler: () => ({}),
+      createTexture: (d: any) => ({ desc: d, createView: () => ({}), destroy: () => {} }),
+      queue: { writeTexture: () => {}, copyExternalImageToTexture: () => {}, submit: () => {} },
+      createCommandEncoder: () => ({ copyTextureToTexture: () => {}, finish: () => ({}) }),
+    } as unknown as GPUDevice;
+    const realTm = new TextureManager(mockDev);
+    const runtimeReal = createRenderWorkerRuntime({
+      post: (msg, transfer = []) => {
+        posted.push(msg);
+        transfers.push(transfer);
+      },
+      acquireDevice: async () => makeFakeDevice(),
+      createRenderer: async () => ({
+        render: vi.fn(),
+        setLightingQuality: vi.fn(),
+        setPostProcessing: vi.fn(),
+        destroy: vi.fn(),
+        textureManager: realTm,
+      } as unknown as Renderer),
+      requestFrame: () => 1,
+    });
+    await runtimeReal.onMessage({ type: 'prepare' });
+    await runtimeReal.onMessage({
+      type: 'attach-canvas',
+      canvas: { width: 800, height: 600 } as unknown as OffscreenCanvas,
+      width: 800,
+      height: 600,
+      ecsPort: { onmessage: null, postMessage: vi.fn() } as unknown as MessagePort,
+    });
+    await runtimeReal.onMessage({ type: 'load-texture', requestId: 51, url: 'sprite.png' });
+    const retryIdx = posted.findIndex((m) => m.type === 'texture-result' && m.requestId === 51);
+    const retryMsg = posted[retryIdx] as Extract<RenderWorkerOutMessage, { type: 'texture-result'; ok: false }>;
+    expect(retryMsg.ok).toBe(false);
+    expect(retryMsg.retryWithMainThreadBitmap).toBe(true);
+    expect(retryMsg.bytes).toBe(rawBytes);
+    expect(transfers[retryIdx]).toEqual([rawBytes]);
+
+    // Real TextureManager.loadTiledTexture failing on decode must also transfer fetched bytes
+    await runtimeReal.onMessage({ type: 'load-tiled-texture', requestId: 52, url: 'world.png' });
+    const tiledRetryIdx = posted.findIndex((m) => m.type === 'tiled-texture-result' && m.requestId === 52);
+    const tiledRetryMsg = posted[tiledRetryIdx] as Extract<RenderWorkerOutMessage, { type: 'tiled-texture-result'; ok: false }>;
+    expect(tiledRetryMsg.ok).toBe(false);
+    expect(tiledRetryMsg.retryWithMainThreadBitmap).toBe(true);
+    expect(tiledRetryMsg.bytes).toBe(rawBytes);
+    expect(transfers[tiledRetryIdx]).toEqual([rawBytes]);
+  });
+
+  it('repaints once with dt = 0 on resize while paused without re-arming RAF, and skips when uninitialized, deviceLost, or shutDown', async () => {
+    const rafQueue = new Map<number, FrameRequestCallback>();
+    let nextRafId = 1;
+    let lostCb: ((reason: string) => void) | undefined;
+    const renderCalls: Array<{ dt: number | undefined; aspect: number }> = [];
+    const mockRenderer = {
+      render: vi.fn((_state: any, cam: any, dt?: number) => {
+        renderCalls.push({
+          dt,
+          aspect: cam.viewProjection[5] / cam.viewProjection[0],
+        });
+      }),
+      setLightingQuality: vi.fn(),
+      setPostProcessing: vi.fn(),
+      destroy: vi.fn(),
+    } as unknown as Renderer;
+
+    const createRuntime = () => {
+      rafQueue.clear();
+      renderCalls.length = 0;
+      (mockRenderer.render as ReturnType<typeof vi.fn>).mockClear();
+      return createRenderWorkerRuntime({
+        post: () => {},
+        acquireDevice: async () => makeFakeDevice(),
+        createRenderer: async (_canvas, onLost) => {
+          lostCb = onLost;
+          return mockRenderer;
+        },
+        requestFrame: (cb) => {
+          const id = nextRafId++;
+          rafQueue.set(id, cb);
+          return id;
+        },
+        cancelFrame: (id) => {
+          rafQueue.delete(id);
+        },
+      });
+    };
+
+    const deliverFrame = (ecsPort: { onmessage: ((ev: any) => void) | null }) => {
+      ecsPort.onmessage?.({
+        data: {
+          renderState: {
+            kind: 'full',
+            entityCount: 1,
+            transforms: new Float32Array(16).buffer,
+            bounds: new Float32Array(4).buffer,
+            renderMeta: new Uint32Array(2).buffer,
+            texIndices: new Uint32Array(1).buffer,
+            primParams: new Float32Array(8).buffer,
+            entityIds: new Uint32Array([1]).buffer,
+            listenerX: 0, listenerY: 0, listenerZ: 0,
+            ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0,
+            transparentCount: 0, entityIdsGeneration: 1,
+          },
+        },
+      });
+    };
+
+    // Case 1: skip before shadow.hasReceivedFrame, repaint once on resize once frame received, skip after deviceLost
+    const runtime1 = createRuntime();
+    const sab = new SharedArrayBuffer(64);
+    const header = new Int32Array(sab, 0, 8);
+    const ecsPort1 = { onmessage: null as ((ev: any) => void) | null, postMessage: vi.fn() };
+    const canvas1 = { width: 800, height: 600 } as unknown as OffscreenCanvas;
+
+    await runtime1.onMessage({ type: 'prepare' });
+    await runtime1.onMessage({
+      type: 'attach-canvas',
+      canvas: canvas1,
+      width: 800,
+      height: 600,
+      ecsPort: ecsPort1 as unknown as MessagePort,
+      commandBuffer: sab,
+    });
+    await runtime1.onMessage({ type: 'set-paused', paused: true });
+    expect(rafQueue.size).toBe(0);
+
+    // No frame received yet -> resize updates canvas but does not render
+    await runtime1.onMessage({ type: 'resize', width: 1024, height: 512 });
+    expect(canvas1.width).toBe(1024);
+    expect(canvas1.height).toBe(512);
+    expect(mockRenderer.render).not.toHaveBeenCalled();
+    expect(rafQueue.size).toBe(0);
+
+    // Frame arrives while paused -> still no draw until resize
+    deliverFrame(ecsPort1);
+    expect(mockRenderer.render).not.toHaveBeenCalled();
+
+    // Resize while paused with received frame -> single render with dt = 0, zero RAF armed, zero heartbeat bump
+    await runtime1.onMessage({ type: 'resize', width: 1280, height: 720 });
+    expect(canvas1.width).toBe(1280);
+    expect(canvas1.height).toBe(720);
+    expect(mockRenderer.render).toHaveBeenCalledTimes(1);
+    expect(renderCalls[0].dt).toBe(0);
+    expect(renderCalls[0].aspect).toBeCloseTo(1280 / 720, 5);
+    expect(rafQueue.size).toBe(0);
+    expect(Atomics.load(header, HEARTBEAT_W2_OFFSET)).toBe(0);
+
+    // Camera-update followed by resize while paused uses updated remoteCamera projection
+    const customVp = new Float32Array([0.25, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+    await runtime1.onMessage({ type: 'camera-update', viewProjection: customVp });
+    await runtime1.onMessage({ type: 'resize', width: 1600, height: 800 });
+    expect(mockRenderer.render).toHaveBeenCalledTimes(2);
+    expect(renderCalls[1].dt).toBe(0);
+    expect(renderCalls[1].aspect).toBeCloseTo(0.5 / 0.25, 5);
+    expect(rafQueue.size).toBe(0);
+
+    // Unpaused resize must NOT paint synchronously; next RAF renders instead
+    await runtime1.onMessage({ type: 'set-paused', paused: false });
+    expect(rafQueue.size).toBe(1);
+    await runtime1.onMessage({ type: 'resize', width: 1024, height: 768 });
+    expect(mockRenderer.render).toHaveBeenCalledTimes(2);
+
+    // Re-pause and trigger deviceLost -> resize skips render
+    await runtime1.onMessage({ type: 'set-paused', paused: true });
+    lostCb?.('GPU lost');
+    await runtime1.onMessage({ type: 'resize', width: 640, height: 480 });
+    expect(mockRenderer.render).toHaveBeenCalledTimes(2);
+    expect(rafQueue.size).toBe(0);
+
+    // Case 2: shutDown while paused -> resize skips render
+    const runtime2 = createRuntime();
+    const ecsPort2 = { onmessage: null as ((ev: any) => void) | null, postMessage: vi.fn() };
+    await runtime2.onMessage({ type: 'prepare' });
+    await runtime2.onMessage({
+      type: 'attach-canvas',
+      canvas: { width: 800, height: 600 } as unknown as OffscreenCanvas,
+      width: 800,
+      height: 600,
+      ecsPort: ecsPort2 as unknown as MessagePort,
+    });
+    await runtime2.onMessage({ type: 'set-paused', paused: true });
+    deliverFrame(ecsPort2);
+    await runtime2.onMessage({ type: 'shutdown' });
+    await runtime2.onMessage({ type: 'resize', width: 640, height: 480 });
+    expect(mockRenderer.render).not.toHaveBeenCalled();
+    expect(rafQueue.size).toBe(0);
   });
 });

@@ -309,4 +309,116 @@ describe('RenderStateShadow (P6a)', () => {
     expect(cleared.occluderSlots).toHaveLength(0);
     expect(cleared.receiverSlots).toHaveLength(0);
   });
+
+  it('compact(liveCount) shrinks oversized SoA and pending buffers while preserving surviving rows and scatter baselines', () => {
+    const shadow = new RenderStateShadow();
+    const big = makeSoA(2000, 1);
+    shadow.applyWorkerState({
+      kind: 'full',
+      entityCount: 2000,
+      transforms: big.transforms.buffer.slice(0),
+      bounds: big.bounds.buffer.slice(0),
+      renderMeta: big.renderMeta.buffer.slice(0),
+      texIndices: big.texIndices.buffer.slice(0),
+      primParams: big.primParams.buffer.slice(0),
+      entityIds: big.entityIds.buffer.slice(0),
+      listenerX: 0, listenerY: 0, listenerZ: 0,
+      ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0,
+      transparentCount: 0, entityIdsGeneration: 1,
+    }, 1);
+    shadow.toGPURenderState().consumeGpuUpload!(0.3);
+    expect(shadow.toGPURenderState().transforms.buffer.byteLength).toBe(2048 * 16 * 4);
+
+    // Despawn to 10 entities
+    shadow.applyWorkerState({
+      kind: 'unchanged',
+      entityCount: 10,
+      entityIds: big.entityIds.slice(0, 10).buffer,
+      listenerX: 0, listenerY: 0, listenerZ: 0,
+      ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0,
+      transparentCount: 0, entityIdsGeneration: 2,
+    }, 2);
+    expect(shadow.toGPURenderState().transforms.buffer.byteLength).toBe(2048 * 16 * 4);
+
+    // Compact shrinks 2048 -> 64 and preserves surviving rows bit-identically (including -0.0 on slot 0)
+    const shrunk = shadow.compact(10);
+    expect(shrunk).toBe(true);
+    const viewAfter = shadow.toGPURenderState();
+    expect(viewAfter.entityCount).toBe(10);
+    expect(viewAfter.transforms.buffer.byteLength).toBe(64 * 16 * 4);
+    expect(viewAfter.bounds.buffer.byteLength).toBe(64 * 4 * 4);
+    expect(viewAfter.renderMeta.buffer.byteLength).toBe(64 * 2 * 4);
+    expect(viewAfter.texIndices.buffer.byteLength).toBe(64 * 4);
+    expect(viewAfter.primParams.buffer.byteLength).toBe(64 * 8 * 4);
+    expect(viewAfter.entityIds.buffer.byteLength).toBe(64 * 4);
+    expect(Array.from(viewAfter.transforms)).toEqual(Array.from(big.transforms.subarray(0, 10 * 16)));
+    const slot0ZBits = new Uint32Array(viewAfter.bounds.buffer, viewAfter.bounds.byteOffset + 2 * 4, 1)[0];
+    expect(slot0ZBits).toBe(0x80000000);
+
+    // Subsequent scatter continues updating the shrunk shadow cleanly
+    const updated = makeSoA(10, 99);
+    const d = packScatter([3], updated);
+    shadow.applyWorkerState({
+      kind: 'scatter',
+      entityCount: 10,
+      dirtyCount: 1,
+      dirtyRatio: 0.1,
+      ...d,
+      listenerX: 0, listenerY: 0, listenerZ: 0,
+      ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0,
+      transparentCount: 0, entityIdsGeneration: 2,
+    }, 3);
+    const scatterView = shadow.toGPURenderState();
+    expect(Array.from(scatterView.transforms.subarray(3 * 16, 4 * 16))).toEqual(Array.from(updated.transforms.subarray(3 * 16, 4 * 16)));
+    expect(scatterView.consumeGpuUpload!(0.3).mode).toBe('scatter');
+  });
+
+  it('compact respects hysteresis threshold unless aggressive=true, never shrinks below entityCount, and frees at 0', () => {
+    const shadow = new RenderStateShadow();
+    const s100 = makeSoA(100, 1);
+    shadow.applyWorkerState({
+      kind: 'full',
+      entityCount: 100,
+      transforms: s100.transforms.buffer.slice(0),
+      bounds: s100.bounds.buffer.slice(0),
+      renderMeta: s100.renderMeta.buffer.slice(0),
+      texIndices: s100.texIndices.buffer.slice(0),
+      primParams: s100.primParams.buffer.slice(0),
+      entityIds: s100.entityIds.buffer.slice(0),
+      listenerX: 0, listenerY: 0, listenerZ: 0,
+      ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0,
+      transparentCount: 0, entityIdsGeneration: 1,
+    }, 1);
+    expect(shadow.toGPURenderState().transforms.buffer.byteLength).toBe(128 * 16 * 4);
+
+    // Calling compact(10) while entityCount is still 100 must NOT corrupt or shrink below entityCount
+    expect(shadow.compact(10)).toBe(false);
+    expect(shadow.toGPURenderState().transforms.buffer.byteLength).toBe(128 * 16 * 4);
+
+    // Drop to 60 entities: capacity 128 < 60*4 (240), so default compact avoids thrashing
+    shadow.applyWorkerState({
+      kind: 'unchanged', entityCount: 60,
+      listenerX: 0, listenerY: 0, listenerZ: 0,
+      ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0,
+      transparentCount: 0, entityIdsGeneration: 1,
+    }, 2);
+    const bufBefore = shadow.toGPURenderState().transforms.buffer;
+    expect(shadow.compact(60)).toBe(false);
+    expect(shadow.toGPURenderState().transforms.buffer).toBe(bufBefore);
+
+    // With aggressive=true it shrinks 128 -> 64
+    expect(shadow.compact(60, true)).toBe(true);
+    expect(shadow.toGPURenderState().transforms.buffer.byteLength).toBe(64 * 16 * 4);
+
+    // Transition to empty world -> compact(0) releases buffers to 0 bytes
+    shadow.applyWorkerState({
+      kind: 'full', entityCount: 0,
+      listenerX: 0, listenerY: 0, listenerZ: 0,
+      ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0,
+      transparentCount: 0, entityIdsGeneration: 2,
+    }, 3);
+    expect(shadow.compact(0)).toBe(true);
+    expect(shadow.toGPURenderState().transforms.buffer.byteLength).toBe(0);
+    expect(shadow.compact(0)).toBe(false);
+  });
 });

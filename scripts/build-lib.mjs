@@ -116,6 +116,7 @@ await esbuild.build({
   external: ['node:*', 'fs'],
   define: {
     'import.meta.hot': 'false',
+    __DEV__: 'false',
   },
   plugins: [hyperionLibPlugin()],
 });

@@ -109,8 +109,8 @@ export class LightingAPI {
   /**
    * @internal Wired by `Hyperion` at construction.
    * @param viewProjection the main-thread camera, for {@link groups}.
-   * @param textureLayersUsed the main-thread renderer's texture counts
-   *   (`textureLayerCounts`), for {@link groups}; none in Mode A.
+   * @param textureLayersUsed the renderer's texture counts (`textureLayerCounts`
+   *   on the main thread or `RemoteTextureMirror` in Mode A), for {@link groups}.
    * @param canvasSize current `[canvasWidth, canvasHeight]` for quantized SDF oversize culling.
    */
   _init(
@@ -138,18 +138,16 @@ export class LightingAPI {
    * renderer warns once in dev builds).
    *
    * And `untexturedSpriteLight` (round step 8): a sprite light in the light
-   * list has no texture this renderer loaded (layer 0 of its packed index,
+   * list has no texture the renderer loaded (layer 0 of its packed index,
    * or a layer at or past those its array has in use, from the main-thread
-   * renderer's texture manager: in Mode A the main thread has none, so layer
-   * 0 alone counts here, while the render worker's own warning applies the
-   * whole rule), so it lights nothing until it has one. The flag is readable
+   * renderer's texture manager or `RemoteTextureMirror` in Mode A), so it
+   * lights nothing until it has one. The flag is readable
    * in every build; only the warning is dev-only: the renderer warns once,
    * when a listed sprite light has stayed without a texture for a second of
    * lit frames with no texture load in flight (each light timed on its own,
    * so short stretches on different lights never add up). Await the texture
    * before spawning,
-   * `const cookie = await engine.loadTexture(url)`. Textures do not load in
-   * Mode A.
+   * `const cookie = await engine.loadTexture(url)`.
    *
    * It carries the frame's light list too (round step 7): `lightOrder`, the
    * slots of the lights the cull keeps, in the order they are drawn, and
@@ -159,8 +157,8 @@ export class LightingAPI {
    * Every distinct SDF set costs a full SDF flood — about 1.8 ms at 1080p on
    * an integrated GPU — and there is no cap, so this is where to look when a
    * `lightLayers()` call made lighting slower. `null` before the first frame.
-   * In Mode A it uses the main thread's camera, which the render worker's does
-   * not follow yet: an approximation there.
+   * In Mode A `Hyperion` forwards the main thread's camera via `camera-update`
+   * (`syncRenderWorkerState()`).
    */
   get groups(): LightGroups | null {
     const rs = this.bridge?.latestRenderState;

@@ -9,7 +9,18 @@ vi.mock('./worker-bridge', async (importOriginal) => {
     createFullIsolationBridge: vi.fn(actual.createFullIsolationBridge),
   };
 });
-import { Hyperion } from './hyperion';
+const realRendererRef = vi.hoisted(() => ({
+  createRenderer: undefined as unknown as typeof import('./renderer').createRenderer,
+}));
+vi.mock('./renderer', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./renderer')>();
+  realRendererRef.createRenderer = actual.createRenderer;
+  return {
+    ...actual,
+    createRenderer: vi.fn(actual.createRenderer),
+  };
+});
+import { Hyperion, WebGpuUnavailableError } from './index';
 import {
   type EngineBridge,
   createWorkerBridge,
@@ -17,7 +28,7 @@ import {
   createFullIsolationBridge,
 } from './worker-bridge';
 import { WasmBuildError, WorkerStartError } from './wasm-loader';
-import type { Renderer } from './renderer';
+import { createRenderer, type Renderer } from './renderer';
 import type { ResolvedConfig } from './types';
 import { ExecutionMode } from './capabilities';
 import { SelectionManager } from './selection';
@@ -121,6 +132,7 @@ function defaultConfig(): ResolvedConfig {
     scatterThreshold: 0.3,
     physicsConfig: { unitsPerMeter: 1, gravity: { x: 0, y: -9.81 } },
     physics: false,
+    headless: false,
   };
 }
 
@@ -143,6 +155,8 @@ afterEach(() => {
     }
   } finally {
     fromPartsSpy.mockRestore();
+    vi.mocked(createRenderer).mockReset();
+    vi.mocked(createRenderer).mockImplementation(realRendererRef.createRenderer);
   }
 });
 
@@ -385,6 +399,58 @@ describe('Hyperion', () => {
     expect(handles).toEqual([0, 1, 2]);
   });
 
+  it('Task 20: loadTextures uses concurrent worker pool honoring concurrency and preserving order', async () => {
+    const renderer = mockRenderer();
+    const deferred = new Map<string, { resolve: (h: number) => void }>();
+    const started: string[] = [];
+    (renderer.textureManager.loadTexture as any).mockImplementation(
+      (url: string) =>
+        new Promise<number>((resolve) => {
+          started.push(url);
+          deferred.set(url, { resolve });
+        }),
+    );
+    const engine = Hyperion.fromParts(defaultConfig(), mockBridge(), renderer);
+
+    // concurrency: 4 starts all 4 fetches before the first resolves
+    const p = engine.loadTextures(['1.png', '2.png', '3.png', '4.png'], { concurrency: 4 });
+    expect(started).toEqual(['1.png', '2.png', '3.png', '4.png']);
+
+    // Resolve out of order -> returned handles must match input url order
+    deferred.get('4.png')!.resolve(40);
+    deferred.get('2.png')!.resolve(20);
+    deferred.get('1.png')!.resolve(10);
+    deferred.get('3.png')!.resolve(30);
+    expect(await p).toEqual([10, 20, 30, 40]);
+
+    // Default concurrency = 6 across 8 URLs -> 6 start immediately, remaining 2 queue behind
+    started.length = 0;
+    deferred.clear();
+    const progress: Array<[number, number]> = [];
+    const eight = ['a.png', 'b.png', 'c.png', 'd.png', 'e.png', 'f.png', 'g.png', 'h.png'];
+    const p8 = engine.loadTextures(eight, { onProgress: (l, t) => progress.push([l, t]) });
+    expect(started).toHaveLength(6);
+    deferred.get('a.png')!.resolve(1);
+    await vi.waitFor(() => expect(started).toHaveLength(7));
+    for (let i = 1; i < eight.length; i++) {
+      deferred.get(eight[i])!.resolve(i + 1);
+      await vi.waitFor(() => expect(progress.length).toBeGreaterThanOrEqual(i + 1));
+    }
+    expect(await p8).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(progress).toHaveLength(8);
+    expect(progress[7]).toEqual([8, 8]);
+
+    // concurrency: 0 clamps to min 1 (strictly 1 in flight at a time)
+    started.length = 0;
+    deferred.clear();
+    const pMin = engine.loadTextures(['x.png', 'y.png'], { concurrency: 0 });
+    expect(started).toEqual(['x.png']);
+    deferred.get('x.png')!.resolve(101);
+    await vi.waitFor(() => expect(started).toEqual(['x.png', 'y.png']));
+    deferred.get('y.png')!.resolve(102);
+    expect(await pMin).toEqual([101, 102]);
+  });
+
   it('loadTexture throws when no renderer', async () => {
     const engine = Hyperion.fromParts(defaultConfig(), mockBridge(), null);
     await expect(engine.loadTexture('/test.png')).rejects.toThrow('no renderer');
@@ -427,6 +493,67 @@ describe('Hyperion', () => {
     const engine = Hyperion.fromParts(defaultConfig(), mockBridge(), mockRenderer());
     engine.resize(1920, 1080);
     expect(engine.cam.zoomLevel).toBe(1.0);
+    const vp = engine.cam.viewProjection;
+    const expectedWidth = 20 * (1920 / 1080);
+    expect(vp[0]).toBeCloseTo(2 / expectedWidth, 6);
+    expect(vp[5]).toBeCloseTo(2 / 20, 6);
+    expect(vp[10]).toBeCloseTo(-1 / 1001, 6);
+    expect(vp[14]).toBeCloseTo(1 / 1001, 6);
+  });
+
+  it('resize() preserves custom setOrthographic height, near/far, and zoom while scaling width by aspect', () => {
+    const engine = Hyperion.fromParts(defaultConfig(), mockBridge(), mockRenderer());
+    engine.cam.setOrthographic(1280, 720, -10, 500);
+    engine.cam.zoom(2);
+    engine.resize(1920, 1080);
+
+    const vp16x9 = engine.cam.viewProjection;
+    const expectedWidth16x9 = 720 * (1920 / 1080);
+    expect(vp16x9[0]).toBeCloseTo(2 / (expectedWidth16x9 / 2), 6);
+    expect(vp16x9[5]).toBeCloseTo(2 / (720 / 2), 6);
+    expect(vp16x9[10]).toBeCloseTo(-1 / 510, 6);
+    expect(vp16x9[14]).toBeCloseTo(10 / 510, 6);
+
+    // Non-16:9 aspect scales width from custom height 720 while preserving height, near/far, and zoom
+    engine.resize(900, 900);
+    const vpSquare = engine.cam.viewProjection;
+    expect(vpSquare[0]).toBeCloseTo(2 / (720 / 2), 6);
+    expect(vpSquare[5]).toBeCloseTo(2 / (720 / 2), 6);
+    expect(vpSquare[10]).toBeCloseTo(-1 / 510, 6);
+    expect(vpSquare[14]).toBeCloseTo(10 / 510, 6);
+  });
+
+  it('resize() repaints once when paused in Mode B/C with latestRenderState, and skips repaint when unpaused', () => {
+    const bridge = mockBridge();
+    bridge.latestRenderState = makeRenderState();
+    const renderer = mockRenderer();
+    const engine = Hyperion.fromParts(defaultConfig(), bridge, renderer);
+
+    engine.resize(1280, 720);
+    expect(renderer.render).not.toHaveBeenCalled();
+
+    engine.pause();
+    engine.resize(1920, 1080);
+    expect(renderer.render).toHaveBeenCalledTimes(1);
+    expect(renderer.render).toHaveBeenCalledWith(bridge.latestRenderState, expect.anything(), 0, false);
+  });
+
+  it('resize() in Mode A syncs camera-update before posting bridge.resize so paused worker repaint sees updated projection', () => {
+    const order: string[] = [];
+    const bridge: EngineBridge = {
+      ...mockBridge(),
+      mode: ExecutionMode.FullIsolation,
+      resize: vi.fn(() => { order.push('resize'); }),
+      setCameraViewProjection: vi.fn(() => { order.push('camera-update'); }),
+    };
+    const engine = Hyperion.fromParts(defaultConfig(), bridge, null);
+    try {
+      engine.pause();
+      engine.resize(1920, 1080);
+      expect(order).toEqual(['camera-update', 'resize']);
+    } finally {
+      engine.destroy();
+    }
   });
 
   it('compact() is callable', () => {
@@ -606,6 +733,72 @@ describe('Hyperion picking', () => {
     expect(engine.picking.hitTest(400, 300)).toBe(7);
     engine.destroy();
   });
+
+  it('hitTest operates in CSS pixel space matching InputManager on HiDPI (dpr = 2) canvases', () => {
+    vi.stubGlobal('window', { devicePixelRatio: 2 });
+    const bridge = mockBridge();
+    const state = {
+      entityCount: 1,
+      transforms: new Float32Array(16),
+      bounds: new Float32Array([0, 0, 0, 0.5]), // centered at world (0, 0)
+      renderMeta: new Uint32Array([0, 0]),     // primType 0 = Quad
+      texIndices: new Uint32Array(1),
+      primParams: new Float32Array(8),
+      entityIds: new Uint32Array([42]),
+      listenerX: 0, listenerY: 0, listenerZ: 0, tickCount: 1,
+    };
+    Object.defineProperty(bridge, 'latestRenderState', { get: () => state });
+    const canvas = {
+      clientWidth: 400,
+      clientHeight: 300,
+      width: 800,
+      height: 600,
+    } as unknown as HTMLCanvasElement;
+    const engine = Hyperion.fromParts({ ...defaultConfig(), canvas }, bridge, mockRenderer());
+    // Set orthographic camera matching 400x300 / 800x600 aspect ratio (4:3)
+    engine.resize(800, 600);
+
+    // CSS center (200, 150) — exact coordinates emitted by InputManager pointerX/Y and onClick
+    expect(engine.picking.hitTest(200, 150)).toBe(42);
+    // Backing-store center (400, 300) is bottom-right edge in CSS space on DPR 2 -> miss
+    expect(engine.picking.hitTest(400, 300)).toBeNull();
+
+    // Verify end-to-end with InputManager CSS pointer events
+    let clickedHit: number | null = null;
+    engine.input.onClick((_button, x, y) => {
+      clickedHit = engine.picking.hitTest(x, y);
+    });
+    engine.input.handlePointerDown(0, 200, 150);
+    engine.input.handlePointerUp(0, 200, 150);
+    expect(clickedHit).toBe(42);
+
+    engine.destroy();
+    vi.unstubAllGlobals();
+  });
+
+  it('hitTest falls back to backing-store viewportSize when canvas clientWidth/clientHeight are 0', () => {
+    const bridge = mockBridge();
+    const state = {
+      entityCount: 1,
+      transforms: new Float32Array(16),
+      bounds: new Float32Array([0, 0, 0, 0.5]),
+      renderMeta: new Uint32Array([0, 0]),
+      texIndices: new Uint32Array(1),
+      primParams: new Float32Array(8),
+      entityIds: new Uint32Array([9]),
+      listenerX: 0, listenerY: 0, listenerZ: 0, tickCount: 1,
+    };
+    Object.defineProperty(bridge, 'latestRenderState', { get: () => state });
+    const canvas = {
+      clientWidth: 0,
+      clientHeight: 0,
+      width: 800,
+      height: 600,
+    } as unknown as HTMLCanvasElement;
+    const engine = Hyperion.fromParts({ ...defaultConfig(), canvas }, bridge, mockRenderer());
+    expect(engine.picking.hitTest(400, 300)).toBe(9);
+    engine.destroy();
+  });
 });
 
 describe('Hyperion empty world', () => {
@@ -663,6 +856,14 @@ describe('Hyperion audio', () => {
     const engine = Hyperion.fromParts(defaultConfig(), mockBridge(), mockRenderer());
     expect(engine.audio).toBe(engine.audio);
   });
+
+  it('forwards spatialConfig from config to AudioManager', () => {
+    const cfg = defaultConfig();
+    cfg.spatialConfig = { maxDistance: 250, rolloff: 25 };
+    const engine = Hyperion.fromParts(cfg, mockBridge(), mockRenderer());
+    expect((engine.audio as unknown as { spatialConfig: { maxDistance: number; rolloff: number } }).spatialConfig)
+      .toMatchObject({ maxDistance: 250, rolloff: 25 });
+  });
 });
 
 describe('Hyperion audio lifecycle', () => {
@@ -686,6 +887,16 @@ describe('Hyperion audio lifecycle', () => {
     engine.resume();
     expect(spy).toHaveBeenCalled();
   });
+
+  it('pause and resume forward setPaused to bridge (Task 12)', () => {
+    const bridge = mockBridge();
+    bridge.setPaused = vi.fn();
+    const engine = Hyperion.fromParts(defaultConfig(), bridge, null);
+    engine.pause();
+    expect(bridge.setPaused).toHaveBeenLastCalledWith(true);
+    engine.resume();
+    expect(bridge.setPaused).toHaveBeenLastCalledWith(false);
+  });
 });
 
 describe('Hyperion audio listener auto-update', () => {
@@ -693,6 +904,120 @@ describe('Hyperion audio listener auto-update', () => {
     const engine = Hyperion.fromParts(defaultConfig(), mockBridge(), mockRenderer());
     expect(typeof engine.audio.setListenerPosition).toBe('function');
     engine.destroy();
+  });
+
+  function stubAudioContextGlobal() {
+    const mockParam = (v: number) => ({
+      value: v,
+      setValueAtTime: vi.fn(),
+      setTargetAtTime: vi.fn(function (this: { value: number }, target: number) {
+        this.value = target;
+      }),
+    });
+    const fakeCtx = () => ({
+      state: 'running' as AudioContextState,
+      currentTime: 0,
+      destination: {} as AudioDestinationNode,
+      createBufferSource: vi.fn(() => ({
+        buffer: null,
+        loop: false,
+        playbackRate: mockParam(1),
+        connect: vi.fn().mockReturnThis(),
+        disconnect: vi.fn(),
+        start: vi.fn(),
+        stop: vi.fn(),
+        onended: null,
+      })),
+      createGain: vi.fn(() => ({
+        gain: mockParam(1),
+        connect: vi.fn().mockReturnThis(),
+        disconnect: vi.fn(),
+      })),
+      createStereoPanner: vi.fn(() => ({
+        pan: mockParam(0),
+        connect: vi.fn().mockReturnThis(),
+        disconnect: vi.fn(),
+      })),
+      decodeAudioData: vi.fn(async () => ({
+        duration: 1,
+        numberOfChannels: 2,
+        sampleRate: 44100,
+        length: 44100,
+      })),
+      resume: vi.fn(async () => {}),
+      suspend: vi.fn(async () => {}),
+      close: vi.fn(async () => {}),
+    });
+    vi.stubGlobal('AudioContext', vi.fn(function () {
+      return fakeCtx();
+    }));
+  }
+
+  it('tick() does not overwrite manual setListenerPosition(42, 7)', async () => {
+    stubAudioContextGlobal();
+    try {
+      const bridge = mockBridge();
+      const state = makeRenderState({ listenerX: 150, listenerY: 250 });
+      (bridge as { latestRenderState: unknown }).latestRenderState = state;
+      const engine = Hyperion.fromParts(defaultConfig(), bridge, mockRenderer());
+      engine.cam.position(150, 250);
+      engine.audio.init();
+      const syncSpy = vi.spyOn(
+        (engine.audio as unknown as { engine: { setListenerPosition: (x: number, y: number) => void } }).engine,
+        'setListenerPosition',
+      );
+
+      engine.audio.setListenerPosition(42, 7);
+      expect(engine.audio.autoFollowCamera).toBe(false);
+      expect(syncSpy).toHaveBeenLastCalledWith(42, 7);
+
+      syncSpy.mockClear();
+      (bridge.commandBuffer.setListenerPosition as ReturnType<typeof vi.fn>).mockClear();
+      (engine as unknown as { tick(dt: number): void }).tick(1 / 60);
+
+      expect(syncSpy).not.toHaveBeenCalled();
+      expect(bridge.commandBuffer.setListenerPosition).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('setAutoListenerFollow(false) stops camera overwrite in tick() until re-enabled', () => {
+    stubAudioContextGlobal();
+    try {
+      const bridge = mockBridge();
+      const state = makeRenderState({ listenerX: 100, listenerY: 200 });
+      (bridge as { latestRenderState: unknown }).latestRenderState = state;
+      const engine = Hyperion.fromParts(defaultConfig(), bridge, mockRenderer());
+      engine.cam.position(100, 200);
+      engine.audio.init();
+      const syncSpy = vi.spyOn(
+        (engine.audio as unknown as { engine: { setListenerPosition: (x: number, y: number) => void } }).engine,
+        'setListenerPosition',
+      );
+
+      expect(engine.audio.autoFollowCamera).toBe(true);
+      (engine as unknown as { tick(dt: number): void }).tick(1 / 60);
+      expect(syncSpy).toHaveBeenLastCalledWith(100, 200);
+      expect(engine.audio.autoFollowCamera).toBe(true);
+
+      syncSpy.mockClear();
+      (bridge.commandBuffer.setListenerPosition as ReturnType<typeof vi.fn>).mockClear();
+      engine.audio.setAutoListenerFollow(false);
+      expect(engine.audio.autoFollowCamera).toBe(false);
+      (engine as unknown as { tick(dt: number): void }).tick(1 / 60);
+
+      expect(syncSpy).not.toHaveBeenCalled();
+      expect(bridge.commandBuffer.setListenerPosition).not.toHaveBeenCalled();
+
+      engine.audio.setAutoListenerFollow(true);
+      expect(engine.audio.autoFollowCamera).toBe(true);
+      (engine as unknown as { tick(dt: number): void }).tick(1 / 60);
+      expect(syncSpy).toHaveBeenLastCalledWith(100, 200);
+      expect(bridge.commandBuffer.setListenerPosition).toHaveBeenCalledWith(100, 200, 0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 
@@ -703,7 +1028,16 @@ describe('Hyperion memoryStats', () => {
     expect(mem.wasmHeapBytes).toBe(0);
     expect(mem.gpuBufferBytes).toBe(0);
     expect(mem.entityMapUtilization).toBeGreaterThanOrEqual(0);
+    expect(mem.entityMapCapacity).toBe(0);
     expect(mem.tierUtilization).toEqual([]);
+  });
+
+  it('memoryStats exposes bridge.entityMapCapacity', () => {
+    const bridge = mockBridge();
+    Object.defineProperty(bridge, 'entityMapCapacity', { get: () => 2048 });
+    const engine = Hyperion.fromParts(defaultConfig(), bridge, null);
+    expect(engine.memoryStats.entityMapCapacity).toBe(2048);
+    engine.destroy();
   });
 });
 
@@ -1007,6 +1341,18 @@ describe('Hyperion.create', () => {
 });
 
 describe('debug API', () => {
+  it('returns null when __DEV__ is false or undefined (production / unconfigured runtime)', () => {
+    const engine = Hyperion.fromParts(defaultConfig(), mockBridge(), null);
+    vi.stubGlobal('__DEV__', false);
+    try {
+      expect(engine.debug).toBeNull();
+      vi.stubGlobal('__DEV__', undefined);
+      expect(engine.debug).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('probe and readEntityTransforms reject without a main-thread renderer (Mode A, headless)', async () => {
     const engine = Hyperion.fromParts(defaultConfig(), mockBridge(), null);
     await expect(engine.debug!.probe({ target: 'scene-hdr', uv: [[0.5, 0.5]] })).rejects.toThrow(/renderer/);
@@ -1389,6 +1735,7 @@ describe('Hyperion.create build selection, fallback chain, and wasmFeatures (ste
       preferredMode: 'B',
       physics: '2d',
       physicsConfig,
+      headless: true,
     });
     try {
       expect(bFail.destroy).toHaveBeenCalledTimes(1);
@@ -1410,7 +1757,7 @@ describe('Hyperion.create build selection, fallback chain, and wasmFeatures (ste
     vi.mocked(createWorkerBridge).mockReturnValueOnce(bFail);
 
     await expect(
-      Hyperion.create({ canvas: fakeCanvas(), preferredMode: 'B', physics: '2d' }),
+      Hyperion.create({ canvas: fakeCanvas(), preferredMode: 'B', physics: '2d', headless: true }),
     ).rejects.toBe(buildErr);
     expect(bFail.destroy).toHaveBeenCalledTimes(1);
     expect(createDirectBridge).not.toHaveBeenCalled();
@@ -1435,6 +1782,7 @@ describe('Hyperion.create build selection, fallback chain, and wasmFeatures (ste
       preferredMode: 'B',
       physics: '2d',
       physicsConfig,
+      headless: true,
     });
     try {
       expect(createDirectBridge).toHaveBeenNthCalledWith(2, undefined, expect.objectContaining({ build: 'physics', physicsConfig }));
@@ -1449,7 +1797,7 @@ describe('Hyperion.create build selection, fallback chain, and wasmFeatures (ste
     vi.mocked(createDirectBridge).mockResolvedValueOnce(cCore);
 
     await expect(
-      Hyperion.create({ canvas: fakeCanvas(), preferredMode: 'C', physics: '2d' }),
+      Hyperion.create({ canvas: fakeCanvas(), preferredMode: 'C', physics: '2d', headless: true }),
     ).rejects.toMatchObject({
       name: 'WasmBuildError',
       build: 'physics',
@@ -1461,7 +1809,7 @@ describe('Hyperion.create build selection, fallback chain, and wasmFeatures (ste
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const cPhys = okBridge(ExecutionMode.SingleThread, { physics2d: true, devTools: false, physicsDebug: false });
     vi.mocked(createDirectBridge).mockResolvedValueOnce(cPhys);
-    const engine = await Hyperion.create({ canvas: fakeCanvas(), preferredMode: 'C', physics: false });
+    const engine = await Hyperion.create({ canvas: fakeCanvas(), preferredMode: 'C', physics: false, headless: true });
     try {
       expect(warn).toHaveBeenCalled();
     } finally {
@@ -1837,6 +2185,7 @@ describe('Hyperion.create Mode A onDeviceLost & P16 fallback rules (step 10)', (
     const bOk = makeBridge(ExecutionMode.PartialIsolation);
     vi.mocked(createFullIsolationBridge).mockReturnValueOnce(aFail);
     vi.mocked(createWorkerBridge).mockReturnValueOnce(bOk);
+    vi.mocked(createRenderer).mockResolvedValueOnce(mockRenderer());
     const canvas = { addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as HTMLCanvasElement;
 
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -1872,6 +2221,10 @@ describe('Hyperion.create Mode A onDeviceLost & P16 fallback rules (step 10)', (
     vi.stubGlobal('navigator', { gpu: { requestAdapter } });
     const cOk = makeBridge(ExecutionMode.SingleThread);
     vi.mocked(createDirectBridge).mockResolvedValueOnce(cOk);
+    vi.mocked(createRenderer).mockImplementationOnce(async () => {
+      await navigator.gpu.requestAdapter();
+      return mockRenderer();
+    });
     const canvas = { addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as HTMLCanvasElement;
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
@@ -1895,6 +2248,10 @@ describe('Hyperion.create Mode A onDeviceLost & P16 fallback rules (step 10)', (
     vi.stubGlobal('OffscreenCanvas', undefined);
     const bOk = makeBridge(ExecutionMode.PartialIsolation);
     vi.mocked(createWorkerBridge).mockReturnValueOnce(bOk);
+    vi.mocked(createRenderer).mockImplementationOnce(async () => {
+      await navigator.gpu.requestAdapter();
+      return mockRenderer();
+    });
     const warn2 = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
     const engine2 = await Hyperion.create({ canvas, preferredMode: 'A' });
@@ -1986,6 +2343,7 @@ describe('Hyperion.create Mode A onDeviceLost & P16 fallback rules (step 10)', (
       commandBufferSize: 32 * 1024,
       backpressure: 'drop',
       onOverflow,
+      headless: true,
     });
     expect(createWorkerBridge).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -2004,6 +2362,7 @@ describe('Hyperion.create Mode A onDeviceLost & P16 fallback rules (step 10)', (
       commandBufferSize: 16 * 1024,
       backpressure: 'drop',
       onOverflow,
+      headless: true,
     });
     expect(createDirectBridge).toHaveBeenCalledWith(
       undefined,
@@ -2036,15 +2395,17 @@ describe('Hyperion.create Mode A onDeviceLost & P16 fallback rules (step 10)', (
       });
       vi.mocked(createFullIsolationBridge).mockReturnValueOnce(aFail);
       vi.mocked(createWorkerBridge).mockReturnValueOnce(makeBridge(ExecutionMode.PartialIsolation));
+      vi.mocked(createRenderer).mockResolvedValueOnce(mockRenderer());
       const engAB = await Hyperion.create({ canvas, preferredMode: 'A', onModeChange: onModeChangeAB });
       expect(onModeChangeAB).toHaveBeenCalledTimes(1);
       expect(onModeChangeAB).toHaveBeenCalledWith('A', 'B', expect.stringContaining('adapter lost'));
       engAB.destroy();
 
-      // 3. Mode A without WebGPU adapter -> Mode B fallback
+      // 3. Mode A without WebGPU adapter -> Mode B fallback (when Mode B renderer succeeds)
       vi.stubGlobal('navigator', { gpu: { requestAdapter: vi.fn(async () => null) } });
       const onModeChangeNoGpu = vi.fn();
       vi.mocked(createWorkerBridge).mockReturnValueOnce(makeBridge(ExecutionMode.PartialIsolation));
+      vi.mocked(createRenderer).mockResolvedValueOnce(mockRenderer());
       const engNoGpu = await Hyperion.create({ canvas, preferredMode: 'A', onModeChange: onModeChangeNoGpu });
       expect(onModeChangeNoGpu).toHaveBeenCalledTimes(1);
       expect(onModeChangeNoGpu).toHaveBeenCalledWith('A', 'B', expect.stringContaining('WebGPU'));
@@ -2056,7 +2417,7 @@ describe('Hyperion.create Mode A onDeviceLost & P16 fallback rules (step 10)', (
       vi.stubGlobal('navigator', {});
       const onModeChangeAC = vi.fn();
       vi.mocked(createDirectBridge).mockResolvedValueOnce(makeBridge(ExecutionMode.SingleThread));
-      const engAC = await Hyperion.create({ canvas, preferredMode: 'A', onModeChange: onModeChangeAC });
+      const engAC = await Hyperion.create({ canvas, preferredMode: 'A', onModeChange: onModeChangeAC, headless: true });
       expect(onModeChangeAC).toHaveBeenCalledTimes(1);
       expect(onModeChangeAC).toHaveBeenCalledWith('A', 'C', expect.stringContaining('SharedArrayBuffer'));
       engAC.destroy();
@@ -2064,7 +2425,7 @@ describe('Hyperion.create Mode A onDeviceLost & P16 fallback rules (step 10)', (
       // 5. Mode B without SAB -> Mode C fallback
       const onModeChangeBC = vi.fn();
       vi.mocked(createDirectBridge).mockResolvedValueOnce(makeBridge(ExecutionMode.SingleThread));
-      const engBC = await Hyperion.create({ canvas, preferredMode: 'B', onModeChange: onModeChangeBC });
+      const engBC = await Hyperion.create({ canvas, preferredMode: 'B', onModeChange: onModeChangeBC, headless: true });
       expect(onModeChangeBC).toHaveBeenCalledTimes(1);
       expect(onModeChangeBC).toHaveBeenCalledWith('B', 'C', expect.stringContaining('SharedArrayBuffer'));
       engBC.destroy();
@@ -2253,14 +2614,14 @@ describe('P8b Mode A facade parity over RenderWorker Command Channel', () => {
       expect(engine.viewportSize).toEqual([1024, 512]);
       expect(bridge.resize).toHaveBeenCalledWith(1024, 512);
 
-      // Picking uses viewportSize and latestRenderState, and lighting.groups reads bridge.textureLayerCounts
+      // Picking uses CSS canvas dimensions (clientWidth/clientHeight) and latestRenderState, and lighting.groups reads bridge.textureLayerCounts
       (bridge as { latestRenderState: typeof bridge.latestRenderState }).latestRenderState = makeRenderState({
         entityCount: 1,
         bounds: new Float32Array([0, 0, 0, 2]),
         renderMeta: new Uint32Array([0, 0]),
         entityIds: new Uint32Array([12]),
       });
-      expect(engine.picking.hitTest(512, 256)).toBe(12);
+      expect(engine.picking.hitTest(200, 150)).toBe(12);
       expect(engine.lighting.groups?.untexturedSpriteLight).toBe(false);
 
       // Remote selection + forgetId cleans selection & remote particle tracking
@@ -2407,6 +2768,427 @@ describe('P8b Mode A facade parity over RenderWorker Command Channel', () => {
     } finally {
       vi.mocked(createFullIsolationBridge).mockReset();
       eA.destroy();
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('WebGpuUnavailableError & explicit headless mode (Task 11, Decision 5A)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.mocked(createWorkerBridge).mockReset();
+    vi.mocked(createDirectBridge).mockReset();
+    vi.mocked(createFullIsolationBridge).mockReset();
+  });
+
+  function fakeCanvas(getContextImpl?: () => unknown): HTMLCanvasElement {
+    return {
+      width: 800,
+      height: 600,
+      clientWidth: 800,
+      clientHeight: 600,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      ...(getContextImpl ? { getContext: vi.fn(getContextImpl) } : {}),
+    } as unknown as HTMLCanvasElement;
+  }
+
+  function makeStubWebGpuGlobals(requestAdapterImpl?: () => Promise<unknown>) {
+    const device = {
+      features: new Set<string>(),
+      lost: new Promise(() => {}),
+      destroy: vi.fn(),
+    };
+    const adapter = {
+      info: { vendor: 'amd', architecture: 'rdna-3', device: '', subgroupMinSize: 32, subgroupMaxSize: 64 },
+      features: new Set<string>(),
+      limits: { maxTextureDimension2D: 8192 },
+      requestDevice: vi.fn(async () => device),
+    };
+    const requestAdapter = vi.fn(requestAdapterImpl ?? (async () => adapter));
+    vi.stubGlobal('navigator', {
+      userAgent: 'Mozilla/5.0 Chrome/130.0.0.0',
+      gpu: {
+        requestAdapter,
+        getPreferredCanvasFormat: () => 'bgra8unorm',
+      },
+    });
+    return { device, adapter, requestAdapter };
+  }
+
+  it('rejects with WebGpuUnavailableError(unsupported) when navigator.gpu is missing and headless is omitted, destroying bridge without calling onModeChange', async () => {
+    vi.stubGlobal('crossOriginIsolated', false);
+    vi.stubGlobal('navigator', { userAgent: 'Node.js/24' });
+    const cOk = mockBridge();
+    cOk.mode = ExecutionMode.SingleThread;
+    vi.mocked(createDirectBridge).mockResolvedValueOnce(cOk);
+    const onModeChange = vi.fn();
+
+    const err = await Hyperion.create({
+      canvas: fakeCanvas(),
+      preferredMode: 'C',
+      onModeChange,
+    }).catch((e) => e);
+
+    expect(err).toBeInstanceOf(WebGpuUnavailableError);
+    expect((err as WebGpuUnavailableError).reason).toBe('unsupported');
+    expect(cOk.destroy).toHaveBeenCalledTimes(1);
+    expect(onModeChange).not.toHaveBeenCalled();
+  });
+
+  it('rejects with WebGpuUnavailableError(adapter-unavailable) when requestAdapter returns null (including Mode A -> B fallback), destroying bridge without calling onModeChange', async () => {
+    vi.stubGlobal('crossOriginIsolated', true);
+    vi.stubGlobal('SharedArrayBuffer', SharedArrayBuffer);
+    vi.stubGlobal('OffscreenCanvas', class OffscreenCanvas {});
+    makeStubWebGpuGlobals(async () => null);
+    const bOk = mockBridge();
+    bOk.mode = ExecutionMode.PartialIsolation;
+    vi.mocked(createWorkerBridge).mockReturnValueOnce(bOk);
+    const onModeChange = vi.fn();
+
+    const err = await Hyperion.create({
+      canvas: fakeCanvas(),
+      preferredMode: 'A',
+      onModeChange,
+    }).catch((e) => e);
+
+    expect(err).toBeInstanceOf(WebGpuUnavailableError);
+    expect((err as WebGpuUnavailableError).reason).toBe('adapter-unavailable');
+    expect((err as WebGpuUnavailableError).cause).toBeInstanceOf(Error);
+    expect(bOk.destroy).toHaveBeenCalledTimes(1);
+    expect(onModeChange).not.toHaveBeenCalled();
+
+    // Also when requestDevice() itself rejects with an OperationError
+    vi.stubGlobal('crossOriginIsolated', false);
+    const { adapter } = makeStubWebGpuGlobals();
+    const deviceErr = new DOMException('GPU device creation blocked', 'OperationError');
+    adapter.requestDevice.mockRejectedValue(deviceErr);
+    const cOk = mockBridge();
+    cOk.mode = ExecutionMode.SingleThread;
+    vi.mocked(createDirectBridge).mockResolvedValueOnce(cOk);
+
+    const err2 = await Hyperion.create({
+      canvas: fakeCanvas(),
+      preferredMode: 'C',
+    }).catch((e) => e);
+
+    expect(err2).toBeInstanceOf(WebGpuUnavailableError);
+    expect((err2 as WebGpuUnavailableError).reason).toBe('adapter-unavailable');
+    expect((err2 as WebGpuUnavailableError).cause).toBe(deviceErr);
+    expect(cOk.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects with WebGpuUnavailableError(context-failed) when canvas.getContext("webgpu") returns null, destroying bridge and preserving cause', async () => {
+    vi.stubGlobal('crossOriginIsolated', false);
+    makeStubWebGpuGlobals();
+    const cOk = mockBridge();
+    cOk.mode = ExecutionMode.SingleThread;
+    vi.mocked(createDirectBridge).mockResolvedValueOnce(cOk);
+
+    const err = await Hyperion.create({
+      canvas: fakeCanvas(() => null),
+      preferredMode: 'C',
+    }).catch((e) => e);
+
+    expect(err).toBeInstanceOf(WebGpuUnavailableError);
+    expect((err as WebGpuUnavailableError).reason).toBe('context-failed');
+    expect((err as WebGpuUnavailableError).cause).toBeInstanceOf(Error);
+    expect(cOk.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects with WebGpuUnavailableError(canvas-already-transferred) on React StrictMode double-mount in Mode B/C when getContext throws InvalidStateError', async () => {
+    vi.stubGlobal('crossOriginIsolated', false);
+    makeStubWebGpuGlobals();
+    const cOk = mockBridge();
+    cOk.mode = ExecutionMode.SingleThread;
+    vi.mocked(createDirectBridge).mockResolvedValueOnce(cOk);
+    const domErr = new DOMException(
+      'Cannot get context from a canvas that has transferred its control to offscreen',
+      'InvalidStateError',
+    );
+
+    const err = await Hyperion.create({
+      canvas: fakeCanvas(() => { throw domErr; }),
+      preferredMode: 'C',
+    }).catch((e) => e);
+
+    expect(err).toBeInstanceOf(WebGpuUnavailableError);
+    expect((err as WebGpuUnavailableError).reason).toBe('canvas-already-transferred');
+    expect((err as WebGpuUnavailableError).cause).toBe(domErr);
+    expect(cOk.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects with WebGpuUnavailableError(canvas-already-transferred) on React StrictMode double-mount in Mode A without falling back to B/C', async () => {
+    vi.stubGlobal('crossOriginIsolated', true);
+    vi.stubGlobal('SharedArrayBuffer', SharedArrayBuffer);
+    vi.stubGlobal('OffscreenCanvas', class OffscreenCanvas {});
+    makeStubWebGpuGlobals();
+
+    const domErr = new DOMException(
+      'Cannot transfer control from a canvas for more than one time.',
+      'InvalidStateError',
+    );
+    const transferErr = new WorkerStartError(
+      'Canvas transfer to OffscreenCanvas failed: InvalidStateError',
+      { cause: domErr, canvasTransferred: false },
+    );
+    const aFail = mockBridge();
+    aFail.mode = ExecutionMode.FullIsolation;
+    aFail.ready = vi.fn(async () => { throw transferErr; });
+    vi.mocked(createFullIsolationBridge).mockReturnValueOnce(aFail);
+    const onModeChange = vi.fn();
+
+    const err = await Hyperion.create({
+      canvas: fakeCanvas(),
+      preferredMode: 'A',
+      onModeChange,
+    }).catch((e) => e);
+
+    expect(err).toBeInstanceOf(WebGpuUnavailableError);
+    expect((err as WebGpuUnavailableError).reason).toBe('canvas-already-transferred');
+    expect((err as WebGpuUnavailableError).cause).toBe(transferErr);
+    expect(aFail.destroy).toHaveBeenCalledTimes(1);
+    expect(createWorkerBridge).not.toHaveBeenCalled();
+    expect(createDirectBridge).not.toHaveBeenCalled();
+    expect(onModeChange).not.toHaveBeenCalled();
+  });
+
+  it('succeeds explicitly with engine.hasRenderer === false when headless: true is passed without WebGPU (and skips Mode A RenderWorker)', async () => {
+    vi.stubGlobal('crossOriginIsolated', false);
+    vi.stubGlobal('navigator', { userAgent: 'Node.js/24' });
+    const cOk = mockBridge();
+    cOk.mode = ExecutionMode.SingleThread;
+    vi.mocked(createDirectBridge).mockResolvedValueOnce(cOk);
+
+    const engineC = await Hyperion.create({
+      canvas: fakeCanvas(),
+      preferredMode: 'C',
+      headless: true,
+    });
+    expect(engineC.hasRenderer).toBe(false);
+    engineC.destroy();
+
+    // Even when full Mode A capabilities are present, headless: true with preferredMode: 'auto' skips Mode A
+    vi.stubGlobal('crossOriginIsolated', true);
+    vi.stubGlobal('SharedArrayBuffer', SharedArrayBuffer);
+    vi.stubGlobal('OffscreenCanvas', class OffscreenCanvas {});
+    makeStubWebGpuGlobals();
+    const bOk = mockBridge();
+    bOk.mode = ExecutionMode.PartialIsolation;
+    vi.mocked(createWorkerBridge).mockReturnValueOnce(bOk);
+
+    const engineAuto = await Hyperion.create({
+      canvas: fakeCanvas(),
+      headless: true,
+    });
+    expect(createFullIsolationBridge).not.toHaveBeenCalled();
+    expect(engineAuto.mode).toBe(ExecutionMode.PartialIsolation);
+    expect(engineAuto.hasRenderer).toBe(false);
+    engineAuto.destroy();
+  });
+
+  it('reports engine.hasRenderer === true for main-thread renderer and Mode A remote renderer, and false for fromParts(..., null)', () => {
+    const withLocal = Hyperion.fromParts(defaultConfig(), mockBridge(), mockRenderer());
+    expect(withLocal.hasRenderer).toBe(true);
+    withLocal.destroy();
+
+    const modeABridge = mockBridge();
+    modeABridge.mode = ExecutionMode.FullIsolation;
+    (modeABridge as { hasRemoteRenderer?: boolean }).hasRemoteRenderer = true;
+    const withRemote = Hyperion.fromParts(defaultConfig(), modeABridge, null);
+    expect(withRemote.hasRenderer).toBe(true);
+    withRemote.destroy();
+
+    const headlessParts = Hyperion.fromParts(defaultConfig(), mockBridge(), null);
+    expect(headlessParts.hasRenderer).toBe(false);
+    headlessParts.destroy();
+  });
+});
+
+describe('Hyperion GameLoop wiring & pause input reset (Task 13)', () => {
+  let rafCallbacks: ((time: number) => void)[];
+  let originalRAF: typeof globalThis.requestAnimationFrame;
+  let originalCAF: typeof globalThis.cancelAnimationFrame;
+
+  beforeEach(() => {
+    rafCallbacks = [];
+    originalRAF = globalThis.requestAnimationFrame;
+    originalCAF = globalThis.cancelAnimationFrame;
+    globalThis.requestAnimationFrame = vi.fn((cb) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    }) as unknown as typeof requestAnimationFrame;
+    globalThis.cancelAnimationFrame = vi.fn();
+  });
+
+  afterEach(() => {
+    globalThis.requestAnimationFrame = originalRAF;
+    globalThis.cancelAnimationFrame = originalCAF;
+  });
+
+  it('invokes HyperionConfig.onError when tick() throws', () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const onError = vi.fn();
+      const bridge = mockBridge();
+      const tickErr = new Error('tick failure');
+      (bridge.tick as any).mockImplementation(() => { throw tickErr; });
+      const engine = Hyperion.fromParts({ ...defaultConfig(), onError }, bridge, null);
+
+      engine.start();
+      rafCallbacks[0](16.67);
+
+      expect(onError).toHaveBeenCalledTimes(1);
+      expect(onError).toHaveBeenCalledWith(tickErr);
+      engine.destroy();
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('pause() resets inputManager scroll accumulators and cancels RAF', () => {
+    const engine = Hyperion.fromParts(defaultConfig(), mockBridge(), null);
+    engine.start();
+    engine.input.handleScroll(12, -34);
+    expect(engine.input.scrollDeltaX).toBe(12);
+    expect(engine.input.scrollDeltaY).toBe(-34);
+
+    engine.pause();
+    expect(engine.input.scrollDeltaX).toBe(0);
+    expect(engine.input.scrollDeltaY).toBe(0);
+    expect(globalThis.cancelAnimationFrame).toHaveBeenCalledWith(1);
+    engine.destroy();
+  });
+});
+
+describe('Hyperion.compact() WASM + shadow wiring (Task 18)', () => {
+  it('routes entityMap and renderState flags to bridge.compactWasm without invoking texture compaction when textures=false', () => {
+    const compactWasm = vi.fn();
+    const compactTextures = vi.fn();
+    const shrinkUnusedTiers = vi.fn();
+    const bridge: EngineBridge = {
+      ...mockBridge(),
+      compactWasm,
+      compactTextures,
+    };
+    const renderer = mockRenderer();
+    (renderer.textureManager as unknown as { shrinkUnusedTiers: () => void }).shrinkUnusedTiers = shrinkUnusedTiers;
+    const engine = Hyperion.fromParts(defaultConfig(), bridge, renderer);
+
+    engine.compact();
+    expect(compactWasm).toHaveBeenNthCalledWith(1, { entityMap: true, renderState: true });
+    expect(shrinkUnusedTiers).toHaveBeenCalledTimes(1);
+
+    engine.compact({ entityMap: true, renderState: false, textures: false });
+    expect(compactWasm).toHaveBeenNthCalledWith(2, { entityMap: true, renderState: false });
+    expect(shrinkUnusedTiers).toHaveBeenCalledTimes(1);
+
+    engine.compact({ entityMap: false, renderState: false, textures: true });
+    expect(compactWasm).toHaveBeenCalledTimes(2);
+    expect(shrinkUnusedTiers).toHaveBeenCalledTimes(2);
+    engine.destroy();
+  });
+
+  it('shrinks entityMapCapacity and RenderStateShadow through createDirectBridge after 2000 -> 10 despawns', async () => {
+    vi.stubGlobal('crossOriginIsolated', true);
+    try {
+      const memory = new WebAssembly.Memory({ initial: 5 });
+      let entityCount = 0;
+      let entityMapCap = 0;
+      let compactMapCalls = 0;
+      let compactStateCalls = 0;
+      let liveIds: number[] = [];
+      const tPtr = 4096;
+      const bPtr = tPtr + 2048 * 64;
+      const rmPtr = bPtr + 2048 * 16;
+      const tiPtr = rmPtr + 2048 * 8;
+      const ppPtr = tiPtr + 2048 * 4;
+      const idsPtr = ppPtr + 2048 * 32;
+
+      const glue: Record<string, unknown> = {
+        memory,
+        engine_init: () => {},
+        engine_push_commands: (bytes: Uint8Array) => {
+          const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+          let off = 0;
+          while (off < bytes.byteLength) {
+            const cmd = bytes[off];
+            const id = dv.getUint32(off + 1, true);
+            if (cmd === 1) { // SpawnEntity (1B payload)
+              liveIds.push(id);
+              if (id + 1 > entityMapCap) {
+                let p = 1;
+                while (p < id + 1) p *= 2;
+                entityMapCap = p;
+              }
+              off += 6;
+            } else if (cmd === 2) { // DespawnEntity (0B payload)
+              liveIds = liveIds.filter((x) => x !== id);
+              off += 5;
+            } else {
+              break;
+            }
+          }
+          entityCount = liveIds.length;
+          new Uint32Array(memory.buffer, idsPtr, entityCount).set(liveIds);
+        },
+        engine_update: () => {},
+        engine_tick_count: () => 1n,
+        engine_gpu_entity_count: () => entityCount,
+        engine_gpu_transforms_ptr: () => tPtr,
+        engine_gpu_transforms_f32_len: () => entityCount * 16,
+        engine_gpu_bounds_ptr: () => bPtr,
+        engine_gpu_bounds_f32_len: () => entityCount * 4,
+        engine_gpu_render_meta_ptr: () => rmPtr,
+        engine_gpu_render_meta_len: () => entityCount * 2,
+        engine_gpu_tex_indices_ptr: () => tiPtr,
+        engine_gpu_tex_indices_len: () => entityCount,
+        engine_gpu_prim_params_ptr: () => ppPtr,
+        engine_gpu_prim_params_f32_len: () => entityCount * 8,
+        engine_gpu_entity_ids_ptr: () => idsPtr,
+        engine_gpu_entity_ids_len: () => entityCount,
+        engine_listener_x: () => 0,
+        engine_listener_y: () => 0,
+        engine_listener_z: () => 0,
+        engine_dirty_count: () => 0,
+        engine_dirty_ratio: () => 0,
+        engine_staging_ptr: () => 0,
+        engine_staging_u32_len: () => 0,
+        engine_staging_indices_ptr: () => 0,
+        engine_staging_indices_len: () => 0,
+        engine_entity_map_capacity: () => entityMapCap,
+        engine_compact_entity_map: () => {
+          compactMapCalls++;
+          entityMapCap = liveIds.length === 0 ? 0 : Math.max(...liveIds) + 1;
+        },
+        engine_compact_render_state: () => {
+          compactStateCalls++;
+        },
+      };
+
+      const bridge = await createDirectBridge(async () => ({ glue, output: {} }));
+      const engine = Hyperion.fromParts(defaultConfig(), bridge, null);
+      const handles = Array.from({ length: 2000 }, () => engine.spawn({ mode: '2d' }));
+      expect(handles[1999].id).toBe(1999);
+      bridge.tick(1 / 60);
+
+      expect(engine.memoryStats.entityMapCapacity).toBe(2048);
+      expect(bridge.latestRenderState!.transforms.buffer.byteLength).toBe(2048 * 16 * 4);
+
+      for (let i = 10; i < 2000; i++) handles[i].destroy();
+      bridge.tick(1 / 60);
+      expect(bridge.latestRenderState!.entityCount).toBe(10);
+      expect(engine.memoryStats.entityMapCapacity).toBe(2048);
+
+      engine.compact({ entityMap: true, renderState: true, textures: false });
+      expect(compactMapCalls).toBe(1);
+      expect(compactStateCalls).toBe(1);
+      expect(engine.memoryStats.entityMapCapacity).toBe(10);
+      expect(bridge.latestRenderState!.transforms.buffer.byteLength).toBe(64 * 16 * 4);
+
+      for (let i = 0; i < 10; i++) handles[i].destroy();
+      engine.destroy();
+    } finally {
       vi.unstubAllGlobals();
     }
   });

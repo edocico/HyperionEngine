@@ -2,6 +2,11 @@ import type { HyperionPlugin, PluginCleanup } from '../plugin';
 import type { PluginContext } from '../plugin-context';
 import type { HookFn } from '../game-loop';
 import { LineBatchPass } from '../render/passes/debug-line-pass';
+import { MAX_FINITE_BOUND_RADIUS, shouldSkipBoundEntity } from '../spatial-grid';
+
+const SEGMENTS_PER_CIRCLE = 16;
+const VERTS_PER_ENTITY = SEGMENTS_PER_CIRCLE * 2;
+export { MAX_FINITE_BOUND_RADIUS };
 
 export interface BoundsVisualizerOptions {
   /** Keyboard key to toggle visualization. Default: 'F2'. */
@@ -24,29 +29,28 @@ const DEFAULT_OPTIONS: Required<BoundsVisualizerOptions> = {
  */
 export class BoundsVisualizerPass extends LineBatchPass {
   constructor(maxEntities: number) {
-    const VERTS_PER_ENTITY = 32; // 16 segments * 2 endpoints
     super('bounds-visualizer', maxEntities * VERTS_PER_ENTITY);
   }
 
   /** Generate circle vertices from SystemViews bounds data (TS-side). */
-  generateFromBounds(bounds: Float32Array, entityCount: number): void {
-    const SEGMENTS = 16;
+  generateFromBounds(bounds: Float32Array, entityCount: number, renderMeta?: Uint32Array): void {
     const TAU = Math.PI * 2;
     let written = 0;
-    const max = Math.min(entityCount, this.maxVerts / 32);
 
-    for (let i = 0; i < max; i++) {
+    for (let i = 0; i < entityCount; i++) {
+      if (written + VERTS_PER_ENTITY > this.maxVerts) break;
+      if (shouldSkipBoundEntity(bounds, i, renderMeta)) continue;
+
       const base = i * 4;
       const cx = bounds[base];
       const cy = bounds[base + 1];
       const cz = bounds[base + 2];
       const r = bounds[base + 3];
+      if (!Number.isFinite(cz)) continue;
 
-      if (r <= 0) continue;
-
-      for (let seg = 0; seg < SEGMENTS; seg++) {
-        const a0 = TAU * seg / SEGMENTS;
-        const a1 = TAU * (seg + 1) / SEGMENTS;
+      for (let seg = 0; seg < SEGMENTS_PER_CIRCLE; seg++) {
+        const a0 = TAU * seg / SEGMENTS_PER_CIRCLE;
+        const a1 = TAU * (seg + 1) / SEGMENTS_PER_CIRCLE;
 
         const vi = (written + seg * 2) * 3;
         const ci = (written + seg * 2) * 4;
@@ -66,7 +70,7 @@ export class BoundsVisualizerPass extends LineBatchPass {
         this.colorStaging[ci + 6] = 0; this.colorStaging[ci + 7] = 0.8;
       }
 
-      written += SEGMENTS * 2;
+      written += VERTS_PER_ENTITY;
     }
 
     this.vertexCount = written;
@@ -126,7 +130,11 @@ export function boundsVisualizerPlugin(options?: BoundsVisualizerOptions): Hyper
       // last frame's circles drawn over it.
       const hookFn: HookFn = (_dt, views) => {
         if (!enabled || !views) return;
-        pass.generateFromBounds(views.bounds, views.entityCount);
+        if (views.renderMeta !== undefined) {
+          pass.generateFromBounds(views.bounds, views.entityCount, views.renderMeta);
+        } else {
+          pass.generateFromBounds(views.bounds, views.entityCount);
+        }
       };
 
       ctx.systems.addPostTick(hookFn);

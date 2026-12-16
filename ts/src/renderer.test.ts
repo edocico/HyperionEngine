@@ -189,3 +189,180 @@ describe('resolveGpuUploadPlan (Phase 6a static skip & scatter branching)', () =
     }
   });
 });
+
+describe('createRenderer deviceLost / destroyed render guard (Task 12)', () => {
+  function stubWebGpuGlobals() {
+    vi.stubGlobal('GPUBufferUsage', {
+      MAP_READ: 0x0001, MAP_WRITE: 0x0002,
+      COPY_SRC: 0x0004, COPY_DST: 0x0008,
+      INDEX: 0x0010, VERTEX: 0x0020, UNIFORM: 0x0040,
+      STORAGE: 0x0080, INDIRECT: 0x0100, QUERY_RESOLVE: 0x0200,
+    });
+    vi.stubGlobal('GPUTextureUsage', {
+      COPY_SRC: 0x0001, COPY_DST: 0x0002,
+      TEXTURE_BINDING: 0x0004, STORAGE_BINDING: 0x0008,
+      RENDER_ATTACHMENT: 0x0010,
+    });
+    vi.stubGlobal('GPUShaderStage', {
+      VERTEX: 0x1, FRAGMENT: 0x2, COMPUTE: 0x4,
+    });
+    vi.stubGlobal('GPUMapMode', {
+      READ: 0x0001, WRITE: 0x0002,
+    });
+    vi.stubGlobal('navigator', {
+      gpu: { getPreferredCanvasFormat: () => 'bgra8unorm' },
+    });
+  }
+
+  function makeRenderCapableDevice() {
+    let lostResolve!: (info: { reason: string; message: string }) => void;
+    const lost = new Promise<{ reason: string; message: string }>((r) => {
+      lostResolve = r;
+    });
+    const writeBuffer = vi.fn();
+    const writeTexture = vi.fn();
+    const submit = vi.fn();
+    const makePassEncoder = () => ({
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      setVertexBuffer: vi.fn(),
+      setIndexBuffer: vi.fn(),
+      setViewport: vi.fn(),
+      setScissorRect: vi.fn(),
+      draw: vi.fn(),
+      drawIndexed: vi.fn(),
+      drawIndexedIndirect: vi.fn(),
+      dispatchWorkgroups: vi.fn(),
+      end: vi.fn(),
+    });
+    const device = {
+      lost,
+      features: new Set<string>(),
+      limits: { maxTextureDimension2D: 8192 },
+      createBuffer: vi.fn((desc: GPUBufferDescriptor) => ({
+        size: desc.size,
+        usage: desc.usage,
+        destroy: vi.fn(),
+      })),
+      createTexture: vi.fn(() => ({
+        createView: vi.fn(() => ({})),
+        destroy: vi.fn(),
+      })),
+      createSampler: vi.fn(() => ({})),
+      createShaderModule: vi.fn(() => ({})),
+      createBindGroupLayout: vi.fn(() => ({})),
+      createPipelineLayout: vi.fn(() => ({})),
+      createBindGroup: vi.fn(() => ({})),
+      createComputePipeline: vi.fn(() => ({ getBindGroupLayout: () => ({}) })),
+      createRenderPipeline: vi.fn(() => ({ getBindGroupLayout: () => ({}) })),
+      pushErrorScope: vi.fn(),
+      popErrorScope: vi.fn(async () => null),
+      createCommandEncoder: vi.fn(() => ({
+        beginComputePass: vi.fn(makePassEncoder),
+        beginRenderPass: vi.fn(makePassEncoder),
+        copyBufferToBuffer: vi.fn(),
+        copyTextureToTexture: vi.fn(),
+        clearBuffer: vi.fn(),
+        finish: vi.fn(() => ({})),
+      })),
+      queue: { writeBuffer, writeTexture, submit },
+      destroy: vi.fn(),
+    } as unknown as GPUDevice;
+    return { device, lostResolve, writeBuffer, submit };
+  }
+
+  function makeSimpleRenderState() {
+    return {
+      entityCount: 1,
+      transforms: new Float32Array(16),
+      bounds: new Float32Array(4),
+      renderMeta: new Uint32Array(2),
+      texIndices: new Uint32Array(1),
+      primParams: new Float32Array(8),
+      entityIds: new Uint32Array([1]),
+      listenerX: 0,
+      listenerY: 0,
+      listenerZ: 0,
+      tickCount: 1,
+      dirtyCount: 0,
+      dirtyRatio: 0,
+      stagingData: null,
+      dirtyIndices: null,
+      ambientR: 0,
+      ambientG: 0,
+      ambientB: 0,
+      ambientIntensity: 1,
+      lightingBackend: 0,
+      transparentCount: 0,
+      entityIdsGeneration: 1,
+    };
+  }
+
+  it('stops calling device.queue.writeBuffer and submit in render() after device.lost resolves (non-destroyed)', async () => {
+    stubWebGpuGlobals();
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { device, lostResolve, writeBuffer, submit } = makeRenderCapableDevice();
+    const preAcquired = makeAcquired(device);
+    const getCurrentTexture = vi.fn(() => ({ createView: () => ({}) }));
+    const canvas = {
+      width: 800,
+      height: 600,
+      getContext: vi.fn(() => ({
+        configure: vi.fn(),
+        getCurrentTexture,
+      })),
+    } as unknown as HTMLCanvasElement;
+    const onDeviceLost = vi.fn();
+
+    const renderer = await createRenderer(canvas, onDeviceLost, undefined, preAcquired, 16);
+    const state = makeSimpleRenderState();
+    const camera = { viewProjection: new Float32Array(16) };
+
+    // Healthy render submits work to the GPU queue.
+    writeBuffer.mockClear();
+    submit.mockClear();
+    renderer.render(state, camera, 1 / 60);
+    expect(writeBuffer).toHaveBeenCalled();
+    expect(submit).toHaveBeenCalled();
+
+    // Lose the device (reason != 'destroyed').
+    writeBuffer.mockClear();
+    submit.mockClear();
+    getCurrentTexture.mockClear();
+    lostResolve({ reason: 'unknown', message: 'GPU process crashed' });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onDeviceLost).toHaveBeenCalledWith('GPU process crashed');
+
+    // Subsequent render() must be a complete no-op with zero queue writes/submits.
+    renderer.render(state, camera, 1 / 60);
+    expect(writeBuffer).not.toHaveBeenCalled();
+    expect(submit).not.toHaveBeenCalled();
+    expect(getCurrentTexture).not.toHaveBeenCalled();
+
+    errSpy.mockRestore();
+  });
+
+  it('also makes render() a no-op after renderer.destroy()', async () => {
+    stubWebGpuGlobals();
+    const { device, writeBuffer, submit } = makeRenderCapableDevice();
+    const preAcquired = makeAcquired(device);
+    const canvas = {
+      width: 800,
+      height: 600,
+      getContext: vi.fn(() => ({
+        configure: vi.fn(),
+        getCurrentTexture: vi.fn(() => ({ createView: () => ({}) })),
+      })),
+    } as unknown as HTMLCanvasElement;
+
+    const renderer = await createRenderer(canvas, undefined, undefined, preAcquired, 16);
+    renderer.destroy();
+    writeBuffer.mockClear();
+    submit.mockClear();
+
+    renderer.render(makeSimpleRenderState(), { viewProjection: new Float32Array(16) }, 1 / 60);
+    expect(writeBuffer).not.toHaveBeenCalled();
+    expect(submit).not.toHaveBeenCalled();
+  });
+});

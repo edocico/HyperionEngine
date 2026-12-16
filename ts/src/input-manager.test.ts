@@ -126,8 +126,28 @@ describe('InputManager', () => {
       const fn = vi.fn();
       im.onClick(fn);
       im.handlePointerDown(0, 100, 200);
-      im.handlePointerUp(0, 105, 205);
-      expect(fn).toHaveBeenCalledWith(0, 105, 205);
+      im.handlePointerUp(0, 103, 204);
+      expect(fn).toHaveBeenCalledWith(0, 103, 204);
+    });
+
+    it('does not invoke onClick after drag exceeding threshold (> 6 px)', () => {
+      const im = new InputManager();
+      const fn = vi.fn();
+      im.onClick(fn);
+      im.handlePointerDown(0, 10, 10);
+      im.handlePointerMove(150, 10);
+      im.handlePointerUp(0, 150, 10);
+      expect(fn).not.toHaveBeenCalled();
+    });
+
+    it('does not invoke onClick on orphan pointerUp without matching pointerDown', () => {
+      const im = new InputManager();
+      const fn = vi.fn();
+      im.onClick(fn);
+      im.handlePointerUp(0, 10, 10);
+      im.handlePointerDown(0, 10, 10);
+      im.handlePointerUp(2, 10, 10);
+      expect(fn).not.toHaveBeenCalled();
     });
 
     it('fires pointerMove callback', () => {
@@ -235,6 +255,122 @@ describe('InputManager', () => {
       expect(im.scrollDeltaY).toBe(-10);
     });
 
+    it('ignores repeated keydown events (ke.repeat === true) for onKey', () => {
+      const im = new InputManager();
+      const target = new EventTarget();
+      const fn = vi.fn();
+      im.onKey('KeyA', fn);
+      im.attach(target);
+
+      fireEvent(target, 'keydown', { code: 'KeyA', repeat: false });
+      fireEvent(target, 'keydown', { code: 'KeyA', repeat: true });
+      fireEvent(target, 'keydown', { code: 'KeyA', repeat: true });
+
+      expect(fn).toHaveBeenCalledTimes(1);
+      expect(im.isKeyDown('KeyA')).toBe(true);
+    });
+
+    it('clears held keys, pointer buttons, and click origins on blur, pointercancel, pointerleave, and visibilitychange hidden', () => {
+      const fakeWindow = new EventTarget();
+      const fakeDocument = Object.assign(new EventTarget(), {
+        visibilityState: 'visible',
+      });
+      vi.stubGlobal('window', fakeWindow);
+      vi.stubGlobal('document', fakeDocument);
+      try {
+        const im = new InputManager();
+        const target = new EventTarget();
+        const clickFn = vi.fn();
+        im.onClick(clickFn);
+        im.attach(target);
+
+        // 1. Target blur clears held inputs and prevents orphan click
+        fireEvent(target, 'keydown', { code: 'KeyW' });
+        fireEvent(target, 'pointerdown', { button: 0, offsetX: 10, offsetY: 10 });
+        expect(im.isKeyDown('KeyW')).toBe(true);
+        expect(im.isPointerDown(0)).toBe(true);
+        fireEvent(target, 'blur', {});
+        expect(im.isKeyDown('KeyW')).toBe(false);
+        expect(im.isPointerDown(0)).toBe(false);
+        fireEvent(target, 'pointerup', { button: 0, offsetX: 10, offsetY: 10 });
+        expect(clickFn).not.toHaveBeenCalled();
+
+        // 2. Window blur clears held inputs
+        fireEvent(target, 'keydown', { code: 'KeyW' });
+        fireEvent(target, 'pointerdown', { button: 0, offsetX: 10, offsetY: 10 });
+        fireEvent(fakeWindow, 'blur', {});
+        expect(im.isKeyDown('KeyW')).toBe(false);
+        expect(im.isPointerDown(0)).toBe(false);
+
+        // 3. visibilitychange (visible does not clear; hidden clears)
+        fireEvent(target, 'keydown', { code: 'KeyW' });
+        fireEvent(target, 'pointerdown', { button: 0, offsetX: 10, offsetY: 10 });
+        fakeDocument.visibilityState = 'visible';
+        fireEvent(fakeDocument, 'visibilitychange', {});
+        expect(im.isKeyDown('KeyW')).toBe(true);
+        expect(im.isPointerDown(0)).toBe(true);
+
+        fakeDocument.visibilityState = 'hidden';
+        fireEvent(fakeDocument, 'visibilitychange', {});
+        expect(im.isKeyDown('KeyW')).toBe(false);
+        expect(im.isPointerDown(0)).toBe(false);
+
+        // 4. pointercancel clears held inputs
+        fireEvent(target, 'keydown', { code: 'KeyW' });
+        fireEvent(target, 'pointerdown', { button: 0, offsetX: 10, offsetY: 10 });
+        fireEvent(target, 'pointercancel', {});
+        expect(im.isKeyDown('KeyW')).toBe(false);
+        expect(im.isPointerDown(0)).toBe(false);
+
+        // 5. pointerleave clears held inputs
+        fireEvent(target, 'keydown', { code: 'KeyW' });
+        fireEvent(target, 'pointerdown', { button: 0, offsetX: 10, offsetY: 10 });
+        fireEvent(target, 'pointerleave', {});
+        expect(im.isKeyDown('KeyW')).toBe(false);
+        expect(im.isPointerDown(0)).toBe(false);
+
+        // detach removes window/document listeners too
+        im.detach();
+        im.handleKeyDown('KeyW');
+        fireEvent(fakeWindow, 'blur', {});
+        fireEvent(fakeDocument, 'visibilitychange', {});
+        expect(im.isKeyDown('KeyW')).toBe(true);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it('scales wheel delta according to deltaMode (LINE=1 -> x16, PAGE=2 -> x800)', () => {
+      const im = new InputManager();
+      const target = new EventTarget();
+      im.attach(target);
+
+      fireEvent(target, 'wheel', { deltaX: 2, deltaY: -3, deltaMode: 1, preventDefault: vi.fn() });
+      expect(im.scrollDeltaX).toBe(32);
+      expect(im.scrollDeltaY).toBe(-48);
+
+      im.resetFrame();
+      fireEvent(target, 'wheel', { deltaX: 1, deltaY: 2, deltaMode: 2, preventDefault: vi.fn() });
+      expect(im.scrollDeltaX).toBe(800);
+      expect(im.scrollDeltaY).toBe(1600);
+    });
+
+    it('respects AttachOptions preventWheelDefault and clickDragThresholdPx', () => {
+      const im = new InputManager();
+      const target = new EventTarget();
+      const clickFn = vi.fn();
+      im.onClick(clickFn);
+      im.attach(target, { preventWheelDefault: false, clickDragThresholdPx: 20 });
+
+      const preventDefault = vi.fn();
+      fireEvent(target, 'wheel', { deltaX: 0, deltaY: 10, deltaMode: 0, preventDefault });
+      expect(preventDefault).not.toHaveBeenCalled();
+
+      fireEvent(target, 'pointerdown', { button: 0, offsetX: 10, offsetY: 10 });
+      fireEvent(target, 'pointerup', { button: 0, offsetX: 25, offsetY: 10 });
+      expect(clickFn).toHaveBeenCalledWith(0, 25, 10);
+    });
+
     it('detach removes listeners', () => {
       const im = new InputManager();
       const target = new EventTarget();
@@ -279,50 +415,66 @@ describe('InputManager', () => {
   });
 
   describe('HTMLElement focus handling', () => {
-    it('sets tabindex and focuses HTMLElement targets', () => {
-      const im = new InputManager();
-      // Simulate an HTMLElement with the properties attach() uses
-      const el: EventTarget & {
-        hasAttribute(name: string): boolean;
-        setAttribute(name: string, value: string): void;
-        getAttribute(name: string): string | null;
-        style: Record<string, string>;
-        focus(): void;
-      } = Object.assign(new EventTarget(), {
-        _attrs: {} as Record<string, string>,
+    function createMockElement(initialAttrs: Record<string, string> = {}, initialOutline?: string) {
+      const style: Record<string, string> = {};
+      if (initialOutline !== undefined) {
+        style.outline = initialOutline;
+      }
+      return Object.assign(new EventTarget(), {
+        _attrs: { ...initialAttrs } as Record<string, string>,
         hasAttribute(name: string) { return name in this._attrs; },
         setAttribute(name: string, value: string) { this._attrs[name] = value; },
+        removeAttribute(name: string) { delete this._attrs[name]; },
         getAttribute(name: string) { return this._attrs[name] ?? null; },
-        style: {} as Record<string, string>,
+        style,
         focus: vi.fn(),
       });
-      // Make instanceof HTMLElement pass in Node.js by shimming the global
+    }
+
+    it('sets tabindex="0" without forcing outline="none" or stealing focus when autoFocus is false', () => {
+      const im = new InputManager();
+      const el = createMockElement({}, '2px solid blue');
       const origHTML = globalThis.HTMLElement;
       globalThis.HTMLElement = EventTarget as unknown as typeof HTMLElement;
       try {
-        im.attach(el);
+        im.attach(el, { autoFocus: false });
         expect(el.getAttribute('tabindex')).toBe('0');
-        expect(el.style.outline).toBe('none');
-        expect(el.focus).toHaveBeenCalled();
+        expect(el.style.outline).toBe('2px solid blue');
+        expect(el.focus).not.toHaveBeenCalled();
+
+        im.detach();
+        expect(el.hasAttribute('tabindex')).toBe(false);
+        expect(el.getAttribute('tabindex')).toBeNull();
+        expect(el.style.outline).toBe('2px solid blue');
       } finally {
         globalThis.HTMLElement = origHTML;
       }
     });
 
-    it('does not overwrite existing tabindex', () => {
+    it('focuses target only when autoFocus: true is passed', () => {
       const im = new InputManager();
-      const el = Object.assign(new EventTarget(), {
-        _attrs: { tabindex: '-1' } as Record<string, string>,
-        hasAttribute(name: string) { return name in this._attrs; },
-        setAttribute(name: string, value: string) { this._attrs[name] = value; },
-        getAttribute(name: string) { return this._attrs[name] ?? null; },
-        style: {} as Record<string, string>,
-        focus: vi.fn(),
-      });
+      const el = createMockElement();
+      const origHTML = globalThis.HTMLElement;
+      globalThis.HTMLElement = EventTarget as unknown as typeof HTMLElement;
+      try {
+        im.attach(el, { autoFocus: true });
+        expect(el.getAttribute('tabindex')).toBe('0');
+        expect(el.style.outline).toBeUndefined();
+        expect(el.focus).toHaveBeenCalledTimes(1);
+      } finally {
+        globalThis.HTMLElement = origHTML;
+      }
+    });
+
+    it('does not overwrite or remove existing tabindex on attach/detach', () => {
+      const im = new InputManager();
+      const el = createMockElement({ tabindex: '-1' });
       const origHTML = globalThis.HTMLElement;
       globalThis.HTMLElement = EventTarget as unknown as typeof HTMLElement;
       try {
         im.attach(el);
+        expect(el.getAttribute('tabindex')).toBe('-1');
+        im.detach();
         expect(el.getAttribute('tabindex')).toBe('-1');
       } finally {
         globalThis.HTMLElement = origHTML;
@@ -331,24 +483,16 @@ describe('InputManager', () => {
 
     it('re-focuses target on pointerdown', () => {
       const im = new InputManager();
-      const focusFn = vi.fn();
-      const el = Object.assign(new EventTarget(), {
-        _attrs: {} as Record<string, string>,
-        hasAttribute(name: string) { return name in this._attrs; },
-        setAttribute(name: string, value: string) { this._attrs[name] = value; },
-        getAttribute(name: string) { return this._attrs[name] ?? null; },
-        style: {} as Record<string, string>,
-        focus: focusFn,
-      });
+      const el = createMockElement();
       const origHTML = globalThis.HTMLElement;
       globalThis.HTMLElement = EventTarget as unknown as typeof HTMLElement;
       try {
         im.attach(el);
-        focusFn.mockClear();
+        el.focus.mockClear();
 
         const event = Object.assign(new Event('pointerdown'), { button: 0, offsetX: 10, offsetY: 10 });
         el.dispatchEvent(event);
-        expect(focusFn).toHaveBeenCalled();
+        expect(el.focus).toHaveBeenCalled();
       } finally {
         globalThis.HTMLElement = origHTML;
       }

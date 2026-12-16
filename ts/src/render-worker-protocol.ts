@@ -13,6 +13,27 @@ import type {
   TextureInfo,
   TiledTextureTile,
 } from './types';
+import type { UvRect } from './sprite-atlas';
+
+/** Pre-cropped tile bitmap transferred from Main Thread to Render Worker for `load-tiled-texture` fallback. */
+export interface TiledTextureBitmapTile {
+  readonly col: number;
+  readonly row: number;
+  readonly sw: number;
+  readonly sh: number;
+  readonly uvRect: UvRect;
+  readonly bitmap: ImageBitmap;
+}
+
+/** Pre-decoded tiled bitmap payload for Mode A Main Thread fallback. */
+export interface TiledTextureBitmapData {
+  readonly width: number;
+  readonly height: number;
+  readonly cols: number;
+  readonly rows: number;
+  readonly tileSize: number;
+  readonly tiles: readonly TiledTextureBitmapTile[];
+}
 
 /** Options for selection outlines (`Renderer.enableOutlines` / `Hyperion.enableOutlines`). */
 export interface RenderOutlineOptions {
@@ -39,6 +60,8 @@ export interface RemoteTextureStateSnapshot {
   readonly compressedFormat: GPUTextureFormat | null;
   readonly textureTiers: TextureTiersState;
   readonly tierUtilization: number[];
+  readonly stateSeq?: number;
+  readonly ackSeq?: number;
 }
 
 export type RemoteSelectionOp = 'select' | 'deselect' | 'clear';
@@ -70,16 +93,19 @@ export type RenderWorkerInMessage =
       readonly url: string;
       readonly tierOrOpts?: number | LoadTextureOptions;
       readonly bitmap?: ImageBitmap;
+      readonly origWidth?: number;
+      readonly origHeight?: number;
     }
-  | { readonly type: 'unload-texture'; readonly handle: TextureHandle }
+  | { readonly type: 'unload-texture'; readonly handle: TextureHandle; readonly clientSeq?: number }
   | {
       readonly type: 'load-tiled-texture';
       readonly requestId: number;
       readonly url: string;
       readonly opts?: { filter?: 'linear' | 'nearest'; mipmaps?: boolean };
+      readonly tiledBitmaps?: TiledTextureBitmapData;
     }
-  | { readonly type: 'unload-tiled-texture'; readonly handles: readonly TextureHandle[] }
-  | { readonly type: 'compact-textures' }
+  | { readonly type: 'unload-tiled-texture'; readonly handles: readonly TextureHandle[]; readonly clientSeq?: number }
+  | { readonly type: 'compact-textures'; readonly clientSeq?: number }
   | {
       readonly type: 'particle-create';
       readonly remoteHandle: number;
@@ -102,7 +128,9 @@ export type RenderWorkerInMessage =
       readonly overlay: RemoteDebugOverlayKind;
       readonly enabled: boolean;
       readonly maxItems?: number;
-    };
+    }
+  | { readonly type: 'set-paused'; readonly paused: boolean }
+  | { readonly type: 'shutdown' };
 
 /** Outbound event channel messages (Render Worker -> Main Thread). */
 export type RenderWorkerOutMessage =
@@ -114,6 +142,8 @@ export type RenderWorkerOutMessage =
       readonly gpuProfilingSupported?: boolean;
       readonly textureTiers?: TextureTiersState;
       readonly tierUtilization?: number[];
+      readonly stateSeq?: number;
+      readonly ackSeq?: number;
     }
   | { readonly type: 'gpu-stats'; readonly gpuBufferBytes: number }
   | {
@@ -121,6 +151,8 @@ export type RenderWorkerOutMessage =
       readonly compressedFormat: GPUTextureFormat | null;
       readonly textureTiers: TextureTiersState;
       readonly tierUtilization: number[];
+      readonly stateSeq?: number;
+      readonly ackSeq?: number;
     }
   | {
       readonly type: 'texture-result';
@@ -131,6 +163,8 @@ export type RenderWorkerOutMessage =
       readonly compressedFormat: GPUTextureFormat | null;
       readonly textureTiers: TextureTiersState;
       readonly tierUtilization: number[];
+      readonly stateSeq?: number;
+      readonly ackSeq?: number;
     }
   | {
       readonly type: 'texture-result';
@@ -138,6 +172,7 @@ export type RenderWorkerOutMessage =
       readonly ok: false;
       readonly error: string;
       readonly retryWithMainThreadBitmap?: boolean;
+      readonly bytes?: ArrayBuffer;
     }
   | {
       readonly type: 'tiled-texture-result';
@@ -153,12 +188,16 @@ export type RenderWorkerOutMessage =
       readonly compressedFormat: GPUTextureFormat | null;
       readonly textureTiers: TextureTiersState;
       readonly tierUtilization: number[];
+      readonly stateSeq?: number;
+      readonly ackSeq?: number;
     }
   | {
       readonly type: 'tiled-texture-result';
       readonly requestId: number;
       readonly ok: false;
       readonly error: string;
+      readonly retryWithMainThreadBitmap?: boolean;
+      readonly bytes?: ArrayBuffer;
     }
   | {
       readonly type: 'gpu-timings';

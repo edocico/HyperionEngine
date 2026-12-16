@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { validateConfig, MAX_GPU_ENTITIES, FIXED_TIMESTEP, type HyperionConfig } from './types';
+import { validateConfig, MAX_GPU_ENTITIES, FIXED_TIMESTEP, WebGpuUnavailableError, type HyperionConfig } from './types';
 import {
   DEFAULT_PHYSICS_GRAVITY_X,
   DEFAULT_PHYSICS_GRAVITY_Y,
@@ -168,5 +168,46 @@ describe('powerPreference and onWorkerTimeout config options (R2, R3)', () => {
   it('forwards onWorkerTimeout callback onto ResolvedConfig', () => {
     const onWorkerTimeout = () => {};
     expect(validateConfig({ canvas, onWorkerTimeout }).onWorkerTimeout).toBe(onWorkerTimeout);
+  });
+});
+
+describe('headless config option and WebGpuUnavailableError (Task 11, Decision 5A)', () => {
+  const canvas = {} as HTMLCanvasElement;
+
+  it('defaults headless to false, accepts booleans, and rejects non-boolean values', () => {
+    expect(validateConfig({ canvas }).headless).toBe(false);
+    expect(validateConfig({ canvas, headless: false }).headless).toBe(false);
+    expect(validateConfig({ canvas, headless: true }).headless).toBe(true);
+    expect(() => validateConfig({ canvas, headless: 'yes' as never })).toThrow(/headless/);
+  });
+
+  it('WebGpuUnavailableError preserves name, reason, default message, and cause', () => {
+    const cause = new DOMException('already transferred', 'InvalidStateError');
+    const err = new WebGpuUnavailableError('canvas-already-transferred', undefined, { cause });
+    expect(err).toBeInstanceOf(Error);
+    expect(err.name).toBe('WebGpuUnavailableError');
+    expect(err.reason).toBe('canvas-already-transferred');
+    expect(err.message).toContain('OffscreenCanvas');
+    expect(err.cause).toBe(cause);
+  });
+});
+
+describe('spatialConfig option (Task 22)', () => {
+  const canvas = {} as HTMLCanvasElement;
+
+  it('forwards valid partial spatialConfig and omits when unset', () => {
+    expect(validateConfig({ canvas }).spatialConfig).toBeUndefined();
+    const spatialConfig = { panSpread: 40, maxDistance: 200 };
+    const resolved = validateConfig({ canvas, spatialConfig });
+    expect(resolved.spatialConfig).toEqual({ panSpread: 40, maxDistance: 200 });
+    expect(resolved.spatialConfig).not.toBe(spatialConfig);
+  });
+
+  it('throws on non-finite or non-positive spatialConfig values', () => {
+    for (const bad of [0, -10, Number.NaN, Infinity]) {
+      expect(() => validateConfig({ canvas, spatialConfig: { panSpread: bad } })).toThrow(/panSpread/);
+      expect(() => validateConfig({ canvas, spatialConfig: { rolloff: bad } })).toThrow(/rolloff/);
+      expect(() => validateConfig({ canvas, spatialConfig: { maxDistance: bad } })).toThrow(/maxDistance/);
+    }
   });
 });

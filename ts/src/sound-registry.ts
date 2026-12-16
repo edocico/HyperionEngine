@@ -9,6 +9,7 @@ export class SoundRegistry {
   private readonly buffers = new Map<SoundHandle, AudioBuffer>();
   private readonly urlToHandle = new Map<string, SoundHandle>();
   private readonly handleToUrl = new Map<SoundHandle, string>();
+  private readonly inFlight = new Map<string, Promise<SoundHandle>>();
   private nextHandle = 0;
 
   constructor(decoder: AudioDecoder, fetcher: AudioFetcher) {
@@ -20,13 +21,25 @@ export class SoundRegistry {
     const existing = this.urlToHandle.get(url);
     if (existing !== undefined) return existing;
 
-    const data = await this.fetcher(url);
-    const buffer = await this.decoder(data);
-    const handle = this.nextHandle++ as SoundHandle;
-    this.buffers.set(handle, buffer);
-    this.urlToHandle.set(url, handle);
-    this.handleToUrl.set(handle, url);
-    return handle;
+    const inflight = this.inFlight.get(url);
+    if (inflight) return inflight;
+
+    const promise = (async () => {
+      const data = await this.fetcher(url);
+      const buffer = await this.decoder(data);
+      const handle = this.nextHandle++ as SoundHandle;
+      this.buffers.set(handle, buffer);
+      this.urlToHandle.set(url, handle);
+      this.handleToUrl.set(handle, url);
+      return handle;
+    })().finally(() => {
+      if (this.inFlight.get(url) === promise) {
+        this.inFlight.delete(url);
+      }
+    });
+
+    this.inFlight.set(url, promise);
+    return promise;
   }
 
   getBuffer(handle: SoundHandle): AudioBuffer | undefined {
@@ -46,21 +59,22 @@ export class SoundRegistry {
     this.buffers.clear();
     this.urlToHandle.clear();
     this.handleToUrl.clear();
+    this.inFlight.clear();
   }
 
   async loadAll(
     urls: string[],
     opts?: { onProgress?: (loaded: number, total: number) => void },
   ): Promise<SoundHandle[]> {
-    const handles: SoundHandle[] = [];
     let loaded = 0;
-    for (const url of urls) {
-      const handle = await this.load(url);
-      handles.push(handle);
-      loaded++;
-      opts?.onProgress?.(loaded, urls.length);
-    }
-    return handles;
+    return Promise.all(
+      urls.map(async (url) => {
+        const handle = await this.load(url);
+        loaded++;
+        opts?.onProgress?.(loaded, urls.length);
+        return handle;
+      }),
+    );
   }
 
   get count(): number {

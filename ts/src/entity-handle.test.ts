@@ -28,6 +28,10 @@ function mockProducer(): BackpressuredProducer {
     createSegmentCollider: vi.fn(() => true),
     applyForce: vi.fn(() => true),
     applyImpulse: vi.fn(() => true),
+    applyTorque: vi.fn(() => true),
+    applyTorqueImpulse: vi.fn(() => true),
+    addTorque: vi.fn(() => true),
+    resetForces: vi.fn(() => true),
     setGravityScale: vi.fn(() => true),
     setLinearDamping: vi.fn(() => true),
     createRevoluteJoint: vi.fn((_eA: number, _eB: number, _ax: number, _ay: number) => ({
@@ -371,6 +375,31 @@ describe('EntityHandle', () => {
       expect(p.setPrimParams0).toHaveBeenLastCalledWith(3, 0.25, 0.5, 0.5, 0.75);
     });
 
+    it('tint(0, 0, 0, 0) and tint(0, 0, 0).alpha(0) encode sentinel a = -1 instead of [0, 0, 0, 0]', () => {
+      const p = mockProducer();
+
+      const h1 = new EntityHandle(3, p);
+      h1.tint(0, 0, 0, 0);
+      expect(p.setPrimParams1).toHaveBeenLastCalledWith(3, 0, 0, 0, -1);
+
+      // Subsequent tint(r, g, b) without alpha preserves alpha = 0 without keeping the -1 sentinel
+      h1.tint(0.5, 0.5, 0.5);
+      expect(p.setPrimParams1).toHaveBeenLastCalledWith(3, 0.5, 0.5, 0.5, 0);
+
+      const h2 = new EntityHandle(4, p);
+      h2.tint(0, 0, 0).alpha(0);
+      expect(p.setPrimParams1).toHaveBeenLastCalledWith(4, 0, 0, 0, -1);
+
+      const h3 = new EntityHandle(5, p);
+      h3.alpha(0).tint(0, 0, 0);
+      expect(p.setPrimParams1).toHaveBeenLastCalledWith(5, 0, 0, 0, -1);
+
+      // Non-zero RGB with alpha 0 does not need the sentinel
+      const h4 = new EntityHandle(6, p);
+      h4.tint(1, 0, 0, 0);
+      expect(p.setPrimParams1).toHaveBeenLastCalledWith(6, 1, 0, 0, 0);
+    });
+
     it('boxShadow() sets render primitive and params', () => {
       const p = mockProducer();
       const h = new EntityHandle(1, p);
@@ -465,6 +494,25 @@ describe('EntityHandle', () => {
       const result = h.applyImpulse(200, 0);
       expect(result).toBe(h);
       expect(p.applyImpulse).toHaveBeenCalledWith(0, 200, 0);
+    });
+
+    it('resetForces, addTorque, applyTorqueImpulse, and applyTorque delegate to producer and return this', () => {
+      const p = mockProducer();
+      const h = new EntityHandle(4, p);
+      expect(h.resetForces()).toBe(h);
+      expect(h.addTorque(5.5)).toBe(h);
+      expect(h.applyTorqueImpulse(2.5)).toBe(h);
+      expect(h.applyTorque(1.5)).toBe(h);
+      expect(p.resetForces).toHaveBeenCalledWith(4);
+      expect(p.addTorque).toHaveBeenCalledWith(4, 5.5);
+      expect(p.applyTorqueImpulse).toHaveBeenCalledWith(4, 2.5);
+      expect(p.applyTorque).toHaveBeenCalledWith(4, 1.5);
+
+      h.destroy();
+      expect(() => h.resetForces()).toThrow('destroyed');
+      expect(() => h.addTorque(1)).toThrow('destroyed');
+      expect(() => h.applyTorqueImpulse(1)).toThrow('destroyed');
+      expect(() => h.applyTorque(1)).toThrow('destroyed');
     });
 
     it('gravityScale sends SetGravityScale', () => {

@@ -153,12 +153,13 @@ fn line_fs(in: VertexOutput) -> vec4f {
 }
 
 // A seed exactly where the opaque stroke is drawn (line_insideStroke;
-// line_shade discards dash gaps).
+// line_shade discards dash gaps). Returns vec4f(1.0, 0.0, 0.0, 1.0) so .r > 0.5
+// on r8unorm even at screenUV.x <= 0.5, matching occluderSeed().
 fn line_occluder(in: VertexOutput) -> vec4f {
     // A texel with no alpha (a textured line) casts nothing either.
     let color = line_shade(in);
     if (color.a <= 0.0 || !line_insideStroke(in)) {
         discard;
     }
-    return vec4f(in.screenUV, 1.0, 1.0);
+    return vec4f(1.0, 0.0, 0.0, 1.0);
 }

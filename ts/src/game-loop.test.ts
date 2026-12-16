@@ -47,10 +47,9 @@ describe('GameLoop', () => {
     loop.start();
     loop.pause();
     expect(loop.paused).toBe(true);
-    // Simulate frame while paused — tick should not be called
+    // Simulate a queued frame callback arriving while paused — tick should not be called
     rafCallbacks[0](16.67);
     expect(tickFn).not.toHaveBeenCalled();
-    // But RAF should still be requested (to keep checking)
     loop.resume();
     expect(loop.paused).toBe(false);
   });
@@ -466,6 +465,102 @@ describe('GameLoop', () => {
       } finally {
         errorSpy.mockRestore();
       }
+    });
+  });
+
+  describe('dt clamp, pause RAF lifecycle, and visibilitychange', () => {
+    it('clamps dt to maxDeltaTime (default 0.1s) on a 600_000 ms tab-switch jump for tickFn and hooks', () => {
+      const tickFn = vi.fn();
+      const pre = vi.fn();
+      const post = vi.fn();
+      const end = vi.fn();
+      const loop = new GameLoop(tickFn);
+      loop.addHook('preTick', pre);
+      loop.addHook('postTick', post);
+      loop.addHook('frameEnd', end);
+
+      loop.start();
+      rafCallbacks[0](16.67);
+      rafCallbacks[1](16.67 + 600_000);
+
+      expect(tickFn).toHaveBeenCalledTimes(2);
+      const dt2 = tickFn.mock.calls[1][0];
+      expect(dt2).toBeLessThanOrEqual(0.1);
+      expect(dt2).toBeCloseTo(0.1, 6);
+      expect(pre.mock.calls[1][0]).toBeCloseTo(0.1, 6);
+      expect(post.mock.calls[1][0]).toBeCloseTo(0.1, 6);
+      expect(end.mock.calls[1][0]).toBeCloseTo(0.1, 6);
+    });
+
+    it('pause() cancels RAF and does not re-arm RAF until resume(), which resets lastTime', () => {
+      const tickFn = vi.fn();
+      const loop = new GameLoop(tickFn);
+
+      loop.start();
+      expect(globalThis.requestAnimationFrame).toHaveBeenCalledTimes(1);
+      rafCallbacks[0](16.67);
+      expect(globalThis.requestAnimationFrame).toHaveBeenCalledTimes(2);
+
+      loop.pause();
+      expect(globalThis.cancelAnimationFrame).toHaveBeenCalledWith(2);
+
+      // Even if an already-queued callback arrives while paused, it does not tick or re-arm RAF
+      rafCallbacks[1](5000);
+      expect(tickFn).toHaveBeenCalledTimes(1);
+      expect(globalThis.requestAnimationFrame).toHaveBeenCalledTimes(2);
+
+      // Resuming re-arms RAF and resets lastTime so elapsed pause time does not spike dt
+      loop.resume();
+      expect(globalThis.requestAnimationFrame).toHaveBeenCalledTimes(3);
+      rafCallbacks[2](600_016.67);
+      expect(tickFn).toHaveBeenCalledTimes(2);
+      expect(tickFn.mock.calls[1][0]).toBeCloseTo(1 / 60, 6);
+    });
+
+    it('resets lastTime on document visibilitychange to hidden and removes listener on stop()', () => {
+      const target = new EventTarget();
+      let visState = 'visible';
+      Object.defineProperties(target, {
+        visibilityState: { get: () => visState },
+        hidden: { get: () => visState === 'hidden' },
+      });
+      const fakeDoc = target as unknown as Document;
+      vi.stubGlobal('document', fakeDoc);
+      try {
+        const tickFn = vi.fn();
+        const loop = new GameLoop(tickFn);
+        loop.start();
+        rafCallbacks[0](16.67);
+
+        visState = 'hidden';
+        target.dispatchEvent(new Event('visibilitychange'));
+        visState = 'visible';
+        target.dispatchEvent(new Event('visibilitychange'));
+
+        rafCallbacks[1](600_016.67);
+        expect(tickFn).toHaveBeenCalledTimes(2);
+        expect(tickFn.mock.calls[1][0]).toBeCloseTo(1 / 60, 6);
+
+        const removeSpy = vi.spyOn(target, 'removeEventListener');
+        loop.stop();
+        expect(removeSpy).toHaveBeenCalledWith('visibilitychange', expect.any(Function));
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it('supports custom maxDeltaTime and onPauseFrame options', () => {
+      const tickFn = vi.fn();
+      const onPauseFrame = vi.fn();
+      const loop = new GameLoop(tickFn, undefined, { maxDeltaTime: 0.05, onPauseFrame });
+      loop.start();
+      rafCallbacks[0](16.67);
+      rafCallbacks[1](1000);
+      expect(tickFn.mock.calls[1][0]).toBeCloseTo(0.05, 6);
+
+      loop.pause();
+      rafCallbacks[2](1016.67);
+      expect(onPauseFrame).toHaveBeenCalledTimes(1);
     });
   });
 });

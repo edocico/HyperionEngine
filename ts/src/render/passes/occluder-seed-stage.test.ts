@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { RENDER_META_CASTS_SHADOW_BIT } from '../../protocol.generated';
+import { RENDER_META_CASTS_SHADOW_BIT, RenderPrimitiveType } from '../../protocol.generated';
 import { OccluderSeedStage, halfResolution } from './occluder-seed-stage';
 import { computeSdfRect } from '../sdf-geometry';
 import { ResourcePool } from '../resource-pool';
@@ -279,5 +279,11 @@ describe('every per-type module can cast its shape', () => {
     const shade = `${l.prefix}shade`;
     expect(reachableFrom(src, 'fs_main').has(shade)).toBe(true);
     expect(reachableFrom(src, 'fs_occluder').has(shade)).toBe(true);
+  });
+
+  it('line_occluder writes r > 0.5 constant instead of screenUV.x', () => {
+    const lineBody = body(stripComments(typeModules[RenderPrimitiveType.Line]), 'line_occluder');
+    expect(lineBody).not.toContain('in.screenUV');
+    expect(lineBody).toContain('vec4f(1.0, 0.0, 0.0, 1.0)');
   });
 });

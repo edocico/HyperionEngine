@@ -15,7 +15,7 @@ export function generateAssetCode(entries: TextureEntry[]): string {
 
   for (const entry of sorted) {
     lines.push(
-      `  ${entry.name}: { path: '${entry.path}', width: ${entry.width}, height: ${entry.height}, compressed: ${entry.compressed} },`,
+      `  ${entry.name}: { path: ${JSON.stringify(entry.path)}, width: ${entry.width}, height: ${entry.height}, compressed: ${entry.compressed} },`,
     );
   }
 

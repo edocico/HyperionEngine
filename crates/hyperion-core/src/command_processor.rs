@@ -314,6 +314,8 @@ pub fn apply_core_command(cmd: &Command, store: &mut HyperionStore) {
         | CommandType::ApplyForce
         | CommandType::ApplyImpulse
         | CommandType::ApplyTorque
+        | CommandType::ResetForces
+        | CommandType::AddTorque
         | CommandType::SetColliderSensor
         | CommandType::SetColliderDensity
         | CommandType::SetColliderRestitution

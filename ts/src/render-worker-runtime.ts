@@ -9,13 +9,15 @@ import type { BloomConfig } from './render/passes/bloom-pass';
 import type { AcquiredWebGpuDevice, Renderer } from './renderer';
 import {
   collectDebugProbeTransferables,
+  type RemoteTextureStateSnapshot,
   type RenderOutlineOptions,
   type RenderWorkerInMessage,
   type RenderWorkerOutMessage,
+  type TiledTextureBitmapData,
 } from './render-worker-protocol';
 import { HEARTBEAT_W2_OFFSET } from './ring-buffer';
-import { snapshotTextureState } from './texture-manager';
-import type { PostProcessingOptions, TextureInfo } from './types';
+import { snapshotTextureState, takeFetchedErrorBytes } from './texture-manager';
+import type { PostProcessingOptions, TextureHandle, TextureInfo } from './types';
 import { collectRecyclableWorkerBuffers, type WorkerRenderState } from './worker-render-state';
 
 export type { RenderWorkerInMessage, RenderWorkerOutMessage };
@@ -31,6 +33,7 @@ export interface RenderWorkerRuntimeDeps {
     maxEntities?: number,
   ) => Promise<Renderer>;
   readonly requestFrame?: (cb: FrameRequestCallback) => number;
+  readonly cancelFrame?: (id: number) => void;
 }
 
 function clampExtent(n: number): number {
@@ -42,7 +45,20 @@ function updateOrtho(camera: Camera, width: number, height: number): void {
   camera.setOrthographic(20 * aspect, 20, -1, 1000);
 }
 
-const BITMAP_FALLBACK_RE = /createImageBitmap|ImageBitmap|decode|not defined|not supported/i;
+const KTX2_URL_RE = /\.ktx2(?:[?#]|$)/i;
+const BITMAP_FALLBACK_RE = /^(?!.*\b(?:ktx2|basis|vkformat))[\s\S]*(?:createImageBitmap|ImageBitmap|decode|not defined|not supported)/i;
+
+function closeIncomingBitmap(bitmap: ImageBitmap | undefined): void {
+  if (!bitmap) return;
+  try { bitmap.close(); } catch {}
+}
+
+function closeIncomingTiledBitmaps(tiledBitmaps: TiledTextureBitmapData | undefined): void {
+  if (!tiledBitmaps) return;
+  for (const tile of tiledBitmaps.tiles) {
+    closeIncomingBitmap(tile.bitmap);
+  }
+}
 
 /**
  * Pure message & RAF loop runtime backing `render-worker.ts` and headless tests.
@@ -51,6 +67,13 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
   onMessage(msg: RenderWorkerInMessage): Promise<void>;
 } {
   const scheduleFrame = deps.requestFrame ?? ((cb) => requestAnimationFrame(cb));
+  const cancelScheduledFrame: (id: number) => void =
+    deps.cancelFrame
+    ?? (deps.requestFrame
+      ? () => {}
+      : (id) => {
+          if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(id);
+        });
   const fallbackCamera = new Camera();
   const remoteCamera = { viewProjection: new Float32Array(16) };
   let hasRemoteCamera = false;
@@ -85,21 +108,57 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
   let lastReportedSampleCount = -1;
   let lastFrameTimeMs: number | null = null;
   let deviceLost = false;
+  let paused = false;
+  let shutDown = false;
   let loopStarted = false;
+  let pendingRafId: number | null = null;
+  let rafToken = 0;
+  let activeEcsPort: MessagePort | null = null;
   let lastReportedGpuBytes = -1;
   let uncapturedHandler: ((ev: Event) => void) | null = null;
+  let lastEmittedTextureStateSeq = 0;
+  let lastClientSeq = 0;
   const inFlightProbes = new Map<string, (reason: string) => void>();
   let queue: Promise<void> = Promise.resolve();
 
+  function stopLoop(): void {
+    rafToken++;
+    if (pendingRafId !== null) {
+      cancelScheduledFrame(pendingRafId);
+      pendingRafId = null;
+    }
+  }
+
+  function scheduleNextFrame(): void {
+    if (deviceLost || paused || shutDown || pendingRafId !== null) return;
+    const token = ++rafToken;
+    pendingRafId = scheduleFrame((now) => {
+      if (token !== rafToken) return;
+      pendingRafId = null;
+      renderFrame(now);
+    });
+  }
+
   function activeCamera(): { viewProjection: Float32Array } {
     return hasRemoteCamera ? remoteCamera : fallbackCamera;
+  }
+
+  function buildTextureSnapshot(tm: NonNullable<Renderer['textureManager']>): RemoteTextureStateSnapshot {
+    const snap = snapshotTextureState(tm);
+    const stateSeq = Math.max(snap.stateSeq ?? 0, lastEmittedTextureStateSeq + 1);
+    lastEmittedTextureStateSeq = stateSeq;
+    return {
+      ...snap,
+      stateSeq,
+      ackSeq: lastClientSeq,
+    };
   }
 
   function emitTextureState(): void {
     if (!renderer?.textureManager) return;
     deps.post({
       type: 'texture-state',
-      ...snapshotTextureState(renderer.textureManager),
+      ...buildTextureSnapshot(renderer.textureManager),
     });
   }
 
@@ -123,33 +182,82 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
     }
   }
 
+  function retireOverlayPass<T extends DebugLinePass | BoundsVisualizerPass>(
+    pass: T | null,
+    passName: string,
+  ): null {
+    if (pass) {
+      if (typeof renderer?.removePass === 'function') {
+        renderer.removePass(passName);
+      }
+      pass.destroy();
+    }
+    return null;
+  }
+
+  function syncOverlayPass<T extends DebugLinePass | BoundsVisualizerPass>(
+    enabled: boolean,
+    current: T | null,
+    passName: string,
+    create: () => T,
+  ): T | null {
+    if (!renderer) return current;
+    if (enabled) {
+      let pass = current;
+      if (!pass && typeof renderer.addPass === 'function') {
+        pass = create();
+        pass.setEnabled(true);
+        renderer.addPass(pass);
+      }
+      pass?.setEnabled(true);
+      return pass;
+    }
+    return retireOverlayPass(current, passName);
+  }
+
   function syncDebugOverlays(): void {
     if (!renderer) return;
-    if (physicsDebugEnabled) {
-      if (!physicsDebugPass && typeof renderer.addPass === 'function') {
-        physicsDebugPass = new DebugLinePass(physicsDebugMaxLines);
-        physicsDebugPass.setEnabled(true);
-        renderer.addPass(physicsDebugPass);
-      }
-      physicsDebugPass?.setEnabled(true);
-    } else if (physicsDebugPass) {
-      physicsDebugPass.setEnabled(false);
-    }
+    physicsDebugPass = syncOverlayPass(
+      physicsDebugEnabled,
+      physicsDebugPass,
+      'physics-debug',
+      () => new DebugLinePass(physicsDebugMaxLines),
+    );
+    boundsVisualizerPass = syncOverlayPass(
+      boundsVisualizerEnabled,
+      boundsVisualizerPass,
+      'bounds-visualizer',
+      () => new BoundsVisualizerPass(boundsVisualizerMaxEntities),
+    );
+  }
 
-    if (boundsVisualizerEnabled) {
-      if (!boundsVisualizerPass && typeof renderer.addPass === 'function') {
-        boundsVisualizerPass = new BoundsVisualizerPass(boundsVisualizerMaxEntities);
-        boundsVisualizerPass.setEnabled(true);
-        renderer.addPass(boundsVisualizerPass);
-      }
-      boundsVisualizerPass?.setEnabled(true);
-    } else if (boundsVisualizerPass) {
-      boundsVisualizerPass.setEnabled(false);
+  function drawFrame(dt: number): void {
+    if (!renderer || !shadow.hasReceivedFrame) return;
+    const state = shadow.toGPURenderState();
+    if (boundsVisualizerEnabled && boundsVisualizerPass) {
+      boundsVisualizerPass.generateFromBounds(state.bounds, state.entityCount, state.renderMeta);
     }
+    let patchedImmediate = false;
+    if (state.entityIds && immediateState.count > 0) {
+      patchedImmediate = immediateState.patchAndCapture(
+        state.transforms,
+        state.bounds,
+        state.entityIds,
+        state.entityCount,
+      );
+    }
+    const forceFull = patchedImmediate || hadImmediateOverrides;
+    hadImmediateOverrides = patchedImmediate;
+    renderer.render(state, activeCamera(), dt, forceFull);
+    if (patchedImmediate) {
+      immediateState.restore(state.transforms, state.bounds);
+    }
+    reportGpuBytesIfChanged();
+    reportGpuTimingsIfUpdated();
   }
 
   function renderFrame(now = 0): void {
-    if (deviceLost) return;
+    if (deviceLost || paused || shutDown) return;
     if (heartbeatHeader) {
       Atomics.add(heartbeatHeader, HEARTBEAT_W2_OFFSET, 1);
     }
@@ -157,30 +265,8 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
     lastFrameTimeMs = now;
     const dt = Number.isFinite(rawDt) ? Math.min(0.1, Math.max(0, rawDt)) : 1 / 60;
 
-    if (renderer && shadow.hasReceivedFrame) {
-      const state = shadow.toGPURenderState();
-      if (boundsVisualizerEnabled && boundsVisualizerPass) {
-        boundsVisualizerPass.generateFromBounds(state.bounds, state.entityCount);
-      }
-      let patchedImmediate = false;
-      if (state.entityIds && immediateState.count > 0) {
-        patchedImmediate = immediateState.patchAndCapture(
-          state.transforms,
-          state.bounds,
-          state.entityIds,
-          state.entityCount,
-        );
-      }
-      const forceFull = patchedImmediate || hadImmediateOverrides;
-      hadImmediateOverrides = patchedImmediate;
-      renderer.render(state, activeCamera(), dt, forceFull);
-      if (patchedImmediate) {
-        immediateState.restore(state.transforms, state.bounds);
-      }
-      reportGpuBytesIfChanged();
-      reportGpuTimingsIfUpdated();
-    }
-    scheduleFrame(renderFrame);
+    drawFrame(dt);
+    scheduleNextFrame();
   }
 
   function applySelectionOp(op: 'select' | 'deselect' | 'clear', entityId?: number): void {
@@ -193,19 +279,40 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
     else if (op === 'clear') renderer.selectionManager.clear();
   }
 
+  function postBitmapFallbackError(
+    type: 'texture-result' | 'tiled-texture-result',
+    requestId: number,
+    err: unknown,
+    alreadyHadBitmaps: boolean,
+  ): void {
+    const message = err instanceof Error ? err.message : String(err);
+    const retry = !alreadyHadBitmaps && BITMAP_FALLBACK_RE.test(message);
+    const bytes = retry ? takeFetchedErrorBytes(err) : undefined;
+    const outMsg: RenderWorkerOutMessage = {
+      type,
+      requestId,
+      ok: false,
+      error: message,
+      ...(retry ? { retryWithMainThreadBitmap: true, ...(bytes ? { bytes } : {}) } : {}),
+    };
+    if (bytes) deps.post(outMsg, [bytes]);
+    else deps.post(outMsg);
+  }
+
   async function handleLoadTexture(msg: Extract<RenderWorkerInMessage, { type: 'load-texture' }>): Promise<void> {
-    if (!renderer) await queue.catch(() => {});
-    if (deviceLost || !renderer?.textureManager) {
+    if (!renderer && !shutDown) await queue.catch(() => {});
+    if (shutDown || deviceLost || !renderer?.textureManager) {
+      closeIncomingBitmap(msg.bitmap);
       deps.post({
         type: 'texture-result',
         requestId: msg.requestId,
         ok: false,
-        error: deviceLost ? 'Device lost' : 'Renderer unavailable',
+        error: shutDown ? 'Renderer shut down' : (deviceLost ? 'Device lost' : 'Renderer unavailable'),
       });
       return;
     }
 
-    if (!msg.bitmap && typeof createImageBitmap !== 'function') {
+    if (!msg.bitmap && typeof createImageBitmap !== 'function' && !KTX2_URL_RE.test(msg.url)) {
       deps.post({
         type: 'texture-result',
         requestId: msg.requestId,
@@ -218,9 +325,26 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
 
     try {
       const tm = renderer.textureManager;
-      const handle = msg.bitmap
-        ? await tm.loadTextureFromBitmap(msg.url, msg.bitmap, msg.tierOrOpts)
-        : await tm.loadTexture(msg.url, msg.tierOrOpts);
+      let handle: TextureHandle;
+      if (msg.bitmap) {
+        if (
+          msg.origWidth !== undefined
+          && msg.origHeight !== undefined
+          && typeof tm.loadTextureFromPreSizedBitmap === 'function'
+        ) {
+          handle = await tm.loadTextureFromPreSizedBitmap(
+            msg.url,
+            msg.bitmap,
+            msg.tierOrOpts,
+            msg.origWidth,
+            msg.origHeight,
+          );
+        } else {
+          handle = await tm.loadTextureFromBitmap(msg.url, msg.bitmap, msg.tierOrOpts);
+        }
+      } else {
+        handle = await tm.loadTexture(msg.url, msg.tierOrOpts);
+      }
       const info = tm.getTextureInfo(handle);
       deps.post({
         type: 'texture-result',
@@ -228,37 +352,41 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
         ok: true,
         handle,
         info,
-        ...snapshotTextureState(tm),
+        ...buildTextureSnapshot(tm),
       });
     } catch (err) {
-      if (msg.bitmap) {
-        try { msg.bitmap.close(); } catch {}
-      }
-      const message = err instanceof Error ? err.message : String(err);
-      deps.post({
-        type: 'texture-result',
-        requestId: msg.requestId,
-        ok: false,
-        error: message,
-        ...(!msg.bitmap && BITMAP_FALLBACK_RE.test(message) ? { retryWithMainThreadBitmap: true } : {}),
-      });
+      closeIncomingBitmap(msg.bitmap);
+      postBitmapFallbackError('texture-result', msg.requestId, err, Boolean(msg.bitmap));
     }
   }
 
   async function handleLoadTiledTexture(msg: Extract<RenderWorkerInMessage, { type: 'load-tiled-texture' }>): Promise<void> {
-    if (!renderer) await queue.catch(() => {});
-    if (deviceLost || !renderer?.textureManager) {
+    if (!renderer && !shutDown) await queue.catch(() => {});
+    if (shutDown || deviceLost || !renderer?.textureManager) {
+      closeIncomingTiledBitmaps(msg.tiledBitmaps);
       deps.post({
         type: 'tiled-texture-result',
         requestId: msg.requestId,
         ok: false,
-        error: deviceLost ? 'Device lost' : 'Renderer unavailable',
+        error: shutDown ? 'Renderer shut down' : (deviceLost ? 'Device lost' : 'Renderer unavailable'),
+      });
+      return;
+    }
+    if (!msg.tiledBitmaps && typeof createImageBitmap !== 'function') {
+      deps.post({
+        type: 'tiled-texture-result',
+        requestId: msg.requestId,
+        ok: false,
+        error: 'createImageBitmap is unavailable in worker',
+        retryWithMainThreadBitmap: true,
       });
       return;
     }
     try {
       const tm = renderer.textureManager;
-      const tiled = await tm.loadTiledTexture(msg.url, msg.opts);
+      const tiled = msg.tiledBitmaps
+        ? await tm.loadTiledTextureFromBitmaps(msg.url, msg.tiledBitmaps, msg.opts)
+        : await tm.loadTiledTexture(msg.url, msg.opts);
       const tileInfos: TextureInfo[] = [];
       for (const tile of tiled.tiles) {
         const info = tm.getTextureInfo(tile.handle);
@@ -275,15 +403,11 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
         tileSize: tiled.tileSize,
         tiles: tiled.tiles,
         tileInfos,
-        ...snapshotTextureState(tm),
+        ...buildTextureSnapshot(tm),
       });
     } catch (err) {
-      deps.post({
-        type: 'tiled-texture-result',
-        requestId: msg.requestId,
-        ok: false,
-        error: err instanceof Error ? err.message : String(err),
-      });
+      closeIncomingTiledBitmaps(msg.tiledBitmaps);
+      postBitmapFallbackError('tiled-texture-result', msg.requestId, err, Boolean(msg.tiledBitmaps));
     }
   }
 
@@ -293,7 +417,7 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
       | Extract<RenderWorkerInMessage, { type: 'debug-probe-transforms' }>
       | Extract<RenderWorkerInMessage, { type: 'debug-probe-sort' }>,
   ): Promise<void> {
-    if (!renderer) await queue.catch(() => {});
+    if (!renderer && !shutDown) await queue.catch(() => {});
     const replyError = (error: string) => {
       if (msg.type === 'debug-probe-pixels') {
         deps.post({ type: 'debug-probe-pixels-result', requestId: msg.requestId, ok: false, error });
@@ -304,8 +428,8 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
       }
     };
 
-    if (deviceLost) {
-      replyError('Device lost');
+    if (shutDown || deviceLost) {
+      replyError(shutDown ? 'Renderer shut down' : 'Device lost');
       return;
     }
 
@@ -354,12 +478,20 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
   const handleLifecycleMessage = async (msg: RenderWorkerInMessage): Promise<void> => {
     switch (msg.type) {
       case 'prepare': {
+        if (shutDown) break;
         try {
-          preAcquired = await deps.acquireDevice(msg.powerPreference);
+          const acquired = await deps.acquireDevice(msg.powerPreference);
+          if (shutDown) {
+            try { acquired.device.destroy(); } catch {}
+            break;
+          }
+          preAcquired = acquired;
           deps.post({ type: 'prepared' });
         } catch (e) {
           preAcquired = undefined;
-          deps.post({ type: 'error', error: String(e) });
+          if (!shutDown) {
+            deps.post({ type: 'error', error: String(e) });
+          }
         }
         break;
       }
@@ -367,6 +499,10 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
       case 'attach-canvas': {
         const acquired = preAcquired;
         preAcquired = undefined;
+        if (shutDown) {
+          try { acquired?.device.destroy(); } catch {}
+          break;
+        }
         try {
           offscreenCanvas = msg.canvas;
           const width = clampExtent(pendingResize?.width ?? msg.width);
@@ -376,8 +512,9 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
           heartbeatHeader = msg.commandBuffer ? new Int32Array(msg.commandBuffer, 0, 8) : null;
 
           const onLost = (reason: string) => {
-            if (deviceLost) return;
+            if (deviceLost || shutDown) return;
             deviceLost = true;
+            stopLoop();
             if (uncapturedHandler) {
               try { renderer?.device?.removeEventListener?.('uncapturederror', uncapturedHandler); } catch {}
               uncapturedHandler = null;
@@ -388,9 +525,14 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
             }
             deps.post({ type: 'device-lost', reason });
           };
-          renderer = msg.maxEntities !== undefined
+          const createdRenderer = msg.maxEntities !== undefined
             ? await deps.createRenderer(offscreenCanvas, onLost, msg.scatterThreshold, acquired, msg.maxEntities)
             : await deps.createRenderer(offscreenCanvas, onLost, msg.scatterThreshold, acquired);
+          if (shutDown) {
+            try { createdRenderer.destroy(); } catch {}
+            break;
+          }
+          renderer = createdRenderer;
 
           if (renderer.device && typeof renderer.device.addEventListener === 'function') {
             uncapturedHandler = (event: Event) => {
@@ -441,7 +583,9 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
           const finalHeight = pendingResize?.height ?? height;
           updateOrtho(fallbackCamera, finalWidth, finalHeight);
 
+          activeEcsPort = msg.ecsPort;
           msg.ecsPort.onmessage = (e: MessageEvent) => {
+            if (shutDown) return;
             if (e.data && 'renderState' in e.data && e.data.renderState) {
               const rs = e.data.renderState as WorkerRenderState;
               shadow.applyWorkerState(rs, rs.tickCount ?? 0);
@@ -449,12 +593,14 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
               if (recyclable.length > 0 && typeof msg.ecsPort.postMessage === 'function') {
                 msg.ecsPort.postMessage({ type: 'recycle', buffers: recyclable }, recyclable);
               }
+            } else if (e.data && e.data.type === 'compact-shadow') {
+              shadow.compact(e.data.liveCount, e.data.aggressive === true);
             }
           };
 
           if (!loopStarted) {
             loopStarted = true;
-            scheduleFrame(renderFrame);
+            scheduleNextFrame();
           }
 
           const readyExtra: Partial<Extract<RenderWorkerOutMessage, { type: 'ready' }>> = {};
@@ -466,13 +612,15 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
             (readyExtra as { gpuProfilingSupported?: boolean }).gpuProfilingSupported = renderer.gpuProfilingSupported;
           }
           if (renderer.textureManager) {
-            const snap = snapshotTextureState(renderer.textureManager);
+            const snap = buildTextureSnapshot(renderer.textureManager);
             Object.assign(readyExtra, snap);
           }
           deps.post({ type: 'ready', ...readyExtra });
         } catch (e) {
           try { acquired?.device.destroy(); } catch {}
-          deps.post({ type: 'error', error: String(e) });
+          if (!shutDown) {
+            deps.post({ type: 'error', error: String(e) });
+          }
         }
         break;
       }
@@ -483,6 +631,7 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
 
   return {
     onMessage(msg: RenderWorkerInMessage): Promise<void> {
+      if (shutDown) return Promise.resolve();
       switch (msg.type) {
         case 'prepare':
         case 'attach-canvas': {
@@ -499,6 +648,10 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
             offscreenCanvas.height = h;
           }
           updateOrtho(fallbackCamera, msg.width, msg.height);
+          // Repaint once with dt = 0 while paused because resizing clears the swapchain.
+          if (paused && !deviceLost && !shutDown && renderer && shadow.hasReceivedFrame) {
+            drawFrame(0);
+          }
           return Promise.resolve();
         }
         case 'camera-update': {
@@ -535,6 +688,9 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
         case 'load-texture':
           return handleLoadTexture(msg);
         case 'unload-texture': {
+          if (msg.clientSeq !== undefined && msg.clientSeq > lastClientSeq) {
+            lastClientSeq = msg.clientSeq;
+          }
           if (renderer?.textureManager?.unloadTexture(msg.handle)) {
             emitTextureState();
           }
@@ -543,6 +699,9 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
         case 'load-tiled-texture':
           return handleLoadTiledTexture(msg);
         case 'unload-tiled-texture': {
+          if (msg.clientSeq !== undefined && msg.clientSeq > lastClientSeq) {
+            lastClientSeq = msg.clientSeq;
+          }
           if (renderer?.textureManager) {
             for (const h of msg.handles) renderer.textureManager.unloadTexture(h);
             emitTextureState();
@@ -550,6 +709,9 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
           return Promise.resolve();
         }
         case 'compact-textures': {
+          if (msg.clientSeq !== undefined && msg.clientSeq > lastClientSeq) {
+            lastClientSeq = msg.clientSeq;
+          }
           if (renderer?.textureManager) {
             renderer.textureManager.shrinkUnusedTiers();
             emitTextureState();
@@ -611,13 +773,63 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
           return handleProbe(msg);
         case 'set-debug-overlay': {
           if (msg.overlay === 'physics-debug') {
+            if (msg.enabled && msg.maxItems !== undefined && msg.maxItems !== physicsDebugMaxLines) {
+              physicsDebugPass = retireOverlayPass(physicsDebugPass, 'physics-debug');
+            }
             physicsDebugEnabled = msg.enabled;
             if (msg.maxItems !== undefined) physicsDebugMaxLines = msg.maxItems;
           } else {
+            if (msg.enabled && msg.maxItems !== undefined && msg.maxItems !== boundsVisualizerMaxEntities) {
+              boundsVisualizerPass = retireOverlayPass(boundsVisualizerPass, 'bounds-visualizer');
+            }
             boundsVisualizerEnabled = msg.enabled;
             if (msg.maxItems !== undefined) boundsVisualizerMaxEntities = msg.maxItems;
           }
           syncDebugOverlays();
+          return Promise.resolve();
+        }
+        case 'set-paused': {
+          if (msg.paused === paused) return Promise.resolve();
+          paused = msg.paused;
+          if (paused) {
+            lastFrameTimeMs = null;
+            stopLoop();
+          } else if (loopStarted) {
+            scheduleNextFrame();
+          }
+          return Promise.resolve();
+        }
+        case 'shutdown': {
+          shutDown = true;
+          stopLoop();
+          if (activeEcsPort) {
+            activeEcsPort.onmessage = null;
+            activeEcsPort = null;
+          }
+          if (uncapturedHandler) {
+            try { renderer?.device?.removeEventListener?.('uncapturederror', uncapturedHandler); } catch {}
+            uncapturedHandler = null;
+          }
+          for (const [k, rejectProbe] of Array.from(inFlightProbes.entries())) {
+            inFlightProbes.delete(k);
+            rejectProbe('Renderer shut down');
+          }
+          physicsDebugPass = retireOverlayPass(physicsDebugPass, 'physics-debug');
+          boundsVisualizerPass = retireOverlayPass(boundsVisualizerPass, 'bounds-visualizer');
+          pendingParticles.clear();
+          remoteToLocalParticles.clear();
+          pendingSelectionOps.length = 0;
+          immediateState.clearAll();
+          shadow.reset();
+          if (preAcquired) {
+            try { preAcquired.device.destroy(); } catch {}
+            preAcquired = undefined;
+          }
+          if (renderer) {
+            const r = renderer;
+            renderer = null;
+            try { r.destroy(); } catch {}
+          }
           return Promise.resolve();
         }
       }

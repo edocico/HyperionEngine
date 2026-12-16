@@ -11,9 +11,19 @@ export type PointerMoveCallback = (x: number, y: number) => void;
 export type ScrollCallback = (deltaX: number, deltaY: number) => void;
 export type Unsubscribe = () => void;
 
+export interface AttachOptions {
+  /** Focus an HTMLElement target immediately on attach. Defaults to false. */
+  autoFocus?: boolean;
+  /** Call preventDefault() on wheel events. Defaults to true. */
+  preventWheelDefault?: boolean;
+  /** Maximum pointer travel in CSS px between down and up to count as a click. Defaults to 6. */
+  clickDragThresholdPx?: number;
+}
+
 export class InputManager {
   private readonly keysDown = new Set<string>();
   private readonly buttonsDown = new Set<number>();
+  private readonly pointerDownOrigin = new Map<number, [number, number]>();
   private _pointerX = 0;
   private _pointerY = 0;
   private _scrollDeltaX = 0;
@@ -27,12 +37,21 @@ export class InputManager {
 
   // DOM attachment state
   private attachedTarget: EventTarget | null = null;
+  private attachedWindow: EventTarget | null = null;
+  private attachedDocument: EventTarget | null = null;
+  private addedTabIndex = false;
+  private preventWheelDefault = true;
+  private clickDragThresholdPx = 6;
   private readonly boundHandlers = {
     keydown: (e: Event) => this.onDomKeyDown(e),
     keyup: (e: Event) => this.onDomKeyUp(e),
     pointermove: (e: Event) => this.onDomPointerMove(e),
     pointerdown: (e: Event) => this.onDomPointerDown(e),
     pointerup: (e: Event) => this.onDomPointerUp(e),
+    pointercancel: () => this.clearHeldInputs(),
+    pointerleave: () => this.clearHeldInputs(),
+    blur: () => this.clearHeldInputs(),
+    visibilitychange: () => this.onDomVisibilityChange(),
     wheel: (e: Event) => this.onDomWheel(e),
   };
 
@@ -83,15 +102,21 @@ export class InputManager {
   /** Record a pointer button press. */
   handlePointerDown(button: number, x: number, y: number): void {
     this.buttonsDown.add(button);
+    this.pointerDownOrigin.set(button, [x, y]);
     this._pointerX = x;
     this._pointerY = y;
   }
 
-  /** Record a pointer button release. Fires click callbacks. */
+  /** Record a pointer button release. Fires click callbacks when matched and within drag threshold. */
   handlePointerUp(button: number, x: number, y: number): void {
     this.buttonsDown.delete(button);
+    const origin = this.pointerDownOrigin.get(button);
+    this.pointerDownOrigin.delete(button);
     this._pointerX = x;
     this._pointerY = y;
+    if (!origin) return;
+    const [ox, oy] = origin;
+    if (Math.hypot(x - ox, y - oy) > this.clickDragThresholdPx) return;
     for (const fn of this.clickCallbacks) {
       fn(button, x, y);
     }
@@ -124,6 +149,13 @@ export class InputManager {
   resetFrame(): void {
     this._scrollDeltaX = 0;
     this._scrollDeltaY = 0;
+  }
+
+  /** Clear all held keys, pointer buttons, and pending click origins. */
+  clearHeldInputs(): void {
+    this.keysDown.clear();
+    this.buttonsDown.clear();
+    this.pointerDownOrigin.clear();
   }
 
   // ── Callback registration ─────────────────────────────────────────
@@ -186,20 +218,25 @@ export class InputManager {
    * Attach DOM event listeners to the given target (typically a canvas or document).
    * Only one target may be attached at a time; calling attach again detaches the previous.
    */
-  attach(target: EventTarget): void {
+  attach(target: EventTarget, options?: AttachOptions): void {
     if (this.attachedTarget) {
       this.detach();
     }
     this.attachedTarget = target;
+    this.preventWheelDefault = options?.preventWheelDefault ?? true;
+    this.clickDragThresholdPx = options?.clickDragThresholdPx ?? 6;
+    const autoFocus = options?.autoFocus ?? false;
 
     // Ensure the target is focusable so it receives keyboard events.
     // Elements like <canvas> are not focusable by default.
     if (typeof HTMLElement !== 'undefined' && target instanceof HTMLElement) {
       if (!target.hasAttribute('tabindex')) {
         target.setAttribute('tabindex', '0');
+        this.addedTabIndex = true;
       }
-      target.style.outline = 'none';
-      target.focus();
+      if (autoFocus) {
+        target.focus();
+      }
     }
 
     target.addEventListener('keydown', this.boundHandlers.keydown);
@@ -207,10 +244,24 @@ export class InputManager {
     target.addEventListener('pointermove', this.boundHandlers.pointermove);
     target.addEventListener('pointerdown', this.boundHandlers.pointerdown);
     target.addEventListener('pointerup', this.boundHandlers.pointerup);
-    target.addEventListener('wheel', this.boundHandlers.wheel, { passive: false });
+    target.addEventListener('pointercancel', this.boundHandlers.pointercancel);
+    target.addEventListener('pointerleave', this.boundHandlers.pointerleave);
+    target.addEventListener('blur', this.boundHandlers.blur);
+    target.addEventListener('wheel', this.boundHandlers.wheel, {
+      passive: !this.preventWheelDefault,
+    });
+
+    if (typeof window !== 'undefined' && window !== target) {
+      this.attachedWindow = window;
+      window.addEventListener('blur', this.boundHandlers.blur);
+    }
+    if (typeof document !== 'undefined') {
+      this.attachedDocument = document;
+      document.addEventListener('visibilitychange', this.boundHandlers.visibilitychange);
+    }
   }
 
-  /** Remove all DOM event listeners from the attached target. */
+  /** Remove all DOM event listeners from the attached target and restore modified attributes. */
   detach(): void {
     const target = this.attachedTarget;
     if (!target) return;
@@ -219,15 +270,39 @@ export class InputManager {
     target.removeEventListener('pointermove', this.boundHandlers.pointermove);
     target.removeEventListener('pointerdown', this.boundHandlers.pointerdown);
     target.removeEventListener('pointerup', this.boundHandlers.pointerup);
+    target.removeEventListener('pointercancel', this.boundHandlers.pointercancel);
+    target.removeEventListener('pointerleave', this.boundHandlers.pointerleave);
+    target.removeEventListener('blur', this.boundHandlers.blur);
     target.removeEventListener('wheel', this.boundHandlers.wheel);
+
+    if (this.attachedWindow) {
+      this.attachedWindow.removeEventListener('blur', this.boundHandlers.blur);
+      this.attachedWindow = null;
+    }
+    if (this.attachedDocument) {
+      this.attachedDocument.removeEventListener('visibilitychange', this.boundHandlers.visibilitychange);
+      this.attachedDocument = null;
+    }
+    if (
+      this.addedTabIndex &&
+      typeof HTMLElement !== 'undefined' &&
+      target instanceof HTMLElement &&
+      typeof target.removeAttribute === 'function'
+    ) {
+      target.removeAttribute('tabindex');
+    }
+
+    this.addedTabIndex = false;
+    this.preventWheelDefault = true;
+    this.clickDragThresholdPx = 6;
     this.attachedTarget = null;
+    this.clearHeldInputs();
   }
 
   /** Detach from DOM, clear all state, and remove all callbacks. */
   destroy(): void {
     this.detach();
-    this.keysDown.clear();
-    this.buttonsDown.clear();
+    this.clearHeldInputs();
     this._pointerX = 0;
     this._pointerY = 0;
     this._scrollDeltaX = 0;
@@ -239,6 +314,7 @@ export class InputManager {
 
   private onDomKeyDown(e: Event): void {
     const ke = e as KeyboardEvent;
+    if (ke.repeat) return;
     this.handleKeyDown(ke.code);
   }
 
@@ -266,12 +342,22 @@ export class InputManager {
     this.handlePointerUp(pe.button, pe.offsetX, pe.offsetY);
   }
 
+  private onDomVisibilityChange(): void {
+    if (
+      typeof document !== 'undefined' &&
+      (document.visibilityState === 'hidden' || document.hidden === true)
+    ) {
+      this.clearHeldInputs();
+    }
+  }
+
   private onDomWheel(e: Event): void {
     const we = e as WheelEvent;
-    if (typeof we.preventDefault === 'function') {
+    if (this.preventWheelDefault && typeof we.preventDefault === 'function') {
       we.preventDefault();
     }
-    this.handleScroll(we.deltaX, we.deltaY);
+    const scale = we.deltaMode === 1 ? 16 : we.deltaMode === 2 ? 800 : 1;
+    this.handleScroll(we.deltaX * scale, we.deltaY * scale);
   }
 
   // ── Internal: callback dispatch ───────────────────────────────────

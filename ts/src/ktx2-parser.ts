@@ -14,6 +14,7 @@ export interface KTX2Container {
   supercompressionScheme: number;
   levels: Array<{ offset: number; length: number }>;
   data: ArrayBuffer;
+  orientation?: string;
 }
 
 /** Well-known Vulkan format values used by KTX2. */
@@ -29,10 +30,46 @@ export const VK_FORMAT = {
 
 const HEADER_SIZE = 80;
 const LEVEL_INDEX_ENTRY_SIZE = 24;
+const textDecoder = new TextDecoder('utf-8');
+
+/** Parse `KTXorientation` from the KTX2 Key/Value Data section if present. */
+function parseKVDOrientation(
+  buffer: ArrayBuffer,
+  view: DataView,
+  kvdByteOffset: number,
+  kvdByteLength: number,
+): string | undefined {
+  if (kvdByteLength === 0) return undefined;
+  if (kvdByteOffset < HEADER_SIZE || kvdByteOffset + kvdByteLength > buffer.byteLength) {
+    throw new Error('Invalid KTX2: key/value data extends past buffer bounds');
+  }
+
+  let pos = kvdByteOffset;
+  const kvdEnd = kvdByteOffset + kvdByteLength;
+  while (pos + 4 <= kvdEnd) {
+    const entryLength = view.getUint32(pos, true);
+    if (entryLength === 0 || pos + 4 + entryLength > kvdEnd) break;
+    const entryBytes = new Uint8Array(buffer, pos + 4, entryLength);
+    const nulIdx = entryBytes.indexOf(0);
+    if (nulIdx > 0) {
+      const key = textDecoder.decode(entryBytes.subarray(0, nulIdx));
+      if (key === 'KTXorientation') {
+        const rawVal = entryBytes.subarray(nulIdx + 1);
+        const valEnd = rawVal.indexOf(0);
+        const valSlice = valEnd >= 0 ? rawVal.subarray(0, valEnd) : rawVal;
+        return textDecoder.decode(valSlice);
+      }
+    }
+    // Each KVD entry is padded to a 4-byte boundary.
+    pos += 4 + Math.ceil(entryLength / 4) * 4;
+  }
+  return undefined;
+}
 
 /**
  * Parse a KTX2 file from an ArrayBuffer.
- * Extracts header fields and level index; does NOT decompress or transcode.
+ * Extracts header fields, level index, and optional KTXorientation;
+ * validates 2D single-layer single-face geometry; does NOT decompress or transcode.
  */
 export function parseKTX2(buffer: ArrayBuffer): KTX2Container {
   if (buffer.byteLength < HEADER_SIZE) {
@@ -50,9 +87,23 @@ export function parseKTX2(buffer: ArrayBuffer): KTX2Container {
   const vkFormat = view.getUint32(12, true);
   const pixelWidth = view.getUint32(20, true);
   const pixelHeight = view.getUint32(24, true);
+  const pixelDepth = view.getUint32(28, true);
+  const layerCount = view.getUint32(32, true);
+  const faceCount = view.getUint32(36, true);
   const levelCount = view.getUint32(40, true);
   const supercompressionScheme = view.getUint32(44, true);
+  const kvdByteOffset = view.getUint32(56, true);
+  const kvdByteLength = view.getUint32(60, true);
 
+  if (pixelDepth !== 0) {
+    throw new Error(`Invalid KTX2: 3D textures (pixelDepth=${pixelDepth}) are not supported`);
+  }
+  if (layerCount > 1) {
+    throw new Error(`Invalid KTX2: texture arrays (layerCount=${layerCount}) are not supported`);
+  }
+  if (faceCount > 1) {
+    throw new Error(`Invalid KTX2: cubemap/multi-face textures (faceCount=${faceCount}) are not supported`);
+  }
   if (levelCount === 0) {
     throw new Error('Invalid KTX2: levelCount must be > 0');
   }
@@ -72,7 +123,27 @@ export function parseKTX2(buffer: ArrayBuffer): KTX2Container {
     levels.push({ offset: byteOffset, length: byteLength });
   }
 
-  return { vkFormat, pixelWidth, pixelHeight, supercompressionScheme, levels, data: buffer };
+  const orientation = parseKVDOrientation(buffer, view, kvdByteOffset, kvdByteLength);
+  if (
+    orientation !== undefined &&
+    (orientation.length >= 2 ? orientation[1] === 'u' : orientation === 'u') &&
+    typeof __DEV__ !== 'undefined' &&
+    __DEV__
+  ) {
+    console.warn(
+      `[Hyperion] KTX2 orientation "${orientation}" is bottom-up; Hyperion expects top-down ('rd') textures`,
+    );
+  }
+
+  return {
+    vkFormat,
+    pixelWidth,
+    pixelHeight,
+    supercompressionScheme,
+    levels,
+    data: buffer,
+    ...(orientation !== undefined ? { orientation } : {}),
+  };
 }
 
 /** Check if the first 12 bytes of an ArrayBuffer are the KTX2 magic. */

@@ -21,10 +21,14 @@ export class AudioManager {
   private registry: SoundRegistry | null = null;
   private engine: PlaybackEngine | null = null;
   private readonly contextFactory: () => AudioContext;
-  private readonly spatialConfig: SpatialConfig;
+  private spatialConfig: SpatialConfig;
   private readonly unlockTarget: EventTarget | null;
   private userSuspended = false;
   private detachUnlock: (() => void) | null = null;
+  private _autoFollowCamera = true;
+  private pendingListenerPos: [number, number] | null = null;
+  private pendingMasterVolume = 1;
+  private pendingMuted = false;
 
   constructor(opts?: AudioManagerOptions) {
     this.contextFactory = opts?.contextFactory ?? (() => new AudioContext());
@@ -39,6 +43,16 @@ export class AudioManager {
 
   get isInitialized(): boolean {
     return this.ctx !== null;
+  }
+
+  /** Whether `Hyperion.tick()` automatically syncs the listener position to the camera. */
+  get autoFollowCamera(): boolean {
+    return this._autoFollowCamera;
+  }
+
+  /** Enable or disable automatic synchronization of the audio listener to the camera in `Hyperion.tick()`. */
+  setAutoListenerFollow(enabled: boolean): void {
+    this._autoFollowCamera = enabled;
   }
 
   /** Current WebAudio context state, or `'uninitialized'` before `init()`. */
@@ -89,10 +103,21 @@ export class AudioManager {
       (data) => this.ctx!.decodeAudioData(data),
       async (url) => {
         const resp = await fetch(url);
+        if (!resp.ok) {
+          throw new Error(`Failed to fetch audio ${url}: ${resp.status}`);
+        }
         return resp.arrayBuffer();
       },
     );
     this.engine = new PlaybackEngine(this.ctx, this.spatialConfig);
+    this.engine.setMasterVolume(this.pendingMasterVolume);
+    if (this.pendingMuted) {
+      this.engine.mute();
+    }
+    if (this.pendingListenerPos) {
+      this.engine.setListenerPosition(this.pendingListenerPos[0], this.pendingListenerPos[1]);
+      this.pendingListenerPos = null;
+    }
     if (this.ctx.state === 'suspended') {
       this.armFirstGestureUnlock();
     }
@@ -138,7 +163,24 @@ export class AudioManager {
     this.engine?.setSoundPosition(id, x, y);
   }
 
+  /** Update spatial audio configuration (pan spread, rolloff, max distance). */
+  setSpatialConfig(partial: Partial<SpatialConfig>): void {
+    this.spatialConfig = { ...this.spatialConfig, ...partial };
+    this.engine?.setSpatialConfig(partial);
+  }
+
   setListenerPosition(x: number, y: number): void {
+    this._autoFollowCamera = false;
+    if (this.engine) {
+      this.engine.setListenerPosition(x, y);
+    } else {
+      this.pendingListenerPos = [x, y];
+    }
+  }
+
+  /** @internal Update listener position from camera auto-follow without disabling `autoFollowCamera`. */
+  _syncListenerPosition(x: number, y: number): void {
+    if (!this._autoFollowCamera) return;
     this.engine?.setListenerPosition(x, y);
   }
 
@@ -160,6 +202,9 @@ export class AudioManager {
   async destroy(): Promise<void> {
     this.clearUnlockListeners();
     this.userSuspended = false;
+    this.pendingListenerPos = null;
+    this.pendingMasterVolume = 1;
+    this.pendingMuted = false;
     if (!this.ctx) return;
     const ctx = this.ctx;
     this.ctx = null;
@@ -171,15 +216,28 @@ export class AudioManager {
   }
 
   setMasterVolume(volume: number): void {
-    this.engine?.setMasterVolume(volume);
+    const clamped = Math.max(0, Math.min(1, volume));
+    if (this.engine) {
+      this.engine.setMasterVolume(clamped);
+    } else {
+      this.pendingMasterVolume = clamped;
+    }
   }
 
   mute(): void {
-    this.engine?.mute();
+    if (this.engine) {
+      this.engine.mute();
+    } else {
+      this.pendingMuted = true;
+    }
   }
 
   unmute(): void {
-    this.engine?.unmute();
+    if (this.engine) {
+      this.engine.unmute();
+    } else {
+      this.pendingMuted = false;
+    }
   }
 
   unload(handle: SoundHandle): void {

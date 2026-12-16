@@ -12,13 +12,24 @@ export interface HyperionAssetsOptions {
   watchMode?: boolean;
 }
 
+function normalizePublicPrefix(textureDir: string): string {
+  const normalized = textureDir
+    .replace(/\\/g, '/')
+    .replace(/^\.\/+/, '')
+    .replace(/^\/+/, '')
+    .replace(/\/+$/, '');
+  const stripped = normalized === 'public' ? '' : normalized.replace(/^public\//, '');
+  return stripped ? `/${stripped}` : '';
+}
+
 function generate(textureDir: string, outputFile: string): void {
   const absTextureDir = resolve(textureDir);
   const absOutput = resolve(outputFile);
 
-  // Extract URL prefix from textureDir (e.g., "public/textures" -> "/textures")
-  const publicPrefix = '/' + textureDir.replace(/^public\//, '');
-  const entries = scanTextures(absTextureDir, publicPrefix);
+  const publicPrefix = normalizePublicPrefix(textureDir);
+  const entries = existsSync(absTextureDir)
+    ? scanTextures(absTextureDir, publicPrefix)
+    : [];
   const code = generateAssetCode(entries);
 
   const outDir = dirname(absOutput);
@@ -86,7 +97,7 @@ export function hyperionVite(options: HyperionViteOptions = {}) {
   const exclude = ['hyperion-engine', ...(options.exclude ?? [])];
   return {
     name: 'hyperion-vite',
-    config() {
+    config(_config?: Record<string, unknown>, env?: { command?: string }) {
       return {
         ...(iso
           ? {
@@ -94,6 +105,9 @@ export function hyperionVite(options: HyperionViteOptions = {}) {
               preview: { headers: { ...COOP_COEP_HEADERS } },
             }
           : {}),
+        define: {
+          __DEV__: JSON.stringify(env?.command === 'serve'),
+        },
         worker: { format: 'es' as const },
         optimizeDeps: { exclude },
       };

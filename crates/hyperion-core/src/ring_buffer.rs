@@ -965,9 +965,24 @@ mod tests {
 
     #[test]
     fn create_segment_collider_protocol_entry_matches_wire_contract() {
-        assert_eq!(MAX_COMMAND_TYPE, 60);
         assert_eq!(CommandType::from_u8(59), Some(CommandType::CreateSegmentCollider));
         assert_eq!(CommandType::CreateSegmentCollider.payload_size(), 16);
         assert_eq!(CommandType::CreateSegmentCollider.message_size(), 21);
+    }
+
+    #[test]
+    fn reset_forces_and_add_torque_protocol_entries_match_wire_contract() {
+        assert_eq!(MAX_COMMAND_TYPE, 62);
+        assert_eq!(CommandType::from_u8(60), Some(CommandType::ResetForces));
+        assert_eq!(CommandType::ResetForces.payload_size(), 0);
+        assert_eq!(CommandType::ResetForces.message_size(), 5);
+        assert!(CommandType::ResetForces.is_physics_only());
+        assert!(!CommandType::ResetForces.is_engine_level());
+
+        assert_eq!(CommandType::from_u8(61), Some(CommandType::AddTorque));
+        assert_eq!(CommandType::AddTorque.payload_size(), 4);
+        assert_eq!(CommandType::AddTorque.message_size(), 9);
+        assert!(CommandType::AddTorque.is_physics_only());
+        assert!(!CommandType::AddTorque.is_engine_level());
     }
 }

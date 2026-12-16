@@ -491,7 +491,18 @@ pub extern "C" fn engine_compact_render_state() {
     // SAFETY: wasm32 is single-threaded; no concurrent access.
     unsafe {
         if let Some(ref mut e) = *addr_of_mut!(ENGINE) {
-            e.store.shrink_to_fit();
+            e.shrink_to_fit();
+        }
+        let scratch = &mut *addr_of_mut!(CMD_SCRATCH);
+        if scratch.len() > INITIAL_CMD_SCRATCH_CAP {
+            scratch.truncate(INITIAL_CMD_SCRATCH_CAP);
+        }
+        scratch.shrink_to_fit();
+        #[cfg(feature = "dev-tools")]
+        {
+            let snap = &mut *addr_of_mut!(SNAPSHOT_BUF);
+            snap.clear();
+            snap.shrink_to_fit();
         }
     }
 }
@@ -1196,5 +1207,84 @@ mod tests {
             engine_debug_generate_lines(dummy.as_mut_ptr(), dummy.as_mut_ptr(), u32::MAX),
             0
         );
+    }
+
+    #[test]
+    fn compact_render_state_shrinks_cmd_scratch_and_aux_buffers() {
+        let _guard = FFI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        engine_init();
+
+        let ptr = engine_cmd_scratch_reserve(262_144);
+        assert!(!ptr.is_null());
+        assert!(engine_cmd_scratch_cap() >= 262_144);
+
+        #[cfg(feature = "dev-tools")]
+        {
+            let alloc_ptr = engine_snapshot_alloc(4096);
+            assert!(!alloc_ptr.is_null());
+            assert_eq!(engine_snapshot_len(), 4096);
+            assert!(unsafe { (*addr_of!(SNAPSHOT_BUF)).capacity() } >= 4096);
+        }
+
+        #[cfg(feature = "physics-debug")]
+        {
+            unsafe {
+                if let Some(ref mut e) = *addr_of_mut!(ENGINE) {
+                    e.debug_lines.resize(1024, 1.0);
+                    e.debug_render_enabled = false;
+                }
+            }
+        }
+
+        #[cfg(feature = "physics-2d")]
+        {
+            unsafe {
+                if let Some(ref mut e) = *addr_of_mut!(ENGINE) {
+                    e.physics.overlap_results.resize(512, 1);
+                    e.physics.frame_character_states.resize(512, 1);
+                    e.physics.frame_character_states.clear();
+                    e.physics.pending_moves.resize(256, (1, 0.0, 0.0));
+                    e.physics.pending_moves.clear();
+                    e.physics.removed_colliders.reserve(256);
+                    e.physics.collider_to_entity.reserve(256);
+                    e.physics.joint_map.reserve(256);
+                    e.physics.pending_joint_overrides.reserve(256);
+                    e.physics.character_map.reserve(256);
+                }
+            }
+        }
+
+        engine_compact_render_state();
+
+        assert_eq!(engine_cmd_scratch_cap(), INITIAL_CMD_SCRATCH_CAP as u32);
+        assert_eq!(
+            unsafe { (*addr_of!(CMD_SCRATCH)).capacity() },
+            INITIAL_CMD_SCRATCH_CAP
+        );
+
+        #[cfg(feature = "dev-tools")]
+        {
+            assert_eq!(engine_snapshot_len(), 0);
+            assert_eq!(unsafe { (*addr_of!(SNAPSHOT_BUF)).capacity() }, 0);
+        }
+
+        #[cfg(feature = "physics-debug")]
+        {
+            let cap = unsafe { (*addr_of!(ENGINE)).as_ref().unwrap().debug_lines.capacity() };
+            assert_eq!(cap, 0);
+        }
+
+        #[cfg(feature = "physics-2d")]
+        {
+            let phys = unsafe { &(*addr_of!(ENGINE)).as_ref().unwrap().physics };
+            assert_eq!(phys.overlap_results.capacity(), 0);
+            assert_eq!(phys.frame_character_states.capacity(), 0);
+            assert_eq!(phys.pending_moves.capacity(), 0);
+            assert_eq!(phys.removed_colliders.capacity(), 0);
+            assert_eq!(phys.collider_to_entity.capacity(), 0);
+            assert_eq!(phys.joint_map.capacity(), 0);
+            assert_eq!(phys.pending_joint_overrides.capacity(), 0);
+            assert_eq!(phys.character_map.capacity(), 0);
+        }
     }
 }

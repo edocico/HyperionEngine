@@ -4,7 +4,12 @@ import { parseKTX2Header } from './ktx2-node';
 // KTX2 magic: 0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A
 const KTX2_MAGIC = new Uint8Array([0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A]);
 
-function makeKTX2Header(width: number, height: number, vkFormat: number = 0): Buffer {
+function makeKTX2Header(
+  width: number,
+  height: number,
+  vkFormat: number = 0,
+  supercompressionScheme: number = 0,
+): Buffer {
   // KTX2 header is 80 bytes minimum
   const buf = Buffer.alloc(80);
   // Magic (12 bytes)
@@ -26,7 +31,7 @@ function makeKTX2Header(width: number, height: number, vkFormat: number = 0): Bu
   // levelCount (4 bytes at offset 40)
   buf.writeUInt32LE(1, 40);
   // supercompressionScheme (4 bytes at offset 44)
-  buf.writeUInt32LE(0, 44);
+  buf.writeUInt32LE(supercompressionScheme, 44);
   return buf;
 }
 
@@ -35,6 +40,26 @@ describe('parseKTX2Header', () => {
     const buf = makeKTX2Header(128, 256);
     const result = parseKTX2Header(buf);
     expect(result).toEqual({ width: 128, height: 256, compressed: true });
+  });
+
+  it('returns compressed: false for R8G8B8A8_UNORM (vkFormat=37) without supercompression', () => {
+    const buf = makeKTX2Header(128, 128, 37, 0);
+    expect(parseKTX2Header(buf)).toEqual({ width: 128, height: 128, compressed: false });
+  });
+
+  it('returns compressed: false for R8G8B8A8_SRGB (vkFormat=43) without supercompression', () => {
+    const buf = makeKTX2Header(64, 64, 43, 0);
+    expect(parseKTX2Header(buf)).toEqual({ width: 64, height: 64, compressed: false });
+  });
+
+  it('returns compressed: true when supercompressionScheme is non-zero even for R8G8B8A8', () => {
+    const buf = makeKTX2Header(64, 64, 37, 2);
+    expect(parseKTX2Header(buf)).toEqual({ width: 64, height: 64, compressed: true });
+  });
+
+  it('returns compressed: true for block-compressed vkFormat (e.g. BC7=145)', () => {
+    const buf = makeKTX2Header(256, 256, 145, 0);
+    expect(parseKTX2Header(buf)).toEqual({ width: 256, height: 256, compressed: true });
   });
 
   it('returns null for non-KTX2 buffer', () => {

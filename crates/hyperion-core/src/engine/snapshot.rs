@@ -296,32 +296,56 @@ impl Engine {
             };
 
             let position = if mask & (1 << 0) != 0 {
-                read_pod!(Position).0.to_array()
+                let p = read_pod!(Position).0.to_array();
+                if !p.iter().all(|v| v.is_finite()) {
+                    return false;
+                }
+                p
             } else {
                 [0.0; 3]
             };
             let vel = if mask & (1 << 1) != 0 {
-                read_pod!(Velocity).0.to_array()
+                let v = read_pod!(Velocity).0.to_array();
+                if !v.iter().all(|x| x.is_finite()) {
+                    return false;
+                }
+                v
             } else {
                 [0.0; 3]
             };
             let rotation = if mask & (1 << 2) != 0 {
-                read_pod!(Rotation).0.to_array()
+                let r = read_pod!(Rotation).0.to_array();
+                if !r.iter().all(|v| v.is_finite()) {
+                    return false;
+                }
+                r
             } else {
                 [0.0, 0.0, 0.0, 1.0]
             };
             let scale_3d = if mask & (1 << 3) != 0 {
-                read_pod!(Scale).0.to_array()
+                let s = read_pod!(Scale).0.to_array();
+                if !s.iter().all(|v| v.is_finite()) {
+                    return false;
+                }
+                s
             } else {
                 [1.0; 3]
             };
             let model_matrix = if mask & (1 << 4) != 0 {
-                read_pod!(ModelMatrix).0
+                let m = read_pod!(ModelMatrix).0;
+                if !m.iter().all(|v| v.is_finite()) {
+                    return false;
+                }
+                m
             } else {
                 ModelMatrix::default().0
             };
             let bounding_radius = if mask & (1 << 5) != 0 {
-                read_pod!(BoundingRadius).0
+                let br = read_pod!(BoundingRadius).0;
+                if !br.is_finite() || br < 0.0 {
+                    return false;
+                }
+                br
             } else {
                 0.5
             };
@@ -352,7 +376,11 @@ impl Engine {
                 0
             };
             let prim_params = if mask & (1 << 12) != 0 {
-                read_pod!(PrimitiveParams).0
+                let pp = read_pod!(PrimitiveParams).0;
+                if !pp.iter().all(|v| v.is_finite()) {
+                    return false;
+                }
+                pp
             } else {
                 [0.0; 8]
             };
@@ -388,12 +416,23 @@ impl Engine {
             }
 
             let transform_2d = if mask & (1 << 15) != 0 {
-                Some(read_pod!(Transform2D))
+                let t2d = read_pod!(Transform2D);
+                if ![t2d.x, t2d.y, t2d.rot, t2d.sx, t2d.sy]
+                    .iter()
+                    .all(|v| v.is_finite())
+                {
+                    return false;
+                }
+                Some(t2d)
             } else {
                 None
             };
             let depth = if mask & (1 << 16) != 0 {
-                Some(read_pod!(Depth).0)
+                let d = read_pod!(Depth).0;
+                if !d.is_finite() {
+                    return false;
+                }
+                Some(d)
             } else {
                 None
             };
@@ -647,6 +686,8 @@ impl Engine {
         self.listener_pos = listener_pos;
         self.listener_prev_pos = listener_prev_pos;
         self.listener_vel = listener_vel;
+        self.listener_updated_this_frame = false;
+        self.last_update_dt = crate::engine::FIXED_DT;
         self.ambient_light = ambient_light;
         self.lighting_backend = lighting_backend;
         true

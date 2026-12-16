@@ -78,10 +78,12 @@ export const CommandType = {
   SetGravity: 57,
   SetVisible: 58,
   CreateSegmentCollider: 59,
+  ResetForces: 60,
+  AddTorque: 61,
 } as const;
 export type CommandType = (typeof CommandType)[keyof typeof CommandType];
 
-export const MAX_COMMAND_TYPE = 60;
+export const MAX_COMMAND_TYPE = 62;
 
 export const PAYLOAD_SIZES: Record<CommandType, number> = {
   [CommandType.Noop]: 0,
@@ -144,6 +146,8 @@ export const PAYLOAD_SIZES: Record<CommandType, number> = {
   [CommandType.SetGravity]: 8,
   [CommandType.SetVisible]: 1,
   [CommandType.CreateSegmentCollider]: 16,
+  [CommandType.ResetForces]: 0,
+  [CommandType.AddTorque]: 4,
 };
 
 export const ENGINE_LEVEL_COMMANDS: ReadonlySet<number> = new Set<number>([
@@ -191,6 +195,8 @@ export const PHYSICS_ONLY_COMMANDS: ReadonlySet<number> = new Set<number>([
   CommandType.SetCharacterUp,
   CommandType.SetGravity,
   CommandType.CreateSegmentCollider,
+  CommandType.ResetForces,
+  CommandType.AddTorque,
 ]);
 
 export const NON_COALESCABLE_COMMANDS: ReadonlySet<number> = new Set<number>([
@@ -218,6 +224,8 @@ export const NON_COALESCABLE_COMMANDS: ReadonlySet<number> = new Set<number>([
   CommandType.TeleportBody,
   CommandType.DestroyCharacterController,
   CommandType.CreateSegmentCollider,
+  CommandType.ResetForces,
+  CommandType.AddTorque,
 ]);
 
 export const PARTIAL_UPDATE_COMMANDS: ReadonlySet<number> = new Set<number>([
@@ -455,6 +463,8 @@ export const RENDER_WORKER_COMMANDS = [
   'debug-probe-transforms',
   'debug-probe-sort',
   'set-debug-overlay',
+  'set-paused',
+  'shutdown',
 ] as const;
 export type RenderWorkerCommandType = (typeof RENDER_WORKER_COMMANDS)[number];
 

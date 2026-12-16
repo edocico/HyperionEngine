@@ -66,6 +66,35 @@ describe('SoundRegistry', () => {
     expect(h1).toBe(h2);
     expect(decode).toHaveBeenCalledTimes(1);
   });
+
+  it('deduplicates concurrent load() calls for the same URL to a single fetch', async () => {
+    let resolveFetch!: (buf: ArrayBuffer) => void;
+    const fetch = vi.fn(() => new Promise<ArrayBuffer>((res) => { resolveFetch = res; }));
+    const decode = mockDecoder();
+    const reg = new SoundRegistry(decode, fetch);
+
+    const p1 = reg.load('sfx.wav');
+    const p2 = reg.load('sfx.wav');
+
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    resolveFetch(new ArrayBuffer(512));
+    const [h1, h2] = await Promise.all([p1, p2]);
+    expect(h1).toBe(h2);
+    expect(decode).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears in-flight tracking on failure so subsequent load() retries', async () => {
+    const fetch = vi.fn()
+      .mockRejectedValueOnce(new Error('network error'))
+      .mockResolvedValueOnce(new ArrayBuffer(512));
+    const reg = new SoundRegistry(mockDecoder(), fetch);
+
+    await expect(reg.load('retry.wav')).rejects.toThrow('network error');
+    const h = await reg.load('retry.wav');
+    expect(typeof h).toBe('number');
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('SoundRegistry batch loading', () => {
@@ -90,6 +119,38 @@ describe('SoundRegistry batch loading', () => {
     const reg = new SoundRegistry(mockDecoder(), mockFetcher());
     const handles = await reg.loadAll([]);
     expect(handles).toEqual([]);
+  });
+
+  it('loadAll starts all fetches in parallel and preserves URL order', async () => {
+    const resolvers = new Map<string, (buf: ArrayBuffer) => void>();
+    const fetch = vi.fn((url: string) => new Promise<ArrayBuffer>((res) => {
+      resolvers.set(url, res);
+    }));
+    const bufA = mockAudioBuffer(1);
+    const bufB = mockAudioBuffer(2);
+    const decode = vi.fn(async (data: ArrayBuffer) => (data.byteLength === 1 ? bufA : bufB));
+    const reg = new SoundRegistry(decode, fetch);
+
+    const progress: [number, number][] = [];
+    const allPromise = reg.loadAll(['a.wav', 'b.wav'], {
+      onProgress: (loaded, total) => progress.push([loaded, total]),
+    });
+
+    // Both fetches must be initiated concurrently before either resolves
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenCalledWith('a.wav');
+    expect(fetch).toHaveBeenCalledWith('b.wav');
+
+    // Resolve b.wav first, then a.wav
+    resolvers.get('b.wav')!(new ArrayBuffer(2));
+    await Promise.resolve();
+    resolvers.get('a.wav')!(new ArrayBuffer(1));
+
+    const handles = await allPromise;
+    expect(handles).toHaveLength(2);
+    expect(reg.getBuffer(handles[0])).toBe(bufA);
+    expect(reg.getBuffer(handles[1])).toBe(bufB);
+    expect(progress).toEqual([[1, 2], [2, 2]]);
   });
 });
 

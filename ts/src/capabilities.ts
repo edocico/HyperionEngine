@@ -26,11 +26,12 @@ export function detectCapabilities(): Capabilities {
 
   const offscreenCanvas = typeof OffscreenCanvas !== "undefined";
 
-  const webgpu = "gpu" in navigator;
+  const nav = typeof navigator !== "undefined" ? navigator : undefined;
+  const webgpu = Boolean(nav && "gpu" in nav && nav.gpu);
 
   // WebGPU in Workers: we can't definitively test this from Main Thread.
   // Use a known-good heuristic: Chrome/Edge support it, Firefox does not yet.
-  const ua = navigator.userAgent;
+  const ua = nav?.userAgent ?? "";
   const isChromium = /Chrome\//.test(ua) && !/Edg\//.test(ua);
   const isEdge = /Edg\//.test(ua);
   const webgpuInWorker = webgpu && offscreenCanvas && (isChromium || isEdge);

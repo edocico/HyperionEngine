@@ -125,4 +125,78 @@ describe('SpatialGrid', () => {
       }
     }
   });
+
+  it('skips f32::MAX directional/global light bounds without breaking normal entity queries', () => {
+    const grid = new SpatialGrid(1024);
+    const F32_MAX = 3.4028235e38;
+    const entities: Array<[number, number, number, number]> = [
+      [0, 0, 0, F32_MAX], // entity 0: directional/global light
+      [0, 0, 0, 1],       // entity 1: normal quad at origin
+    ];
+    for (let i = 0; i < 40; i++) {
+      entities.push([2 + i * 0.1, 2, 0, 0.5]); // entities 2..41 clustered near origin
+    }
+    const farIdx = entities.length;
+    entities.push([500, 500, 0, 1]); // distant quad
+    const bounds = makeBounds(entities);
+
+    grid.rebuild(bounds, entities.length);
+
+    const { cellSize, invCellSize } = grid as unknown as { cellSize: number; invCellSize: number };
+    expect(Number.isFinite(cellSize)).toBe(true);
+    expect(Number.isFinite(invCellSize)).toBe(true);
+    expect(cellSize).toBeLessThan(1000);
+
+    const originRes = grid.query(0, 0);
+    const originIndices = Array.from(originRes.indices.subarray(0, originRes.count));
+    expect(originIndices).toContain(1);
+    expect(originIndices).not.toContain(0);
+    expect(originIndices).not.toContain(farIdx);
+
+    const farRes = grid.query(500, 500);
+    const farIndices = Array.from(farRes.indices.subarray(0, farRes.count));
+    expect(farIndices).toContain(farIdx);
+    expect(farIndices).not.toContain(0);
+    expect(farIndices).not.toContain(1);
+  });
+
+  it('skips non-finite and oversized radii without producing NaN/Infinity cell math', () => {
+    const grid = new SpatialGrid(1024);
+    const bounds = makeBounds([
+      [0, 0, 0, Infinity],
+      [0, 0, 0, NaN],
+      [0, 0, 0, 1e16],
+      [Infinity, 0, 0, 1],
+      [0, 0, 0, 1],
+    ]);
+
+    grid.rebuild(bounds, 5);
+    const res = grid.query(0, 0);
+    const indices = Array.from(res.indices.subarray(0, res.count));
+    expect(indices).toEqual([4]);
+
+    // Grid containing only f32::MAX / non-finite bounds yields zero results.
+    grid.rebuild(makeBounds([[0, 0, 0, 3.4028235e38], [0, 0, 0, Infinity]]), 2);
+    expect(grid.query(0, 0).count).toBe(0);
+  });
+
+  it('skips Hidden and Light2D entities when renderMeta is provided', () => {
+    const grid = new SpatialGrid(64);
+    const HIDDEN = 1 << 7;
+    const LIGHT2D = 6;
+    const bounds = makeBounds([
+      [0, 0, 0, 1],  // 0: visible quad
+      [0, 0, 0, 2],  // 1: hidden quad
+      [0, 0, 0, 10], // 2: point light
+    ]);
+    const renderMeta = new Uint32Array([
+      0, 0,
+      0, HIDDEN,
+      0, LIGHT2D,
+    ]);
+
+    grid.rebuild(bounds, 3, renderMeta);
+    const res = grid.query(0, 0);
+    expect(Array.from(res.indices.subarray(0, res.count))).toEqual([0]);
+  });
 });

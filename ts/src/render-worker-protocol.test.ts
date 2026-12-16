@@ -63,10 +63,14 @@ describe('render-worker-protocol (P8b)', () => {
 
   it('keeps discriminated union message types aligned with protocol.generated.ts', () => {
     const cmd: RenderWorkerInMessage = { type: 'prepare' };
+    const pauseCmd: RenderWorkerInMessage = { type: 'set-paused', paused: true };
+    const shutdownCmd: RenderWorkerInMessage = { type: 'shutdown' };
     const evt: RenderWorkerOutMessage = { type: 'prepared' };
     expect(RENDER_WORKER_COMMANDS).toContain(cmd.type);
+    expect(RENDER_WORKER_COMMANDS).toContain(pauseCmd.type);
+    expect(RENDER_WORKER_COMMANDS).toContain(shutdownCmd.type);
     expect(RENDER_WORKER_EVENTS).toContain(evt.type);
-    expect(RENDER_WORKER_COMMANDS).toHaveLength(24);
+    expect(RENDER_WORKER_COMMANDS).toHaveLength(26);
     expect(RENDER_WORKER_EVENTS).toHaveLength(13);
   });
 });

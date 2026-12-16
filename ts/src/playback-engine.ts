@@ -20,24 +20,33 @@ export class PlaybackEngine {
   private listenerY = 0;
   private spatialConfig: SpatialConfig = { ...DEFAULT_SPATIAL_CONFIG };
 
-  constructor(ctx: AudioContext, spatial?: SpatialConfig) {
+  constructor(ctx: AudioContext, spatial?: Partial<SpatialConfig>) {
     this.ctx = ctx;
-    if (spatial) this.spatialConfig = spatial;
+    if (spatial) this.spatialConfig = { ...DEFAULT_SPATIAL_CONFIG, ...spatial };
     this.masterGain = ctx.createGain();
     this.masterGain.connect(ctx.destination);
   }
 
+  setSpatialConfig(partial: Partial<SpatialConfig>): void {
+    this.spatialConfig = { ...this.spatialConfig, ...partial };
+    for (const [, p] of this.playbacks) {
+      if (p.position) this.applySpatial(p);
+    }
+  }
+
   play(buffer: AudioBuffer, opts?: PlaybackOptions): PlaybackId {
     const o = { ...DEFAULT_PLAYBACK_OPTIONS, ...opts };
+    const volume = Math.max(0, Math.min(1, o.volume));
+    const pitch = Math.max(0.01, o.pitch);
     const id = this.nextId++ as PlaybackId;
 
     const source = this.ctx.createBufferSource();
     source.buffer = buffer;
     source.loop = o.loop;
-    source.playbackRate.value = o.pitch;
+    source.playbackRate.value = pitch;
 
     const gain = this.ctx.createGain();
-    gain.gain.value = o.volume;
+    gain.gain.value = volume;
 
     const panner = this.ctx.createStereoPanner();
     panner.pan.value = 0;
@@ -49,7 +58,7 @@ export class PlaybackEngine {
     source.onended = () => { this.cleanup(id); };
     source.start();
 
-    this.playbacks.set(id, { source, gain, panner, baseVolume: o.volume, position: null });
+    this.playbacks.set(id, { source, gain, panner, baseVolume: volume, position: null });
     return id;
   }
 
@@ -146,13 +155,17 @@ export class PlaybackEngine {
     const now = this.ctx.currentTime;
     const TAU = 0.015; // 15ms time constant for smooth transitions
 
-    const newPan = Math.max(-1, Math.min(1, dx / this.spatialConfig.panSpread));
+    const { panSpread, rolloff, maxDistance } = this.spatialConfig;
+    const newPan = panSpread > 0 ? Math.max(-1, Math.min(1, dx / panSpread)) : 0;
     p.panner.pan.setValueAtTime(p.panner.pan.value, now);
     p.panner.pan.setTargetAtTime(newPan, now, TAU);
 
-    const newGain = distance > this.spatialConfig.maxDistance
-      ? 0
-      : p.baseVolume / (1 + distance / this.spatialConfig.rolloff);
+    let newGain = 0;
+    if (maxDistance > 0 && distance < maxDistance) {
+      const edgeFade = Math.max(0, 1 - distance / maxDistance);
+      const rolloffAtten = rolloff > 0 ? 1 / (1 + distance / rolloff) : (distance === 0 ? 1 : 0);
+      newGain = p.baseVolume * rolloffAtten * edgeFade;
+    }
     p.gain.gain.setValueAtTime(p.gain.gain.value, now);
     p.gain.gain.setTargetAtTime(newGain, now, TAU);
   }

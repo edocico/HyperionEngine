@@ -3,7 +3,7 @@ import { NUM_TIERS, unpackTextureIndex } from './texture-manager';
 import type { KTX2Variants, TextureHandle, TextureInfo } from './types';
 
 interface MirroredSlot {
-  readonly info: TextureInfo;
+  info: TextureInfo | null;
   readonly generation: number;
   refCount: number;
 }
@@ -33,8 +33,72 @@ export class RemoteTextureMirror {
   private tierUtilization: number[] = [0, 0, 0, 0];
   private readonly layerCounts = new Uint16Array(8);
   private readonly slots = new Map<number, MirroredSlot>();
+  private lastWorkerStateSeq = -1;
+  private minAcceptedStateSeq = 0;
+  private localMutationSeq = 0;
+  private pendingLoads = 0;
 
-  applyWorkerSnapshot(snapshot: RemoteTextureStateSnapshot): void {
+  /** Increment active Mode A texture load count tracked on Main Thread. */
+  beginPendingLoad(): void {
+    this.pendingLoads++;
+  }
+
+  /** Decrement active Mode A texture load count tracked on Main Thread. */
+  endPendingLoad(): void {
+    if (this.pendingLoads > 0) this.pendingLoads--;
+  }
+
+  /** Number of currently in-flight texture load RPCs on Main Thread. */
+  get pendingLoadCount(): number {
+    return this.pendingLoads;
+  }
+
+  /** Latest monotonic local mutation counter sent with unload/compact messages. */
+  nextClientSeq(): number {
+    return this.localMutationSeq;
+  }
+
+  applyWorkerSnapshot(snapshot: RemoteTextureStateSnapshot): boolean {
+    if (snapshot.stateSeq !== undefined) {
+      if (snapshot.stateSeq < this.minAcceptedStateSeq || snapshot.stateSeq < this.lastWorkerStateSeq) {
+        return false;
+      }
+    }
+    if (snapshot.ackSeq !== undefined && snapshot.ackSeq < this.localMutationSeq) {
+      // Snapshot pre-dates a newer local unload/compact; merge tier allocations without clobbering optimistic layer counts.
+      this.compressedFormat = snapshot.compressedFormat;
+      if (snapshot.stateSeq !== undefined && snapshot.stateSeq > this.lastWorkerStateSeq) {
+        this.lastWorkerStateSeq = snapshot.stateSeq;
+      }
+      if (this.textureTiers) {
+        this.textureTiers.compressedFormat = snapshot.textureTiers.compressedFormat;
+        for (let i = 0; i < NUM_TIERS; i++) {
+          const cur = this.textureTiers.tiers[i];
+          const incoming = snapshot.textureTiers.tiers[i];
+          if (cur && incoming) {
+            if (incoming.allocated > cur.allocated) cur.allocated = incoming.allocated;
+            if (incoming.overflowAllocated > cur.overflowAllocated) cur.overflowAllocated = incoming.overflowAllocated;
+          }
+        }
+      } else {
+        this.textureTiers = {
+          compressedFormat: snapshot.textureTiers.compressedFormat,
+          tiers: snapshot.textureTiers.tiers.map((t) => ({ ...t })),
+        };
+        for (let i = 0; i < NUM_TIERS; i++) {
+          this.recomputeOptimisticTier(i, false);
+          this.recomputeOptimisticTier(i, true);
+        }
+      }
+      return false;
+    }
+
+    if (snapshot.stateSeq !== undefined) {
+      this.lastWorkerStateSeq = snapshot.stateSeq;
+      if (snapshot.stateSeq > this.minAcceptedStateSeq) {
+        this.minAcceptedStateSeq = snapshot.stateSeq;
+      }
+    }
     this.compressedFormat = snapshot.compressedFormat;
     this.textureTiers = {
       compressedFormat: snapshot.textureTiers.compressedFormat,
@@ -42,6 +106,7 @@ export class RemoteTextureMirror {
     };
     this.tierUtilization = [...snapshot.tierUtilization];
     this.syncLayerCounts();
+    return true;
   }
 
   recordLoad(
@@ -49,24 +114,33 @@ export class RemoteTextureMirror {
     info: TextureInfo | null,
     snapshot?: RemoteTextureStateSnapshot,
   ): void {
-    if (snapshot) this.applyWorkerSnapshot(snapshot);
+    const snapshotApplied = snapshot ? this.applyWorkerSnapshot(snapshot) : false;
     const { tier, layer, overflow, generation } = unpackTextureIndex(handle);
     if (tier < 0 || tier >= NUM_TIERS || layer < 1) return;
     const key = slotKey(tier, layer, overflow);
     const existing = this.slots.get(key);
     if (existing && existing.generation === generation) {
       existing.refCount++;
-      return;
+      if (info) {
+        if (!existing.info) {
+          existing.info = info;
+        } else if (info.mipCount > existing.info.mipCount) {
+          existing.info = { ...existing.info, mipCount: info.mipCount };
+        }
+      }
+    } else {
+      this.slots.set(key, { info, generation, refCount: 1 });
     }
-    if (!info) return;
-    this.slots.set(key, { info, generation, refCount: 1 });
+    if (snapshot && !snapshotApplied) {
+      this.recomputeOptimisticTier(tier, overflow);
+    }
   }
 
   getInfo(handle: TextureHandle): TextureInfo | null {
     const { tier, layer, overflow, nearest, generation } = unpackTextureIndex(handle);
     if (tier < 0 || tier >= NUM_TIERS || layer < 1) return null;
     const rec = this.slots.get(slotKey(tier, layer, overflow));
-    if (!rec || rec.generation !== generation) return null;
+    if (!rec || rec.generation !== generation || !rec.info) return null;
     if (rec.info.nearest === nearest) return rec.info;
     return { ...rec.info, nearest };
   }
@@ -77,6 +151,10 @@ export class RemoteTextureMirror {
     const key = slotKey(tier, layer, overflow);
     const rec = this.slots.get(key);
     if (!rec || rec.generation !== generation) return false;
+    this.localMutationSeq++;
+    if (this.lastWorkerStateSeq >= 0) {
+      this.minAcceptedStateSeq = Math.max(this.minAcceptedStateSeq, this.lastWorkerStateSeq + 1);
+    }
     rec.refCount--;
     if (rec.refCount > 0) return true;
     this.slots.delete(key);
@@ -85,6 +163,10 @@ export class RemoteTextureMirror {
   }
 
   compact(): void {
+    this.localMutationSeq++;
+    if (this.lastWorkerStateSeq >= 0) {
+      this.minAcceptedStateSeq = Math.max(this.minAcceptedStateSeq, this.lastWorkerStateSeq + 1);
+    }
     if (!this.textureTiers) return;
     for (let tier = 0; tier < NUM_TIERS; tier++) {
       this.compactArray(tier, false);

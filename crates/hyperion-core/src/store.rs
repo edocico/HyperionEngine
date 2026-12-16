@@ -738,30 +738,69 @@ impl HyperionStore {
     }
 
     /// Check if parenting `child_ext` under `new_parent_ext` creates a cycle
-    /// or exceeds `MAX_HIERARCHY_DEPTH`.
-    fn would_create_cycle(&self, child_ext: u32, new_parent_ext: u32) -> bool {
+    /// or causes the combined tree depth to exceed `MAX_HIERARCHY_DEPTH`.
+    fn would_violate_hierarchy(&self, child_ext: u32, new_parent_ext: u32) -> bool {
         if new_parent_ext == child_ext {
             return true;
         }
+        // Walk ancestors from `new_parent_ext` up to the root (`ancestor_depth` =
+        // edge depth of `new_parent_ext`, where a root has depth 0).
+        let mut ancestor_depth = 0usize;
         let mut cursor = new_parent_ext;
-        for _ in 0..MAX_HIERARCHY_DEPTH {
-            if cursor == NO_LINK {
-                return false;
-            }
-            let Some(slot) = self.entity_map.get(cursor) else {
-                return false;
-            };
+        while let Some(slot) = self.entity_map.get(cursor) {
             let next = self.parent_ext[slot as usize];
+            if next == NO_LINK {
+                break;
+            }
             if next == child_ext {
+                return true;
+            }
+            ancestor_depth += 1;
+            if ancestor_depth >= MAX_HIERARCHY_DEPTH {
+                // `new_parent_ext` is already at depth >= MAX_HIERARCHY_DEPTH (or in a cycle),
+                // so placing `child_ext` beneath it reaches >= MAX_HIERARCHY_DEPTH + 1.
                 return true;
             }
             cursor = next;
         }
-        true
+
+        let Some(child_slot_u32) = self.entity_map.get(child_ext) else {
+            return false;
+        };
+        let max_subtree = MAX_HIERARCHY_DEPTH - 1 - ancestor_depth;
+        // Iterative DFS across `child_ext`'s subtree with early exit once
+        // `ancestor_depth + 1 + subtree_depth > MAX_HIERARCHY_DEPTH`.
+        let mut stack: Vec<(usize, usize)> = Vec::new();
+        let mut cur_slot = child_slot_u32 as usize;
+        let mut cur_depth = 0usize;
+        loop {
+            let mut c_ext = self.first_child_ext[cur_slot];
+            if c_ext != NO_LINK {
+                let next_depth = cur_depth + 1;
+                if next_depth > max_subtree {
+                    return true;
+                }
+                while c_ext != NO_LINK {
+                    let Some(cs_u32) = self.entity_map.get(c_ext) else {
+                        break;
+                    };
+                    let cs = cs_u32 as usize;
+                    if self.first_child_ext[cs] != NO_LINK {
+                        stack.push((cs, next_depth));
+                    }
+                    c_ext = self.next_sibling_ext[cs];
+                }
+            }
+            let Some((next_slot, next_d)) = stack.pop() else {
+                return false;
+            };
+            cur_slot = next_slot;
+            cur_depth = next_d;
+        }
     }
 
     /// Set parent of `child_ext` to `parent_ext` (`NO_LINK` / `u32::MAX` unparents).
-    /// Returns `true` if applied, `false` if rejected (missing entity or cycle).
+    /// Returns `true` if applied, `false` if rejected (missing entity, cycle, or depth > `MAX_HIERARCHY_DEPTH`).
     pub fn set_parent(&mut self, child_ext: u32, parent_ext: u32) -> bool {
         let Some(child_slot_u32) = self.entity_map.get(child_ext) else {
             return false;
@@ -782,7 +821,7 @@ impl HyperionStore {
         if self.parent_ext[child_slot] == parent_ext {
             return true;
         }
-        if self.would_create_cycle(child_ext, parent_ext) {
+        if self.would_violate_hierarchy(child_ext, parent_ext) {
             return false;
         }
 
@@ -838,6 +877,9 @@ impl HyperionStore {
         self.staging_indices_cache.clear();
         self.staging_dirty_count = 0;
         self.staging_dirty_ratio = 0.0;
+        self.hier_roots.clear();
+        self.hier_children.clear();
+        self.hier_stack.clear();
     }
 
     pub fn shrink_to_fit(&mut self) {
@@ -866,6 +908,15 @@ impl HyperionStore {
         self.dirty_tracker.shrink_to_fit(self.count as usize);
         self.staging_cache.shrink_to_fit();
         self.staging_indices_cache.shrink_to_fit();
+        // Hierarchy scratch buffers are ephemeral within `transform_and_propagate` /
+        // `update_bounding_radii`; clear them first so peak allocations drop even
+        // when entities were despawned without calling `clear()`.
+        self.hier_roots.clear();
+        self.hier_roots.shrink_to_fit();
+        self.hier_children.clear();
+        self.hier_children.shrink_to_fit();
+        self.hier_stack.clear();
+        self.hier_stack.shrink_to_fit();
     }
 
     #[inline]
@@ -1339,6 +1390,70 @@ mod tests {
         assert!(s.gpu_light_slots().is_empty());
         assert!(s.gpu_occluder_slots().is_empty());
         assert!(s.gpu_receiver_slots().is_empty());
+        s.assert_invariants();
+    }
+
+    #[test]
+    fn clear_and_shrink_to_fit_releases_hierarchy_scratch_buffers() {
+        let mut s = HyperionStore::new();
+        // Build 100 chains of 10 nodes each (1000 nodes total) so all three
+        // hierarchy scratch buffers (hier_roots, hier_children, hier_stack) grow.
+        for chain in 0..100u32 {
+            let base = chain * 10;
+            for offset in 0..10u32 {
+                let id = base + offset;
+                s.spawn(id, true).unwrap();
+                if offset > 0 {
+                    assert!(s.set_parent(id, id - 1));
+                }
+            }
+        }
+        crate::systems::transform_and_propagate(&mut s);
+        crate::systems::update_bounding_radii(&mut s);
+        s.collect_and_cache_dirty();
+
+        assert!(s.hier_roots.capacity() >= 100);
+        assert!(s.hier_children.capacity() >= 900);
+        assert!(s.hier_stack.capacity() >= 1000);
+
+        s.clear();
+        s.shrink_to_fit();
+
+        assert_eq!(s.hier_roots.capacity(), 0);
+        assert_eq!(s.hier_children.capacity(), 0);
+        assert_eq!(s.hier_stack.capacity(), 0);
+        assert_eq!(s.staging_cache.capacity(), 0);
+        assert_eq!(s.staging_indices_cache.capacity(), 0);
+        assert_eq!(s.entity_map.capacity(), 0);
+        s.assert_invariants();
+    }
+
+    #[test]
+    fn shrink_to_fit_after_despawn_all_releases_hierarchy_scratch_without_clear() {
+        let mut s = HyperionStore::new();
+        for chain in 0..100u32 {
+            let base = chain * 10;
+            for offset in 0..10u32 {
+                let id = base + offset;
+                s.spawn(id, true).unwrap();
+                if offset > 0 {
+                    assert!(s.set_parent(id, id - 1));
+                }
+            }
+        }
+        crate::systems::transform_and_propagate(&mut s);
+        assert!(s.hier_roots.capacity() >= 100);
+        assert!(s.hier_children.capacity() >= 900);
+        assert!(s.hier_stack.capacity() >= 1000);
+
+        for id in 0..1000u32 {
+            assert!(s.despawn(id));
+        }
+        s.shrink_to_fit();
+
+        assert_eq!(s.hier_roots.capacity(), 0);
+        assert_eq!(s.hier_children.capacity(), 0);
+        assert_eq!(s.hier_stack.capacity(), 0);
         s.assert_invariants();
     }
 }

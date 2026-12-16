@@ -19,8 +19,9 @@ export type {
   SpawnOptions,
   PhysicsConfigOptions,
   ResolvedPhysicsConfig,
+  WebGpuUnavailableReason,
 } from './types';
-export { tonemapModeToIndex, FIXED_TIMESTEP } from './types';
+export { WebGpuUnavailableError, tonemapModeToIndex, FIXED_TIMESTEP } from './types';
 export type { BackpressureMode } from './backpressure';
 export { withNearestFilter, packTextureIndex, unpackTextureIndex } from './texture-manager';
 export {
@@ -50,7 +51,7 @@ export { SelectionManager } from './selection';
 export type { OutlineOptions } from './renderer';
 export { RenderPrimitiveType } from './entity-handle';
 export { InputManager } from './input-manager';
-export type { KeyCallback, ClickCallback, PointerMoveCallback, ScrollCallback, Unsubscribe } from './input-manager';
+export type { AttachOptions, KeyCallback, ClickCallback, PointerMoveCallback, ScrollCallback, Unsubscribe } from './input-manager';
 export { hitTestRay } from './hit-tester';
 export type { Ray } from './hit-tester';
 export { ImmediateState } from './immediate-state';

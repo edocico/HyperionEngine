@@ -212,7 +212,9 @@ export async function runSpriteChecks(
     await frames(4);
     await pixelCheck(reporter, 'Entity visibility (hide/show + picking)', engine, async (probe) => {
       const canvas = document.querySelector('canvas');
-      const [cw, ch] = canvasExtent(engine, canvas, 2);
+      const [cw, ch] = canvas && canvas.clientWidth > 0 && canvas.clientHeight > 0
+        ? [canvas.clientWidth, canvas.clientHeight]
+        : canvasExtent(engine, canvas, 2);
       const px = cw * 0.5;
       const py = ch * 0.5;
 

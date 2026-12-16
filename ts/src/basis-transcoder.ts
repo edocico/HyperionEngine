@@ -75,7 +75,14 @@ export class BasisTranscoder {
     if (BasisTranscoder.instance) return BasisTranscoder.instance;
 
     if (!BasisTranscoder.initPromise) {
-      BasisTranscoder.initPromise = BasisTranscoder.loadAndInit();
+      let pending: Promise<BasisTranscoder>;
+      pending = BasisTranscoder.loadAndInit().catch((err) => {
+        if (BasisTranscoder.initPromise === pending) {
+          BasisTranscoder.initPromise = null;
+        }
+        throw err;
+      });
+      BasisTranscoder.initPromise = pending;
     }
 
     return BasisTranscoder.initPromise;

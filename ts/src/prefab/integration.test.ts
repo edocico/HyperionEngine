@@ -90,6 +90,7 @@ function defaultConfig(): ResolvedConfig {
     scatterThreshold: 0.3,
     physicsConfig: { unitsPerMeter: 1, gravity: { x: 0, y: -9.81 } },
     physics: false,
+    headless: false,
   };
 }
 

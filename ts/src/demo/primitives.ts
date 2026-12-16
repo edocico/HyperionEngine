@@ -31,6 +31,7 @@ const section: DemoSection = {
 
   async setup(engine: Hyperion, reporter: TestReporter) {
     let wave!: EntityHandle;
+    let roundedShadow!: EntityHandle;
     engine.batch(() => {
       // ── 1. Quad grid (5x5), 1x1 white quads 2.5 apart ─────────────────
       for (let row = 0; row < 5; row++) {
@@ -54,10 +55,10 @@ const section: DemoSection = {
         .boxShadow(0.8, 0.8, 0, 0, 0.2, 0.2, 0.2, 0.9));   // sharp
       entities.push(engine.spawn().position(SHADOW_X, 0, 0).scale(3, 3, 1).transparent()
         .boxShadow(0.7, 0.7, 0, 0.3, 0.1, 0.1, 0.4, 0.8));  // soft
-      // Rounded, and crisp: the box-shadow library rounds the corners only in its
-      // no-blur branch (the blurred one ignores cornerRadius).
-      entities.push(engine.spawn().position(SHADOW_X, -4, 0).scale(3, 3, 1).transparent()
-        .boxShadow(0.6, 0.6, 0.2, 0, 0.4, 0.1, 0.1, 0.85)); // rounded
+      // Rounded, and crisp: soft rounded/circular coverage is checked below by reshaping this entity.
+      roundedShadow = engine.spawn().position(SHADOW_X, -4, 0).scale(3, 3, 1).transparent()
+        .boxShadow(0.6, 0.6, 0.2, 0, 0.4, 0.1, 0.1, 0.85); // rounded
+      entities.push(roundedShadow);
 
       // ── 4. Lines: 6 vertical, 0.15 world units wide (scale with the zoom);
       // 4 horizontal, 3 screen pixels wide at every zoom ────────────────────
@@ -133,6 +134,35 @@ const section: DemoSection = {
         ok: sharp && soft && rounded,
         detail: `sharp ${fmt([sharpC[0], sharpOut[0]])} (want ${fmt([blend(0.2, 0.9), BACKGROUND])}); soft b ${fmt([softC[2], softEdge[2]])}; rounded r edge ${fmt([roundEdge[0]])} (want ${fmt([blend(0.4, 0.85)])}), corner ${fmt([roundCorner[0]])}`,
       };
+    });
+
+    await pixelCheck(reporter, 'Circular blurred box shadow', engine, async (probe) => {
+      // Reshape the rounded shadow entity to a blurred circle (cornerRadius == min(w,h)/2)
+      // and restore it afterwards so no entity is spawned and M4 baseline IDs stay intact.
+      // localPos = (in.uv - 0.5) * vec2(2 + 0.5*4, 2 + 0.5*4) = dx * 4.
+      const at = (dx: number, dy = 0): [number, number] => [SHADOW_X + dx * 3, -4 + dy * 3];
+      const blend = (c: number, a: number) => BACKGROUND * (1 - a) + c * a;
+      try {
+        roundedShadow.boxShadow(2, 2, 1, 0.5, 0.4, 0.1, 0.1, 0.85);
+        await frames(4);
+        const [center, axisEdge, corner, outside] = await probe('scene-hdr', [
+          at(0, 0),       // localPos = (0, 0): full coverage (was 0 before the fix)
+          at(0.25, 0),    // localPos = (1, 0): on circle boundary (~0.45 coverage)
+          at(0.25, 0.25), // localPos = (1, 1): diagonal outside circle (~0.04 coverage, << 0.25 of a square)
+          at(0.45, 0),    // localPos = (1.8, 0): far outside (> 3*sigma from edge)
+        ]);
+        const ok = center[0] > blend(0.4, 0.85 * 0.9)
+          && axisEdge[0] > blend(0.4, 0.85 * 0.35) && axisEdge[0] < blend(0.4, 0.85 * 0.55)
+          && corner[0] < blend(0.4, 0.85 * 0.12)
+          && near(outside[0], BACKGROUND, 0.01);
+        return {
+          ok,
+          detail: `center r=${fmt([center[0]])}, edge r=${fmt([axisEdge[0]])}, corner r=${fmt([corner[0]])}, out r=${fmt([outside[0]])}`,
+        };
+      } finally {
+        roundedShadow.boxShadow(0.6, 0.6, 0.2, 0, 0.4, 0.1, 0.1, 0.85);
+        await frames(4);
+      }
     });
 
     await pixelCheck(reporter, 'Lines (6V world + 4H 3px)', engine, async (probe) => {

@@ -25,6 +25,12 @@ class FakeWorker {
       structuredClone(msg, { transfer: abTransfer });
     } else if (typeof msg === 'object' && msg !== null && 'bitmap' in msg) {
       structuredClone({ ...(msg as Record<string, unknown>), bitmap: null });
+    } else if (typeof msg === 'object' && msg !== null && 'tiledBitmaps' in msg) {
+      const tb = (msg as { tiledBitmaps?: { tiles: Array<{ bitmap: unknown }> } }).tiledBitmaps;
+      structuredClone({
+        ...(msg as Record<string, unknown>),
+        tiledBitmaps: tb ? { ...tb, tiles: tb.tiles.map((t) => ({ ...t, bitmap: null })) } : undefined,
+      });
     } else if (typeof msg === 'object' && msg !== null && !('ecsPort' in msg) && !('renderPort' in msg)) {
       structuredClone(msg);
     }
@@ -1542,6 +1548,254 @@ describe('P8b Mode A RenderWorker Command Channel, SAB growth, RPC lifecycle, an
     bridge.destroy();
   });
 
+  it('Task 19: pre-resizes oversized preserveAspect images on Main Thread, skips fetch when worker sends bytes, and handles loadTiledTexture fallback', async () => {
+    function makePngHeader(width: number, height: number): Uint8Array<ArrayBuffer> {
+      const buf = new Uint8Array(new ArrayBuffer(24));
+      buf.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+      const dv = new DataView(buf.buffer);
+      dv.setUint32(8, 13, false);
+      buf.set([0x49, 0x48, 0x44, 0x52], 12); // IHDR
+      dv.setUint32(16, width, false);
+      dv.setUint32(20, height, false);
+      return buf;
+    }
+
+    const png1024x512 = makePngHeader(1024, 512);
+    const png1200x700 = makePngHeader(1200, 700);
+    const fetchMock = vi.fn(async (url: string) => ({
+      ok: true,
+      blob: async () => new Blob([url.includes('world') ? png1200x700 : png1024x512]),
+    }));
+    const createBitmapMock = vi.fn(async (_blob: any, sxOrOpts?: any, _sy?: number, sw?: number, sh?: number) => {
+      if (typeof sxOrOpts === 'number') {
+        return { width: sw!, height: sh!, close: vi.fn() };
+      }
+      if (sxOrOpts && typeof sxOrOpts.resizeWidth === 'number') {
+        return { width: sxOrOpts.resizeWidth, height: sxOrOpts.resizeHeight, close: vi.fn() };
+      }
+      return { width: 1024, height: 512, close: vi.fn() };
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('createImageBitmap', createBitmapMock);
+
+    const emptySnapshot = {
+      compressedFormat: null as GPUTextureFormat | null,
+      textureTiers: {
+        compressedFormat: null as GPUTextureFormat | null,
+        tiers: [64, 128, 256, 512].map((size) => ({
+          size, layers: 0, allocated: 0, overflowLayers: 0, overflowAllocated: 0,
+        })),
+      },
+      tierUtilization: [0, 0, 0, 0],
+    };
+
+    const { bridge, ecs, render } = bootModeABridge();
+    ecs.deliver({ type: 'ready', features: { physics2d: false, devTools: false, physicsDebug: false } });
+    render.deliver({ type: 'prepared' });
+    render.deliver({ type: 'ready', ...emptySnapshot });
+    await bridge.ready();
+
+    // 1. Oversized non-square preserveAspect image (1024x512) -> resized on Main Thread to 512x256 + origWidth/origHeight sent
+    const pAspect = bridge.loadTexture!('assets/wide.png', { preserveAspect: true });
+    const req1 = render.postMessage.mock.calls.find(
+      (c) => (c[0] as { type: string }).type === 'load-texture',
+    )![0] as { requestId: number };
+
+    render.deliver({
+      type: 'texture-result',
+      requestId: req1.requestId,
+      ok: false,
+      error: 'createImageBitmap is unavailable in worker',
+      retryWithMainThreadBitmap: true,
+    });
+
+    await vi.waitFor(() => {
+      expect(
+        render.postMessage.mock.calls.filter((c) => (c[0] as { type: string }).type === 'load-texture'),
+      ).toHaveLength(2);
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(createBitmapMock).toHaveBeenCalledTimes(1);
+    expect(createBitmapMock).toHaveBeenCalledWith(expect.anything(), {
+      resizeWidth: 512,
+      resizeHeight: 256,
+      resizeQuality: 'high',
+    });
+    const retryCall = render.postMessage.mock.calls
+      .filter((c) => (c[0] as { type: string }).type === 'load-texture')[1] as [any, Transferable[]];
+    expect(retryCall[0]).toMatchObject({
+      type: 'load-texture',
+      requestId: req1.requestId,
+      origWidth: 1024,
+      origHeight: 512,
+    });
+    expect(retryCall[0].bitmap.width).toBe(512);
+    expect(retryCall[0].bitmap.height).toBe(256);
+    expect(retryCall[1]).toEqual([retryCall[0].bitmap]);
+
+    const hAspect = packTextureIndex(3, 1);
+    render.deliver({
+      type: 'texture-result',
+      requestId: req1.requestId,
+      ok: true,
+      handle: hAspect,
+      info: {
+        width: 512, height: 256, tier: 3, layer: 1, overflow: false,
+        nearest: false, generation: 0, uvRect: [0, 0, 1, 0.5], mipCount: 1,
+      },
+      ...emptySnapshot,
+    });
+    expect(await pAspect).toBe(hAspect);
+
+    // 2. When worker transfers already-fetched bytes on retry, Main Thread must NOT re-fetch
+    fetchMock.mockClear();
+    createBitmapMock.mockClear();
+    const pReused = bridge.loadTexture!('assets/already-fetched.png', { preserveAspect: false });
+    const req2 = render.postMessage.mock.calls
+      .filter((c) => (c[0] as { type: string }).type === 'load-texture')
+      .at(-1)![0] as { requestId: number };
+    const workerBytes = makePngHeader(100, 50).buffer;
+    render.deliver(
+      {
+        type: 'texture-result',
+        requestId: req2.requestId,
+        ok: false,
+        error: 'ImageBitmap decode failed in worker',
+        retryWithMainThreadBitmap: true,
+        bytes: workerBytes,
+      },
+      [workerBytes],
+    );
+
+    await vi.waitFor(() => {
+      expect(
+        render.postMessage.mock.calls.filter((c) => (c[0] as { type: string }).type === 'load-texture'),
+      ).toHaveLength(4);
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(createBitmapMock).toHaveBeenCalledWith(expect.anything(), {
+      resizeWidth: 128,
+      resizeHeight: 128,
+      resizeQuality: 'high',
+    });
+    const hReused = packTextureIndex(1, 1);
+    render.deliver({
+      type: 'texture-result',
+      requestId: req2.requestId,
+      ok: true,
+      handle: hReused,
+      info: {
+        width: 128, height: 128, tier: 1, layer: 1, overflow: false,
+        nearest: false, generation: 0, uvRect: [0, 0, 1, 1], mipCount: 1,
+      },
+      ...emptySnapshot,
+    });
+    expect(await pReused).toBe(hReused);
+
+    // 3. loadTiledTexture fallback crops tiles on Main Thread and transfers tiledBitmaps
+    fetchMock.mockClear();
+    createBitmapMock.mockClear();
+    const pTiled = bridge.loadTiledTexture!('assets/world.png', { filter: 'nearest' });
+    const tiledReq = render.postMessage.mock.calls.find(
+      (c) => (c[0] as { type: string }).type === 'load-tiled-texture',
+    )![0] as { requestId: number };
+
+    render.deliver({
+      type: 'tiled-texture-result',
+      requestId: tiledReq.requestId,
+      ok: false,
+      error: 'createImageBitmap is unavailable in worker',
+      retryWithMainThreadBitmap: true,
+    } as any);
+
+    await vi.waitFor(() => {
+      expect(
+        render.postMessage.mock.calls.filter((c) => (c[0] as { type: string }).type === 'load-tiled-texture'),
+      ).toHaveLength(2);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(createBitmapMock).toHaveBeenCalledTimes(6); // 3x2 grid from parsed 1200x700 PNG header
+    const tiledRetry = render.postMessage.mock.calls
+      .filter((c) => (c[0] as { type: string }).type === 'load-tiled-texture')[1] as [any, Transferable[]];
+    expect(tiledRetry[0].tiledBitmaps).toMatchObject({
+      width: 1200,
+      height: 700,
+      cols: 3,
+      rows: 2,
+      tileSize: 512,
+    });
+    expect(tiledRetry[0].tiledBitmaps.tiles).toHaveLength(6);
+    expect(tiledRetry[1]).toHaveLength(6);
+
+    const tileHandle = packTextureIndex(3, 2, false, true);
+    render.deliver({
+      type: 'tiled-texture-result',
+      requestId: tiledReq.requestId,
+      ok: true,
+      width: 1200,
+      height: 700,
+      cols: 3,
+      rows: 2,
+      tileSize: 512,
+      tiles: [{ handle: tileHandle, col: 0, row: 0, width: 512, height: 512, uvRect: [0, 0, 1, 1] }],
+      tileInfos: [{
+        width: 512, height: 512, tier: 3, layer: 2, overflow: false,
+        nearest: true, generation: 0, uvRect: [0, 0, 1, 1], mipCount: 1,
+      }],
+      ...emptySnapshot,
+    });
+    const tiledRes = await pTiled;
+    expect(tiledRes.width).toBe(1200);
+    expect(tiledRes.cols).toBe(3);
+    expect(tiledRes.tiles).toHaveLength(1);
+
+    // 4. loadTiledTexture with worker-transferred bytes skips Main Thread fetch
+    fetchMock.mockClear();
+    createBitmapMock.mockClear();
+    const pTiledBytes = bridge.loadTiledTexture!('assets/world-cached.png');
+    const tiledReq2 = render.postMessage.mock.calls
+      .filter((c) => (c[0] as { type: string }).type === 'load-tiled-texture')
+      .at(-1)![0] as { requestId: number };
+    const tiledBytes = makePngHeader(1200, 700).buffer;
+    render.deliver(
+      {
+        type: 'tiled-texture-result',
+        requestId: tiledReq2.requestId,
+        ok: false,
+        error: 'ImageBitmap decode failed in worker',
+        retryWithMainThreadBitmap: true,
+        bytes: tiledBytes,
+      },
+      [tiledBytes],
+    );
+    await vi.waitFor(() => {
+      expect(
+        render.postMessage.mock.calls.filter((c) => (c[0] as { type: string }).type === 'load-tiled-texture'),
+      ).toHaveLength(4);
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(createBitmapMock).toHaveBeenCalledTimes(6);
+    render.deliver({
+      type: 'tiled-texture-result',
+      requestId: tiledReq2.requestId,
+      ok: true,
+      width: 1200,
+      height: 700,
+      cols: 3,
+      rows: 2,
+      tileSize: 512,
+      tiles: [{ handle: tileHandle, col: 0, row: 0, width: 512, height: 512, uvRect: [0, 0, 1, 1] }],
+      tileInfos: [{
+        width: 512, height: 512, tier: 3, layer: 2, overflow: false,
+        nearest: true, generation: 0, uvRect: [0, 0, 1, 1], mipCount: 1,
+      }],
+      ...emptySnapshot,
+    });
+    expect((await pTiledBytes).width).toBe(1200);
+    bridge.destroy();
+  });
+
   it('rejects pending RPCs on timeout, device-lost, and destroy(), and forwards gpu-uncaptured-error + gpu-timings', async () => {
     vi.useFakeTimers();
     try {
@@ -1663,6 +1917,388 @@ describe('P8b Mode A RenderWorker Command Channel, SAB growth, RPC lifecycle, an
       vi.advanceTimersByTime(3000);
       expect(onWorkerTimeout).toHaveBeenCalledTimes(1);
       expect(onWorkerTimeout).toHaveBeenCalledWith(1);
+
+      bridge.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('guards window.devicePixelRatio when window is undefined during Mode A attach-canvas', async () => {
+    vi.stubGlobal('Worker', FakeWorker);
+    vi.stubGlobal('MessageChannel', FakeChannel);
+    vi.stubGlobal('crossOriginIsolated', true);
+    vi.stubGlobal('location', { href: 'http://localhost:5173/app/' });
+    // Ensure window is undefined (SSR / non-DOM test environment)
+    vi.stubGlobal('window', undefined);
+
+    const canvas = {
+      clientWidth: 640,
+      clientHeight: 360,
+      transferControlToOffscreen: () => ({}),
+    } as unknown as HTMLCanvasElement;
+    const bridge = createFullIsolationBridge(canvas);
+    const ecs = FakeWorker.all.find((w) => w.url.href.includes('engine-worker'))!;
+    const render = FakeWorker.all.find((w) => w.url.href.includes('render-worker'))!;
+
+    ecs.deliver({ type: 'ready', features: { physics2d: false, devTools: false, physicsDebug: false } });
+    render.deliver({ type: 'prepared' });
+    render.deliver({ type: 'ready' });
+    await bridge.ready();
+
+    const attachCall = render.postMessage.mock.calls.find(
+      (c) => (c[0] as { type: string }).type === 'attach-canvas',
+    );
+    expect(attachCall?.[0]).toMatchObject({
+      type: 'attach-canvas',
+      width: 640,
+      height: 360,
+    });
+    bridge.destroy();
+  });
+
+  it('Task 12: unrefs supervisor intervals in Mode B and Mode A', () => {
+    const unrefSpies: Array<ReturnType<typeof vi.fn>> = [];
+    const realSetInterval = globalThis.setInterval;
+    vi.stubGlobal('setInterval', ((fn: (...args: any[]) => void, ms?: number, ...args: any[]) => {
+      const handle = realSetInterval(fn, ms, ...args);
+      const unrefSpy = vi.fn();
+      unrefSpies.push(unrefSpy);
+      if (handle && typeof handle === 'object') {
+        (handle as unknown as { unref: () => void }).unref = unrefSpy;
+      }
+      return handle;
+    }) as typeof setInterval);
+
+    vi.stubGlobal('Worker', FakeWorker);
+    vi.stubGlobal('MessageChannel', FakeChannel);
+    vi.stubGlobal('crossOriginIsolated', true);
+    vi.stubGlobal('window', { devicePixelRatio: 1 });
+    vi.stubGlobal('location', { href: 'http://localhost:5173/app/' });
+
+    const bridgeB = createWorkerBridge();
+    expect(unrefSpies).toHaveLength(1);
+    expect(unrefSpies[0]).toHaveBeenCalledTimes(1);
+    bridgeB.destroy();
+
+    FakeWorker.all = [];
+    const { bridge: bridgeA } = bootModeABridge();
+    expect(unrefSpies).toHaveLength(2);
+    expect(unrefSpies[1]).toHaveBeenCalledTimes(1);
+    bridgeA.destroy();
+  });
+
+  it('Task 12: propagates Mode A setPaused, suppresses W2 timeout while paused, and sends shutdown before terminate()', async () => {
+    vi.useFakeTimers();
+    try {
+      const onWorkerTimeout = vi.fn();
+      const { bridge, ecs, render } = bootModeABridge({ onWorkerTimeout });
+      const terminateRenderSpy = vi.spyOn(render, 'terminate');
+      const terminateEcsSpy = vi.spyOn(ecs, 'terminate');
+
+      ecs.deliver({ type: 'ready', features: { physics2d: false, devTools: false, physicsDebug: false } });
+      render.deliver({ type: 'prepared' });
+      render.deliver({ type: 'ready' });
+      await bridge.ready();
+
+      // Pause forwards set-paused(true) and suppresses W2 supervisor timeout while paused
+      bridge.setPaused?.(true);
+      expect(render.postMessage).toHaveBeenCalledWith({ type: 'set-paused', paused: true });
+      vi.advanceTimersByTime(4000);
+      expect(onWorkerTimeout).not.toHaveBeenCalled();
+
+      // Resume forwards set-paused(false) and restores W2 monitoring
+      bridge.setPaused?.(false);
+      expect(render.postMessage).toHaveBeenCalledWith({ type: 'set-paused', paused: false });
+      vi.advanceTimersByTime(3000);
+      expect(onWorkerTimeout).toHaveBeenCalledWith(2);
+
+      // Destroy sends shutdown to renderWorker before terminating it after micro-wait
+      bridge.destroy();
+      expect(terminateEcsSpy).toHaveBeenCalledTimes(1);
+      expect(render.postMessage).toHaveBeenCalledWith({ type: 'shutdown' });
+      expect(terminateRenderSpy).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(60);
+      expect(terminateRenderSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('Task 18: Mode B & Mode A compactWasm posts compact to ecsWorker, updates entityMapCapacity, and re-attaches shrunk SAB / shadow', async () => {
+    vi.stubGlobal('Worker', FakeWorker);
+    vi.stubGlobal('MessageChannel', FakeChannel);
+    vi.stubGlobal('crossOriginIsolated', true);
+    vi.stubGlobal('window', { devicePixelRatio: 1 });
+    vi.stubGlobal('location', { href: 'http://localhost:5173/app/' });
+
+    // Mode B
+    const bridgeB = createWorkerBridge();
+    const wB = FakeWorker.all.at(-1)!;
+    wB.deliver({ type: 'ready', features: { physics2d: false, devTools: false, physicsDebug: false }, entityMapCapacity: 0 });
+    await bridgeB.ready();
+
+    // Grow shadowB to 256 then shrink entityCount to 4
+    wB.deliver({
+      type: 'tick-done', seq: 1, tickCount: 1, entityMapCapacity: 256,
+      renderState: {
+        kind: 'full', entityCount: 200,
+        transforms: new Float32Array(200 * 16).buffer,
+        bounds: new Float32Array(200 * 4).buffer,
+        renderMeta: new Uint32Array(200 * 2).buffer,
+        texIndices: new Uint32Array(200).buffer,
+        primParams: new Float32Array(200 * 8).buffer,
+        entityIds: new Uint32Array(200).buffer,
+        listenerX: 0, listenerY: 0, listenerZ: 0,
+        ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0,
+        transparentCount: 0, entityIdsGeneration: 1,
+      },
+    });
+    expect(bridgeB.entityMapCapacity).toBe(256);
+    expect(bridgeB.latestRenderState!.transforms.buffer.byteLength).toBe(256 * 16 * 4);
+
+    wB.deliver({
+      type: 'tick-done', seq: 2, tickCount: 2, entityMapCapacity: 256,
+      renderState: {
+        kind: 'unchanged', entityCount: 4,
+        listenerX: 0, listenerY: 0, listenerZ: 0,
+        ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0,
+        transparentCount: 0, entityIdsGeneration: 2,
+      },
+    });
+
+    bridgeB.compactWasm?.({ entityMap: true, renderState: true });
+    expect(wB.postMessage).toHaveBeenLastCalledWith({ type: 'compact', entityMap: true, renderState: true });
+    expect(bridgeB.latestRenderState!.transforms.buffer.byteLength).toBe(64 * 16 * 4);
+    wB.deliver({ type: 'compact-done', entityMapCapacity: 4, wasmHeapBytes: 131_072 });
+    expect(bridgeB.entityMapCapacity).toBe(4);
+    expect(bridgeB.wasmHeapBytes).toBe(131_072);
+    bridgeB.destroy();
+
+    // Mode A
+    FakeWorker.all = [];
+    const canvas = { clientWidth: 800, clientHeight: 600, transferControlToOffscreen: () => ({}) } as unknown as HTMLCanvasElement;
+    const bridgeA = createFullIsolationBridge(canvas);
+    const ecsA = FakeWorker.all.find((w) => w.url.href.includes('engine-worker'))!;
+    const renderA = FakeWorker.all.find((w) => w.url.href.includes('render-worker'))!;
+    ecsA.deliver({ type: 'ready', features: { physics2d: false, devTools: false, physicsDebug: false }, entityMapCapacity: 256 });
+    renderA.deliver({ type: 'prepared' });
+    renderA.deliver({ type: 'ready' });
+    await bridgeA.ready();
+    expect(bridgeA.entityMapCapacity).toBe(256);
+
+    bridgeA.compactWasm?.({ entityMap: true, renderState: true });
+    expect(ecsA.postMessage).toHaveBeenLastCalledWith({ type: 'compact', entityMap: true, renderState: true });
+
+    const { computeSharedRenderStateByteLength } = await import('./shared-render-state');
+    const shrunkSab = new SharedArrayBuffer(computeSharedRenderStateByteLength(64));
+    const shrunkWriter = new SharedRenderStateWriter(shrunkSab, 64, 1024);
+    const mem = new WebAssembly.Memory({ initial: 1 });
+    const mockWasm = {
+      memory: mem,
+      engine_gpu_entity_count: () => 4,
+      engine_gpu_transforms_ptr: () => 4096,
+      engine_gpu_transforms_f32_len: () => 64,
+      engine_gpu_bounds_ptr: () => 4096,
+      engine_gpu_bounds_f32_len: () => 16,
+      engine_gpu_render_meta_ptr: () => 4096,
+      engine_gpu_render_meta_len: () => 8,
+      engine_gpu_tex_indices_ptr: () => 4096,
+      engine_gpu_tex_indices_len: () => 4,
+      engine_gpu_prim_params_ptr: () => 4096,
+      engine_gpu_prim_params_f32_len: () => 32,
+      engine_gpu_entity_ids_ptr: () => 4096,
+      engine_gpu_entity_ids_len: () => 4,
+      engine_listener_x: () => 0, engine_listener_y: () => 0, engine_listener_z: () => 0,
+    } as unknown as WasmEngine;
+    shrunkWriter.writeFromWasm(mockWasm, 'full', 9);
+    ecsA.deliver({ type: 'compact-done', entityMapCapacity: 4, wasmHeapBytes: 65_536, sharedStateSab: shrunkSab, sharedStateCapacity: 64 });
+    expect(bridgeA.entityMapCapacity).toBe(4);
+    expect(bridgeA.latestRenderState?.entityCount).toBe(4);
+    expect(bridgeA.latestRenderState?.tickCount).toBe(9);
+    expect(bridgeA.latestRenderState?.transforms.buffer.byteLength).toBe(shrunkSab.byteLength);
+    bridgeA.destroy();
+  });
+
+  it('Task 20: Mode A emits cleanup unload-texture on late RPC after timeout, blocks stale stateSeq snapshots, and allows double unload across pending loads', async () => {
+    vi.useFakeTimers();
+    try {
+      const { bridge, ecs, render } = bootModeABridge({ rpcTimeoutMs: 500 });
+      ecs.deliver({ type: 'ready', features: { physics2d: false, devTools: false, physicsDebug: false } });
+      render.deliver({ type: 'prepared' });
+
+      const makeSnap = (tier0Layers: number, stateSeq: number, ackSeq?: number) => ({
+        compressedFormat: null as GPUTextureFormat | null,
+        textureTiers: {
+          compressedFormat: null as GPUTextureFormat | null,
+          tiers: [64, 128, 256, 512].map((size, i) => ({
+            size,
+            layers: i === 0 ? tier0Layers : 0,
+            allocated: i === 0 ? 16 : 0,
+            overflowLayers: 0,
+            overflowAllocated: 0,
+          })),
+        },
+        tierUtilization: [tier0Layers > 1 ? (tier0Layers - 1) / 16 : 0, 0, 0, 0],
+        stateSeq,
+        ...(ackSeq !== undefined ? { ackSeq } : {}),
+      });
+
+      render.deliver({ type: 'ready', ...makeSnap(1, 0) });
+      await bridge.ready();
+
+      // 1. Timed-out loadTexture RPC resolving later must send cleanup unload-texture to worker
+      const timedOutLoad = bridge.loadTexture!('slow.png');
+      const slowReq = render.postMessage.mock.calls
+        .filter((c) => (c[0] as { type: string }).type === 'load-texture')
+        .at(-1)![0] as { requestId: number };
+
+      vi.advanceTimersByTime(501);
+      await expect(timedOutLoad).rejects.toThrow(/RPC timeout \(500ms\)/);
+
+      const lateHandle = packTextureIndex(0, 1);
+      render.deliver({
+        type: 'texture-result',
+        requestId: slowReq.requestId,
+        ok: true,
+        handle: lateHandle,
+        info: {
+          width: 64, height: 64, tier: 0, layer: 1, overflow: false,
+          nearest: false, generation: 0, uvRect: [0, 0, 1, 1], mipCount: 1,
+        },
+        ...makeSnap(2, 1),
+      });
+
+      expect(render.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'unload-texture', handle: lateHandle }),
+      );
+      expect(bridge.getTextureInfo?.(lateHandle)).toBeNull();
+
+      // 2. Concurrent loads p1 & p2 for same asset: p1 resolves -> unloadTexture -> stale snapshot blocked -> p2 resolves -> 2nd unloadTexture succeeds
+      const p1 = bridge.loadTexture!('shared.png');
+      const p2 = bridge.loadTexture!('shared.png');
+      const reqs = render.postMessage.mock.calls
+        .filter((c) => (c[0] as { type: string }).type === 'load-texture' && (c[0] as { url: string }).url.includes('shared.png'))
+        .map((c) => (c[0] as { requestId: number }).requestId);
+      expect(reqs).toHaveLength(2);
+
+      const hShared = packTextureIndex(0, 2);
+      const sharedInfo = {
+        width: 64, height: 64, tier: 0, layer: 2, overflow: false,
+        nearest: false, generation: 0, uvRect: [0, 0, 1, 1] as [number, number, number, number], mipCount: 1,
+      };
+      render.deliver({
+        type: 'texture-result',
+        requestId: reqs[0],
+        ok: true,
+        handle: hShared,
+        info: sharedInfo,
+        ...makeSnap(3, 2),
+      });
+      const h1 = await p1;
+      expect(bridge.textureLayerCounts?.[0]).toBe(3);
+
+      // First unloadTexture runs while p2 is still pending
+      expect(bridge.unloadTexture?.(h1)).toBe(true);
+      expect(bridge.textureLayerCounts?.[0]).toBe(1);
+
+      // Stale worker snapshot with older stateSeq (<= 2) must not clobber the local unload
+      render.deliver({ type: 'texture-state', ...makeSnap(3, 2) });
+      expect(bridge.textureLayerCounts?.[0]).toBe(1);
+
+      // Now p2 (pending load from before unload) resolves with stale stateSeq 2 -> must NOT block 2nd unloadTexture!
+      render.deliver({
+        type: 'texture-result',
+        requestId: reqs[1],
+        ok: true,
+        handle: hShared,
+        info: sharedInfo,
+        ...makeSnap(3, 2),
+      });
+      const h2 = await p2;
+      expect(bridge.unloadTexture?.(h2)).toBe(true);
+
+      const unloadCalls = render.postMessage.mock.calls.filter(
+        (c) => (c[0] as { type: string; handle?: number }).type === 'unload-texture' && (c[0] as { handle?: number }).handle === hShared,
+      );
+      expect(unloadCalls).toHaveLength(2);
+
+      // 3. Concurrent loadTiledTexture timeout emits cleanup unload-tiled-texture, and unacked stateSeq (ackSeq < clientSeq) preserves optimistic unload
+      const timedOutTiled = bridge.loadTiledTexture!('slow-tiled.png');
+      const tiledReq = render.postMessage.mock.calls
+        .filter((c) => (c[0] as { type: string }).type === 'load-tiled-texture')
+        .at(-1)![0] as { requestId: number };
+      vi.advanceTimersByTime(501);
+      await expect(timedOutTiled).rejects.toThrow(/RPC timeout \(500ms\)/);
+
+      const tileH = packTextureIndex(3, 1);
+      render.deliver({
+        type: 'tiled-texture-result',
+        requestId: tiledReq.requestId,
+        ok: true,
+        width: 1024,
+        height: 512,
+        cols: 2,
+        rows: 1,
+        tileSize: 512,
+        tiles: [{ handle: tileH, col: 0, row: 0, width: 512, height: 512, uvRect: [0, 0, 1, 1] }],
+        tileInfos: [{
+          width: 512, height: 512, tier: 3, layer: 1, overflow: false,
+          nearest: false, generation: 0, uvRect: [0, 0, 1, 1], mipCount: 1,
+        }],
+        ...makeSnap(1, 3),
+      });
+      expect(render.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'unload-tiled-texture', handles: [tileH] }),
+      );
+
+      // 4. Unacked worker snapshot (ackSeq < clientSeq) from an in-flight Tier 1 load preserves Tier 0 local unload
+      const pTier0 = bridge.loadTexture!('t0.png');
+      const reqT0 = render.postMessage.mock.calls
+        .filter((c) => (c[0] as { type: string }).type === 'load-texture')
+        .at(-1)![0] as { requestId: number };
+      const hT0 = packTextureIndex(0, 1);
+      render.deliver({
+        type: 'texture-result',
+        requestId: reqT0.requestId,
+        ok: true,
+        handle: hT0,
+        info: {
+          width: 64, height: 64, tier: 0, layer: 1, overflow: false,
+          nearest: false, generation: 0, uvRect: [0, 0, 1, 1], mipCount: 1,
+        },
+        ...makeSnap(2, 3, 2),
+      });
+      await pTier0;
+
+      const pTier1 = bridge.loadTexture!('t1.png');
+      const reqT1 = render.postMessage.mock.calls
+        .filter((c) => (c[0] as { type: string }).type === 'load-texture')
+        .at(-1)![0] as { requestId: number };
+
+      expect(bridge.unloadTexture?.(hT0)).toBe(true);
+      expect(bridge.textureLayerCounts?.[0]).toBe(1);
+
+      const hT1 = packTextureIndex(1, 1);
+      const snapRace = makeSnap(2, 4, 2);
+      snapRace.textureTiers.tiers[1] = { size: 128, layers: 2, allocated: 16, overflowLayers: 0, overflowAllocated: 0 };
+      snapRace.tierUtilization = [1 / 16, 1 / 16, 0, 0];
+      render.deliver({
+        type: 'texture-result',
+        requestId: reqT1.requestId,
+        ok: true,
+        handle: hT1,
+        info: {
+          width: 128, height: 128, tier: 1, layer: 1, overflow: false,
+          nearest: false, generation: 0, uvRect: [0, 0, 1, 1], mipCount: 1,
+        },
+        ...snapRace,
+      });
+      await pTier1;
+      // Tier 0 stayed 1 (not reverted to 2 by unacked snapshot) while Tier 1 updated to 2
+      expect(bridge.textureLayerCounts?.[0]).toBe(1);
+      expect(bridge.textureLayerCounts?.[1]).toBe(2);
 
       bridge.destroy();
     } finally {

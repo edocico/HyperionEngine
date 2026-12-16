@@ -1,5 +1,7 @@
 import type { BackpressureMode } from './backpressure';
 import type { UvRect } from './sprite-atlas';
+import type { SpatialConfig } from './audio-types';
+export type { SpatialConfig } from './audio-types';
 import {
   DEFAULT_PHYSICS_GRAVITY_X,
   DEFAULT_PHYSICS_GRAVITY_Y,
@@ -106,6 +108,42 @@ export interface KTX2Variants {
   fallback?: string;
 }
 
+/** Machine-readable reason why WebGPU initialization failed. */
+export type WebGpuUnavailableReason =
+  | 'unsupported'
+  | 'adapter-unavailable'
+  | 'context-failed'
+  | 'canvas-already-transferred';
+
+const WEBGPU_UNAVAILABLE_MESSAGES: Record<WebGpuUnavailableReason, string> = {
+  unsupported:
+    'WebGPU is not supported in this environment (navigator.gpu is unavailable). Pass { headless: true } for simulation-only execution.',
+  'adapter-unavailable':
+    'No WebGPU adapter or device could be acquired. Pass { headless: true } for simulation-only execution.',
+  'context-failed':
+    'Failed to acquire or configure a WebGPU canvas context.',
+  'canvas-already-transferred':
+    'Canvas control has already been transferred to an OffscreenCanvas (for example during a React StrictMode double mount).',
+};
+
+/**
+ * Thrown by `Hyperion.create()` when WebGPU rendering cannot be initialized
+ * and `{ headless: true }` was not explicitly requested (Decision 5A).
+ */
+export class WebGpuUnavailableError extends Error {
+  readonly reason: WebGpuUnavailableReason;
+
+  constructor(
+    reason: WebGpuUnavailableReason,
+    message: string = WEBGPU_UNAVAILABLE_MESSAGES[reason],
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+    this.name = 'WebGpuUnavailableError';
+    this.reason = reason;
+  }
+}
+
 /** Configuration for Hyperion.create(). */
 export interface HyperionConfig {
   canvas: HTMLCanvasElement;
@@ -117,6 +155,8 @@ export interface HyperionConfig {
   /** Called on any flush that overflows the ring buffer, with `droppedCount + pendingCount`. */
   onOverflow?: (count: number) => void;
   onDeviceLost?: (reason: string) => void;
+  /** Called when an uncaught error is thrown inside the per-frame tick. */
+  onError?: (err: unknown) => void;
   /** Called if Worker 1 (ECS) or Worker 2 (Render) misses `maxMissedBeats` expected heartbeats. */
   onWorkerTimeout?: (workerId: 1 | 2) => void;
   /** WebGPU adapter power preference (`'low-power'` or `'high-performance'`). */
@@ -131,6 +171,13 @@ export interface HyperionConfig {
   physicsConfig?: PhysicsConfigOptions;
   /** Which WASM build to load: `false` (core, default) or `'2d'` (`ts/wasm-physics`). */
   physics?: false | '2d';
+  /**
+   * Opt in to simulation-only execution without a WebGPU renderer
+   * (`engine.hasRenderer === false`). Default `false`.
+   */
+  headless?: boolean;
+  /** Spatial audio configuration forwarded to `AudioManager`. */
+  spatialConfig?: Partial<SpatialConfig>;
 }
 
 /** The physics world's scale and gravity, both optional (`physicsConfig`). */
@@ -165,11 +212,14 @@ export interface ResolvedConfig {
   onModeChange?: (from: string, to: string, reason: string) => void;
   onOverflow?: (count: number) => void;
   onDeviceLost?: (reason: string) => void;
+  onError?: (err: unknown) => void;
   onWorkerTimeout?: (workerId: 1 | 2) => void;
   powerPreference?: GPUPowerPreference;
   scatterThreshold: number;
   physicsConfig: ResolvedPhysicsConfig;
   physics: false | '2d';
+  headless: boolean;
+  spatialConfig?: Partial<SpatialConfig>;
 }
 
 /** Live engine statistics. */
@@ -189,6 +239,7 @@ export interface MemoryStats {
   wasmHeapBytes: number;
   gpuBufferBytes: number;
   entityMapUtilization: number;
+  entityMapCapacity: number;
   tierUtilization: number[];
 }
 
@@ -271,6 +322,11 @@ export function validateConfig(config: HyperionConfig): ResolvedConfig {
       `Invalid powerPreference '${String(powerPreference)}': expected 'low-power' or 'high-performance'`,
     );
   }
+  const headless = config.headless ?? false;
+  if (typeof headless !== 'boolean') {
+    throw new Error(`Invalid headless option '${String(headless)}': expected boolean`);
+  }
+  const spatialConfig = resolveSpatialConfig(config.spatialConfig);
   return {
     canvas: config.canvas,
     maxEntities,
@@ -280,12 +336,26 @@ export function validateConfig(config: HyperionConfig): ResolvedConfig {
     onModeChange: config.onModeChange,
     onOverflow: config.onOverflow,
     onDeviceLost: config.onDeviceLost,
+    onError: config.onError,
     onWorkerTimeout: config.onWorkerTimeout,
     powerPreference,
     scatterThreshold,
     physicsConfig: resolvePhysicsConfig(config.physicsConfig),
     physics,
+    headless,
+    ...(spatialConfig !== undefined ? { spatialConfig } : {}),
   };
+}
+
+function resolveSpatialConfig(options?: Partial<SpatialConfig>): Partial<SpatialConfig> | undefined {
+  if (!options) return undefined;
+  for (const key of ['panSpread', 'rolloff', 'maxDistance'] as const) {
+    const value = options[key];
+    if (value !== undefined && (!Number.isFinite(value) || value <= 0)) {
+      throw new Error(`spatialConfig.${key} must be a finite number above 0, got ${String(value)}`);
+    }
+  }
+  return { ...options };
 }
 
 /**

@@ -36,7 +36,7 @@ const section: DemoSection = {
     );
 
     if (handle === null) {
-      // No renderer (Mode A main thread) — skip all checks
+      // Headless (no renderer and no Mode A Render Worker) — skip all checks
       reporter.skip('Create emitter', 'no renderer (createParticleEmitter returned null)');
       reporter.skip('Multiple emitters', 'no renderer');
       reporter.skip('Destroy emitter', 'no renderer');

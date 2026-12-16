@@ -115,9 +115,8 @@ export { RenderPrimitiveType, type LightType, type LightBlendMode };
  *   layer loaded with another texture lights that one, without a warning:
  *   handles are valid only in the session that loaded them, and a tape or a
  *   snapshot recorded elsewhere names layers this page may hold differently.
- *   In Mode A textures do not load (`loadTexture` throws) and the render
- *   worker's arrays hold one layer, so every sprite light lights nothing
- *   there, and the render worker warns once.
+ *   In Mode A textures load via the Render Worker Command Channel (`bridge.loadTexture`)
+ *   and `RemoteTextureMirror` mirrors the worker's layer counts to the main thread.
  *
  * The axis of a spot, directional or sprite light is its local +x in world
  * space: a spot or a sun shines TOWARD it, and a sprite light's square turns
@@ -531,7 +530,7 @@ export class EntityHandle implements Disposable {
     this._tintG = g;
     this._tintB = b;
     if (a !== undefined) this._tintA = a;
-    this._producer!.setPrimParams1(this._id, this._tintR, this._tintG, this._tintB, this._tintA);
+    this.flushTint();
     return this;
   }
 
@@ -539,8 +538,17 @@ export class EntityHandle implements Disposable {
   alpha(a: number): this {
     this.check();
     this._tintA = a;
-    this._producer!.setPrimParams1(this._id, this._tintR, this._tintG, this._tintB, this._tintA);
+    this.flushTint();
     return this;
+  }
+
+  private flushTint(): void {
+    // [0, 0, 0, 0] in primParams means uninitialized (neutral white in quad.wgsl),
+    // so encode explicit (0, 0, 0, 0) with sentinel a = -1 while keeping _tintA = 0.
+    const a = (this._tintR === 0 && this._tintG === 0 && this._tintB === 0 && this._tintA === 0)
+      ? -1
+      : this._tintA;
+    this._producer!.setPrimParams1(this._id, this._tintR, this._tintG, this._tintB, a);
   }
 
   /** Set entity mesh handle. Returns `this` for chaining. */
@@ -961,7 +969,7 @@ export class EntityHandle implements Disposable {
     return this;
   }
 
-  /** Apply a force (accumulated until next physics step). Returns `this` for chaining. */
+  /** Apply a continuous force (persists across physics steps until {@link resetForces} is called). Returns `this` for chaining. */
   applyForce(fx: number, fy: number): this {
     this.check();
     this._producer!.applyForce(this._id, fx, fy);
@@ -972,6 +980,38 @@ export class EntityHandle implements Disposable {
   applyImpulse(ix: number, iy: number): this {
     this.check();
     this._producer!.applyImpulse(this._id, ix, iy);
+    return this;
+  }
+
+  /** Apply an instantaneous angular (torque) impulse. Returns `this` for chaining. */
+  applyTorqueImpulse(torqueImpulse: number): this {
+    this.check();
+    this._producer!.applyTorqueImpulse(this._id, torqueImpulse);
+    return this;
+  }
+
+  /**
+   * Apply an instantaneous angular (torque) impulse (`CommandType.ApplyTorque`).
+   * Kept for compatibility; prefer {@link applyTorqueImpulse} for impulses or {@link addTorque} for continuous torque.
+   * Returns `this` for chaining.
+   */
+  applyTorque(torqueImpulse: number): this {
+    this.check();
+    this._producer!.applyTorque(this._id, torqueImpulse);
+    return this;
+  }
+
+  /** Apply a continuous torque (persists across physics steps until {@link resetForces} is called). Returns `this` for chaining. */
+  addTorque(torque: number): this {
+    this.check();
+    this._producer!.addTorque(this._id, torque);
+    return this;
+  }
+
+  /** Reset accumulated continuous forces and torques (does not clear linear or angular velocity). Returns `this` for chaining. */
+  resetForces(): this {
+    this.check();
+    this._producer!.resetForces(this._id);
     return this;
   }
 

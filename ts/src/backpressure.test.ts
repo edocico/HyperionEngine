@@ -506,6 +506,16 @@ describe('physics command coalescing', () => {
     expect(queue.criticalCount).toBe(2);
   });
 
+  it('should NOT coalesce ResetForces or AddTorque', () => {
+    const queue = new PrioritizedCommandQueue();
+    queue.enqueue(CommandType.ResetForces, 1);
+    queue.enqueue(CommandType.ResetForces, 1);
+    queue.enqueue(CommandType.AddTorque, 1, new Float32Array([5.0]));
+    queue.enqueue(CommandType.AddTorque, 1, new Float32Array([3.0]));
+    expect(queue.criticalCount).toBe(4);
+    expect(queue.overwriteCount).toBe(0);
+  });
+
   it('should treat joint creation as critical', () => {
     const queue = new PrioritizedCommandQueue();
     queue.enqueue(CommandType.CreateRevoluteJoint, 1, new Float32Array([0, 0, 0, 0]));
@@ -744,6 +754,24 @@ describe('physics producer methods', () => {
     // 1 cmd + 4 entity_id + 4 payload (1 x f32) = 9 bytes
     expect(bytes.length).toBe(9);
     expect(bytes[0]).toBe(CommandType.ApplyTorque);
+  });
+
+  it('should serialize resetForces, addTorque, and applyTorqueImpulse in chronological order', () => {
+    const { bp, sab } = createProducer();
+    expect(bp.applyForce(3, 10, 0)).toBe(true);
+    expect(bp.resetForces(3)).toBe(true);
+    expect(bp.addTorque(3, 5.5)).toBe(true);
+    expect(bp.applyTorqueImpulse(3, 2.25)).toBe(true);
+    bp.flush();
+    const { bytes } = extractUnread(sab);
+    // ApplyForce(13) + ResetForces(5) + AddTorque(9) + ApplyTorque(9) = 36 bytes
+    expect(bytes.length).toBe(36);
+    expect(bytes[0]).toBe(CommandType.ApplyForce);
+    expect(bytes[13]).toBe(CommandType.ResetForces);
+    expect(bytes[18]).toBe(CommandType.AddTorque);
+    expect(new DataView(bytes.buffer, bytes.byteOffset + 23, 4).getFloat32(0, true)).toBeCloseTo(5.5);
+    expect(bytes[27]).toBe(CommandType.ApplyTorque);
+    expect(new DataView(bytes.buffer, bytes.byteOffset + 32, 4).getFloat32(0, true)).toBeCloseTo(2.25);
   });
 
   it('should serialize setColliderSensor', () => {
@@ -1473,11 +1501,13 @@ describe('entity id reuse support (step 1b)', () => {
 });
 
 describe('PHYSICS_ONLY_COMMANDS and setAbsentPhysicsHook (P14)', () => {
-  it('matches generated protocol physics-only set (incl. 57, excl. 47 and 50)', () => {
+  it('matches generated protocol physics-only set (incl. 57, 59, 60, 61, excl. 47 and 50)', () => {
     expect(PHYSICS_ONLY_COMMANDS).toEqual(PROTO_PHYSICS_ONLY);
-    expect(PHYSICS_ONLY_COMMANDS.size).toBe(36);
+    expect(PHYSICS_ONLY_COMMANDS.size).toBe(38);
     expect(PHYSICS_ONLY_COMMANDS.has(CommandType.SetGravity)).toBe(true); // 57
     expect(PHYSICS_ONLY_COMMANDS.has(CommandType.CreateSegmentCollider)).toBe(true); // 59
+    expect(PHYSICS_ONLY_COMMANDS.has(CommandType.ResetForces)).toBe(true); // 60
+    expect(PHYSICS_ONLY_COMMANDS.has(CommandType.AddTorque)).toBe(true); // 61
     expect(PHYSICS_ONLY_COMMANDS.has(CommandType.SetPhysicsDebugRender)).toBe(false); // 47
     expect(PHYSICS_ONLY_COMMANDS.has(CommandType.SetBoundingRadius)).toBe(false); // 50
   });

@@ -1,7 +1,14 @@
 // ts/src/debug/bounds-visualizer.test.ts
 import { describe, it, expect, vi } from 'vitest';
-import { boundsVisualizerPlugin } from './bounds-visualizer';
+import { BoundsVisualizerPass, boundsVisualizerPlugin } from './bounds-visualizer';
 import type { PluginContext } from '../plugin-context';
+import { RenderPrimitiveType, RENDER_META_HIDDEN_BIT } from '../protocol.generated';
+
+class InspectableBoundsPass extends BoundsVisualizerPass {
+  get positions(): Float32Array {
+    return this.vertStaging;
+  }
+}
 
 function mockCtx(): PluginContext {
   const hooks: Array<{ phase: string; fn: Function }> = [];
@@ -91,5 +98,82 @@ describe('boundsVisualizerPlugin', () => {
     const result = plugin.install(ctx);
     // Should gracefully degrade — no pass registered
     expect(result).toBeUndefined();
+  });
+
+  it('forwards views.renderMeta to pass.generateFromBounds in postTick hook', () => {
+    const ctx = mockCtx();
+    boundsVisualizerPlugin().install(ctx);
+    const hook = (ctx.systems.addPostTick as ReturnType<typeof vi.fn>).mock.calls[0][0];
+    const pass = (ctx.rendering!.addPass as ReturnType<typeof vi.fn>).mock.calls[0][0];
+    const generate = vi.spyOn(pass, 'generateFromBounds');
+    const bounds = new Float32Array([0, 0, 0, 1]);
+    const renderMeta = new Uint32Array([0, RenderPrimitiveType.Quad]);
+
+    hook(1 / 60, { entityCount: 1, bounds, renderMeta });
+    expect(generate).toHaveBeenLastCalledWith(bounds, 1, renderMeta);
+  });
+});
+
+describe('BoundsVisualizerPass', () => {
+  it('skips Hidden (bit 7), Light2D (primType === 6), and non-finite / oversized (> 1e15) bounds', () => {
+    const pass = new InspectableBoundsPass(16);
+    const F32_MAX = 3.4028235e38;
+    const bounds = new Float32Array([
+      10, 20, 0, 2,         // 0: visible Quad -> drawn
+      0, 0, 0, 5,           // 1: Hidden Quad -> skipped
+      0, 0, 0, 50,          // 2: Light2D -> skipped
+      0, 0, 0, F32_MAX,     // 3: f32::MAX radius -> skipped
+      0, 0, 0, Infinity,    // 4: Infinity radius -> skipped
+      0, 0, 0, NaN,         // 5: NaN radius -> skipped
+      0, 0, 0, 1e16,        // 6: > 1e15 radius -> skipped
+      0, 0, 0, 0,           // 7: zero radius -> skipped
+      0, 0, 0, -2,          // 8: negative radius -> skipped
+      Infinity, 0, 0, 1,    // 9: non-finite center -> skipped
+      -5, 3, 1, 1,          // 10: visible Quad -> drawn
+    ]);
+    const renderMeta = new Uint32Array([
+      0, RenderPrimitiveType.Quad,
+      0, RenderPrimitiveType.Quad | RENDER_META_HIDDEN_BIT,
+      0, RenderPrimitiveType.Light2D,
+      0, RenderPrimitiveType.Quad,
+      0, RenderPrimitiveType.Quad,
+      0, RenderPrimitiveType.Quad,
+      0, RenderPrimitiveType.Quad,
+      0, RenderPrimitiveType.Quad,
+      0, RenderPrimitiveType.Quad,
+      0, RenderPrimitiveType.Quad,
+      0, RenderPrimitiveType.Quad,
+    ]);
+
+    pass.generateFromBounds(bounds, 11, renderMeta);
+
+    // Only entities 0 and 10 are drawn: 2 * 32 = 64 vertices.
+    expect(pass.stagedVertexCount).toBe(64);
+    const coords = pass.positions.subarray(0, 64 * 3);
+    for (let i = 0; i < coords.length; i++) {
+      expect(Number.isFinite(coords[i])).toBe(true);
+    }
+    // First segment of entity 0 starts at (cx + r, cy, cz) = (12, 20, 0).
+    expect(coords[0]).toBeCloseTo(12, 5);
+    expect(coords[1]).toBeCloseTo(20, 5);
+    expect(coords[2]).toBeCloseTo(0, 5);
+    // First segment of entity 10 starts at (-4, 3, 1).
+    expect(coords[32 * 3]).toBeCloseTo(-4, 5);
+    expect(coords[32 * 3 + 1]).toBeCloseTo(3, 5);
+    expect(coords[32 * 3 + 2]).toBeCloseTo(1, 5);
+  });
+
+  it('skips f32::MAX and non-finite bounds even when renderMeta is omitted', () => {
+    const pass = new InspectableBoundsPass(8);
+    const bounds = new Float32Array([
+      0, 0, 0, 3.4028235e38,
+      0, 0, 0, Infinity,
+      1, 2, 0, 0.5,
+    ]);
+
+    pass.generateFromBounds(bounds, 3);
+    expect(pass.stagedVertexCount).toBe(32);
+    expect(pass.positions[0]).toBeCloseTo(1.5, 5);
+    expect(pass.positions[1]).toBeCloseTo(2, 5);
   });
 });

@@ -289,6 +289,7 @@ export class ParticleSystem {
     if (!this.simulatePipeline || !this.spawnPipeline || !this.renderPipeline || !this.indexBuffer) return;
     if (this.emitters.size === 0) return;
 
+    const clampedDt = Math.max(0, Math.min(dt, 0.1));
     const posMap = entityPositions ?? this.trackedPositions;
 
     for (const state of this.emitters.values()) {
@@ -304,12 +305,13 @@ export class ParticleSystem {
       }
 
       // Accumulate fractional spawns across frames for accurate emission rates
-      state.spawnAccumulator += state.config.emissionRate * dt;
-      const spawnCount = Math.floor(state.spawnAccumulator);
-      state.spawnAccumulator -= spawnCount;
+      state.spawnAccumulator += state.config.emissionRate * clampedDt;
+      const rawSpawn = Math.floor(state.spawnAccumulator);
+      const spawnCount = Math.min(state.config.maxParticles, rawSpawn);
+      state.spawnAccumulator -= rawSpawn;
 
       // Upload config uniform
-      this.uploadConfig(state, emitterX, emitterY, dt, spawnCount);
+      this.uploadConfig(state, emitterX, emitterY, clampedDt, spawnCount);
 
       // Upload camera VP for this emitter
       this.device.queue.writeBuffer(state.cameraBuffer, 0, cameraVP as Float32Array<ArrayBuffer>);

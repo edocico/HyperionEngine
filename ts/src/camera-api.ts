@@ -5,6 +5,9 @@ export class CameraAPI {
   private _zoom = 1.0;
   private _width = 0;
   private _height = 0;
+  private _near = -1;
+  private _far = 1000;
+  private _customOrtho = false;
   private _lastX = 0;
   private _lastY = 0;
 
@@ -14,6 +17,22 @@ export class CameraAPI {
 
   get zoomLevel(): number {
     return this._zoom;
+  }
+
+  get hasCustomOrtho(): boolean {
+    return this._customOrtho;
+  }
+
+  get orthoHeight(): number {
+    return this._height;
+  }
+
+  get near(): number {
+    return this._near;
+  }
+
+  get far(): number {
+    return this._far;
   }
 
   /** Current camera X position in world units. */
@@ -35,7 +54,20 @@ export class CameraAPI {
   setOrthographic(width: number, height: number, near = -1, far = 1000): void {
     this._width = width;
     this._height = height;
-    this.applyProjection(near, far);
+    this._near = near;
+    this._far = far;
+    this._customOrtho = true;
+    this.applyProjection();
+  }
+
+  /** @internal Apply the default viewport projection without marking it as custom. */
+  applyDefaultOrthographic(width: number, height: number): void {
+    this._width = width;
+    this._height = height;
+    this._near = -1;
+    this._far = 1000;
+    this._customOrtho = false;
+    this.applyProjection();
   }
 
   zoom(level: number): void {
@@ -47,10 +79,10 @@ export class CameraAPI {
     return this.cam.viewProjection;
   }
 
-  private applyProjection(near = -1, far = 1000): void {
+  private applyProjection(): void {
     if (this._width === 0 || this._height === 0) return;
     const w = this._width / this._zoom;
     const h = this._height / this._zoom;
-    this.cam.setOrthographic(w, h, near, far);
+    this.cam.setOrthographic(w, h, this._near, this._far);
   }
 }

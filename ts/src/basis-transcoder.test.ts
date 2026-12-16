@@ -74,6 +74,25 @@ describe('BasisTranscoder singleton', () => {
     const second = await BasisTranscoder.getInstance();
     expect(first).toBe(second);
   });
+
+  it('Task 20: resets initPromise on loadAndInit failure so a subsequent getInstance() retries', async () => {
+    const mockModule = {
+      initializeBasis: vi.fn(),
+      KTX2File: vi.fn(),
+    };
+    const recovered = Object.assign(Object.create(BasisTranscoder.prototype), {
+      module: mockModule,
+    }) as BasisTranscoder;
+    const loadSpy = vi.fn()
+      .mockRejectedValueOnce(new Error('wasm fetch failed'))
+      .mockResolvedValueOnce(recovered);
+    BasisTranscoder['loadAndInit'] = loadSpy;
+
+    await expect(BasisTranscoder.getInstance()).rejects.toThrow('wasm fetch failed');
+    const second = await BasisTranscoder.getInstance();
+    expect(second).toBe(recovered);
+    expect(loadSpy).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('BasisTranscoder.transcode()', () => {

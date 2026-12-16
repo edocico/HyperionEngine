@@ -148,6 +148,7 @@ fn process_single_command_physics(
                 if physics.body_handles.contains_key(&cmd.entity_id) {
                     physics_detach_body(cmd.entity_id, slot, store, physics);
                 }
+                physics.pending_body_forces.remove(&cmd.entity_id);
                 physics
                     .pending_bodies
                     .insert(cmd.entity_id, PendingRigidBody::new(cmd.payload[0]));
@@ -559,55 +560,56 @@ fn process_single_command_physics(
         | CommandType::SetCCDEnabled
         | CommandType::ApplyForce
         | CommandType::ApplyImpulse
-        | CommandType::ApplyTorque => {
+        | CommandType::ApplyTorque
+        | CommandType::AddTorque
+        | CommandType::ResetForces => {
             if !store.entity_map.contains(cmd.entity_id) {
                 return;
             }
-            let live_handle = physics.body_handles.get(&cmd.entity_id).copied();
+            let is_force_cmd = matches!(
+                cmd.cmd_type,
+                CommandType::ApplyForce
+                    | CommandType::ApplyImpulse
+                    | CommandType::ApplyTorque
+                    | CommandType::AddTorque
+                    | CommandType::ResetForces
+            );
+            // Buffer forces/impulses/torques/resets while a collider is pending or
+            // earlier force commands are already staged for Pass 2a so Rapier computes
+            // mass/inertia first and same-batch chronology holds across DestroyCollider.
+            let live_handle = if is_force_cmd
+                && (physics.pending_colliders.contains_key(&cmd.entity_id)
+                    || physics.pending_body_forces.contains_key(&cmd.entity_id))
+            {
+                None
+            } else {
+                physics.body_handles.get(&cmd.entity_id).copied()
+            };
             match live_handle.and_then(|h| physics.rigid_body_set.get_mut(h)) {
                 Some(rb) => match cmd.cmd_type {
                     CommandType::SetGravityScale => {
-                        let v = f32::from_le_bytes(cmd.payload[0..4].try_into().unwrap());
-                        if v.is_finite() {
+                        if let Some(v) = read_f32(&cmd.payload) {
                             rb.set_gravity_scale(v, true);
                         }
                     }
                     CommandType::SetLinearDamping => {
-                        let v = f32::from_le_bytes(cmd.payload[0..4].try_into().unwrap());
-                        if v.is_finite() && v >= 0.0 {
+                        if let Some(v) = read_f32(&cmd.payload)
+                            && v >= 0.0
+                        {
                             rb.set_linear_damping(v);
                         }
                     }
                     CommandType::SetAngularDamping => {
-                        let v = f32::from_le_bytes(cmd.payload[0..4].try_into().unwrap());
-                        if v.is_finite() && v >= 0.0 {
+                        if let Some(v) = read_f32(&cmd.payload)
+                            && v >= 0.0
+                        {
                             rb.set_angular_damping(v);
                         }
                     }
                     CommandType::SetCCDEnabled => {
                         rb.enable_ccd(cmd.payload[0] != 0);
                     }
-                    CommandType::ApplyForce => {
-                        let fx = f32::from_le_bytes(cmd.payload[0..4].try_into().unwrap());
-                        let fy = f32::from_le_bytes(cmd.payload[4..8].try_into().unwrap());
-                        if fx.is_finite() && fy.is_finite() {
-                            rb.add_force(rapier2d::math::Vector::new(fx, fy), true);
-                        }
-                    }
-                    CommandType::ApplyImpulse => {
-                        let ix = f32::from_le_bytes(cmd.payload[0..4].try_into().unwrap());
-                        let iy = f32::from_le_bytes(cmd.payload[4..8].try_into().unwrap());
-                        if ix.is_finite() && iy.is_finite() {
-                            rb.apply_impulse(rapier2d::math::Vector::new(ix, iy), true);
-                        }
-                    }
-                    CommandType::ApplyTorque => {
-                        let t = f32::from_le_bytes(cmd.payload[0..4].try_into().unwrap());
-                        if t.is_finite() {
-                            rb.apply_torque_impulse(t, true);
-                        }
-                    }
-                    _ => {}
+                    _ => apply_force_command_to_body(cmd, rb),
                 },
                 None => stage_pending_body_param(cmd, physics),
             }
@@ -656,6 +658,7 @@ fn physics_detach_body(
     let removed = remove_body_and_colliders(ext_id, physics);
     physics.pending_bodies.remove(&ext_id);
     physics.pending_colliders.remove(&ext_id);
+    physics.pending_body_forces.remove(&ext_id);
     physics.collider_handles.remove(&ext_id);
     store.set_physics_controlled(slot, false);
     removed
@@ -674,7 +677,7 @@ fn remove_live_collider(ext_id: u32, physics: &mut HyperionPhysicsWorld) {
             )
             .is_some()
     {
-        physics.removed_colliders.push(h);
+        physics.record_removed_collider(h);
     }
 }
 
@@ -686,6 +689,7 @@ fn remove_body_and_colliders(ext_id: u32, physics: &mut HyperionPhysicsWorld) ->
     if let Some(rb) = physics.rigid_body_set.get(body_handle) {
         physics.removed_colliders.extend_from_slice(rb.colliders());
     }
+    physics.enforce_removed_colliders_cap();
     physics.rigid_body_set.remove(
         body_handle,
         &mut physics.island_manager,
@@ -793,30 +797,123 @@ pub(crate) fn events_from_mask(mask: u8) -> rapier2d::prelude::ActiveEvents {
 }
 
 #[cfg(feature = "physics-2d")]
-fn stage_pending_body_param(cmd: &Command, physics: &mut HyperionPhysicsWorld) {
-    let Some(pending) = physics.pending_bodies.get_mut(&cmd.entity_id) else {
-        return;
-    };
+#[inline]
+fn read_f32_pair(payload: &[u8; 16]) -> Option<[f32; 2]> {
+    let x = f32::from_le_bytes(payload[0..4].try_into().unwrap());
+    let y = f32::from_le_bytes(payload[4..8].try_into().unwrap());
+    (x.is_finite() && y.is_finite()).then_some([x, y])
+}
+
+#[cfg(feature = "physics-2d")]
+fn apply_force_command_to_body(cmd: &Command, rb: &mut rapier2d::prelude::RigidBody) {
     match cmd.cmd_type {
-        CommandType::SetGravityScale => {
-            let v = f32::from_le_bytes(cmd.payload[0..4].try_into().unwrap());
-            if v.is_finite() {
-                pending.gravity_scale = v;
+        CommandType::ApplyForce => {
+            if let Some([fx, fy]) = read_f32_pair(&cmd.payload) {
+                rb.add_force(rapier2d::math::Vector::new(fx, fy), true);
             }
         }
-        CommandType::SetLinearDamping => {
-            let v = f32::from_le_bytes(cmd.payload[0..4].try_into().unwrap());
-            if v.is_finite() && v >= 0.0 {
-                pending.linear_damping = v;
+        CommandType::ApplyImpulse => {
+            if let Some([ix, iy]) = read_f32_pair(&cmd.payload) {
+                rb.apply_impulse(rapier2d::math::Vector::new(ix, iy), true);
             }
         }
-        CommandType::SetAngularDamping => {
-            let v = f32::from_le_bytes(cmd.payload[0..4].try_into().unwrap());
-            if v.is_finite() && v >= 0.0 {
-                pending.angular_damping = v;
+        CommandType::ApplyTorque => {
+            if let Some(t) = read_f32(&cmd.payload) {
+                rb.apply_torque_impulse(t, true);
             }
         }
-        CommandType::SetCCDEnabled => pending.ccd_enabled = cmd.payload[0] != 0,
+        CommandType::AddTorque => {
+            if let Some(t) = read_f32(&cmd.payload) {
+                rb.add_torque(t, true);
+            }
+        }
+        CommandType::ResetForces => {
+            rb.reset_forces(true);
+            rb.reset_torques(true);
+        }
+        _ => {}
+    }
+}
+
+#[cfg(feature = "physics-2d")]
+fn stage_pending_body_param(cmd: &Command, physics: &mut HyperionPhysicsWorld) {
+    match cmd.cmd_type {
+        CommandType::SetGravityScale
+        | CommandType::SetLinearDamping
+        | CommandType::SetAngularDamping
+        | CommandType::SetCCDEnabled => {
+            let Some(pending) = physics.pending_bodies.get_mut(&cmd.entity_id) else {
+                return;
+            };
+            match cmd.cmd_type {
+                CommandType::SetGravityScale => {
+                    if let Some(v) = read_f32(&cmd.payload) {
+                        pending.gravity_scale = v;
+                    }
+                }
+                CommandType::SetLinearDamping => {
+                    if let Some(v) = read_f32(&cmd.payload)
+                        && v >= 0.0
+                    {
+                        pending.linear_damping = v;
+                    }
+                }
+                CommandType::SetAngularDamping => {
+                    if let Some(v) = read_f32(&cmd.payload)
+                        && v >= 0.0
+                    {
+                        pending.angular_damping = v;
+                    }
+                }
+                CommandType::SetCCDEnabled => pending.ccd_enabled = cmd.payload[0] != 0,
+                _ => {}
+            }
+        }
+        CommandType::ApplyForce
+        | CommandType::ApplyImpulse
+        | CommandType::ApplyTorque
+        | CommandType::AddTorque
+        | CommandType::ResetForces => {
+            let has_body = physics.pending_bodies.contains_key(&cmd.entity_id)
+                || physics.body_handles.contains_key(&cmd.entity_id);
+            if !has_body {
+                return;
+            }
+            let pending = physics
+                .pending_body_forces
+                .entry(cmd.entity_id)
+                .or_default();
+            match cmd.cmd_type {
+                CommandType::ApplyForce => {
+                    if let Some([fx, fy]) = read_f32_pair(&cmd.payload) {
+                        pending.force[0] += fx;
+                        pending.force[1] += fy;
+                    }
+                }
+                CommandType::ApplyImpulse => {
+                    if let Some([ix, iy]) = read_f32_pair(&cmd.payload) {
+                        pending.impulse[0] += ix;
+                        pending.impulse[1] += iy;
+                    }
+                }
+                CommandType::ApplyTorque => {
+                    if let Some(t) = read_f32(&cmd.payload) {
+                        pending.torque_impulse += t;
+                    }
+                }
+                CommandType::AddTorque => {
+                    if let Some(t) = read_f32(&cmd.payload) {
+                        pending.torque_force += t;
+                    }
+                }
+                CommandType::ResetForces => {
+                    pending.reset_forces = true;
+                    pending.force = [0.0, 0.0];
+                    pending.torque_force = 0.0;
+                }
+                _ => {}
+            }
+        }
         _ => {}
     }
 }
@@ -1046,5 +1143,112 @@ mod tests {
         assert!(physics.character_map.contains_key(&7));
         assert!(physics.character_map[&7].controller.autostep.is_some());
         assert_eq!(physics.pending_moves, vec![(7, 10.0, -5.0)]);
+    }
+
+    #[test]
+    fn add_torque_and_reset_forces_on_live_and_pending_body() {
+        let mut store = HyperionStore::new();
+        let mut physics = HyperionPhysicsWorld::new();
+        physics.gravity = rapier2d::math::Vector::new(0.0, 0.0);
+        store.spawn(0, true);
+        let mut p_force = [0u8; 16];
+        p_force[0..4].copy_from_slice(&50.0f32.to_le_bytes());
+        let mut p_trq = [0u8; 16];
+        p_trq[0..4].copy_from_slice(&20.0f32.to_le_bytes());
+        let mut p_col = [0u8; 16];
+        p_col[0] = 0;
+        p_col[1..5].copy_from_slice(&1.0f32.to_le_bytes());
+
+        // Same-batch creation + force + continuous torque
+        process_commands_with_physics(
+            &[
+                Command { cmd_type: CommandType::CreateRigidBody, entity_id: 0, payload: [0; 16] },
+                Command { cmd_type: CommandType::CreateCollider, entity_id: 0, payload: p_col },
+                Command { cmd_type: CommandType::ApplyForce, entity_id: 0, payload: p_force },
+                Command { cmd_type: CommandType::AddTorque, entity_id: 0, payload: p_trq },
+            ],
+            &mut store,
+            &mut physics,
+        );
+        assert!(physics.pending_body_forces.contains_key(&0));
+        physics_sync_pre(&mut store, &mut physics, 1.0 / 60.0);
+        assert!(physics.pending_body_forces.is_empty());
+        physics.step();
+
+        let h = physics.body_handles[&0];
+        let v1 = physics.rigid_body_set[h].linvel().x;
+        let w1 = physics.rigid_body_set[h].angvel();
+        assert!(v1 > 0.0 && w1 > 0.0);
+
+        // ResetForces on live body halts further acceleration
+        process_commands_with_physics(
+            &[Command { cmd_type: CommandType::ResetForces, entity_id: 0, payload: [0; 16] }],
+            &mut store,
+            &mut physics,
+        );
+        physics.step();
+        let v2 = physics.rigid_body_set[h].linvel().x;
+        let w2 = physics.rigid_body_set[h].angvel();
+        assert!((v2 - v1).abs() < 1e-5);
+        assert!((w2 - w1).abs() < 1e-5);
+    }
+
+    #[test]
+    fn reset_forces_after_destroy_collider_preserves_batch_chronology() {
+        let mut store = HyperionStore::new();
+        let mut physics = HyperionPhysicsWorld::new();
+        physics.gravity = rapier2d::math::Vector::new(0.0, 0.0);
+        store.spawn(0, true);
+        physics.pending_bodies.insert(0, PendingRigidBody::new(0));
+        physics.pending_colliders.insert(0, PendingCollider::new(0, [5.0, 0.0, 0.0, 0.0]));
+        physics_sync_pre(&mut store, &mut physics, 1.0 / 60.0);
+
+        let mut p_col = [0u8; 16];
+        p_col[0] = 0;
+        p_col[1..5].copy_from_slice(&1.0f32.to_le_bytes());
+        let mut p_force = [0u8; 16];
+        p_force[0..4].copy_from_slice(&50.0f32.to_le_bytes());
+        let mut p_trq = [0u8; 16];
+        p_trq[0..4].copy_from_slice(&12.0f32.to_le_bytes());
+
+        // Case A: [CreateCollider, ApplyForce, AddTorque, DestroyCollider, ResetForces]
+        // ResetForces must clear the earlier staged force/torque even though DestroyCollider
+        // cleared pending_colliders before ResetForces ran.
+        process_commands_with_physics(
+            &[
+                Command { cmd_type: CommandType::CreateCollider, entity_id: 0, payload: p_col },
+                Command { cmd_type: CommandType::ApplyForce, entity_id: 0, payload: p_force },
+                Command { cmd_type: CommandType::AddTorque, entity_id: 0, payload: p_trq },
+                Command { cmd_type: CommandType::DestroyCollider, entity_id: 0, payload: [0; 16] },
+                Command { cmd_type: CommandType::ResetForces, entity_id: 0, payload: [0; 16] },
+            ],
+            &mut store,
+            &mut physics,
+        );
+        physics_sync_pre(&mut store, &mut physics, 1.0 / 60.0);
+
+        let h = physics.body_handles[&0];
+        let rb = physics.rigid_body_set.get(h).unwrap();
+        assert_eq!(rb.user_force().x, 0.0);
+        assert_eq!(rb.user_force().y, 0.0);
+        assert_eq!(rb.user_torque(), 0.0);
+
+        // Case B: [CreateCollider, ResetForces, DestroyCollider, ApplyForce]
+        // ApplyForce after DestroyCollider must be staged after the earlier pending reset
+        // rather than applied eagerly to rb and wiped in Pass 2a.
+        process_commands_with_physics(
+            &[
+                Command { cmd_type: CommandType::CreateCollider, entity_id: 0, payload: p_col },
+                Command { cmd_type: CommandType::ResetForces, entity_id: 0, payload: [0; 16] },
+                Command { cmd_type: CommandType::DestroyCollider, entity_id: 0, payload: [0; 16] },
+                Command { cmd_type: CommandType::ApplyForce, entity_id: 0, payload: p_force },
+            ],
+            &mut store,
+            &mut physics,
+        );
+        physics_sync_pre(&mut store, &mut physics, 1.0 / 60.0);
+
+        let rb = physics.rigid_body_set.get(h).unwrap();
+        assert!((rb.user_force().x - 50.0).abs() < 1e-5);
     }
 }

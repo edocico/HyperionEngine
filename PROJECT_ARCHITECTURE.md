@@ -8,7 +8,7 @@ Panoramica architetturale ad alto livello di **Hyperion Engine** — game engine
 
 | Ambito | Fonte autoritativa | Note |
 |---|---|---|
-| Requisiti & design di riferimento | [`hyperion-masterplan.md`](hyperion-masterplan.md) | Eventuali deviazioni deliberate (es. `P8a`: default `auto` -> Mode B fino a `P8b`) sono dichiarate esplicitamente |
+| Requisiti & design di riferimento | [`hyperion-masterplan.md`](hyperion-masterplan.md) | Conformità completa su `auto` (deviazione temporanea `P8a` risolta con `P8b`) |
 | Protocollo binario, costanti GPU & lista export C-ABI | [`protocol/protocol.json`](protocol/protocol.json) + `scripts/gen-protocol.mjs` | Genera `protocol_gen.rs`, `protocol.generated.ts`, `physics-exports.ts` e i blocchi `@protocol-begin/end` WGSL |
 | Mappa dei moduli, gotcha e comandi operativi | [`CLAUDE.md`](CLAUDE.md) | Baseline operativa aggiornata ad ogni milestone |
 | Gate automatico di validazione | [`scripts/preflight.sh`](scripts/preflight.sh) | Unica definizione di "validato" (Rust 4 feature-set, Clippy `-D warnings`, WASM, `tsc`, Vitest, Naga WGSL, drift protocollo, `test:pack-smoke`) |
@@ -20,8 +20,8 @@ Panoramica architetturale ad alto livello di **Hyperion Engine** — game engine
 
 Hyperion separa nettamente mutazioni API, simulazione deterministica ECS/fisica e rendering GPU attraverso tre configurazioni adattive selezionate da `capabilities.ts` (con override manuale in `HyperionConfig.preferredMode`):
 
-- **Mode B (`PartialIsolation`, default su `auto` per `P8a`):** ECS & fisica girano in un **Engine Worker** dedicato (`engine-worker.ts`); il thread principale riceve i delta SoA nel proprio `RenderStateShadow` e guida il `Renderer` WebGPU. È il default attuale perché preserva il controllo sincrono sul canvas, gli hook GPU, le pass opzionali (bloom, outline, particelle, profiler, `DebugProbe`) e la massima compatibilità browser.
-- **Mode A (`FullIsolation`, opt-in / desktop target):** sia l'Engine Worker sia il Render Worker (`render-worker.ts`) girano off-main-thread tramite `OffscreenCanvas` e `MessageChannel` diretto. L'avvio segue il protocollo P16 in due fasi (`prepare` dispositivo WebGPU + `init` WASM prima di chiamare `transferControlToOffscreen()`), con fallback pulito A → B → C solo prima del trasferimento canvas e propagazione di `device.lost` verso `onDeviceLost`.
+- **Mode A (`FullIsolation`, default su `auto` dopo `P8b`):** sia l'Engine Worker sia il Render Worker (`render-worker.ts`) girano off-main-thread tramite `OffscreenCanvas`, `SharedRenderState` SAB e `MessageChannel` diretto (`renderPort`) + `RenderWorker` Command Channel (piena parità di feature: texture, particelle, post-FX, profiler GPU, `DebugProbe`). L'avvio segue il protocollo P16 in due fasi (`prepare` dispositivo WebGPU + `init` WASM prima di chiamare `transferControlToOffscreen()`), con fallback pulito A → B → C solo prima del trasferimento canvas e propagazione di `device.lost` verso `onDeviceLost`.
+- **Mode B (`PartialIsolation`, fallback senza WebGPU-in-Worker / `OffscreenCanvas`):** ECS & fisica girano in un **Engine Worker** dedicato (`engine-worker.ts`); il thread principale riceve i delta SoA nel proprio `RenderStateShadow` e guida il `Renderer` WebGPU, preservando il controllo sincrono sul canvas.
 - **Mode C (`SingleThread`, fallback senza `SharedArrayBuffer`):** WASM, simulazione e WebGPU girano nel thread principale attraverso il medesimo ring buffer e `RenderStateShadow`, mantenendo identica la semantica dei tick e dello `ScatterPass`.
 
 Le mutazioni lato utente non attraversano mai la barriera JS ↔ WASM per singola chiamata: `BackpressuredProducer` e `RingBufferProducer` serializzano pacchetti compatti in un ring buffer lock-free SPSC su `SharedArrayBuffer` (header a 32 byte con `write_head`, `read_head`, `capacity`, heartbeat worker W1/W2, `supervisor_flags` e `overflow_counter` atomico), gestendo contropressione (`retry-queue` / `drop` senza perdita di `Spawn`/`Despawn`) e quarantena di riutilizzo degli ID (`EntityIdAllocator` + `TickSequencer`).
@@ -85,5 +85,5 @@ La libreria TypeScript (`ts/`) è esposta come pacchetto ESM con dichiarazioni T
 
 - Rendering incentrato sul dominio **2D / UI** (nessuna mesh 3D o camera prospettica nativa).
 - Nessuno stack networking o rollback multiplayer integrato nel runtime core.
-- Mode A su browser resta opt-in finché l'eventuale adozione desktop/embedding (`P8b`) non richiederà un canale comandi diretto nel Render Worker.
+- Mode A (`FullIsolation`) è il default su `'auto'` quando `SharedArrayBuffer`, `OffscreenCanvas` e WebGPU nei Worker sono disponibili (`P8b`); `loadStandaloneTexture()` resta non supportata in Mode A perché `GPUDevice` risiede nel Render Worker.
 - Su host Linux privi di `emcc`, il transcoder Basis (`ts/vendor/basis_transcoder.js`) resta un modulo Emscripten precompilato caricato lazy dietro `locateFile` (`import.meta.url`), con corsia veloce KTX2 precompressa attiva in produzione.

@@ -7,6 +7,7 @@ import { createTestReporter } from './demo/types';
 import { checkPhysics, gravityVerdict, PHYSICS_CHECK_NAMES, type GravitySample } from './demo/physics';
 import type { SystemViews } from './system-views';
 import type { DirectWasmEngine } from './protocol.generated';
+import { computeSharedRenderStateByteLength } from './shared-render-state';
 import {
   checkRealWasmFreshness,
   createHeadlessRealEngine,
@@ -228,6 +229,70 @@ describe.skipIf(!runRealTests).each(['C', 'B', 'A'] as const)(
         });
         expect(v.ok, v.detail).toBe(true);
       }
+    });
+
+    it(`compacts WASM entityMapCapacity and shrinks CPU shadow/SAB after 2000 -> 10 despawn in Mode ${mode}`, async () => {
+      const { engine, advance } = await createHeadlessRealEngine({
+        mode,
+        physics: false,
+      });
+
+      let latestViews: SystemViews | null = null;
+      const hook = (_dt: number, views?: SystemViews) => {
+        if (views) latestViews = views;
+      };
+      engine.addHook('postTick', hook);
+
+      // Spawn 2000 entities (extId 0..1999)
+      const handles = Array.from({ length: 2000 }, () => engine.spawn({ mode: '2d' }).position(1, 2));
+      expect(handles[1999].id).toBe(1999);
+      await advance();
+      await advance();
+
+      expect(engine.stats.entityCount).toBe(2000);
+      expect(engine.memoryStats.entityMapCapacity).toBeGreaterThanOrEqual(2000);
+      expect(latestViews).not.toBeNull();
+      const beforeBytes = latestViews!.transforms.buffer.byteLength;
+      if (mode === 'A') {
+        expect(beforeBytes).toBeGreaterThanOrEqual(computeSharedRenderStateByteLength(2000));
+      } else {
+        expect(beforeBytes).toBeGreaterThanOrEqual(2000 * 16 * 4);
+      }
+
+      // Despawn 1990 entities, keeping extId < 10
+      for (let i = 10; i < 2000; i++) {
+        handles[i].destroy();
+      }
+      await advance();
+      await advance();
+
+      expect(engine.stats.entityCount).toBe(10);
+      expect(latestViews!.entityCount).toBe(10);
+      // Before compact(), EntityMap and shadow/SAB retain peak capacity >= 2000
+      expect(engine.memoryStats.entityMapCapacity).toBeGreaterThanOrEqual(2000);
+      expect(latestViews!.transforms.buffer.byteLength).toBe(beforeBytes);
+
+      engine.compact({ entityMap: true, renderState: true, textures: false });
+      if (mode === 'C') {
+        expect(engine.memoryStats.entityMapCapacity).toBe(10);
+      }
+      await advance();
+      await advance();
+
+      expect(engine.memoryStats.entityMapCapacity).toBe(10);
+      expect(latestViews!.entityCount).toBe(10);
+      const afterBytes = latestViews!.transforms.buffer.byteLength;
+      expect(afterBytes).toBeLessThan(beforeBytes);
+      if (mode === 'A') {
+        expect(afterBytes).toBe(computeSharedRenderStateByteLength(64));
+      } else {
+        expect(afterBytes).toBe(64 * 16 * 4);
+      }
+      expect(Array.from(latestViews!.entityIds).sort((a, b) => a - b)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+
+      engine.removeHook('postTick', hook);
+      for (let i = 0; i < 10; i++) handles[i].destroy();
+      await advance();
     });
   },
 );

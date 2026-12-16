@@ -17,8 +17,16 @@ describe('generateAssetCode', () => {
       { name: 'Sword', path: '/textures/sword.ktx2', width: 64, height: 64, compressed: true },
     ];
     const code = generateAssetCode(entries);
-    expect(code).toContain("OrcBody: { path: '/textures/orc-body.png', width: 128, height: 128, compressed: false }");
-    expect(code).toContain("Sword: { path: '/textures/sword.ktx2', width: 64, height: 64, compressed: true }");
+    expect(code).toContain('OrcBody: { path: "/textures/orc-body.png", width: 128, height: 128, compressed: false }');
+    expect(code).toContain('Sword: { path: "/textures/sword.ktx2", width: 64, height: 64, compressed: true }');
+  });
+
+  it('safely escapes single quotes and backslashes in paths via JSON.stringify', () => {
+    const entries: TextureEntry[] = [
+      { name: 'Hero', path: "/textures/hero's\\sprite.png", width: 32, height: 32, compressed: false },
+    ];
+    const code = generateAssetCode(entries);
+    expect(code).toContain('Hero: { path: "/textures/hero\'s\\\\sprite.png", width: 32, height: 32, compressed: false }');
   });
 
   it('produces valid TypeScript (no syntax errors in shape)', () => {

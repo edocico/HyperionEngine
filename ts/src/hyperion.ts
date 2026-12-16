@@ -3,7 +3,7 @@ import {
   selectExecutionMode,
   ExecutionMode,
 } from './capabilities';
-import type { EngineBridge, BridgeOptions } from './worker-bridge';
+import type { EngineBridge, BridgeOptions, GPURenderState } from './worker-bridge';
 import {
   createWorkerBridge,
   createDirectBridge,
@@ -31,7 +31,7 @@ import type {
   CompactOptions, SpawnOptions, LoadTextureOptions, TextureInfo,
   TiledTexture, StandaloneTexture, KTX2Variants, PostProcessingOptions,
 } from './types';
-import { validateConfig, spawnIs2D, FIXED_TIMESTEP } from './types';
+import { WebGpuUnavailableError, validateConfig, spawnIs2D, FIXED_TIMESTEP } from './types';
 import { EntityIdAllocator, type IdOwner } from './entity-id-allocator';
 import { EntityHandle } from './entity-handle';
 import { GameLoop } from './game-loop';
@@ -62,6 +62,37 @@ import { textureLayerCounts } from './render/frame-inputs';
 
 const NO_DEBUG_PROBE = 'The debug probe needs the main-thread renderer of a dev build (not headless)';
 const PROBE_PAUSED = 'The engine is paused: the debug probe reads the next rendered frame';
+
+function isInvalidStateError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: unknown; message?: unknown; cause?: unknown };
+  if (e.name === 'InvalidStateError') return true;
+  if (
+    typeof e.message === 'string'
+    && /InvalidStateError|already been transferred|Cannot transfer control/i.test(e.message)
+  ) {
+    return true;
+  }
+  if (e.cause !== undefined && e.cause !== err) {
+    return isInvalidStateError(e.cause);
+  }
+  return false;
+}
+
+function classifyWebGpuError(err: unknown): WebGpuUnavailableError {
+  if (err instanceof WebGpuUnavailableError) return err;
+  if (isInvalidStateError(err)) {
+    return new WebGpuUnavailableError('canvas-already-transferred', undefined, { cause: err });
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  if (typeof navigator === 'undefined' || !navigator.gpu || /webgpu.*not supported|navigator\.gpu/i.test(msg)) {
+    return new WebGpuUnavailableError('unsupported', undefined, { cause: err });
+  }
+  if (/no webgpu adapter|requestadapter|requestdevice/i.test(msg)) {
+    return new WebGpuUnavailableError('adapter-unavailable', undefined, { cause: err });
+  }
+  return new WebGpuUnavailableError('context-failed', undefined, { cause: err });
+}
 
 /**
  * Top-level engine facade. Owns the bridge, renderer, camera, game loop,
@@ -147,7 +178,7 @@ export class Hyperion implements Disposable {
     this.pluginRegistry = new PluginRegistry();
     this.inputManager = new InputManager();
     this.immediateState = new ImmediateState();
-    this.audioManager = new AudioManager();
+    this.audioManager = new AudioManager({ spatial: config.spatialConfig });
     this.eventBus = new EventBus();
     this.physicsApi = new PhysicsAPI();
     this.physicsApi._initProducer(bridge.commandBuffer);
@@ -181,7 +212,7 @@ export class Hyperion implements Disposable {
       ? new SelectionManager(config.maxEntities, (op, id) => bridge.setSelection!(op, id))
       : null;
     this.prefabRegistry = new PrefabRegistry(this);
-    this.loop = new GameLoop((dt) => this.tick(dt));
+    this.loop = new GameLoop((dt) => this.tick(dt), config.onError);
   }
 
   /** Logical canvas pixel dimensions `[width, height]` preserved across Mode A OffscreenCanvas transfer. */
@@ -217,7 +248,9 @@ export class Hyperion implements Disposable {
       C: ExecutionMode.SingleThread,
     };
     const preferredMode = config.preferredMode === 'auto'
-      ? selectExecutionMode(caps)
+      ? (config.headless
+          ? (caps.sharedArrayBuffer ? ExecutionMode.PartialIsolation : ExecutionMode.SingleThread)
+          : selectExecutionMode(caps))
       : modeMap[config.preferredMode] ?? selectExecutionMode(caps);
 
     // Build the fallback chain: try preferred mode, then degrade gracefully
@@ -252,6 +285,11 @@ export class Hyperion implements Disposable {
           if (!caps.sharedArrayBuffer || !caps.offscreenCanvas) {
             degradeReasons.push('SharedArrayBuffer or OffscreenCanvas unavailable');
             console.warn('[Hyperion] SharedArrayBuffer or OffscreenCanvas unavailable, skipping Mode A');
+            continue;
+          }
+          if (config.headless) {
+            degradeReasons.push('Headless mode disables Mode A RenderWorker');
+            console.warn('[Hyperion] Headless mode requested, skipping Mode A RenderWorker');
             continue;
           }
           // Quick adapter check — transferControlToOffscreen is irreversible,
@@ -291,6 +329,9 @@ export class Hyperion implements Disposable {
         if (err instanceof WasmBuildError || (err instanceof WorkerStartError && err.canvasTransferred)) {
           throw err;
         }
+        if (!config.headless && err instanceof WorkerStartError && isInvalidStateError(err.cause)) {
+          throw new WebGpuUnavailableError('canvas-already-transferred', undefined, { cause: err });
+        }
         degradeReasons.push(err instanceof Error ? err.message : String(err));
         console.warn(`[Hyperion] Mode ${mode} failed, trying next fallback:`, err);
       }
@@ -299,7 +340,12 @@ export class Hyperion implements Disposable {
     if (!bridge) {
       // Last resort: Mode C should always work
       bridge = await createDirectBridge(undefined, bridgeOptions);
-      await bridge.ready();
+      try {
+        await bridge.ready();
+      } catch (err) {
+        bridge.destroy();
+        throw err;
+      }
       rendererOnMain = true;
     }
 
@@ -317,16 +363,13 @@ export class Hyperion implements Disposable {
     if (config.physics === false && features.physics2d) {
       console.warn("[Hyperion] Loaded WASM build includes physics-2d even though config.physics is false");
     }
-    if (bridge.mode !== preferredMode) {
-      config.onModeChange?.(
-        preferredMode,
-        bridge.mode,
-        degradeReasons.join('; ') || 'Fallback to lower execution mode',
-      );
-    }
 
     let renderer: Renderer | null = null;
-    if (rendererOnMain && caps.webgpu) {
+    if (rendererOnMain && !config.headless) {
+      if (!caps.webgpu) {
+        bridge.destroy();
+        throw new WebGpuUnavailableError('unsupported');
+      }
       try {
         renderer = await createRenderer(
           config.canvas,
@@ -336,13 +379,22 @@ export class Hyperion implements Disposable {
           config.maxEntities,
           config.powerPreference,
         );
-      } catch {
-        renderer = null;
+      } catch (err) {
+        bridge.destroy();
+        throw classifyWebGpuError(err);
       }
     }
 
+    if (bridge.mode !== preferredMode) {
+      config.onModeChange?.(
+        preferredMode,
+        bridge.mode,
+        degradeReasons.join('; ') || 'Fallback to lower execution mode',
+      );
+    }
+
     const instance = new Hyperion(config, bridge, renderer);
-    instance.inputManager.attach(config.canvas);
+    instance.inputManager.attach(config.canvas, { autoFocus: false });
     return instance;
   }
 
@@ -354,6 +406,15 @@ export class Hyperion implements Disposable {
   /** The execution mode label (e.g., "A", "B", "C"). */
   get mode(): string {
     return this.bridge.mode;
+  }
+
+  /**
+   * Whether this engine instance has an active WebGPU renderer (either on
+   * the main thread in Mode B/C or in the Mode A Render Worker). `false` when
+   * created with `{ headless: true }` or `fromParts(..., null)`.
+   */
+  get hasRenderer(): boolean {
+    return Boolean(this.renderer || this.bridge.hasRemoteRenderer);
   }
 
   /** High-level camera API with zoom support. */
@@ -409,7 +470,7 @@ export class Hyperion implements Disposable {
    * tree-shaking of debug/replay modules.
    */
   get debug() {
-    if (typeof __DEV__ !== 'undefined' && !__DEV__) return null;
+    if (typeof __DEV__ === 'undefined' || !__DEV__) return null;
     const self = this;
     return {
       get isRecording(): boolean {
@@ -547,20 +608,25 @@ export class Hyperion implements Disposable {
   }
 
   /**
-   * Picking API for hit-testing screen coordinates against entity bounding spheres.
+   * Picking API for hit-testing CSS pixel coordinates (matching `InputManager`
+   * pointer events) against entity bounding spheres.
    * Uses Camera.screenToRay() and CPU-side ray-sphere intersection.
    */
-  get picking(): { hitTest: (pixelX: number, pixelY: number) => number | null } {
+  get picking(): { hitTest: (cssX: number, cssY: number) => number | null } {
     return {
-      hitTest: (pixelX: number, pixelY: number): number | null => {
+      hitTest: (cssX: number, cssY: number): number | null => {
         this.checkDestroyed();
         const state = this.bridge.latestRenderState;
         if (!state || state.entityCount === 0 || !state.entityIds) return null;
 
         const [vw, vh] = this.viewportSize;
+        const canvas = this.config.canvas;
+        const hasCssSize = Boolean(canvas && canvas.clientWidth > 0 && canvas.clientHeight > 0);
+        const cssW = hasCssSize ? canvas.clientWidth : vw;
+        const cssH = hasCssSize ? canvas.clientHeight : vh;
         const ray = this.camera.screenToRay(
-          pixelX, pixelY,
-          vw, vh,
+          cssX, cssY,
+          cssW, cssH,
         );
 
         return hitTestRay(ray, state.bounds, state.entityIds, undefined, state.renderMeta);
@@ -626,6 +692,7 @@ export class Hyperion implements Disposable {
       wasmHeapBytes: this.bridge.wasmHeapBytes ?? 0,
       gpuBufferBytes: this.renderer?.gpuBufferBytes ?? this.bridge.gpuBufferBytes ?? 0,
       entityMapUtilization: this.entityCount / this.config.maxEntities,
+      entityMapCapacity: this.bridge.entityMapCapacity ?? 0,
       tierUtilization: this.renderer?.textureManager?.getTierUtilization?.() ?? this.bridge.tierUtilization ?? [],
     };
   }
@@ -723,15 +790,12 @@ export class Hyperion implements Disposable {
    * tiers. `tier` (0-3), when given, forces the tier of a load that fetches:
    * a PNG or JPEG is then resized to that tier's square whatever its own size
    * (a 512-px image loaded with tier 0 is stored at 64 px; a KTX2 is never
-   * resized). The URL is the cache key once a load has resolved: a load
-   * started after one of the same URL has resolved fetches nothing and
-   * returns the cached handle (that of the latest load to resolve), valid in
-   * this session only, whatever `tier` it passes (then neither applied nor
-   * checked). Loads of one URL in flight at the same time are not merged:
-   * each fetches the file, takes a layer of its own and resolves to a handle
-   * of its own. So await one load, before the spawn chain that uses it, and
-   * reuse its handle (`const cookie = await engine.loadTexture(url)` before
-   * the spawns: see `LightType`'s `sprite`).
+   * resized). The URL + options (`cacheKey`) deduplicate both resolved and
+   * in-flight loads: a cached or concurrent load sharing the same `cacheKey`
+   * reuses one fetch and one texture layer (incrementing its refcount), valid
+   * in this session only. So await the handle before the spawn chain that
+   * uses it (`const cookie = await engine.loadTexture(url)` before the spawns:
+   * see `LightType`'s `sprite`).
    * Throws if headless (no renderer and no Mode A Render Worker Command Channel)
    * or when the target array of that tier (primary, or the rgba8 overflow array
    * on a device with a compressed format) already holds 255 textures (256
@@ -806,9 +870,10 @@ export class Hyperion implements Disposable {
   }
 
   /**
-   * Load multiple textures in sequence. Returns an array of TextureHandles
-   * in the same order as the input URLs. An optional `onProgress` callback
-   * is invoked after each texture finishes loading. Throws like `loadTexture`.
+   * Load multiple textures concurrently using a bounded worker pool
+   * (`concurrency` defaults to `6`, minimum `1`). Returns an array of
+   * TextureHandles in the same order as the input URLs. An optional `onProgress`
+   * callback is invoked after each texture finishes loading. Throws like `loadTexture`.
    */
   async loadTextures(
     urls: string[],
@@ -818,40 +883,58 @@ export class Hyperion implements Disposable {
     if (!this.renderer && !this.bridge.loadTexture) {
       throw new Error('Cannot load textures: no renderer available');
     }
+    if (urls.length === 0) return [];
 
-    const results: TextureHandle[] = [];
+    const requested = opts?.concurrency ?? 6;
+    const concurrency = Number.isNaN(requested)
+      ? 6
+      : Math.max(1, Math.floor(requested));
+    const workerCount = Math.min(urls.length, concurrency);
+    const results = new Array<TextureHandle>(urls.length);
+    let nextIndex = 0;
     let loaded = 0;
-    for (const url of urls) {
-      const handle = await this.loadTexture(url);
-      results.push(handle);
-      loaded++;
-      opts?.onProgress?.(loaded, urls.length);
-    }
+
+    const runWorker = async (): Promise<void> => {
+      while (nextIndex < urls.length) {
+        const idx = nextIndex++;
+        results[idx] = await this.loadTexture(urls[idx]);
+        loaded++;
+        opts?.onProgress?.(loaded, urls.length);
+      }
+    };
+
+    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
     return results;
   }
 
   /** Start the game loop (requestAnimationFrame). */
   start(): void {
     this.checkDestroyed();
+    const wasRunning = this.loop.running;
     this.loop.start();
+    if (!wasRunning) this.bridge.setPaused?.(false);
   }
 
-  /** Pause the game loop (frames still fire but tick is skipped). */
+  /** Pause the game loop (stops scheduling frames and skips ticks until resumed). */
   pause(): void {
     this.loop.pause();
+    this.inputManager.resetFrame();
     void this.audioManager.suspend();
+    if (!this.destroyed) this.bridge.setPaused?.(true);
   }
 
   /** Resume the game loop after a pause. */
   resume(): void {
     this.loop.resume();
     void this.audioManager.resume();
+    if (!this.destroyed) this.bridge.setPaused?.(false);
   }
 
   /**
    * Update the camera projection for a new viewport size.
-   * Uses a fixed vertical extent of 20 world units, scaling
-   * the horizontal extent by aspect ratio.
+   * Uses a fixed vertical extent of 20 world units (or preserves any
+   * custom height, near/far planes, and zoom set via `cam.setOrthographic`),
+   * scaling the horizontal extent by aspect ratio.
    */
   resize(width: number, height: number): void {
     this.checkDestroyed();
@@ -861,7 +944,15 @@ export class Hyperion implements Disposable {
     this.viewportWidth = width;
     this.viewportHeight = height;
     const aspect = width / height;
-    this.cameraApi.setOrthographic(20 * aspect, 20);
+    if (this.cameraApi.hasCustomOrtho) {
+      const h = this.cameraApi.orthoHeight;
+      this.cameraApi.setOrthographic(h * aspect, h, this.cameraApi.near, this.cameraApi.far);
+    } else {
+      this.cameraApi.applyDefaultOrthographic(20 * aspect, 20);
+    }
+    // Sync camera, immediate overrides, and lighting quality before Mode A resize
+    // so an immediate paused repaint in RenderWorker sees the updated projection.
+    this.syncRenderWorkerState();
     // In Mode A the canvas is owned by the render worker — forward resize there.
     // In Mode B/C the main thread owns the canvas — set dimensions directly.
     if (this.bridge.resize) {
@@ -870,7 +961,10 @@ export class Hyperion implements Disposable {
       this.config.canvas.width = width;
       this.config.canvas.height = height;
     }
-    this.syncRenderWorkerState();
+    // Mode B/C skips ticks while paused; repaint immediately so the resized swapchain is not stale.
+    if (this.renderer && this.loop.paused && this.bridge.latestRenderState) {
+      this.renderFrame(this.bridge.latestRenderState, 0);
+    }
   }
 
   /**
@@ -923,7 +1017,19 @@ export class Hyperion implements Disposable {
    */
   compact(opts?: CompactOptions): void {
     this.checkDestroyed();
-    if (opts?.textures !== false) {
+    const entityMap = opts?.entityMap !== false;
+    const renderState = opts?.renderState !== false;
+    const textures = opts?.textures !== false;
+    const aggressive = opts?.aggressive === true;
+
+    if (entityMap || renderState) {
+      this.bridge.compactWasm?.({
+        entityMap,
+        renderState,
+        ...(aggressive ? { aggressive: true } : {}),
+      });
+    }
+    if (textures) {
       if (this.renderer?.textureManager?.shrinkUnusedTiers) {
         this.renderer.textureManager.shrinkUnusedTiers();
       } else {
@@ -1137,7 +1243,9 @@ export class Hyperion implements Disposable {
   /** Per-frame tick: advance the ECS then render if state is available. */
   private tick(dt: number): void {
     // Send camera position to WASM before tick so it can extrapolate during simulation
-    this.bridge.commandBuffer.setListenerPosition(this.cameraApi.x, this.cameraApi.y, 0);
+    if (this.audioManager.autoFollowCamera) {
+      this.bridge.commandBuffer.setListenerPosition(this.cameraApi.x, this.cameraApi.y, 0);
+    }
 
     const preFrames = this.bridge.takePhysicsFrames?.();
     if (preFrames && preFrames.length > 0) {
@@ -1184,27 +1292,36 @@ export class Hyperion implements Disposable {
     // An empty world renders too: the frame is the clear. Skipping it left the
     // last image on screen after the last entity was destroyed.
     if (this.renderer && state) {
-      let patchedImmediate = false;
-      if (state.entityIds && this.immediateState.count > 0) {
-        patchedImmediate = this.immediateState.patchAndCapture(
-          state.transforms,
-          state.bounds,
-          state.entityIds,
-          state.entityCount,
-        );
-      }
-      const forceFull = patchedImmediate || this.hadImmediateOverrides;
-      this.hadImmediateOverrides = patchedImmediate;
-      this.renderer.render(state, this.camera, dt, forceFull);
-      if (patchedImmediate) {
-        this.immediateState.restore(state.transforms, state.bounds);
-      }
+      this.renderFrame(state, dt);
     }
     this.inputManager.resetFrame();
 
     // Read WASM-extrapolated listener position from render state
-    if (state && this.audioManager.isInitialized) {
-      this.audioManager.setListenerPosition(state.listenerX, state.listenerY);
+    if (state && this.audioManager.isInitialized && this.audioManager.autoFollowCamera) {
+      this.audioManager._syncListenerPosition(state.listenerX, state.listenerY);
+    }
+  }
+
+  /** Render one frame through the main-thread renderer, applying and restoring any immediate overrides. */
+  private renderFrame(state: GPURenderState, dt: number): void {
+    if (!this.renderer) return;
+    let patchedImmediate = false;
+    if (state.entityIds && this.immediateState.count > 0) {
+      patchedImmediate = this.immediateState.patchAndCapture(
+        state.transforms,
+        state.bounds,
+        state.entityIds,
+        state.entityCount,
+      );
+    }
+    const forceFull = patchedImmediate || this.hadImmediateOverrides;
+    this.hadImmediateOverrides = patchedImmediate;
+    try {
+      this.renderer.render(state, this.camera, dt, forceFull);
+    } finally {
+      if (patchedImmediate) {
+        this.immediateState.restore(state.transforms, state.bounds);
+      }
     }
   }
 
