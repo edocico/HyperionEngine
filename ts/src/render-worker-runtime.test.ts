@@ -1179,4 +1179,251 @@ describe('createRenderWorkerRuntime (Step 10)', () => {
     expect(afterState.entityCount).toBe(4);
     expect(afterState.transforms.buffer.byteLength).toBe(64 * 16 * 4);
   });
+
+  it('Task 19: does NOT set retryWithMainThreadBitmap for KTX2/Basis errors containing decode or not supported', async () => {
+    vi.stubGlobal('createImageBitmap', vi.fn());
+    const loadTexture = vi.fn()
+      .mockRejectedValueOnce(new Error('KTX2 supercompression decode failed'))
+      .mockRejectedValueOnce(new Error('Basis transcoder not supported on this target'))
+      .mockRejectedValueOnce(new Error('BasisTranscoder: failed to decode image'))
+      .mockRejectedValueOnce(new Error('Invalid KTX2: vkFormat 157 is not supported'))
+      .mockRejectedValueOnce(new Error('The source image could not be decoded.'));
+
+    const posted: RenderWorkerOutMessage[] = [];
+    const runtime = createRenderWorkerRuntime({
+      post: (msg) => posted.push(msg),
+      acquireDevice: async () => makeFakeDevice(),
+      createRenderer: async () => ({
+        render: vi.fn(),
+        setLightingQuality: vi.fn(),
+        setPostProcessing: vi.fn(),
+        destroy: vi.fn(),
+        textureManager: {
+          compressedFormat: null,
+          getLayerCount: () => 0,
+          getAllocatedLayers: () => 0,
+          getOverflowLayerCount: () => 0,
+          getOverflowAllocatedLayers: () => 0,
+          getTierUtilization: () => [0, 0, 0, 0],
+          loadTexture,
+          getTextureInfo: () => null,
+        },
+      } as unknown as Renderer),
+      requestFrame: () => 1,
+    });
+
+    await runtime.onMessage({ type: 'prepare' });
+    await runtime.onMessage({
+      type: 'attach-canvas',
+      canvas: { width: 800, height: 600 } as unknown as OffscreenCanvas,
+      width: 800,
+      height: 600,
+      ecsPort: { onmessage: null, postMessage: vi.fn() } as unknown as MessagePort,
+    });
+
+    await runtime.onMessage({ type: 'load-texture', requestId: 1, url: 'a.ktx2' });
+    await runtime.onMessage({ type: 'load-texture', requestId: 2, url: 'b.ktx2' });
+    await runtime.onMessage({ type: 'load-texture', requestId: 3, url: 'c.ktx2' });
+    await runtime.onMessage({ type: 'load-texture', requestId: 4, url: 'd.ktx2' });
+    await runtime.onMessage({ type: 'load-texture', requestId: 5, url: 'bad.png' });
+
+    for (const id of [1, 2, 3, 4]) {
+      const res = posted.find((m) => m.type === 'texture-result' && m.requestId === id) as Extract<RenderWorkerOutMessage, { type: 'texture-result'; ok: false }>;
+      expect(res.ok, `request ${id}`).toBe(false);
+      expect(res.retryWithMainThreadBitmap, `request ${id} (${res.error})`).toBeUndefined();
+    }
+    const pngRes = posted.find((m) => m.type === 'texture-result' && m.requestId === 5) as Extract<RenderWorkerOutMessage, { type: 'texture-result'; ok: false }>;
+    expect(pngRes.ok).toBe(false);
+    expect(pngRes.retryWithMainThreadBitmap).toBe(true);
+  });
+
+  it('Task 19: load-tiled-texture requests main-thread bitmap fallback without createImageBitmap and uploads tiledBitmaps', async () => {
+    vi.stubGlobal('createImageBitmap', undefined);
+    const posted: RenderWorkerOutMessage[] = [];
+    const loadTiledTexture = vi.fn();
+    const loadTiledTextureFromBitmaps = vi.fn(async (_url: string, data: any) => ({
+      width: data.width,
+      height: data.height,
+      cols: data.cols,
+      rows: data.rows,
+      tileSize: data.tileSize,
+      tiles: [{ handle: 1 as any, col: 0, row: 0, width: 512, height: 400, uvRect: [0, 0, 1, 400 / 512] }],
+      unload: vi.fn(),
+    }));
+
+    const runtime = createRenderWorkerRuntime({
+      post: (msg) => posted.push(msg),
+      acquireDevice: async () => makeFakeDevice(),
+      createRenderer: async () => ({
+        render: vi.fn(),
+        setLightingQuality: vi.fn(),
+        setPostProcessing: vi.fn(),
+        destroy: vi.fn(),
+        textureManager: {
+          compressedFormat: null,
+          getLayerCount: () => 2,
+          getAllocatedLayers: () => 16,
+          getOverflowLayerCount: () => 0,
+          getOverflowAllocatedLayers: () => 0,
+          getTierUtilization: () => [0, 0, 0, 0.1],
+          loadTiledTexture,
+          loadTiledTextureFromBitmaps,
+          getTextureInfo: () => ({
+            width: 512, height: 400, tier: 3, layer: 1, overflow: false,
+            nearest: false, generation: 0, uvRect: [0, 0, 1, 400 / 512], mipCount: 1,
+          }),
+        },
+      } as unknown as Renderer),
+      requestFrame: () => 1,
+    });
+
+    await runtime.onMessage({ type: 'prepare' });
+    await runtime.onMessage({
+      type: 'attach-canvas',
+      canvas: { width: 800, height: 600 } as unknown as OffscreenCanvas,
+      width: 800,
+      height: 600,
+      ecsPort: { onmessage: null, postMessage: vi.fn() } as unknown as MessagePort,
+    });
+
+    // Step 1: without createImageBitmap, load-tiled-texture asks main thread for fallback instead of failing outright
+    await runtime.onMessage({ type: 'load-tiled-texture', requestId: 40, url: 'world.png' });
+    expect(loadTiledTexture).not.toHaveBeenCalled();
+    const retryRes = posted.find((m) => m.type === 'tiled-texture-result' && m.requestId === 40) as any;
+    expect(retryRes.ok).toBe(false);
+    expect(retryRes.retryWithMainThreadBitmap).toBe(true);
+
+    // Step 2: main thread sends pre-cropped tiledBitmaps back
+    const tileBmp = { width: 512, height: 400, close: vi.fn() } as unknown as ImageBitmap;
+    await runtime.onMessage({
+      type: 'load-tiled-texture',
+      requestId: 40,
+      url: 'world.png',
+      tiledBitmaps: {
+        width: 512,
+        height: 400,
+        cols: 1,
+        rows: 1,
+        tileSize: 512,
+        tiles: [{ col: 0, row: 0, sw: 512, sh: 400, uvRect: [0, 0, 1, 400 / 512], bitmap: tileBmp }],
+      },
+    } as any);
+    expect(loadTiledTextureFromBitmaps).toHaveBeenCalledTimes(1);
+    const okRes = posted.filter((m) => m.type === 'tiled-texture-result' && m.requestId === 40).at(-1) as any;
+    expect(okRes.ok).toBe(true);
+    expect(okRes.tiles).toHaveLength(1);
+  });
+
+  it('Task 19: allows .ktx2 URLs in worker without createImageBitmap and transfers fetched error bytes on bitmap fallback', async () => {
+    vi.stubGlobal('createImageBitmap', undefined);
+    const posted: RenderWorkerOutMessage[] = [];
+    const transfers: Transferable[][] = [];
+    const ktx2Handle = 0x0000_0005 as any;
+    const rawBytes = new Uint8Array([1, 2, 3, 4]).buffer;
+
+    const { takeFetchedErrorBytes } = await import('./texture-manager');
+    void takeFetchedErrorBytes;
+
+    const loadTexture = vi.fn(async (url: string) => {
+      if (/\.ktx2(?:[?#]|$)/i.test(url)) return ktx2Handle;
+      throw new Error('ImageBitmap decode failed');
+    });
+
+    const runtime = createRenderWorkerRuntime({
+      post: (msg, transfer = []) => {
+        posted.push(msg);
+        transfers.push(transfer);
+      },
+      acquireDevice: async () => makeFakeDevice(),
+      createRenderer: async () => ({
+        render: vi.fn(),
+        setLightingQuality: vi.fn(),
+        setPostProcessing: vi.fn(),
+        destroy: vi.fn(),
+        textureManager: {
+          compressedFormat: 'bc7-rgba-unorm',
+          getLayerCount: () => 2,
+          getAllocatedLayers: () => 16,
+          getOverflowLayerCount: () => 0,
+          getOverflowAllocatedLayers: () => 0,
+          getTierUtilization: () => [0.1, 0, 0, 0],
+          loadTexture,
+          getTextureInfo: () => null,
+        },
+      } as unknown as Renderer),
+      requestFrame: () => 1,
+    });
+
+    await runtime.onMessage({ type: 'prepare' });
+    await runtime.onMessage({
+      type: 'attach-canvas',
+      canvas: { width: 800, height: 600 } as unknown as OffscreenCanvas,
+      width: 800,
+      height: 600,
+      ecsPort: { onmessage: null, postMessage: vi.fn() } as unknown as MessagePort,
+    });
+
+    // .ktx2 must bypass the worker !createImageBitmap short-circuit and run in worker
+    await runtime.onMessage({ type: 'load-texture', requestId: 50, url: 'https://cdn.example.com/tex/hero.ktx2?v=1' });
+    expect(loadTexture).toHaveBeenCalledWith('https://cdn.example.com/tex/hero.ktx2?v=1', undefined);
+    const ktx2Res = posted.find((m) => m.type === 'texture-result' && m.requestId === 50) as any;
+    expect(ktx2Res.ok).toBe(true);
+    expect(ktx2Res.handle).toBe(ktx2Handle);
+
+    // Real TextureManager.loadTexture failing on decode must attach fetched bytes for zero-re-fetch transfer
+    vi.stubGlobal('createImageBitmap', vi.fn(async () => {
+      throw new Error('EncodingError: The source image could not be decoded.');
+    }));
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      arrayBuffer: async () => rawBytes,
+    })));
+    const { TextureManager } = await import('./texture-manager');
+    const mockDev = {
+      createSampler: () => ({}),
+      createTexture: (d: any) => ({ desc: d, createView: () => ({}), destroy: () => {} }),
+      queue: { writeTexture: () => {}, copyExternalImageToTexture: () => {}, submit: () => {} },
+      createCommandEncoder: () => ({ copyTextureToTexture: () => {}, finish: () => ({}) }),
+    } as unknown as GPUDevice;
+    const realTm = new TextureManager(mockDev);
+    const runtimeReal = createRenderWorkerRuntime({
+      post: (msg, transfer = []) => {
+        posted.push(msg);
+        transfers.push(transfer);
+      },
+      acquireDevice: async () => makeFakeDevice(),
+      createRenderer: async () => ({
+        render: vi.fn(),
+        setLightingQuality: vi.fn(),
+        setPostProcessing: vi.fn(),
+        destroy: vi.fn(),
+        textureManager: realTm,
+      } as unknown as Renderer),
+      requestFrame: () => 1,
+    });
+    await runtimeReal.onMessage({ type: 'prepare' });
+    await runtimeReal.onMessage({
+      type: 'attach-canvas',
+      canvas: { width: 800, height: 600 } as unknown as OffscreenCanvas,
+      width: 800,
+      height: 600,
+      ecsPort: { onmessage: null, postMessage: vi.fn() } as unknown as MessagePort,
+    });
+    await runtimeReal.onMessage({ type: 'load-texture', requestId: 51, url: 'sprite.png' });
+    const retryIdx = posted.findIndex((m) => m.type === 'texture-result' && m.requestId === 51);
+    const retryMsg = posted[retryIdx] as Extract<RenderWorkerOutMessage, { type: 'texture-result'; ok: false }>;
+    expect(retryMsg.ok).toBe(false);
+    expect(retryMsg.retryWithMainThreadBitmap).toBe(true);
+    expect(retryMsg.bytes).toBe(rawBytes);
+    expect(transfers[retryIdx]).toEqual([rawBytes]);
+
+    // Real TextureManager.loadTiledTexture failing on decode must also transfer fetched bytes
+    await runtimeReal.onMessage({ type: 'load-tiled-texture', requestId: 52, url: 'world.png' });
+    const tiledRetryIdx = posted.findIndex((m) => m.type === 'tiled-texture-result' && m.requestId === 52);
+    const tiledRetryMsg = posted[tiledRetryIdx] as Extract<RenderWorkerOutMessage, { type: 'tiled-texture-result'; ok: false }>;
+    expect(tiledRetryMsg.ok).toBe(false);
+    expect(tiledRetryMsg.retryWithMainThreadBitmap).toBe(true);
+    expect(tiledRetryMsg.bytes).toBe(rawBytes);
+    expect(transfers[tiledRetryIdx]).toEqual([rawBytes]);
+  });
 });

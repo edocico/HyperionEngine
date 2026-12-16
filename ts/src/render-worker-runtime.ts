@@ -12,10 +12,11 @@ import {
   type RenderOutlineOptions,
   type RenderWorkerInMessage,
   type RenderWorkerOutMessage,
+  type TiledTextureBitmapData,
 } from './render-worker-protocol';
 import { HEARTBEAT_W2_OFFSET } from './ring-buffer';
-import { snapshotTextureState } from './texture-manager';
-import type { PostProcessingOptions, TextureInfo } from './types';
+import { snapshotTextureState, takeFetchedErrorBytes } from './texture-manager';
+import type { PostProcessingOptions, TextureHandle, TextureInfo } from './types';
 import { collectRecyclableWorkerBuffers, type WorkerRenderState } from './worker-render-state';
 
 export type { RenderWorkerInMessage, RenderWorkerOutMessage };
@@ -43,7 +44,20 @@ function updateOrtho(camera: Camera, width: number, height: number): void {
   camera.setOrthographic(20 * aspect, 20, -1, 1000);
 }
 
-const BITMAP_FALLBACK_RE = /createImageBitmap|ImageBitmap|decode|not defined|not supported/i;
+const KTX2_URL_RE = /\.ktx2(?:[?#]|$)/i;
+const BITMAP_FALLBACK_RE = /^(?!.*\b(?:ktx2|basis|vkformat))[\s\S]*(?:createImageBitmap|ImageBitmap|decode|not defined|not supported)/i;
+
+function closeIncomingBitmap(bitmap: ImageBitmap | undefined): void {
+  if (!bitmap) return;
+  try { bitmap.close(); } catch {}
+}
+
+function closeIncomingTiledBitmaps(tiledBitmaps: TiledTextureBitmapData | undefined): void {
+  if (!tiledBitmaps) return;
+  for (const tile of tiledBitmaps.tiles) {
+    closeIncomingBitmap(tile.bitmap);
+  }
+}
 
 /**
  * Pure message & RAF loop runtime backing `render-worker.ts` and headless tests.
@@ -248,9 +262,30 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
     else if (op === 'clear') renderer.selectionManager.clear();
   }
 
+  function postBitmapFallbackError(
+    type: 'texture-result' | 'tiled-texture-result',
+    requestId: number,
+    err: unknown,
+    alreadyHadBitmaps: boolean,
+  ): void {
+    const message = err instanceof Error ? err.message : String(err);
+    const retry = !alreadyHadBitmaps && BITMAP_FALLBACK_RE.test(message);
+    const bytes = retry ? takeFetchedErrorBytes(err) : undefined;
+    const outMsg: RenderWorkerOutMessage = {
+      type,
+      requestId,
+      ok: false,
+      error: message,
+      ...(retry ? { retryWithMainThreadBitmap: true, ...(bytes ? { bytes } : {}) } : {}),
+    };
+    if (bytes) deps.post(outMsg, [bytes]);
+    else deps.post(outMsg);
+  }
+
   async function handleLoadTexture(msg: Extract<RenderWorkerInMessage, { type: 'load-texture' }>): Promise<void> {
     if (!renderer && !shutDown) await queue.catch(() => {});
     if (shutDown || deviceLost || !renderer?.textureManager) {
+      closeIncomingBitmap(msg.bitmap);
       deps.post({
         type: 'texture-result',
         requestId: msg.requestId,
@@ -260,7 +295,7 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
       return;
     }
 
-    if (!msg.bitmap && typeof createImageBitmap !== 'function') {
+    if (!msg.bitmap && typeof createImageBitmap !== 'function' && !KTX2_URL_RE.test(msg.url)) {
       deps.post({
         type: 'texture-result',
         requestId: msg.requestId,
@@ -273,9 +308,26 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
 
     try {
       const tm = renderer.textureManager;
-      const handle = msg.bitmap
-        ? await tm.loadTextureFromBitmap(msg.url, msg.bitmap, msg.tierOrOpts)
-        : await tm.loadTexture(msg.url, msg.tierOrOpts);
+      let handle: TextureHandle;
+      if (msg.bitmap) {
+        if (
+          msg.origWidth !== undefined
+          && msg.origHeight !== undefined
+          && typeof tm.loadTextureFromPreSizedBitmap === 'function'
+        ) {
+          handle = await tm.loadTextureFromPreSizedBitmap(
+            msg.url,
+            msg.bitmap,
+            msg.tierOrOpts,
+            msg.origWidth,
+            msg.origHeight,
+          );
+        } else {
+          handle = await tm.loadTextureFromBitmap(msg.url, msg.bitmap, msg.tierOrOpts);
+        }
+      } else {
+        handle = await tm.loadTexture(msg.url, msg.tierOrOpts);
+      }
       const info = tm.getTextureInfo(handle);
       deps.post({
         type: 'texture-result',
@@ -286,23 +338,15 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
         ...snapshotTextureState(tm),
       });
     } catch (err) {
-      if (msg.bitmap) {
-        try { msg.bitmap.close(); } catch {}
-      }
-      const message = err instanceof Error ? err.message : String(err);
-      deps.post({
-        type: 'texture-result',
-        requestId: msg.requestId,
-        ok: false,
-        error: message,
-        ...(!msg.bitmap && BITMAP_FALLBACK_RE.test(message) ? { retryWithMainThreadBitmap: true } : {}),
-      });
+      closeIncomingBitmap(msg.bitmap);
+      postBitmapFallbackError('texture-result', msg.requestId, err, Boolean(msg.bitmap));
     }
   }
 
   async function handleLoadTiledTexture(msg: Extract<RenderWorkerInMessage, { type: 'load-tiled-texture' }>): Promise<void> {
     if (!renderer && !shutDown) await queue.catch(() => {});
     if (shutDown || deviceLost || !renderer?.textureManager) {
+      closeIncomingTiledBitmaps(msg.tiledBitmaps);
       deps.post({
         type: 'tiled-texture-result',
         requestId: msg.requestId,
@@ -311,9 +355,21 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
       });
       return;
     }
+    if (!msg.tiledBitmaps && typeof createImageBitmap !== 'function') {
+      deps.post({
+        type: 'tiled-texture-result',
+        requestId: msg.requestId,
+        ok: false,
+        error: 'createImageBitmap is unavailable in worker',
+        retryWithMainThreadBitmap: true,
+      });
+      return;
+    }
     try {
       const tm = renderer.textureManager;
-      const tiled = await tm.loadTiledTexture(msg.url, msg.opts);
+      const tiled = msg.tiledBitmaps
+        ? await tm.loadTiledTextureFromBitmaps(msg.url, msg.tiledBitmaps, msg.opts)
+        : await tm.loadTiledTexture(msg.url, msg.opts);
       const tileInfos: TextureInfo[] = [];
       for (const tile of tiled.tiles) {
         const info = tm.getTextureInfo(tile.handle);
@@ -333,12 +389,8 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
         ...snapshotTextureState(tm),
       });
     } catch (err) {
-      deps.post({
-        type: 'tiled-texture-result',
-        requestId: msg.requestId,
-        ok: false,
-        error: err instanceof Error ? err.message : String(err),
-      });
+      closeIncomingTiledBitmaps(msg.tiledBitmaps);
+      postBitmapFallbackError('tiled-texture-result', msg.requestId, err, Boolean(msg.tiledBitmaps));
     }
   }
 

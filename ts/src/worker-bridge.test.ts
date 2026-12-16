@@ -25,6 +25,12 @@ class FakeWorker {
       structuredClone(msg, { transfer: abTransfer });
     } else if (typeof msg === 'object' && msg !== null && 'bitmap' in msg) {
       structuredClone({ ...(msg as Record<string, unknown>), bitmap: null });
+    } else if (typeof msg === 'object' && msg !== null && 'tiledBitmaps' in msg) {
+      const tb = (msg as { tiledBitmaps?: { tiles: Array<{ bitmap: unknown }> } }).tiledBitmaps;
+      structuredClone({
+        ...(msg as Record<string, unknown>),
+        tiledBitmaps: tb ? { ...tb, tiles: tb.tiles.map((t) => ({ ...t, bitmap: null })) } : undefined,
+      });
     } else if (typeof msg === 'object' && msg !== null && !('ecsPort' in msg) && !('renderPort' in msg)) {
       structuredClone(msg);
     }
@@ -1539,6 +1545,254 @@ describe('P8b Mode A RenderWorker Command Channel, SAB growth, RPC lifecycle, an
     expect(bridge.textureLayerCounts?.[0]).toBe(3);
     expect(bridge.unloadTexture?.(packedHandle)).toBe(true);
     expect(bridge.getTextureInfo?.(packedHandle)).toBeNull();
+    bridge.destroy();
+  });
+
+  it('Task 19: pre-resizes oversized preserveAspect images on Main Thread, skips fetch when worker sends bytes, and handles loadTiledTexture fallback', async () => {
+    function makePngHeader(width: number, height: number): Uint8Array<ArrayBuffer> {
+      const buf = new Uint8Array(new ArrayBuffer(24));
+      buf.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+      const dv = new DataView(buf.buffer);
+      dv.setUint32(8, 13, false);
+      buf.set([0x49, 0x48, 0x44, 0x52], 12); // IHDR
+      dv.setUint32(16, width, false);
+      dv.setUint32(20, height, false);
+      return buf;
+    }
+
+    const png1024x512 = makePngHeader(1024, 512);
+    const png1200x700 = makePngHeader(1200, 700);
+    const fetchMock = vi.fn(async (url: string) => ({
+      ok: true,
+      blob: async () => new Blob([url.includes('world') ? png1200x700 : png1024x512]),
+    }));
+    const createBitmapMock = vi.fn(async (_blob: any, sxOrOpts?: any, _sy?: number, sw?: number, sh?: number) => {
+      if (typeof sxOrOpts === 'number') {
+        return { width: sw!, height: sh!, close: vi.fn() };
+      }
+      if (sxOrOpts && typeof sxOrOpts.resizeWidth === 'number') {
+        return { width: sxOrOpts.resizeWidth, height: sxOrOpts.resizeHeight, close: vi.fn() };
+      }
+      return { width: 1024, height: 512, close: vi.fn() };
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('createImageBitmap', createBitmapMock);
+
+    const emptySnapshot = {
+      compressedFormat: null as GPUTextureFormat | null,
+      textureTiers: {
+        compressedFormat: null as GPUTextureFormat | null,
+        tiers: [64, 128, 256, 512].map((size) => ({
+          size, layers: 0, allocated: 0, overflowLayers: 0, overflowAllocated: 0,
+        })),
+      },
+      tierUtilization: [0, 0, 0, 0],
+    };
+
+    const { bridge, ecs, render } = bootModeABridge();
+    ecs.deliver({ type: 'ready', features: { physics2d: false, devTools: false, physicsDebug: false } });
+    render.deliver({ type: 'prepared' });
+    render.deliver({ type: 'ready', ...emptySnapshot });
+    await bridge.ready();
+
+    // 1. Oversized non-square preserveAspect image (1024x512) -> resized on Main Thread to 512x256 + origWidth/origHeight sent
+    const pAspect = bridge.loadTexture!('assets/wide.png', { preserveAspect: true });
+    const req1 = render.postMessage.mock.calls.find(
+      (c) => (c[0] as { type: string }).type === 'load-texture',
+    )![0] as { requestId: number };
+
+    render.deliver({
+      type: 'texture-result',
+      requestId: req1.requestId,
+      ok: false,
+      error: 'createImageBitmap is unavailable in worker',
+      retryWithMainThreadBitmap: true,
+    });
+
+    await vi.waitFor(() => {
+      expect(
+        render.postMessage.mock.calls.filter((c) => (c[0] as { type: string }).type === 'load-texture'),
+      ).toHaveLength(2);
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(createBitmapMock).toHaveBeenCalledTimes(1);
+    expect(createBitmapMock).toHaveBeenCalledWith(expect.anything(), {
+      resizeWidth: 512,
+      resizeHeight: 256,
+      resizeQuality: 'high',
+    });
+    const retryCall = render.postMessage.mock.calls
+      .filter((c) => (c[0] as { type: string }).type === 'load-texture')[1] as [any, Transferable[]];
+    expect(retryCall[0]).toMatchObject({
+      type: 'load-texture',
+      requestId: req1.requestId,
+      origWidth: 1024,
+      origHeight: 512,
+    });
+    expect(retryCall[0].bitmap.width).toBe(512);
+    expect(retryCall[0].bitmap.height).toBe(256);
+    expect(retryCall[1]).toEqual([retryCall[0].bitmap]);
+
+    const hAspect = packTextureIndex(3, 1);
+    render.deliver({
+      type: 'texture-result',
+      requestId: req1.requestId,
+      ok: true,
+      handle: hAspect,
+      info: {
+        width: 512, height: 256, tier: 3, layer: 1, overflow: false,
+        nearest: false, generation: 0, uvRect: [0, 0, 1, 0.5], mipCount: 1,
+      },
+      ...emptySnapshot,
+    });
+    expect(await pAspect).toBe(hAspect);
+
+    // 2. When worker transfers already-fetched bytes on retry, Main Thread must NOT re-fetch
+    fetchMock.mockClear();
+    createBitmapMock.mockClear();
+    const pReused = bridge.loadTexture!('assets/already-fetched.png', { preserveAspect: false });
+    const req2 = render.postMessage.mock.calls
+      .filter((c) => (c[0] as { type: string }).type === 'load-texture')
+      .at(-1)![0] as { requestId: number };
+    const workerBytes = makePngHeader(100, 50).buffer;
+    render.deliver(
+      {
+        type: 'texture-result',
+        requestId: req2.requestId,
+        ok: false,
+        error: 'ImageBitmap decode failed in worker',
+        retryWithMainThreadBitmap: true,
+        bytes: workerBytes,
+      },
+      [workerBytes],
+    );
+
+    await vi.waitFor(() => {
+      expect(
+        render.postMessage.mock.calls.filter((c) => (c[0] as { type: string }).type === 'load-texture'),
+      ).toHaveLength(4);
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(createBitmapMock).toHaveBeenCalledWith(expect.anything(), {
+      resizeWidth: 128,
+      resizeHeight: 128,
+      resizeQuality: 'high',
+    });
+    const hReused = packTextureIndex(1, 1);
+    render.deliver({
+      type: 'texture-result',
+      requestId: req2.requestId,
+      ok: true,
+      handle: hReused,
+      info: {
+        width: 128, height: 128, tier: 1, layer: 1, overflow: false,
+        nearest: false, generation: 0, uvRect: [0, 0, 1, 1], mipCount: 1,
+      },
+      ...emptySnapshot,
+    });
+    expect(await pReused).toBe(hReused);
+
+    // 3. loadTiledTexture fallback crops tiles on Main Thread and transfers tiledBitmaps
+    fetchMock.mockClear();
+    createBitmapMock.mockClear();
+    const pTiled = bridge.loadTiledTexture!('assets/world.png', { filter: 'nearest' });
+    const tiledReq = render.postMessage.mock.calls.find(
+      (c) => (c[0] as { type: string }).type === 'load-tiled-texture',
+    )![0] as { requestId: number };
+
+    render.deliver({
+      type: 'tiled-texture-result',
+      requestId: tiledReq.requestId,
+      ok: false,
+      error: 'createImageBitmap is unavailable in worker',
+      retryWithMainThreadBitmap: true,
+    } as any);
+
+    await vi.waitFor(() => {
+      expect(
+        render.postMessage.mock.calls.filter((c) => (c[0] as { type: string }).type === 'load-tiled-texture'),
+      ).toHaveLength(2);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(createBitmapMock).toHaveBeenCalledTimes(6); // 3x2 grid from parsed 1200x700 PNG header
+    const tiledRetry = render.postMessage.mock.calls
+      .filter((c) => (c[0] as { type: string }).type === 'load-tiled-texture')[1] as [any, Transferable[]];
+    expect(tiledRetry[0].tiledBitmaps).toMatchObject({
+      width: 1200,
+      height: 700,
+      cols: 3,
+      rows: 2,
+      tileSize: 512,
+    });
+    expect(tiledRetry[0].tiledBitmaps.tiles).toHaveLength(6);
+    expect(tiledRetry[1]).toHaveLength(6);
+
+    const tileHandle = packTextureIndex(3, 2, false, true);
+    render.deliver({
+      type: 'tiled-texture-result',
+      requestId: tiledReq.requestId,
+      ok: true,
+      width: 1200,
+      height: 700,
+      cols: 3,
+      rows: 2,
+      tileSize: 512,
+      tiles: [{ handle: tileHandle, col: 0, row: 0, width: 512, height: 512, uvRect: [0, 0, 1, 1] }],
+      tileInfos: [{
+        width: 512, height: 512, tier: 3, layer: 2, overflow: false,
+        nearest: true, generation: 0, uvRect: [0, 0, 1, 1], mipCount: 1,
+      }],
+      ...emptySnapshot,
+    });
+    const tiledRes = await pTiled;
+    expect(tiledRes.width).toBe(1200);
+    expect(tiledRes.cols).toBe(3);
+    expect(tiledRes.tiles).toHaveLength(1);
+
+    // 4. loadTiledTexture with worker-transferred bytes skips Main Thread fetch
+    fetchMock.mockClear();
+    createBitmapMock.mockClear();
+    const pTiledBytes = bridge.loadTiledTexture!('assets/world-cached.png');
+    const tiledReq2 = render.postMessage.mock.calls
+      .filter((c) => (c[0] as { type: string }).type === 'load-tiled-texture')
+      .at(-1)![0] as { requestId: number };
+    const tiledBytes = makePngHeader(1200, 700).buffer;
+    render.deliver(
+      {
+        type: 'tiled-texture-result',
+        requestId: tiledReq2.requestId,
+        ok: false,
+        error: 'ImageBitmap decode failed in worker',
+        retryWithMainThreadBitmap: true,
+        bytes: tiledBytes,
+      },
+      [tiledBytes],
+    );
+    await vi.waitFor(() => {
+      expect(
+        render.postMessage.mock.calls.filter((c) => (c[0] as { type: string }).type === 'load-tiled-texture'),
+      ).toHaveLength(4);
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(createBitmapMock).toHaveBeenCalledTimes(6);
+    render.deliver({
+      type: 'tiled-texture-result',
+      requestId: tiledReq2.requestId,
+      ok: true,
+      width: 1200,
+      height: 700,
+      cols: 3,
+      rows: 2,
+      tileSize: 512,
+      tiles: [{ handle: tileHandle, col: 0, row: 0, width: 512, height: 512, uvRect: [0, 0, 1, 1] }],
+      tileInfos: [{
+        width: 512, height: 512, tier: 3, layer: 2, overflow: false,
+        nearest: true, generation: 0, uvRect: [0, 0, 1, 1], mipCount: 1,
+      }],
+      ...emptySnapshot,
+    });
+    expect((await pTiledBytes).width).toBe(1200);
     bridge.destroy();
   });
 

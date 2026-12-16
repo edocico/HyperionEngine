@@ -1,7 +1,7 @@
 import { isKTX2, parseKTX2, VK_FORMAT } from './ktx2-parser';
 import { BasisTranscoder } from './basis-transcoder';
 import { GpuMipmapGenerator } from './render/mipmap-generator';
-import type { RemoteTextureStateSnapshot } from './render-worker-protocol';
+import type { RemoteTextureStateSnapshot, TiledTextureBitmapData } from './render-worker-protocol';
 import { tileGridLayout, type UvRect } from './sprite-atlas';
 import type {
   KTX2Variants,
@@ -63,6 +63,84 @@ export function selectTier(width: number, height: number): number {
     if (maxDim <= TIER_SIZES[i]) return i;
   }
   return TIER_SIZES.length - 1;
+}
+
+export interface BitmapTargetSpec {
+  readonly tier: number;
+  readonly tierSize: number;
+  readonly width: number;
+  readonly height: number;
+  readonly needsResize: boolean;
+  readonly uvRect: UvRect;
+}
+
+/**
+ * Compute target tier, upload dimensions, whether resizing is required, and
+ * normalized UV rect for an image of original dimensions `(origWidth, origHeight)`.
+ */
+export function computeBitmapTargetSpec(
+  origWidth: number,
+  origHeight: number,
+  tierOrOpts?: number | LoadTextureOptions,
+): BitmapTargetSpec {
+  const tierOverride = typeof tierOrOpts === 'number' ? tierOrOpts : (tierOrOpts?.tier ?? -1);
+  if (tierOverride !== -1 && (tierOverride < 0 || tierOverride >= NUM_TIERS)) {
+    throw new Error(`Invalid tier override: ${tierOverride}, must be 0-${NUM_TIERS - 1}`);
+  }
+  const preserveAspect = typeof tierOrOpts === 'object' && tierOrOpts !== null
+    ? (tierOrOpts.preserveAspect ?? false)
+    : false;
+  const tier = tierOverride === -1 ? selectTier(origWidth, origHeight) : tierOverride;
+  const tierSize = TIER_SIZES[tier];
+  if (preserveAspect) {
+    if (origWidth <= tierSize && origHeight <= tierSize) {
+      return {
+        tier,
+        tierSize,
+        width: origWidth,
+        height: origHeight,
+        needsResize: false,
+        uvRect: [0, 0, origWidth / tierSize, origHeight / tierSize],
+      };
+    }
+    const scale = tierSize / Math.max(origWidth, origHeight);
+    const width = Math.max(1, Math.round(origWidth * scale));
+    const height = Math.max(1, Math.round(origHeight * scale));
+    return {
+      tier,
+      tierSize,
+      width,
+      height,
+      needsResize: true,
+      uvRect: [0, 0, width / tierSize, height / tierSize],
+    };
+  }
+  return {
+    tier,
+    tierSize,
+    width: tierSize,
+    height: tierSize,
+    needsResize: origWidth !== tierSize || origHeight !== tierSize,
+    uvRect: [0, 0, 1, 1],
+  };
+}
+
+const fetchedErrorBytes = new WeakMap<object, ArrayBuffer>();
+
+function attachFetchedBytes(err: unknown, bytes: ArrayBuffer): Error {
+  const error = err instanceof Error ? err : new Error(String(err));
+  if (!fetchedErrorBytes.has(error)) {
+    fetchedErrorBytes.set(error, bytes);
+  }
+  return error;
+}
+
+/** Retrieve and consume raw fetched bytes attached to a failed worker decode error. */
+export function takeFetchedErrorBytes(err: unknown): ArrayBuffer | undefined {
+  if (typeof err !== 'object' || err === null) return undefined;
+  const bytes = fetchedErrorBytes.get(err);
+  if (bytes) fetchedErrorBytes.delete(err);
+  return bytes;
 }
 
 /**
@@ -948,6 +1026,21 @@ export class TextureManager {
   }
 
   /**
+   * Load a texture from an already-decoded and pre-sized `ImageBitmap` produced
+   * on the Main Thread (Mode A fallback), using `origWidth`/`origHeight` for
+   * tier selection so `createImageBitmap` is never invoked inside a Worker.
+   */
+  async loadTextureFromPreSizedBitmap(
+    url: string,
+    bitmap: ImageBitmap,
+    tierOrOpts?: number | LoadTextureOptions,
+    origWidth?: number,
+    origHeight?: number,
+  ): Promise<TextureHandle> {
+    return this.loadBitmapInternal(url, bitmap, tierOrOpts, true, origWidth, origHeight);
+  }
+
+  /**
    * Load a texture from an already-decoded `ImageBitmap` (used by Mode A
    * main-thread fallback when Worker `createImageBitmap` is unavailable).
    */
@@ -955,6 +1048,17 @@ export class TextureManager {
     url: string,
     orig: ImageBitmap,
     tierOrOpts?: number | LoadTextureOptions,
+  ): Promise<TextureHandle> {
+    return this.loadBitmapInternal(url, orig, tierOrOpts, false);
+  }
+
+  private async loadBitmapInternal(
+    url: string,
+    orig: ImageBitmap,
+    tierOrOpts: number | LoadTextureOptions | undefined,
+    preSized: boolean,
+    origWidth?: number,
+    origHeight?: number,
   ): Promise<TextureHandle> {
     const opts = normalizeOptions(url, tierOrOpts);
     if (opts.tierOverride !== -1 && (opts.tierOverride < 0 || opts.tierOverride >= NUM_TIERS)) {
@@ -979,49 +1083,60 @@ export class TextureManager {
 
     let bitmap: ImageBitmap = orig;
     try {
-      let actualTier: number;
+      const refW = origWidth !== undefined && origWidth > 0 ? origWidth : orig.width;
+      const refH = origHeight !== undefined && origHeight > 0 ? origHeight : orig.height;
+      const spec = computeBitmapTargetSpec(refW, refH, tierOrOpts);
+      const actualTier = spec.tier;
+      const tierSize = spec.tierSize;
       let uploadedWidth: number;
       let uploadedHeight: number;
       let uvRect: UvRect;
 
+      const fitsTier = orig.width <= tierSize && orig.height <= tierSize;
+      const exactSquare = orig.width === tierSize && orig.height === tierSize;
+
       if (opts.preserveAspect) {
-        actualTier = opts.tierOverride === -1
-          ? selectTier(orig.width, orig.height)
-          : opts.tierOverride;
-        const tierSize = TIER_SIZES[actualTier];
-        if (orig.width <= tierSize && orig.height <= tierSize) {
+        if (fitsTier) {
           uploadedWidth = orig.width;
           uploadedHeight = orig.height;
+          uvRect = [0, 0, uploadedWidth / tierSize, uploadedHeight / tierSize];
+        } else if (preSized || typeof createImageBitmap !== 'function') {
+          throw new Error(
+            `ImageBitmap (${orig.width}x${orig.height}) exceeds tier ${actualTier} (${tierSize}px) and cannot be resized without createImageBitmap`,
+          );
         } else {
-          const scale = tierSize / Math.max(orig.width, orig.height);
-          uploadedWidth = Math.max(1, Math.round(orig.width * scale));
-          uploadedHeight = Math.max(1, Math.round(orig.height * scale));
+          uploadedWidth = spec.width;
+          uploadedHeight = spec.height;
           bitmap = await createImageBitmap(orig, {
             resizeWidth: uploadedWidth,
             resizeHeight: uploadedHeight,
             resizeQuality: 'high',
           });
           orig.close();
+          uvRect = [0, 0, uploadedWidth / tierSize, uploadedHeight / tierSize];
         }
+      } else if (exactSquare) {
+        uploadedWidth = tierSize;
+        uploadedHeight = tierSize;
+        uvRect = [0, 0, 1, 1];
+      } else if (preSized || typeof createImageBitmap !== 'function') {
+        if (!fitsTier) {
+          throw new Error(
+            `ImageBitmap (${orig.width}x${orig.height}) exceeds tier ${actualTier} (${tierSize}px) and cannot be resized without createImageBitmap`,
+          );
+        }
+        uploadedWidth = orig.width;
+        uploadedHeight = orig.height;
         uvRect = [0, 0, uploadedWidth / tierSize, uploadedHeight / tierSize];
       } else {
-        actualTier = opts.tierOverride === -1
-          ? selectTier(orig.width, orig.height)
-          : opts.tierOverride;
-        const targetSize = TIER_SIZES[actualTier];
-        if (orig.width === targetSize && orig.height === targetSize) {
-          uploadedWidth = targetSize;
-          uploadedHeight = targetSize;
-        } else {
-          bitmap = await createImageBitmap(orig, {
-            resizeWidth: targetSize,
-            resizeHeight: targetSize,
-            resizeQuality: 'high',
-          });
-          orig.close();
-          uploadedWidth = targetSize;
-          uploadedHeight = targetSize;
-        }
+        bitmap = await createImageBitmap(orig, {
+          resizeWidth: tierSize,
+          resizeHeight: tierSize,
+          resizeQuality: 'high',
+        });
+        orig.close();
+        uploadedWidth = tierSize;
+        uploadedHeight = tierSize;
         uvRect = [0, 0, 1, 1];
       }
 
@@ -1164,6 +1279,118 @@ export class TextureManager {
     return this.activeFetches + this.fetchQueue.length + this.priorityQueue.size;
   }
 
+  private uploadSingleTile(
+    url: string,
+    cell: { col: number; row: number; sw: number; sh: number; uvRect: UvRect },
+    crop: ImageBitmap,
+    tierIdx: number,
+    useOverflow: boolean,
+    opts?: { filter?: 'linear' | 'nearest'; mipmaps?: boolean },
+  ): { handle: TextureHandle; tile: TiledTextureTile } {
+    const tierSize = TIER_SIZES[tierIdx];
+    try {
+      if (cell.sw <= 0 || cell.sh <= 0 || cell.sw > tierSize || cell.sh > tierSize) {
+        throw new Error(`Invalid tile dimensions (${cell.sw}x${cell.sh}) for tier ${tierIdx} (${tierSize}px)`);
+      }
+      const layer = this.allocateLayer(tierIdx, useOverflow);
+      const state = this.tiers[tierIdx];
+      const targetTex = useOverflow ? state.overflowTexture! : state.texture!;
+      const gens = useOverflow ? state.overflowGenerations : state.generations;
+      const slots = useOverflow ? state.overflowSlots : state.slots;
+      const mips = useOverflow ? state.overflowMipCount : state.mipCount;
+
+      this.device.queue.copyExternalImageToTexture(
+        { source: crop },
+        { texture: targetTex, origin: { x: 0, y: 0, z: layer } },
+        { width: cell.sw, height: cell.sh },
+      );
+
+      if (mips > 1) {
+        const enc = this.device.createCommandEncoder();
+        this.getMipmapGenerator().generateLayer(enc, targetTex, layer, mips);
+        this.device.queue.submit([enc.finish()]);
+      }
+
+      const handle = packTextureIndex(
+        tierIdx,
+        layer,
+        useOverflow,
+        opts?.filter === 'nearest',
+        gens[layer],
+      );
+      const tileKey = `${url}#tile=${cell.col},${cell.row}`;
+      slots[layer] = {
+        cacheKey: tileKey,
+        bitmapKey: tileKey,
+        refCount: 1,
+        width: cell.sw,
+        height: cell.sh,
+        uvRect: cell.uvRect,
+        mipCount: mips,
+        baseHandle: handle,
+      };
+      return {
+        handle,
+        tile: {
+          handle,
+          col: cell.col,
+          row: cell.row,
+          width: cell.sw,
+          height: cell.sh,
+          uvRect: cell.uvRect,
+        },
+      };
+    } finally {
+      try { crop.close(); } catch {}
+    }
+  }
+
+  /**
+   * Upload pre-cropped tile `ImageBitmap`s (Mode A Main Thread fallback) into
+   * Tier 3 512×512 tiles without invoking `createImageBitmap` inside a Worker.
+   */
+  async loadTiledTextureFromBitmaps(
+    url: string,
+    data: TiledTextureBitmapData,
+    opts?: { filter?: 'linear' | 'nearest'; mipmaps?: boolean },
+  ): Promise<TiledTexture> {
+    const tierIdx = NUM_TIERS - 1;
+    const useOverflow = this.compressedFormat !== null;
+    const tiles: TiledTextureTile[] = [];
+    const tileHandles: TextureHandle[] = [];
+
+    try {
+      if (opts?.mipmaps) {
+        this.enableTierMipmaps(tierIdx, useOverflow);
+      }
+      for (const cell of data.tiles) {
+        const uploaded = this.uploadSingleTile(url, cell, cell.bitmap, tierIdx, useOverflow, opts);
+        tileHandles.push(uploaded.handle);
+        tiles.push(uploaded.tile);
+      }
+    } catch (err) {
+      for (const cell of data.tiles) {
+        try { cell.bitmap.close(); } catch {}
+      }
+      for (const h of tileHandles) this.unloadTexture(h);
+      throw err;
+    }
+
+    const manager = this;
+    const tiled: TiledTexture = {
+      width: data.width,
+      height: data.height,
+      cols: data.cols,
+      rows: data.rows,
+      tileSize: data.tileSize,
+      tiles,
+      unload() {
+        manager.unloadTiledTexture(tiled);
+      },
+    };
+    return tiled;
+  }
+
   /**
    * Load an image of arbitrary dimensions (>512 px) partitioned across Tier 3
    * 512×512 tiles, returning per-tile handles and edge UV sub-rects.
@@ -1176,10 +1403,16 @@ export class TextureManager {
     if (!response.ok) throw new Error(`Failed to fetch ${url}: ${response.status}`);
     const arrayBuffer = await response.arrayBuffer();
     const blob = new Blob([arrayBuffer]);
-    const orig = await createImageBitmap(blob);
-    const imgW = orig.width;
-    const imgH = orig.height;
-    orig.close();
+    let imgW: number;
+    let imgH: number;
+    try {
+      const orig = await createImageBitmap(blob);
+      imgW = orig.width;
+      imgH = orig.height;
+      orig.close();
+    } catch (err) {
+      throw attachFetchedBytes(err, arrayBuffer);
+    }
 
     const layout = tileGridLayout(imgW, imgH, TIER_SIZES[NUM_TIERS - 1]);
     const tierIdx = NUM_TIERS - 1;
@@ -1193,54 +1426,15 @@ export class TextureManager {
 
     try {
       for (const cell of layout.tiles) {
-        const crop = await createImageBitmap(blob, cell.sx, cell.sy, cell.sw, cell.sh);
-        const layer = this.allocateLayer(tierIdx, useOverflow);
-        const state = this.tiers[tierIdx];
-        const targetTex = useOverflow ? state.overflowTexture! : state.texture!;
-        const gens = useOverflow ? state.overflowGenerations : state.generations;
-        const slots = useOverflow ? state.overflowSlots : state.slots;
-        const mips = useOverflow ? state.overflowMipCount : state.mipCount;
-
-        this.device.queue.copyExternalImageToTexture(
-          { source: crop },
-          { texture: targetTex, origin: { x: 0, y: 0, z: layer } },
-          { width: cell.sw, height: cell.sh },
-        );
-        crop.close();
-
-        if (mips > 1) {
-          const enc = this.device.createCommandEncoder();
-          this.getMipmapGenerator().generateLayer(enc, targetTex, layer, mips);
-          this.device.queue.submit([enc.finish()]);
+        let crop: ImageBitmap;
+        try {
+          crop = await createImageBitmap(blob, cell.sx, cell.sy, cell.sw, cell.sh);
+        } catch (err) {
+          throw attachFetchedBytes(err, arrayBuffer);
         }
-
-        const handle = packTextureIndex(
-          tierIdx,
-          layer,
-          useOverflow,
-          opts?.filter === 'nearest',
-          gens[layer],
-        );
-        const tileKey = `${url}#tile=${cell.col},${cell.row}`;
-        slots[layer] = {
-          cacheKey: tileKey,
-          bitmapKey: tileKey,
-          refCount: 1,
-          width: cell.sw,
-          height: cell.sh,
-          uvRect: cell.uvRect,
-          mipCount: mips,
-          baseHandle: handle,
-        };
-        tileHandles.push(handle);
-        tiles.push({
-          handle,
-          col: cell.col,
-          row: cell.row,
-          width: cell.sw,
-          height: cell.sh,
-          uvRect: cell.uvRect,
-        });
+        const uploaded = this.uploadSingleTile(url, cell, crop, tierIdx, useOverflow, opts);
+        tileHandles.push(uploaded.handle);
+        tiles.push(uploaded.tile);
       }
     } catch (err) {
       for (const h of tileHandles) this.unloadTexture(h);
@@ -1366,7 +1560,13 @@ export class TextureManager {
       const arrayBuffer = await response.arrayBuffer();
 
       if (isKTX2(arrayBuffer)) {
-        await this.handleKTX2(arrayBuffer, job);
+        try {
+          await this.handleKTX2(arrayBuffer, job);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          if (/ktx2|basis/i.test(message)) throw err;
+          throw new Error(`KTX2 decode failed: ${message}`);
+        }
       } else {
         await this.handleImageBitmap(arrayBuffer, job);
       }
@@ -1388,52 +1588,54 @@ export class TextureManager {
     let uploadedHeight: number;
     let uvRect: UvRect;
 
-    if (options.preserveAspect) {
-      const orig = await createImageBitmap(blob);
-      actualTier = options.tierOverride === -1
-        ? selectTier(orig.width, orig.height)
-        : options.tierOverride;
-      const tierSize = TIER_SIZES[actualTier];
-      if (orig.width <= tierSize && orig.height <= tierSize) {
-        bitmap = orig;
-        uploadedWidth = orig.width;
-        uploadedHeight = orig.height;
-      } else {
-        const scale = tierSize / Math.max(orig.width, orig.height);
-        uploadedWidth = Math.max(1, Math.round(orig.width * scale));
-        uploadedHeight = Math.max(1, Math.round(orig.height * scale));
-        orig.close();
+    try {
+      if (options.preserveAspect) {
+        const orig = await createImageBitmap(blob);
+        const spec = computeBitmapTargetSpec(orig.width, orig.height, {
+          ...(options.tierOverride !== -1 ? { tier: options.tierOverride } : {}),
+          preserveAspect: true,
+        });
+        actualTier = spec.tier;
+        uploadedWidth = spec.width;
+        uploadedHeight = spec.height;
+        uvRect = spec.uvRect;
+        if (!spec.needsResize) {
+          bitmap = orig;
+        } else {
+          orig.close();
+          bitmap = await createImageBitmap(blob, {
+            resizeWidth: uploadedWidth,
+            resizeHeight: uploadedHeight,
+            resizeQuality: 'high',
+          });
+        }
+      } else if (options.tierOverride === -1) {
+        const origBitmap = await createImageBitmap(blob);
+        actualTier = selectTier(origBitmap.width, origBitmap.height);
+        origBitmap.close();
+        const targetSize = TIER_SIZES[actualTier];
         bitmap = await createImageBitmap(blob, {
-          resizeWidth: uploadedWidth,
-          resizeHeight: uploadedHeight,
+          resizeWidth: targetSize,
+          resizeHeight: targetSize,
           resizeQuality: 'high',
         });
+        uploadedWidth = targetSize;
+        uploadedHeight = targetSize;
+        uvRect = [0, 0, 1, 1];
+      } else {
+        actualTier = options.tierOverride;
+        const targetSize = TIER_SIZES[actualTier];
+        bitmap = await createImageBitmap(blob, {
+          resizeWidth: targetSize,
+          resizeHeight: targetSize,
+          resizeQuality: 'high',
+        });
+        uploadedWidth = targetSize;
+        uploadedHeight = targetSize;
+        uvRect = [0, 0, 1, 1];
       }
-      uvRect = [0, 0, uploadedWidth / tierSize, uploadedHeight / tierSize];
-    } else if (options.tierOverride === -1) {
-      const origBitmap = await createImageBitmap(blob);
-      actualTier = selectTier(origBitmap.width, origBitmap.height);
-      origBitmap.close();
-      const targetSize = TIER_SIZES[actualTier];
-      bitmap = await createImageBitmap(blob, {
-        resizeWidth: targetSize,
-        resizeHeight: targetSize,
-        resizeQuality: 'high',
-      });
-      uploadedWidth = targetSize;
-      uploadedHeight = targetSize;
-      uvRect = [0, 0, 1, 1];
-    } else {
-      actualTier = options.tierOverride;
-      const targetSize = TIER_SIZES[actualTier];
-      bitmap = await createImageBitmap(blob, {
-        resizeWidth: targetSize,
-        resizeHeight: targetSize,
-        resizeQuality: 'high',
-      });
-      uploadedWidth = targetSize;
-      uploadedHeight = targetSize;
-      uvRect = [0, 0, 1, 1];
+    } catch (err) {
+      throw attachFetchedBytes(err, arrayBuffer);
     }
 
     const handle = this.commitBitmapUpload(

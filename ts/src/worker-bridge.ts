@@ -1,6 +1,9 @@
+import { parseImageDimensions } from "./asset-pipeline/image-dimensions";
 import { ExecutionMode } from "./capabilities";
 import type { LightingQuality } from "./lighting-api";
 import type { ParticleEmitterConfig, ParticleHandle } from "./particle-types";
+import { tileGridLayout } from "./sprite-atlas";
+import { computeBitmapTargetSpec, NUM_TIERS, TIER_SIZES } from "./texture-manager";
 import type {
   KTX2Variants,
   LoadTextureOptions,
@@ -20,6 +23,8 @@ import {
   type RenderOutlineOptions,
   type RenderWorkerOutMessage,
   type TextureTiersState,
+  type TiledTextureBitmapData,
+  type TiledTextureBitmapTile,
 } from "./render-worker-protocol";
 import type { PixelProbeRequest, PixelProbeResult, TransformsProbeResult } from "./render/debug-probe";
 import type { GpuFrameTiming, PassTiming } from "./render/gpu-profiler";
@@ -593,9 +598,140 @@ export function createFullIsolationBridge(
     readonly timer: ReturnType<typeof setTimeout> | undefined;
     url?: string;
     tierOrOpts?: number | LoadTextureOptions;
+    tiledOpts?: { filter?: 'linear' | 'nearest'; mipmaps?: boolean };
     bitmapAttempted?: boolean;
   }
   const pendingRpcs = new Map<number, PendingRpcEntry>();
+
+  async function loadFallbackBlob(
+    reqUrl: string,
+    workerBytes?: ArrayBuffer,
+  ): Promise<{ blob: Blob; headerBytes: Uint8Array | null }> {
+    if (workerBytes) {
+      return {
+        blob: new Blob([workerBytes]),
+        headerBytes: new Uint8Array(workerBytes),
+      };
+    }
+    const response = await fetch(reqUrl);
+    if (!response.ok) throw new Error(`Failed to fetch ${reqUrl}: ${response.status}`);
+    if (typeof (response as { blob?: unknown }).blob === "function") {
+      const blob = await response.blob();
+      const headerBytes = typeof blob.arrayBuffer === "function"
+        ? new Uint8Array(await blob.arrayBuffer())
+        : null;
+      return { blob, headerBytes };
+    }
+    const ab = await response.arrayBuffer();
+    return { blob: new Blob([ab]), headerBytes: new Uint8Array(ab) };
+  }
+
+  async function prepareMainThreadTextureBitmap(
+    reqUrl: string,
+    tierOrOpts: number | LoadTextureOptions | undefined,
+    workerBytes?: ArrayBuffer,
+  ): Promise<{ bitmap: ImageBitmap; origWidth?: number; origHeight?: number }> {
+    const { blob, headerBytes } = await loadFallbackBlob(reqUrl, workerBytes);
+    const dims = headerBytes ? parseImageDimensions(headerBytes) : null;
+    const tierOverride = typeof tierOrOpts === "number" ? tierOrOpts : (tierOrOpts?.tier ?? -1);
+    const preserveAspect = typeof tierOrOpts === "object" && tierOrOpts !== null
+      ? (tierOrOpts.preserveAspect ?? false)
+      : false;
+
+    if (dims) {
+      const spec = computeBitmapTargetSpec(dims.width, dims.height, tierOrOpts);
+      const bitmap = spec.needsResize
+        ? await createImageBitmap(blob, {
+            resizeWidth: spec.width,
+            resizeHeight: spec.height,
+            resizeQuality: "high",
+          })
+        : await createImageBitmap(blob);
+      return { bitmap, origWidth: dims.width, origHeight: dims.height };
+    }
+
+    if (tierOverride !== -1 && !preserveAspect) {
+      const spec = computeBitmapTargetSpec(1, 1, tierOrOpts);
+      const bitmap = await createImageBitmap(blob, {
+        resizeWidth: spec.width,
+        resizeHeight: spec.height,
+        resizeQuality: "high",
+      });
+      return { bitmap };
+    }
+
+    const decoded = await createImageBitmap(blob);
+    if (
+      typeof decoded?.width === "number"
+      && decoded.width > 0
+      && typeof decoded?.height === "number"
+      && decoded.height > 0
+    ) {
+      const origWidth = decoded.width;
+      const origHeight = decoded.height;
+      const spec = computeBitmapTargetSpec(origWidth, origHeight, tierOrOpts);
+      if (!spec.needsResize) {
+        return { bitmap: decoded, origWidth, origHeight };
+      }
+      try { decoded.close(); } catch {}
+      const resized = await createImageBitmap(blob, {
+        resizeWidth: spec.width,
+        resizeHeight: spec.height,
+        resizeQuality: "high",
+      });
+      return { bitmap: resized, origWidth, origHeight };
+    }
+    return { bitmap: decoded };
+  }
+
+  async function prepareMainThreadTiledBitmaps(
+    reqUrl: string,
+    workerBytes?: ArrayBuffer,
+  ): Promise<TiledTextureBitmapData> {
+    const { blob, headerBytes } = await loadFallbackBlob(reqUrl, workerBytes);
+    let imgW: number;
+    let imgH: number;
+    const dims = headerBytes ? parseImageDimensions(headerBytes) : null;
+    if (dims) {
+      imgW = dims.width;
+      imgH = dims.height;
+    } else {
+      const orig = await createImageBitmap(blob);
+      imgW = orig.width;
+      imgH = orig.height;
+      try { orig.close(); } catch {}
+    }
+
+    const layout = tileGridLayout(imgW, imgH, TIER_SIZES[NUM_TIERS - 1]);
+    const tiles: TiledTextureBitmapTile[] = [];
+    try {
+      for (const cell of layout.tiles) {
+        const bitmap = await createImageBitmap(blob, cell.sx, cell.sy, cell.sw, cell.sh);
+        tiles.push({
+          col: cell.col,
+          row: cell.row,
+          sw: cell.sw,
+          sh: cell.sh,
+          uvRect: cell.uvRect,
+          bitmap,
+        });
+      }
+    } catch (err) {
+      for (const t of tiles) {
+        try { t.bitmap.close(); } catch {}
+      }
+      throw err;
+    }
+
+    return {
+      width: imgW,
+      height: imgH,
+      cols: layout.cols,
+      rows: layout.rows,
+      tileSize: layout.tileSize,
+      tiles,
+    };
+  }
 
   function settleAllRpcs(err: Error): void {
     for (const entry of pendingRpcs.values()) {
@@ -826,19 +962,21 @@ export function createFullIsolationBridge(
           entry.bitmapAttempted = true;
           const reqUrl = entry.url;
           const tierOrOpts = entry.tierOrOpts;
-          fetch(reqUrl)
-            .then((r) => {
-              if (!r.ok) throw new Error(`Failed to fetch ${reqUrl}: ${r.status}`);
-              return r.blob();
-            })
-            .then((blob) => createImageBitmap(blob))
-            .then((bitmap) => {
+          prepareMainThreadTextureBitmap(reqUrl, tierOrOpts, msg.bytes)
+            .then(({ bitmap, origWidth, origHeight }) => {
               if (destroyedA || !pendingRpcs.has(msg.requestId)) {
                 try { bitmap.close(); } catch {}
                 return;
               }
               renderWorker.postMessage(
-                { type: "load-texture", requestId: msg.requestId, url: reqUrl, tierOrOpts, bitmap },
+                {
+                  type: "load-texture",
+                  requestId: msg.requestId,
+                  url: reqUrl,
+                  ...(tierOrOpts !== undefined ? { tierOrOpts } : {}),
+                  bitmap,
+                  ...(origWidth !== undefined && origHeight !== undefined ? { origWidth, origHeight } : {}),
+                },
                 [bitmap],
               );
             })
@@ -850,7 +988,9 @@ export function createFullIsolationBridge(
         }
         break;
       }
-      case "tiled-texture-result":
+      case "tiled-texture-result": {
+        const entry = pendingRpcs.get(msg.requestId);
+        if (!entry) break;
         if (msg.ok) {
           textureMirror.applyWorkerSnapshot({
             compressedFormat: msg.compressedFormat,
@@ -861,10 +1001,42 @@ export function createFullIsolationBridge(
             textureMirror.recordLoad(tile.handle, msg.tileInfos[i] ?? null);
           });
           resolveRpc(msg.requestId, makeTiledFacade(msg));
+        } else if (
+          msg.retryWithMainThreadBitmap
+          && !entry.bitmapAttempted
+          && entry.url
+          && typeof createImageBitmap === "function"
+        ) {
+          entry.bitmapAttempted = true;
+          const reqUrl = entry.url;
+          const tiledOpts = entry.tiledOpts;
+          prepareMainThreadTiledBitmaps(reqUrl, msg.bytes)
+            .then((tiledBitmaps) => {
+              if (destroyedA || !pendingRpcs.has(msg.requestId)) {
+                for (const t of tiledBitmaps.tiles) {
+                  try { t.bitmap.close(); } catch {}
+                }
+                return;
+              }
+              renderWorker.postMessage(
+                {
+                  type: "load-tiled-texture",
+                  requestId: msg.requestId,
+                  url: reqUrl,
+                  ...(tiledOpts !== undefined ? { opts: tiledOpts } : {}),
+                  tiledBitmaps,
+                },
+                tiledBitmaps.tiles.map((t) => t.bitmap),
+              );
+            })
+            .catch((err) => {
+              rejectRpc(msg.requestId, err instanceof Error ? err.message : String(err));
+            });
         } else {
           rejectRpc(msg.requestId, msg.error);
         }
         break;
+      }
       case "gpu-timings":
         if (gpuProfilingActiveA) {
           latestTimingsA = msg.timings;
@@ -893,7 +1065,15 @@ export function createFullIsolationBridge(
     }
   };
 
-  function startRpc<T>(op: string, send: (requestId: number) => void, meta?: { url?: string; tierOrOpts?: number | LoadTextureOptions }): Promise<T> {
+  function startRpc<T>(
+    op: string,
+    send: (requestId: number) => void,
+    meta?: {
+      url?: string;
+      tierOrOpts?: number | LoadTextureOptions;
+      tiledOpts?: { filter?: 'linear' | 'nearest'; mipmaps?: boolean };
+    },
+  ): Promise<T> {
     if (destroyedA) {
       return Promise.reject(new DOMException("Engine destroyed", "AbortError"));
     }
@@ -916,6 +1096,7 @@ export function createFullIsolationBridge(
         timer,
         url: meta?.url,
         tierOrOpts: meta?.tierOrOpts,
+        tiledOpts: meta?.tiledOpts,
         bitmapAttempted: false,
       });
       send(id);
@@ -1097,7 +1278,7 @@ export function createFullIsolationBridge(
           url: resolvedUrl,
           ...(opts !== undefined ? { opts } : {}),
         });
-      });
+      }, { url: resolvedUrl, tiledOpts: opts });
     },
     unloadTiledTexture(tiled: TiledTexture) {
       let all = true;

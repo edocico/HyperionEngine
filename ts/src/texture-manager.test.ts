@@ -1060,4 +1060,83 @@ describe("TextureManager 2.0 (P7): nearest, generational freeList, unload/compac
     expect(tm.unloadTexture(handle)).toBe(true);
     expect(tm.getTextureInfo(handle)).toBeNull();
   });
+
+  it("Task 19: loadTextureFromBitmap & loadTextureFromPreSizedBitmap load pre-resized bitmaps without invoking global createImageBitmap", async () => {
+    vi.stubGlobal("createImageBitmap", undefined);
+    const dev = createMockDevice();
+    const tm = new TextureManager(dev);
+
+    // 1. Pre-resized preserveAspect bitmap (original 1024x512 -> 512x256) via loadTextureFromBitmap
+    const aspectClose = vi.fn();
+    const preResizedAspect = { width: 512, height: 256, close: aspectClose } as unknown as ImageBitmap;
+    const hAspect = await tm.loadTextureFromBitmap("sprite.png", preResizedAspect, { preserveAspect: true });
+    const infoAspect = tm.getTextureInfo(hAspect)!;
+    expect(infoAspect.tier).toBe(3);
+    expect(infoAspect.width).toBe(512);
+    expect(infoAspect.height).toBe(256);
+    expect(infoAspect.uvRect).toEqual([0, 0, 1, 0.5]);
+    expect(aspectClose).toHaveBeenCalledTimes(1);
+
+    // 2. Non-square bitmap without preserveAspect when createImageBitmap is unavailable (must NOT throw ReferenceError/TypeError)
+    const rectClose = vi.fn();
+    const rectBitmap = { width: 120, height: 60, close: rectClose } as unknown as ImageBitmap;
+    const hRect = await tm.loadTextureFromBitmap("rect.png", rectBitmap, { preserveAspect: false });
+    const infoRect = tm.getTextureInfo(hRect)!;
+    expect(infoRect.tier).toBe(1);
+    expect(infoRect.width).toBe(120);
+    expect(infoRect.height).toBe(60);
+    expect(infoRect.uvRect).toEqual([0, 0, 120 / 128, 60 / 128]);
+    expect(rectClose).toHaveBeenCalledTimes(1);
+
+    // 3. loadTextureFromPreSizedBitmap uses origWidth/origHeight for tier selection & preserves exact uvRect
+    const explicitClose = vi.fn();
+    const scaled = { width: 64, height: 32, close: explicitClose } as unknown as ImageBitmap;
+    const hPre = await (tm as any).loadTextureFromPreSizedBitmap("wide.png", scaled, { preserveAspect: true }, 128, 64);
+    const infoPre = tm.getTextureInfo(hPre)!;
+    expect(infoPre.tier).toBe(1); // tier selected from original 128x64, not downscaled 64x32
+    expect(infoPre.width).toBe(64);
+    expect(infoPre.height).toBe(32);
+    expect(infoPre.uvRect).toEqual([0, 0, 64 / 128, 32 / 128]);
+    expect(explicitClose).toHaveBeenCalledTimes(1);
+
+    // 4. Oversized bitmap when createImageBitmap is unavailable fails cleanly with descriptive message (not ReferenceError)
+    const oversizedClose = vi.fn();
+    const oversized = { width: 1024, height: 512, close: oversizedClose } as unknown as ImageBitmap;
+    await expect(tm.loadTextureFromBitmap("too-big.png", oversized, { preserveAspect: true })).rejects.toThrow(/createImageBitmap/i);
+    expect(oversizedClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("Task 19: loadTiledTextureFromBitmaps uploads pre-cropped tile bitmaps without calling createImageBitmap", async () => {
+    vi.stubGlobal("createImageBitmap", undefined);
+    const dev = createMockDevice();
+    const tm = new TextureManager(dev);
+
+    const tile0Close = vi.fn();
+    const tile1Close = vi.fn();
+    const tiled = await (tm as any).loadTiledTextureFromBitmaps(
+      "world.png",
+      {
+        width: 700,
+        height: 400,
+        cols: 2,
+        rows: 1,
+        tileSize: 512,
+        tiles: [
+          { col: 0, row: 0, sw: 512, sh: 400, uvRect: [0, 0, 1, 400 / 512], bitmap: { width: 512, height: 400, close: tile0Close } },
+          { col: 1, row: 0, sw: 188, sh: 400, uvRect: [0, 0, 188 / 512, 400 / 512], bitmap: { width: 188, height: 400, close: tile1Close } },
+        ],
+      },
+      { filter: "nearest" },
+    );
+    expect(tiled.width).toBe(700);
+    expect(tiled.height).toBe(400);
+    expect(tiled.cols).toBe(2);
+    expect(tiled.rows).toBe(1);
+    expect(tiled.tiles).toHaveLength(2);
+    expect(unpackTextureIndex(tiled.tiles[0].handle).nearest).toBe(true);
+    expect(tiled.tiles[1].uvRect).toEqual([0, 0, 188 / 512, 400 / 512]);
+    expect(tile0Close).toHaveBeenCalledTimes(1);
+    expect(tile1Close).toHaveBeenCalledTimes(1);
+    expect(tm.unloadTiledTexture(tiled)).toBe(true);
+  });
 });

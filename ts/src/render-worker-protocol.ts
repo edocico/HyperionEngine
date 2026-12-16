@@ -13,6 +13,27 @@ import type {
   TextureInfo,
   TiledTextureTile,
 } from './types';
+import type { UvRect } from './sprite-atlas';
+
+/** Pre-cropped tile bitmap transferred from Main Thread to Render Worker for `load-tiled-texture` fallback. */
+export interface TiledTextureBitmapTile {
+  readonly col: number;
+  readonly row: number;
+  readonly sw: number;
+  readonly sh: number;
+  readonly uvRect: UvRect;
+  readonly bitmap: ImageBitmap;
+}
+
+/** Pre-decoded tiled bitmap payload for Mode A Main Thread fallback. */
+export interface TiledTextureBitmapData {
+  readonly width: number;
+  readonly height: number;
+  readonly cols: number;
+  readonly rows: number;
+  readonly tileSize: number;
+  readonly tiles: readonly TiledTextureBitmapTile[];
+}
 
 /** Options for selection outlines (`Renderer.enableOutlines` / `Hyperion.enableOutlines`). */
 export interface RenderOutlineOptions {
@@ -70,6 +91,8 @@ export type RenderWorkerInMessage =
       readonly url: string;
       readonly tierOrOpts?: number | LoadTextureOptions;
       readonly bitmap?: ImageBitmap;
+      readonly origWidth?: number;
+      readonly origHeight?: number;
     }
   | { readonly type: 'unload-texture'; readonly handle: TextureHandle }
   | {
@@ -77,6 +100,7 @@ export type RenderWorkerInMessage =
       readonly requestId: number;
       readonly url: string;
       readonly opts?: { filter?: 'linear' | 'nearest'; mipmaps?: boolean };
+      readonly tiledBitmaps?: TiledTextureBitmapData;
     }
   | { readonly type: 'unload-tiled-texture'; readonly handles: readonly TextureHandle[] }
   | { readonly type: 'compact-textures' }
@@ -140,6 +164,7 @@ export type RenderWorkerOutMessage =
       readonly ok: false;
       readonly error: string;
       readonly retryWithMainThreadBitmap?: boolean;
+      readonly bytes?: ArrayBuffer;
     }
   | {
       readonly type: 'tiled-texture-result';
@@ -161,6 +186,8 @@ export type RenderWorkerOutMessage =
       readonly requestId: number;
       readonly ok: false;
       readonly error: string;
+      readonly retryWithMainThreadBitmap?: boolean;
+      readonly bytes?: ArrayBuffer;
     }
   | {
       readonly type: 'gpu-timings';
