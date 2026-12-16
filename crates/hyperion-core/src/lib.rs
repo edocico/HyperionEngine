@@ -424,6 +424,14 @@ pub extern "C" fn engine_gpu_entity_ids_len(handle: u32) -> u32 {
     with_slot(handle, 0, |slot| slot.engine.store.gpu_entity_ids_len())
 }
 
+/// O(1) lookup from external entity ID to dense GPU SoA slot index (`-1` if absent or invalid handle).
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_slot_of(handle: u32, ext_id: u32) -> i32 {
+    with_slot(handle, -1, |slot| {
+        slot.engine.store.entity_map.get(ext_id).map_or(-1, |s| s as i32)
+    })
+}
+
 /// Live rows whose render meta carries the Transparent bit (bit 8).
 #[unsafe(no_mangle)]
 pub extern "C" fn engine_gpu_transparent_count(handle: u32) -> u32 {
@@ -1172,5 +1180,39 @@ mod tests {
         assert!(std::str::from_utf8(slice).is_ok());
         engine_clear_panic();
         assert_eq!(engine_last_panic_len(), 0);
+    }
+
+    #[test]
+    fn c24_engine_slot_of_tracks_dense_slot_and_swap_remove() {
+        let _guard = FFI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let h = engine_create();
+        assert_eq!(engine_slot_of(0, 10), -1);
+        assert_eq!(engine_slot_of(h, 10), -1);
+
+        // Spawn entities 10 and 20
+        let spawn_pkt = [
+            1u8, 0, 1, 0, 10, 0, 0, 0, 1, 0, 0, 0,
+            1u8, 0, 1, 0, 20, 0, 0, 0, 1, 0, 0, 0,
+        ];
+        let ptr = engine_cmd_scratch_ptr(h);
+        unsafe { std::ptr::copy_nonoverlapping(spawn_pkt.as_ptr(), ptr, spawn_pkt.len()); }
+        engine_process_cmd_scratch(h, spawn_pkt.len() as u32);
+        engine_update(h, 1.0 / 60.0);
+
+        assert_eq!(engine_slot_of(h, 10), 0);
+        assert_eq!(engine_slot_of(h, 20), 1);
+
+        // Despawn 10 -> swap-remove moves 20 into slot 0
+        let despawn_pkt = [2u8, 0, 0, 0, 10, 0, 0, 0];
+        let ptr = engine_cmd_scratch_ptr(h);
+        unsafe { std::ptr::copy_nonoverlapping(despawn_pkt.as_ptr(), ptr, despawn_pkt.len()); }
+        engine_process_cmd_scratch(h, despawn_pkt.len() as u32);
+        engine_update(h, 1.0 / 60.0);
+
+        assert_eq!(engine_slot_of(h, 10), -1);
+        assert_eq!(engine_slot_of(h, 20), 0);
+
+        assert_eq!(engine_destroy(h), 1);
+        assert_eq!(engine_slot_of(h, 20), -1);
     }
 }

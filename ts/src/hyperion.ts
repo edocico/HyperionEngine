@@ -34,7 +34,7 @@ import type {
 } from './types';
 import { WebGpuUnavailableError, validateConfig, spawnIs2D, FIXED_TIMESTEP, MAX_EXTERNAL_ID } from './types';
 import { EntityIdAllocator, type IdOwner } from './entity-id-allocator';
-import { EntityHandle, type EntityHierarchyHooks } from './entity-handle';
+import { EntityHandle, type EntityHierarchyHooks, type EntityReadbackContext } from './entity-handle';
 import { GameLoop } from './game-loop';
 import { Camera } from './camera';
 import { CameraAPI } from './camera-api';
@@ -131,6 +131,11 @@ export class Hyperion implements Disposable {
   private readonly childrenOf = new Map<number, Set<number>>();
   private readonly pendingRecursiveDespawns = new Map<number, number[][]>();
   private readonly loadedTextures = new Map<number, SnapshotTextureRecord>();
+  private slotCache = new Map<number, number>();
+  private slotCacheGen = -1;
+  private slotCacheIdsRef: Uint32Array | null = null;
+  private slotCacheCount = -1;
+  private readbackTick = 0;
   private warnedRawDespawn = false;
   private warnedAbsentPhysics = false;
   private entityCount = 0;
@@ -785,10 +790,78 @@ export class Hyperion implements Disposable {
       this.releaseHandle,
       is2D,
       hierarchyHooks,
+      this.createReadbackContext(),
     );
     this.handlesById.set(id, handle);
     this.leakDetector.register(handle, id);
     return handle;
+  }
+
+  /**
+   * O(1) lookup from external entity ID to dense GPU SoA slot (`-1` if absent or before first upload).
+   * Rebuilds an internal hash map only when `entityIdsGeneration` (or backing buffer identity) changes.
+   */
+  slotOf(extId: number): number {
+    this.checkDestroyed();
+    const state = this.bridge.latestRenderState;
+    if (!state || state.entityCount <= 0) return -1;
+    const gen = state.entityIdsGeneration ?? 0;
+    if (
+      gen !== this.slotCacheGen
+      || state.entityIds !== this.slotCacheIdsRef
+      || state.entityCount !== this.slotCacheCount
+    ) {
+      this.slotCache.clear();
+      const ids = state.entityIds;
+      const n = Math.min(state.entityCount, ids.length);
+      for (let i = 0; i < n; i++) {
+        this.slotCache.set(ids[i], i);
+      }
+      this.slotCacheGen = gen;
+      this.slotCacheIdsRef = ids;
+      this.slotCacheCount = state.entityCount;
+    }
+    return this.slotCache.get(extId) ?? -1;
+  }
+
+  /**
+   * Return the {@link EntityHandle} for a live handle-owned entity ID, lazily materializing
+   * one after `restoreSnapshot()`. Returns `null` for dead, unknown, or `RawAPI`-owned IDs.
+   */
+  getEntity(id: number): EntityHandle | null {
+    this.checkDestroyed();
+    if (this.ids.ownerOf(id) !== 'handle') return null;
+    const existing = this.handlesById.get(id);
+    if (existing && existing.alive) return existing;
+    const hierarchyHooks: EntityHierarchyHooks = {
+      onSetParent: (cid, pid) => this.recordParentLink(cid, pid),
+      onDestroyRecursive: (h) => this.releaseSubtree(h),
+    };
+    const handle = new EntityHandle(
+      id,
+      this.bridge.commandBuffer,
+      this.immediateState,
+      this.releaseHandle,
+      spawnIs2D(),
+      hierarchyHooks,
+      this.createReadbackContext(),
+    );
+    this.handlesById.set(id, handle);
+    this.leakDetector.register(handle, id);
+    return handle;
+  }
+
+  private createReadbackContext(): EntityReadbackContext {
+    return {
+      slotOf: (id) => this.slotOf(id),
+      getRenderState: () => this.bridge.latestRenderState,
+      getTickCount: () => this.readbackTick,
+      getParentId: (id) => this.parentOf.get(id) ?? 0xFFFFFFFF,
+      getChildren: (id) => {
+        const set = this.childrenOf.get(id);
+        return set ? [...set] : [];
+      },
+    };
   }
 
   /**
@@ -894,6 +967,10 @@ export class Hyperion implements Disposable {
     this.parentOf.clear();
     this.childrenOf.clear();
     this.pendingRecursiveDespawns.clear();
+    this.slotCache.clear();
+    this.slotCacheGen = -1;
+    this.slotCacheIdsRef = null;
+    this.slotCacheCount = -1;
   }
 
   /**
@@ -1727,6 +1804,7 @@ export class Hyperion implements Disposable {
 
     advanceBridge();
     if (this.destroyed) return;
+    this.readbackTick += 1;
     this.checkCommandRejectionCounters();
 
     const postFrames = this.bridge.takePhysicsFrames?.();
@@ -1757,6 +1835,7 @@ export class Hyperion implements Disposable {
         renderMeta: state.renderMeta,
         primParams: state.primParams,
         entityIds: state.entityIds,
+        slotOf: (extId) => this.slotOf(extId),
       });
     }
 

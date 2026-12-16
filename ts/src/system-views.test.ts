@@ -11,6 +11,7 @@ describe('SystemViews', () => {
       renderMeta: new Uint32Array(6),
       primParams: new Float32Array(24),
       entityIds: new Uint32Array(3),
+      slotOf: () => -1,
     };
     expect(views.entityCount).toBe(3);
     expect(views.transforms.length).toBe(48);

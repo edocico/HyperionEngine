@@ -3514,4 +3514,113 @@ describe('Hyperion.compact() WASM + shadow wiring (Task 18)', () => {
     expect([re1.alive, re2.alive, re3.alive]).toEqual([true, true, true]);
     engine.destroy();
   });
+
+  it('C2.4: engine.slotOf(), views.slotOf(), engine.getEntity() (including lazy post-restore), and EntityHandle live readback', async () => {
+    const bridge = mockBridge();
+    let tickCount = 1;
+    let entityIdsGen = 1;
+    const renderTransforms = new Float32Array(32);
+    // Entity 100 at slot 0: translation (12, 34, -2), scale (2, 3, 1)
+    renderTransforms[0] = 2; renderTransforms[5] = 3; renderTransforms[10] = 1; renderTransforms[15] = 1;
+    renderTransforms[12] = 12; renderTransforms[13] = 34; renderTransforms[14] = -2;
+    // Entity 200 at slot 1: translation (56, 78, 0), scale (1, 1, 1)
+    renderTransforms[16] = 1; renderTransforms[21] = 1; renderTransforms[26] = 1; renderTransforms[31] = 1;
+    renderTransforms[28] = 56; renderTransforms[29] = 78; renderTransforms[30] = 0;
+
+    const entityIds = new Uint32Array([100, 200]);
+    const renderMeta = new Uint32Array([
+      (7 & 0xffff) | ((0 << 16) >>> 0), (1 << 8) | 4, // slot 0: mesh 7, alpha 1, visible + transparent, prim=4
+      (2 & 0xffff) | ((32768 << 16) >>> 0), (1 << 7), // slot 1: mesh 2, alpha ~0.5, hidden (bit 7), prim=0
+    ]);
+    const texIndices = new Uint32Array([9, 3]);
+    const primParams = new Float32Array(16);
+    primParams[0] = 0.1; primParams[1] = 0.2; primParams[2] = 0.8; primParams[3] = 0.9;
+    primParams[4] = 0.5; primParams[5] = 0.6; primParams[6] = 0.7; primParams[7] = 1;
+
+    const st: any = {
+      entityCount: 2,
+      transforms: renderTransforms,
+      bounds: new Float32Array(8),
+      texIndices,
+      renderMeta,
+      primParams,
+      entityIds,
+      tickCount,
+      transparentCount: 1,
+      entityIdsGeneration: entityIdsGen,
+      ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0,
+    };
+    (bridge as any).latestRenderState = st;
+    (bridge as any).tick = vi.fn(() => {
+      tickCount += 1;
+      st.tickCount = tickCount;
+    });
+    (bridge as any).snapshotRestore = vi.fn(async () => ({ ok: true, entityIds: [100, 200] }));
+
+    const engine = Hyperion.fromParts(defaultConfig(), bridge, null);
+    expect(engine.slotOf(100)).toBe(0);
+    expect(engine.slotOf(200)).toBe(1);
+    expect(engine.slotOf(999)).toBe(-1);
+
+    // Swap-remove simulation: bump entityIdsGeneration -> O(1) cache rebuilds
+    entityIds[0] = 200;
+    entityIds[1] = 100;
+    entityIdsGen = 2;
+    st.entityIdsGeneration = entityIdsGen;
+    expect(engine.slotOf(200)).toBe(0);
+    expect(engine.slotOf(100)).toBe(1);
+
+    // SystemViews.slotOf works inside hooks
+    let hookSlot200 = -1;
+    engine.addHook('postTick', (_dt, views) => {
+      hookSlot200 = views?.slotOf(200) ?? -1;
+    });
+    engine.step(1 / 60);
+    expect(hookSlot200).toBe(0);
+
+    // Snapshot restore: getEntity lazily materializes handle backed by live render state
+    await engine.restoreSnapshot({
+      version: 1,
+      wasmBytes: new Uint8Array([0x48, 0x53, 0x4e, 0x50, 5, 0, 0, 0]),
+      textures: {},
+      entityIds: [100, 200],
+      loopConfig: {},
+    });
+    expect(engine.getEntity(999)).toBeNull();
+    const rawId = engine.raw.spawn();
+    expect(engine.getEntity(rawId)).toBeNull();
+
+    // Put entity 100 back at slot 0 for handle readback check
+    entityIds[0] = 100;
+    entityIds[1] = 200;
+    st.entityIdsGeneration = 3;
+    const h100 = engine.getEntity(100);
+    expect(h100).not.toBeNull();
+    expect(engine.getEntity(100)).toBe(h100); // Cached identity
+    expect(h100!.slot).toBe(0);
+    expect(h100!.getWorldPosition()).toEqual([12, 34, -2]);
+    expect(h100!.getPosition()).toEqual([12, 34, -2]);
+    expect(h100!.getScale()).toEqual([2, 3, 1]);
+    expect(h100!.getTexture()).toBe(9);
+    expect(h100!.getMesh()).toBe(7);
+    expect(h100!.getPrimitive()).toBe(4);
+    expect(h100!.getVisible()).toBe(true);
+    expect(h100!.getTransparent()).toBe(true);
+    expect(h100!.getAlpha()).toBe(1);
+
+    const h200 = engine.getEntity(200)!;
+    expect(h200.getVisible()).toBe(false);
+    expect(h200.getAlpha()).toBeCloseTo(32767 / 65535, 3);
+
+    // Pre-tick mutation updates shadow immediately
+    h100!.position(99, 88);
+    expect(h100!.getPosition()).toEqual([99, 88, 0]);
+    expect(h100!.position()).toEqual([99, 88, 0]);
+
+    // After tick completes, live WASM transform supersedes pre-tick shadow on root entity
+    engine.step(1 / 60);
+    expect(h100!.getPosition()).toEqual([12, 34, -2]);
+
+    engine.destroy();
+  });
 });

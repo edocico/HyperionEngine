@@ -114,6 +114,7 @@ describe('GameLoop', () => {
       renderMeta: new Uint32Array(2),
       primParams: new Float32Array(8),
       entityIds: new Uint32Array(1),
+      slotOf: () => -1,
     });
 
     it('passes SystemViews as second argument to all hook phases', () => {

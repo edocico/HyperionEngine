@@ -16,6 +16,7 @@ function mockProducer(): BackpressuredProducer {
     setDepth: vi.fn(() => true),
     setTransparent: vi.fn(() => true),
     setVisible: vi.fn(() => true),
+    setActive: vi.fn(() => true),
     setTextureLayer: vi.fn(() => true),
     setMeshHandle: vi.fn(() => true),
     setRenderPrimitive: vi.fn(() => true),
@@ -1045,5 +1046,72 @@ describe('EntityHandle — depth (2D only, z = -depth)', () => {
     h.destroy({ recursive: true });
     expect((p as any).despawnRecursive).toHaveBeenCalledWith(9);
     expect(h.alive).toBe(false);
+  });
+
+  it('C2.4: synchronous shadow getters, pure getters, and 0-arg overloads before first tick', () => {
+    const p = mockProducer();
+    const childrenMap = new Map<number, number[]>([[1, [2, 3]]]);
+    const h = new EntityHandle(1, p, undefined, undefined, true, undefined, {
+      slotOf: (id) => (id === 1 ? 4 : -1),
+      getRenderState: () => null,
+      getTickCount: () => 0,
+      getParentId: () => 0xFFFFFFFF,
+      getChildren: (id) => childrenMap.get(id) ?? [],
+    });
+
+    h.position(10, 20)
+      .velocity(1.5, -2.5)
+      .rotation(Math.PI / 2)
+      .scale(2, 3)
+      .depth(5)
+      .visible(false)
+      .active(false)
+      .transparent()
+      .tint(0.2, 0.4, 0.6, 0.8)
+      .alpha(0.5)
+      .pivot(3, 4)
+      .skew(0.1, -0.2)
+      .texture(12 as TextureHandle)
+      .mesh(8)
+      .primitive(3);
+
+    expect(h.slot).toBe(4);
+    expect(h.parentId).toBeNull();
+    expect(h.getParent()).toBeNull();
+    expect(h.children).toEqual([2, 3]);
+    expect(h.getChildren()).toEqual([2, 3]);
+    expect(h.getPosition()).toEqual([10, 20, 0]);
+    expect(h.position()).toEqual([10, 20, 0]);
+    expect(h.getVelocity()).toEqual([1.5, -2.5, 0]);
+    expect(h.velocity()).toEqual([1.5, -2.5, 0]);
+    expect(h.getRotation2D()).toBeCloseTo(Math.PI / 2);
+    expect(h.getRotation()[2]).toBeCloseTo(Math.sin(Math.PI / 4));
+    expect(h.rotation()[3]).toBeCloseTo(Math.cos(Math.PI / 4));
+    expect(h.getScale()).toEqual([2, 3, 1]);
+    expect(h.scale()).toEqual([2, 3, 1]);
+    expect(h.getDepth()).toBe(5);
+    expect(h.depth()).toBe(5);
+    expect(h.getVisible()).toBe(false);
+    expect(h.visible()).toBe(false);
+    expect(h.getActive()).toBe(false);
+    expect(h.active()).toBe(false);
+    expect(h.getTransparent()).toBe(true);
+    expect(h.getTint()).toEqual([0.2, 0.4, 0.6, 0.8]);
+    expect(h.tint()).toEqual([0.2, 0.4, 0.6, 0.8]);
+    expect(h.getAlpha()).toBe(0.5);
+    expect(h.alpha()).toBe(0.5);
+    expect(h.getPivot()).toEqual([3, 4]);
+    expect(h.pivot()).toEqual([3, 4]);
+    expect(h.getAnchor()).toEqual([3.5, 4.5]);
+    expect(h.anchor()).toEqual([3.5, 4.5]);
+    expect(h.getSkew()).toEqual([0.1, -0.2]);
+    expect(h.skew()).toEqual([0.1, -0.2]);
+    expect(h.getTexture()).toBe(12);
+    expect(h.texture()).toBe(12);
+    expect(h.getMesh()).toBe(8);
+    expect(h.mesh()).toBe(8);
+    expect(h.getPrimitive()).toBe(3);
+    expect(h.primitive()).toBe(3);
+    expect(h.worldMatrix.length).toBe(16);
   });
 });

@@ -450,6 +450,7 @@ export interface OptionalCoreWasmExports {
   engine_set_max_sub_steps?(maxSteps: number): void;
   engine_set_time_scale?(scale: number): void;
   engine_step_ticks?(ticks: number): void;
+  engine_slot_of?(extId: number): number;
   engine_gpu_transparent_count?(): number;
   engine_gpu_entity_ids_generation?(): number;
   engine_gpu_light_slots_ptr?(): number;

@@ -53,7 +53,7 @@ export type { HyperionPlugin } from './plugin';
 export type { HookPhase, HookFn } from './game-loop';
 export type { SystemViews } from './system-views';
 export { EntityHandle } from './entity-handle';
-export type { GradientStop, GradientOptions } from './entity-handle';
+export type { GradientStop, GradientOptions, EntityHierarchyHooks, EntityReadbackContext } from './entity-handle';
 export { subRectUv, gridFrameUv, packShelfRects, tileGridLayout } from './sprite-atlas';
 export type { UvRect, PixelRegion, AtlasItemInput, AtlasPlacement, AtlasPackResult, TileGridCell, TileGridLayout } from './sprite-atlas';
 export { RawAPI } from './raw-api';

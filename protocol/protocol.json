@@ -186,6 +186,7 @@
     { "name": "engine_gpu_prim_params_f32_len", "arity": 0, "params": [], "returnType": "number", "group": "core", "handleBound": true },
     { "name": "engine_gpu_entity_ids_ptr", "arity": 0, "params": [], "returnType": "number", "group": "core", "handleBound": true },
     { "name": "engine_gpu_entity_ids_len", "arity": 0, "params": [], "returnType": "number", "group": "core", "handleBound": true },
+    { "name": "engine_slot_of", "arity": 1, "params": [{ "name": "extId", "tsType": "number" }], "returnType": "number", "group": "coreOptional", "handleBound": true },
     { "name": "engine_gpu_transparent_count", "arity": 0, "params": [], "returnType": "number", "group": "coreOptional", "handleBound": true },
     { "name": "engine_gpu_entity_ids_generation", "arity": 0, "params": [], "returnType": "number", "group": "coreOptional", "handleBound": true },
     { "name": "engine_gpu_light_slots_ptr", "arity": 0, "params": [], "returnType": "number", "group": "coreOptional", "handleBound": true },
