@@ -85,6 +85,13 @@ export const CORE_WASM_EXPORTS: readonly PhysicsExportSpec[] = [
   { name: 'engine_ambient_b', arity: 0 },
   { name: 'engine_ambient_intensity', arity: 0 },
   { name: 'engine_lighting_backend', arity: 0 },
+  { name: 'engine_reset', arity: 0 },
+  { name: 'engine_snapshot_create', arity: 0 },
+  { name: 'engine_snapshot_ptr', arity: 0 },
+  { name: 'engine_snapshot_len', arity: 0 },
+  { name: 'engine_snapshot_alloc', arity: 1 },
+  { name: 'engine_snapshot_restore', arity: 1 },
+  { name: 'engine_state_hash', arity: 0 },
 ];
 
 export const HANDLE_BOUND_WASM_EXPORTS: readonly PhysicsExportSpec[] = [
@@ -171,5 +178,5 @@ export const HANDLE_BOUND_WASM_EXPORTS: readonly PhysicsExportSpec[] = [
   { name: 'engine_state_hash', arity: 0 },
 ];
 
-export const DEV_TOOLS_EXPORT = 'engine_state_hash';
+export const DEV_TOOLS_EXPORT = 'engine_debug_entity_count';
 export const PHYSICS_DEBUG_EXPORT = 'engine_physics_debug_ptr';

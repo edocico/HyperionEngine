@@ -9,6 +9,11 @@ interface HashEntry {
   resolve: (value: bigint | null) => void;
 }
 
+interface LifecycleEntry<T = unknown> {
+  resolve: (value: T) => void;
+  reject: (reason: unknown) => void;
+}
+
 type CloseState =
   | { readonly kind: 'open' }
   | { readonly kind: 'destroyed' }
@@ -27,6 +32,7 @@ export class PendingRequests {
   private nextId = 1;
   private readonly queries = new Map<number, QueryEntry>();
   private readonly hashes = new Map<number, HashEntry>();
+  private readonly lifecycles = new Map<number, LifecycleEntry<unknown>>();
   private state: CloseState = { kind: 'open' };
 
   get isClosed(): boolean {
@@ -34,7 +40,7 @@ export class PendingRequests {
   }
 
   get pendingCount(): number {
-    return this.queries.size + this.hashes.size;
+    return this.queries.size + this.hashes.size + this.lifecycles.size;
   }
 
   private closedQueryRejection(closed: Exclude<CloseState, { kind: 'open' }>): Error {
@@ -81,6 +87,36 @@ export class PendingRequests {
     return true;
   }
 
+  addLifecycle<T>(): { id: number; promise: Promise<T> } {
+    const id = this.nextId++;
+    if (this.state.kind !== 'open') {
+      return { id, promise: Promise.reject(this.closedQueryRejection(this.state)) };
+    }
+    const promise = new Promise<T>((resolve, reject) => {
+      this.lifecycles.set(id, {
+        resolve: resolve as (v: unknown) => void,
+        reject,
+      });
+    });
+    return { id, promise };
+  }
+
+  settleLifecycle<T>(id: number, value: T): boolean {
+    const entry = this.lifecycles.get(id);
+    if (!entry) return false;
+    this.lifecycles.delete(id);
+    entry.resolve(value);
+    return true;
+  }
+
+  failLifecycle(id: number, reason: string): boolean {
+    const entry = this.lifecycles.get(id);
+    if (!entry) return false;
+    this.lifecycles.delete(id);
+    entry.reject(new Error(reason));
+    return true;
+  }
+
   destroy(): void {
     if (this.state.kind !== 'open') return;
     this.state = { kind: 'destroyed' };
@@ -102,5 +138,9 @@ export class PendingRequests {
     const pendingHashes = [...this.hashes.values()];
     this.hashes.clear();
     for (const h of pendingHashes) h.resolve(null);
+
+    const pendingLifecycles = [...this.lifecycles.values()];
+    this.lifecycles.clear();
+    for (const l of pendingLifecycles) l.reject(err);
   }
 }

@@ -2445,4 +2445,67 @@ describe('P8b Mode A RenderWorker Command Channel, SAB growth, RPC lifecycle, an
     expect(bC.interpolationAlpha).toBeCloseTo(0.25, 5);
     bC.destroy();
   });
+
+  it('C2.2: reset(), snapshotCreate(), and snapshotRestore() work across Modes A, B, and C', async () => {
+    vi.stubGlobal('Worker', FakeWorker);
+    vi.stubGlobal('MessageChannel', FakeChannel);
+    vi.stubGlobal('crossOriginIsolated', true);
+    vi.stubGlobal('window', { devicePixelRatio: 1 });
+
+    // Mode B
+    FakeWorker.all = [];
+    const bB = createWorkerBridge();
+    const wB = FakeWorker.all[0];
+    const pResetB = bB.reset!();
+    const resetMsgB = wB.postMessage.mock.calls.find((c) => (c[0] as { type: string }).type === 'reset')![0] as { requestId: number };
+    wB.deliver({ type: 'reset-done', requestId: resetMsgB.requestId });
+    await pResetB;
+
+    const pCreateB = bB.snapshotCreate!();
+    const createMsgB = wB.postMessage.mock.calls.find((c) => (c[0] as { type: string }).type === 'snapshot-create')![0] as { requestId: number };
+    wB.deliver({
+      type: 'snapshot-create-result',
+      requestId: createMsgB.requestId,
+      ok: true,
+      data: new Uint8Array([9, 8, 7]).buffer,
+      entityIds: [0, 2],
+    });
+    const snapB = await pCreateB;
+    expect(snapB?.wasmBytes).toEqual(new Uint8Array([9, 8, 7]));
+    expect(snapB?.entityIds).toEqual([0, 2]);
+
+    const pRestoreB = bB.snapshotRestore!(new Uint8Array([9, 8, 7]));
+    const restoreMsgB = wB.postMessage.mock.calls.find((c) => (c[0] as { type: string }).type === 'snapshot-restore')![0] as { requestId: number };
+    wB.deliver({ type: 'snapshot-restore-result', requestId: restoreMsgB.requestId, ok: true, entityIds: [0, 2] });
+    expect(await pRestoreB).toEqual({ ok: true, entityIds: [0, 2] });
+    bB.destroy();
+
+    // Mode A
+    FakeWorker.all = [];
+    const canvas = { clientWidth: 800, clientHeight: 600, transferControlToOffscreen: () => ({}) } as unknown as HTMLCanvasElement;
+    const bA = createFullIsolationBridge(canvas);
+    const ecsA = FakeWorker.all.find((w) => w.url.href.includes('engine-worker'))!;
+    const pResetA = bA.reset!();
+    const resetMsgA = ecsA.postMessage.mock.calls.find((c) => (c[0] as { type: string }).type === 'reset')![0] as { requestId: number };
+    ecsA.deliver({ type: 'reset-done', requestId: resetMsgA.requestId });
+    await pResetA;
+    bA.destroy();
+
+    // Mode C
+    const glue = fakeWasmModule(1);
+    const resetWasm = vi.fn();
+    const restoreWasm = vi.fn(() => true);
+    (glue as Record<string, unknown>).engine_reset = resetWasm;
+    (glue as Record<string, unknown>).snapshotCreate = () => new Uint8Array([5, 6]);
+    (glue as Record<string, unknown>).snapshotRestore = restoreWasm;
+    const bC = await createDirectBridge(async () => ({ glue, output: {} }));
+    await bC.reset!();
+    expect(resetWasm).toHaveBeenCalledTimes(1);
+    const snapC = await bC.snapshotCreate!();
+    expect(snapC?.wasmBytes).toEqual(new Uint8Array([5, 6]));
+    const resC = await bC.snapshotRestore!(new Uint8Array([5, 6]));
+    expect(resC.ok).toBe(true);
+    expect(restoreWasm).toHaveBeenCalledWith(new Uint8Array([5, 6]));
+    bC.destroy();
+  });
 });

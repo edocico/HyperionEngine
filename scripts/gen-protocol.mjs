@@ -603,10 +603,10 @@ export function renderPhysicsExportsTs(schema) {
   const coreRequired = wasmExports.filter((e) =>
     e.group === 'core' || e.group === 'coreOptional' || e.group === 'cmdScratch' || e.group === 'staging' || e.group === 'compaction');
   const handleBound = wasmExports.filter((e) => e.handleBound === true);
-  const devTools = wasmExports.find((e) => e.name === 'engine_state_hash');
+  const devTools = wasmExports.find((e) => e.name === 'engine_debug_entity_count');
   const physicsDebug = wasmExports.find((e) => e.name === 'engine_physics_debug_ptr');
   if (!devTools || !physicsDebug) {
-    throw new Error('Missing engine_state_hash or engine_physics_debug_ptr in schema');
+    throw new Error('Missing engine_debug_entity_count or engine_physics_debug_ptr in schema');
   }
 
   return [

@@ -1,15 +1,36 @@
-//! Dense external-ID → store-slot lookup table.
+//! Paged sparse external-ID -> store-slot lookup table (`1024 x 1024` two-level pages).
 
 pub use crate::protocol_gen::MAX_EXTERNAL_ID;
 
 const UNMAPPED: u32 = u32::MAX;
+const PAGE_SHIFT: usize = 10;
+const PAGE_SIZE: usize = 1 << PAGE_SHIFT; // 1024 entries per page (~8 KB)
+const PAGE_MASK: usize = PAGE_SIZE - 1;
 
-/// Flat O(1) mapping from external ID (`u32`) to dense `HyperionStore` slot (`u32`).
-/// Maintains a compact `live_ids` list so iteration runs in `O(live_entities)`.
+#[derive(Debug, Clone)]
+struct EntityPage {
+    slot: [u32; PAGE_SIZE],
+    live_idx: [u32; PAGE_SIZE],
+    live_count: u16,
+}
+
+impl EntityPage {
+    fn new() -> Self {
+        Self {
+            slot: [UNMAPPED; PAGE_SIZE],
+            live_idx: [UNMAPPED; PAGE_SIZE],
+            live_count: 0,
+        }
+    }
+}
+
+/// Paged O(1) mapping from external ID (`u32`) to dense `HyperionStore` slot (`u32`).
+/// Uses 1024-entry pages (~8 KB each) on demand so high sparse IDs avoid multi-MB flat vectors,
+/// while maintaining a compact `live_ids` list so iteration runs in `O(live_entities)`.
 #[derive(Debug, Clone)]
 pub struct EntityMap {
-    ext_to_slot: Vec<u32>,
-    ext_to_live_idx: Vec<u32>,
+    pages: Vec<Option<Box<EntityPage>>>,
+    allocated_pages: usize,
     live_ids: Vec<u32>,
     rejected_ids: u32,
 }
@@ -17,11 +38,21 @@ pub struct EntityMap {
 impl EntityMap {
     pub fn new() -> Self {
         Self {
-            ext_to_slot: Vec::new(),
-            ext_to_live_idx: Vec::new(),
+            pages: Vec::new(),
+            allocated_pages: 0,
             live_ids: Vec::new(),
             rejected_ids: 0,
         }
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.live_ids.len()
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.live_ids.is_empty()
     }
 
     /// True if `ext_id` is within `0..=MAX_EXTERNAL_ID`.
@@ -42,7 +73,9 @@ impl EntityMap {
 
     #[inline]
     pub fn get(&self, ext_id: u32) -> Option<u32> {
-        let slot = *self.ext_to_slot.get(ext_id as usize)?;
+        let idx = ext_id as usize;
+        let page = self.pages.get(idx >> PAGE_SHIFT)?.as_ref()?;
+        let slot = page.slot[idx & PAGE_MASK];
         (slot != UNMAPPED).then_some(slot)
     }
 
@@ -54,45 +87,57 @@ impl EntityMap {
             return false;
         }
         let idx = ext_id as usize;
-        if idx >= self.ext_to_slot.len() {
-            let max_len = MAX_EXTERNAL_ID as usize + 1;
-            let new_len = (idx + 1).next_power_of_two().min(max_len);
-            self.ext_to_slot.resize(new_len, UNMAPPED);
-            self.ext_to_live_idx.resize(new_len, UNMAPPED);
+        let page_idx = idx >> PAGE_SHIFT;
+        let offset = idx & PAGE_MASK;
+        if page_idx >= self.pages.len() {
+            self.pages.resize_with(page_idx + 1, || None);
         }
-        if self.ext_to_slot[idx] == UNMAPPED {
+        let allocated = &mut self.allocated_pages;
+        let page = self.pages[page_idx].get_or_insert_with(|| {
+            *allocated += 1;
+            Box::new(EntityPage::new())
+        });
+        if page.slot[offset] == UNMAPPED {
             let live_idx = self.live_ids.len() as u32;
             self.live_ids.push(ext_id);
-            self.ext_to_live_idx[idx] = live_idx;
+            page.live_idx[offset] = live_idx;
+            page.live_count += 1;
         }
-        self.ext_to_slot[idx] = slot;
+        page.slot[offset] = slot;
         true
     }
 
     /// Update the slot for an already-mapped external ID (used on swap-remove).
     #[inline]
     pub fn remap(&mut self, ext_id: u32, new_slot: u32) {
-        if let Some(entry) = self.ext_to_slot.get_mut(ext_id as usize) {
-            debug_assert_ne!(*entry, UNMAPPED, "remap called for unmapped external ID");
-            *entry = new_slot;
+        let idx = ext_id as usize;
+        if let Some(Some(page)) = self.pages.get_mut(idx >> PAGE_SHIFT) {
+            let off = idx & PAGE_MASK;
+            debug_assert_ne!(page.slot[off], UNMAPPED, "remap called for unmapped external ID");
+            page.slot[off] = new_slot;
         }
     }
 
     #[inline]
     pub fn remove(&mut self, ext_id: u32) -> Option<u32> {
         let idx = ext_id as usize;
-        let entry = self.ext_to_slot.get_mut(idx)?;
-        let prev = *entry;
+        let page = self.pages.get_mut(idx >> PAGE_SHIFT)?.as_mut()?;
+        let off = idx & PAGE_MASK;
+        let prev = page.slot[off];
         if prev == UNMAPPED {
             return None;
         }
-        *entry = UNMAPPED;
-        let live_idx = self.ext_to_live_idx[idx] as usize;
-        self.ext_to_live_idx[idx] = UNMAPPED;
+        page.slot[off] = UNMAPPED;
+        let live_idx = page.live_idx[off] as usize;
+        page.live_idx[off] = UNMAPPED;
+        page.live_count -= 1;
+
         self.live_ids.swap_remove(live_idx);
         if live_idx < self.live_ids.len() {
             let moved_ext = self.live_ids[live_idx] as usize;
-            self.ext_to_live_idx[moved_ext] = live_idx as u32;
+            if let Some(Some(moved_page)) = self.pages.get_mut(moved_ext >> PAGE_SHIFT) {
+                moved_page.live_idx[moved_ext & PAGE_MASK] = live_idx as u32;
+            }
         }
         Some(prev)
     }
@@ -104,31 +149,42 @@ impl EntityMap {
 
     #[inline]
     pub fn capacity(&self) -> usize {
-        self.ext_to_slot.len()
+        self.allocated_pages * PAGE_SIZE
     }
 
     pub fn shrink_to_fit(&mut self) {
-        while self.ext_to_slot.last() == Some(&UNMAPPED) {
-            self.ext_to_slot.pop();
-            self.ext_to_live_idx.pop();
+        for slot in &mut self.pages {
+            if let Some(page) = slot
+                && page.live_count == 0
+            {
+                *slot = None;
+                self.allocated_pages -= 1;
+            }
         }
-        self.ext_to_slot.shrink_to_fit();
-        self.ext_to_live_idx.shrink_to_fit();
+        while matches!(self.pages.last(), Some(None)) {
+            self.pages.pop();
+        }
+        self.pages.shrink_to_fit();
         self.live_ids.shrink_to_fit();
     }
 
     pub fn clear(&mut self) {
-        self.ext_to_slot.clear();
-        self.ext_to_live_idx.clear();
+        self.pages.clear();
+        self.allocated_pages = 0;
         self.live_ids.clear();
         self.rejected_ids = 0;
     }
 
     /// Iterate all live `(ext_id, slot)` pairs in `O(live_entities)`.
     pub fn iter_mapped(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
-        self.live_ids
-            .iter()
-            .map(|&ext_id| (ext_id, self.ext_to_slot[ext_id as usize]))
+        self.live_ids.iter().map(|&ext_id| {
+            let idx = ext_id as usize;
+            let slot = self.pages[idx >> PAGE_SHIFT]
+                .as_ref()
+                .expect("live_id must belong to an allocated page")
+                .slot[idx & PAGE_MASK];
+            (ext_id, slot)
+        })
     }
 
     /// Return all live `(ext_id, slot)` pairs sorted strictly by ascending `ext_id`.
@@ -174,7 +230,11 @@ mod tests {
         assert_eq!(mapped, vec![(12, 0)]);
 
         m.shrink_to_fit();
-        assert_eq!(m.capacity(), 13);
+        assert_eq!(m.capacity(), PAGE_SIZE);
+
+        assert_eq!(m.remove(12), Some(0));
+        m.shrink_to_fit();
+        assert_eq!(m.capacity(), 0);
     }
 
     #[test]
@@ -194,5 +254,27 @@ mod tests {
         assert_eq!(m.remove(2), Some(1));
         m.remap(40, 1);
         assert_eq!(m.sorted_mapped(), vec![(17, 2), (40, 1)]);
+    }
+
+    #[test]
+    fn c22_paged_sparse_entity_map_memory_and_shrink() {
+        let mut m = EntityMap::new();
+        assert_eq!(m.capacity(), 0);
+        assert!(m.insert(0, 0));
+        assert!(m.insert(1_000_000, 1));
+        // Paged 1024x1024 directory only allocates the 2 touched 1024-entry pages, not 1M flat slots.
+        assert_eq!(m.capacity(), 2048);
+        assert_eq!(m.get(0), Some(0));
+        assert_eq!(m.get(1_000_000), Some(1));
+        m.remap(1_000_000, 7);
+        assert_eq!(m.sorted_mapped(), vec![(0, 0), (1_000_000, 7)]);
+
+        assert_eq!(m.remove(1_000_000), Some(7));
+        m.shrink_to_fit();
+        assert_eq!(m.capacity(), 1024);
+
+        assert_eq!(m.remove(0), Some(0));
+        m.shrink_to_fit();
+        assert_eq!(m.capacity(), 0);
     }
 }

@@ -221,15 +221,15 @@
     { "name": "engine_debug_list_entities", "arity": 3, "params": [{ "name": "outPtr", "tsType": "number" }, { "name": "outLen", "tsType": "number" }, { "name": "flags", "tsType": "number" }], "returnType": "number", "group": "devTools", "handleBound": true },
     { "name": "engine_debug_get_components", "arity": 3, "params": [{ "name": "entityId", "tsType": "number" }, { "name": "outPtr", "tsType": "number" }, { "name": "outLen", "tsType": "number" }], "returnType": "number", "group": "devTools", "handleBound": true },
     { "name": "engine_debug_generate_lines", "arity": 3, "params": [{ "name": "vertPtr", "tsType": "number" }, { "name": "colorPtr", "tsType": "number" }, { "name": "maxVerts", "tsType": "number" }], "returnType": "number", "group": "devTools", "handleBound": true },
-    { "name": "engine_reset", "arity": 0, "params": [], "returnType": "void", "group": "devTools", "handleBound": true },
-    { "name": "engine_snapshot_create", "arity": 0, "params": [], "returnType": "number", "group": "devTools", "handleBound": true },
-    { "name": "engine_snapshot_ptr", "arity": 0, "params": [], "returnType": "number", "group": "devTools", "handleBound": true },
-    { "name": "engine_snapshot_len", "arity": 0, "params": [], "returnType": "number", "group": "devTools", "handleBound": true },
-    { "name": "engine_snapshot_alloc", "arity": 1, "params": [{ "name": "byteLen", "tsType": "number" }], "returnType": "number", "group": "devTools", "handleBound": true },
-    { "name": "engine_snapshot_restore", "arity": 1, "params": [{ "name": "byteLen", "tsType": "number" }], "returnType": "number", "group": "devTools", "handleBound": true },
+    { "name": "engine_reset", "arity": 0, "params": [], "returnType": "void", "group": "coreOptional", "handleBound": true },
+    { "name": "engine_snapshot_create", "arity": 0, "params": [], "returnType": "number", "group": "coreOptional", "handleBound": true },
+    { "name": "engine_snapshot_ptr", "arity": 0, "params": [], "returnType": "number", "group": "coreOptional", "handleBound": true },
+    { "name": "engine_snapshot_len", "arity": 0, "params": [], "returnType": "number", "group": "coreOptional", "handleBound": true },
+    { "name": "engine_snapshot_alloc", "arity": 1, "params": [{ "name": "byteLen", "tsType": "number" }], "returnType": "number", "group": "coreOptional", "handleBound": true },
+    { "name": "engine_snapshot_restore", "arity": 1, "params": [{ "name": "byteLen", "tsType": "number" }], "returnType": "number", "group": "coreOptional", "handleBound": true },
     { "name": "engine_physics_debug_ptr", "arity": 0, "params": [], "returnType": "number", "group": "physicsDebug", "handleBound": true },
     { "name": "engine_physics_debug_f32_len", "arity": 0, "params": [], "returnType": "number", "group": "physicsDebug", "handleBound": true },
-    { "name": "engine_state_hash", "arity": 0, "params": [], "returnType": "bigint", "group": "devTools", "handleBound": true }
+    { "name": "engine_state_hash", "arity": 0, "params": [], "returnType": "bigint", "group": "coreOptional", "handleBound": true }
   ],
   "renderWorkerProtocol": {
     "commands": [

@@ -10,12 +10,9 @@ use crate::command_processor::process_commands;
 
 #[cfg(feature = "dev-tools")]
 pub mod debug;
-#[cfg(feature = "dev-tools")]
 pub mod snapshot;
-#[cfg(feature = "dev-tools")]
 pub mod state_hash;
 
-#[cfg(feature = "dev-tools")]
 pub use snapshot::SNAPSHOT_VERSION;
 
 /// Fixed timestep: 60 ticks per second.
@@ -574,7 +571,6 @@ impl Engine {
     }
 }
 
-#[cfg(feature = "dev-tools")]
 impl Engine {
     pub fn reset(&mut self) {
         self.store = HyperionStore::new();
@@ -898,7 +894,6 @@ mod tests {
         assert_eq!(engine.ambient_light(), [1.0, 1.0, 1.0, 1.0]);
     }
 
-    #[cfg(feature = "dev-tools")]
     #[test]
     fn reset_restores_engine_level_lighting() {
         let mut engine = Engine::new();
@@ -1174,7 +1169,6 @@ mod tests {
             }
         }
 
-        #[cfg(feature = "dev-tools")]
         #[test]
         fn reset_bumps_the_generation_and_zeroes_the_count() {
             let mut e = Engine::new();
@@ -1190,7 +1184,6 @@ mod tests {
             assert_eq!(e.ids_generation(), g.wrapping_add(1));
         }
 
-        #[cfg(feature = "dev-tools")]
         #[test]
         fn snapshot_restore_bumps_the_generation_once_and_recounts() {
             let mut e = Engine::new();
@@ -1303,7 +1296,6 @@ mod tests {
             assert!(engine.store.pos[s][0] > 0.5);
         }
 
-        #[cfg(feature = "dev-tools")]
         #[test]
         fn physics_reset_clears_rapier_state() {
             let mut engine = Engine::new();
@@ -1432,7 +1424,6 @@ mod tests {
             assert!(engine.debug_lines.is_empty());
             assert!(!engine.debug_render_enabled);
 
-            #[cfg(feature = "dev-tools")]
             {
                 engine.process_commands(&[set_debug_render_cmd(true)]);
                 engine.update(FIXED_DT);

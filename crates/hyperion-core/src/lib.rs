@@ -33,7 +33,6 @@ static PANIC_HOOK_INSTALLED: AtomicBool = AtomicBool::new(false);
 struct EngineSlot {
     engine: Engine,
     cmd_scratch: Vec<u8>,
-    #[cfg(feature = "dev-tools")]
     snapshot_buf: Vec<u8>,
 }
 
@@ -176,7 +175,6 @@ pub extern "C" fn engine_create() -> u32 {
         let new_slot = EngineSlot {
             engine: Engine::new(),
             cmd_scratch: vec![0; INITIAL_CMD_SCRATCH_CAP],
-            #[cfg(feature = "dev-tools")]
             snapshot_buf: Vec::new(),
         };
         for (idx, entry) in slots.iter_mut().enumerate() {
@@ -533,11 +531,8 @@ pub extern "C" fn engine_compact_render_state(handle: u32) {
             slot.cmd_scratch.truncate(INITIAL_CMD_SCRATCH_CAP);
         }
         slot.cmd_scratch.shrink_to_fit();
-        #[cfg(feature = "dev-tools")]
-        {
-            slot.snapshot_buf.clear();
-            slot.snapshot_buf.shrink_to_fit();
-        }
+        slot.snapshot_buf.clear();
+        slot.snapshot_buf.shrink_to_fit();
     });
 }
 
@@ -851,15 +846,13 @@ pub extern "C" fn engine_debug_generate_lines(
     })
 }
 
-/// Reset the engine to its initial state (dev-tools only).
-#[cfg(feature = "dev-tools")]
+/// Reset the engine to its initial state.
 #[unsafe(no_mangle)]
 pub extern "C" fn engine_reset(handle: u32) {
     with_slot_mut(handle, (), |slot| slot.engine.reset());
 }
 
 /// Create a binary snapshot of the current engine state into the slot's snapshot buffer.
-#[cfg(feature = "dev-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn engine_snapshot_create(handle: u32) -> u32 {
     with_slot_mut(handle, 0, |slot| {
@@ -869,7 +862,6 @@ pub extern "C" fn engine_snapshot_create(handle: u32) -> u32 {
 }
 
 /// Pointer to the internal snapshot buffer after `engine_snapshot_create()`.
-#[cfg(feature = "dev-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn engine_snapshot_ptr(handle: u32) -> *const u8 {
     with_slot(handle, std::ptr::null(), |slot| {
@@ -882,14 +874,12 @@ pub extern "C" fn engine_snapshot_ptr(handle: u32) -> *const u8 {
 }
 
 /// Byte length of the current internal snapshot buffer.
-#[cfg(feature = "dev-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn engine_snapshot_len(handle: u32) -> u32 {
     with_slot(handle, 0, |slot| slot.snapshot_buf.len() as u32)
 }
 
 /// Resize the internal snapshot buffer to `byte_len` bytes for JS upload.
-#[cfg(feature = "dev-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn engine_snapshot_alloc(handle: u32, byte_len: u32) -> *mut u8 {
     with_slot_mut(handle, std::ptr::null_mut(), |slot| {
@@ -903,7 +893,6 @@ pub extern "C" fn engine_snapshot_alloc(handle: u32, byte_len: u32) -> *mut u8 {
 }
 
 /// Restore engine state from the first `byte_len` bytes previously written into `snapshot_buf`.
-#[cfg(feature = "dev-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn engine_snapshot_restore(handle: u32, byte_len: u32) -> u32 {
     with_slot_mut(handle, 0, |slot| {
@@ -927,8 +916,7 @@ pub extern "C" fn engine_physics_debug_f32_len(handle: u32) -> u32 {
     with_slot(handle, 0, |slot| slot.engine.debug_lines.len() as u32)
 }
 
-/// Canonical FNV-1a 64 hash of the simulation state (dev-tools only).
-#[cfg(feature = "dev-tools")]
+/// Canonical FNV-1a 64 hash of the simulation state.
 #[unsafe(no_mangle)]
 pub extern "C" fn engine_state_hash(handle: u32) -> u64 {
     with_slot(handle, 0, |slot| slot.engine.state_hash())
@@ -988,7 +976,6 @@ mod tests {
         assert_eq!(engine_destroy(h), 1);
     }
 
-    #[cfg(feature = "dev-tools")]
     #[test]
     fn snapshot_c_abi_roundtrip() {
         let _guard = FFI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -1077,7 +1064,6 @@ mod tests {
         assert!(!ptr.is_null());
         assert!(engine_cmd_scratch_cap(h) >= 262_144);
 
-        #[cfg(feature = "dev-tools")]
         {
             let alloc_ptr = engine_snapshot_alloc(h, 4096);
             assert!(!alloc_ptr.is_null());
@@ -1111,11 +1097,8 @@ mod tests {
         assert_eq!(engine_cmd_scratch_cap(h), INITIAL_CMD_SCRATCH_CAP as u32);
         with_slot(h, (), |s| assert_eq!(s.cmd_scratch.capacity(), INITIAL_CMD_SCRATCH_CAP));
 
-        #[cfg(feature = "dev-tools")]
-        {
-            assert_eq!(engine_snapshot_len(h), 0);
-            with_slot(h, (), |s| assert_eq!(s.snapshot_buf.capacity(), 0));
-        }
+        assert_eq!(engine_snapshot_len(h), 0);
+        with_slot(h, (), |s| assert_eq!(s.snapshot_buf.capacity(), 0));
 
         #[cfg(feature = "physics-debug")]
         with_slot(h, (), |s| assert_eq!(s.engine.debug_lines.capacity(), 0));

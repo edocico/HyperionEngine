@@ -84,6 +84,21 @@ export type EngineWorkerInMessage =
       readonly entityMap: boolean;
       readonly renderState: boolean;
       readonly aggressive?: boolean;
+    }
+  | {
+      readonly type: 'reset';
+      readonly requestId: number;
+      readonly head?: number;
+    }
+  | {
+      readonly type: 'snapshot-create';
+      readonly requestId: number;
+    }
+  | {
+      readonly type: 'snapshot-restore';
+      readonly requestId: number;
+      readonly data: ArrayBuffer;
+      readonly head?: number;
     };
 
 /** Canonical outbound messages posted by the Engine Worker runtime (P12). */
@@ -141,6 +156,33 @@ export type EngineWorkerOutMessage =
       readonly wasmHeapBytes?: number;
       readonly sharedStateSab?: SharedArrayBuffer;
       readonly sharedStateCapacity?: number;
+    }
+  | {
+      readonly type: 'reset-done';
+      readonly requestId: number;
+      readonly entityMapCapacity?: number;
+      readonly wasmHeapBytes?: number;
+      readonly renderState?: WorkerRenderState;
+      readonly sharedStateSab?: SharedArrayBuffer;
+      readonly sharedStateCapacity?: number;
+    }
+  | {
+      readonly type: 'snapshot-create-result';
+      readonly requestId: number;
+      readonly ok: boolean;
+      readonly data: ArrayBuffer | null;
+      readonly entityIds: readonly number[];
+    }
+  | {
+      readonly type: 'snapshot-restore-result';
+      readonly requestId: number;
+      readonly ok: boolean;
+      readonly entityIds: readonly number[];
+      readonly entityMapCapacity?: number;
+      readonly wasmHeapBytes?: number;
+      readonly renderState?: WorkerRenderState;
+      readonly sharedStateSab?: SharedArrayBuffer;
+      readonly sharedStateCapacity?: number;
     };
 
 export interface EngineWorkerRuntimeDeps {
@@ -176,6 +218,13 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
     if (cfg.maxSubSteps !== undefined) instance.engine_set_max_sub_steps?.(cfg.maxSubSteps);
     if (cfg.timeScale !== undefined) instance.engine_set_time_scale?.(cfg.timeScale);
     if (cfg.interpolation !== undefined) instance.engine_set_interpolation?.(cfg.interpolation ? 1 : 0);
+  }
+
+  function readLiveEntityIds(instance: PhysicsWasmEngine): number[] {
+    const count = instance.engine_gpu_entity_count() >>> 0;
+    if (count === 0) return [];
+    const ptr = instance.engine_gpu_entity_ids_ptr() >>> 0;
+    return Array.from(new Uint32Array(instance.memory.buffer, ptr, count));
   }
 
   function emitTickOutputs(dt: number, seq: number | undefined): void {
@@ -476,6 +525,172 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
               ...(hasEntityMapCap ? { entityMapCapacity: wasm.engine_entity_map_capacity!() >>> 0 } : {}),
               ...(resized ? { sharedStateSab: resized.resizedSab, sharedStateCapacity: resized.capacity } : {}),
             });
+          } catch (e) {
+            deps.post({ type: 'error', error: e instanceof Error ? e.message : String(e) });
+          }
+          break;
+        }
+
+        case 'reset': {
+          if (!wasm) {
+            deps.post({ type: 'error', error: 'Engine Worker received reset before init' });
+            return;
+          }
+          try {
+            if (typeof msg.head === 'number') {
+              ringReader?.extractUnread(msg.head);
+            }
+            wasm.engine_reset?.();
+            deltaTracker.reset();
+            const tickCount = Number(wasm.engine_tick_count());
+            const { renderState, transfer } = captureRenderState(
+              wasm,
+              bufferPool,
+              deltaTracker,
+              scatterThreshold,
+            );
+            const hasEntityMapCap = typeof wasm.engine_entity_map_capacity === 'function';
+            const entityMapCapacity = hasEntityMapCap ? (wasm.engine_entity_map_capacity!() >>> 0) : undefined;
+            if (renderPort) {
+              const resized = sharedWriter?.writeFromWasm(wasm, renderState.kind ?? 'full', tickCount) ?? null;
+              renderState.tickCount = tickCount;
+              renderPort.postMessage({ renderState }, transfer);
+              deps.post({
+                type: 'reset-done',
+                requestId: msg.requestId,
+                wasmHeapBytes: wasm.memory.buffer.byteLength,
+                ...(entityMapCapacity !== undefined ? { entityMapCapacity } : {}),
+                ...(resized ? { sharedStateSab: resized.resizedSab, sharedStateCapacity: resized.capacity } : {}),
+              });
+            } else {
+              deps.post(
+                {
+                  type: 'reset-done',
+                  requestId: msg.requestId,
+                  wasmHeapBytes: wasm.memory.buffer.byteLength,
+                  ...(entityMapCapacity !== undefined ? { entityMapCapacity } : {}),
+                  renderState,
+                },
+                transfer.length > 0 ? transfer : EMPTY_TRANSFER,
+              );
+            }
+          } catch (e) {
+            deps.post({ type: 'error', error: e instanceof Error ? e.message : String(e) });
+          }
+          break;
+        }
+
+        case 'snapshot-create': {
+          if (!wasm) {
+            deps.post({ type: 'error', error: 'Engine Worker received snapshot-create before init' });
+            return;
+          }
+          try {
+            let snap: Uint8Array | null = null;
+            if (typeof wasm.snapshotCreate === 'function') {
+              snap = wasm.snapshotCreate();
+            } else if (typeof wasm.engine_snapshot_create === 'function' && typeof wasm.engine_snapshot_ptr === 'function') {
+              const len = wasm.engine_snapshot_create() >>> 0;
+              const ptr = wasm.engine_snapshot_ptr() >>> 0;
+              snap = len > 0 ? new Uint8Array(wasm.memory.buffer, ptr, len).slice() : new Uint8Array(0);
+            }
+            const entityIds = readLiveEntityIds(wasm);
+            if (!snap) {
+              deps.post({
+                type: 'snapshot-create-result',
+                requestId: msg.requestId,
+                ok: false,
+                data: null,
+                entityIds,
+              });
+            } else {
+              const copy = new Uint8Array(snap.byteLength);
+              copy.set(snap);
+              deps.post(
+                {
+                  type: 'snapshot-create-result',
+                  requestId: msg.requestId,
+                  ok: true,
+                  data: copy.buffer,
+                  entityIds,
+                },
+                [copy.buffer],
+              );
+            }
+          } catch (e) {
+            deps.post({ type: 'error', error: e instanceof Error ? e.message : String(e) });
+          }
+          break;
+        }
+
+        case 'snapshot-restore': {
+          if (!wasm) {
+            deps.post({ type: 'error', error: 'Engine Worker received snapshot-restore before init' });
+            return;
+          }
+          try {
+            if (typeof msg.head === 'number') {
+              ringReader?.extractUnread(msg.head);
+            }
+            const bytes = new Uint8Array(msg.data);
+            let ok = false;
+            if (typeof wasm.snapshotRestore === 'function') {
+              ok = wasm.snapshotRestore(bytes);
+            } else if (typeof wasm.engine_snapshot_alloc === 'function' && typeof wasm.engine_snapshot_restore === 'function') {
+              const len = bytes.byteLength >>> 0;
+              const ptr = wasm.engine_snapshot_alloc(len) >>> 0;
+              if (len > 0) new Uint8Array(wasm.memory.buffer, ptr, len).set(bytes);
+              ok = wasm.engine_snapshot_restore(len) !== 0;
+            }
+            const entityIds = readLiveEntityIds(wasm);
+            const hasEntityMapCap = typeof wasm.engine_entity_map_capacity === 'function';
+            const entityMapCapacity = hasEntityMapCap ? (wasm.engine_entity_map_capacity!() >>> 0) : undefined;
+            if (!ok) {
+              deps.post({
+                type: 'snapshot-restore-result',
+                requestId: msg.requestId,
+                ok: false,
+                entityIds,
+                wasmHeapBytes: wasm.memory.buffer.byteLength,
+                ...(entityMapCapacity !== undefined ? { entityMapCapacity } : {}),
+              });
+              return;
+            }
+            deltaTracker.reset();
+            const tickCount = Number(wasm.engine_tick_count());
+            const { renderState, transfer } = captureRenderState(
+              wasm,
+              bufferPool,
+              deltaTracker,
+              scatterThreshold,
+            );
+            if (renderPort) {
+              const resized = sharedWriter?.writeFromWasm(wasm, renderState.kind ?? 'full', tickCount) ?? null;
+              renderState.tickCount = tickCount;
+              renderPort.postMessage({ renderState }, transfer);
+              deps.post({
+                type: 'snapshot-restore-result',
+                requestId: msg.requestId,
+                ok: true,
+                entityIds,
+                wasmHeapBytes: wasm.memory.buffer.byteLength,
+                ...(entityMapCapacity !== undefined ? { entityMapCapacity } : {}),
+                ...(resized ? { sharedStateSab: resized.resizedSab, sharedStateCapacity: resized.capacity } : {}),
+              });
+            } else {
+              deps.post(
+                {
+                  type: 'snapshot-restore-result',
+                  requestId: msg.requestId,
+                  ok: true,
+                  entityIds,
+                  wasmHeapBytes: wasm.memory.buffer.byteLength,
+                  ...(entityMapCapacity !== undefined ? { entityMapCapacity } : {}),
+                  renderState,
+                },
+                transfer.length > 0 ? transfer : EMPTY_TRANSFER,
+              );
+            }
           } catch (e) {
             deps.post({ type: 'error', error: e instanceof Error ? e.message : String(e) });
           }

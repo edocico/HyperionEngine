@@ -258,6 +258,12 @@ export interface EngineBridge {
   takePhysicsFrames?(): PhysicsFrame[];
   /** Execute a spatial physics query against the simulation thread. */
   physicsQuery?(query: PhysicsQueryRequest): Promise<PhysicsQueryResponse>;
+  /** Reset the simulation world to empty (C2.2). */
+  reset?(): Promise<void>;
+  /** Capture portable WASM snapshot bytes + live external entity IDs (C2.2). */
+  snapshotCreate?(): Promise<{ wasmBytes: Uint8Array; entityIds: number[] } | null>;
+  /** Restore WASM world from snapshot bytes and return restored live entity IDs (C2.2). */
+  snapshotRestore?(wasmBytes: Uint8Array): Promise<{ ok: boolean; entityIds: number[] }>;
   /** Compact WASM allocations (`entityMap` / `renderState`) and CPU shadow/SAB buffers. */
   compactWasm?(opts: { entityMap: boolean; renderState: boolean; aggressive?: boolean }): void;
   /** Current WASM linear memory size in bytes (Modes A, B, C). */
@@ -431,6 +437,45 @@ export function createWorkerBridge(
     } else if (msg.type === "compact-done") {
       if (typeof msg.entityMapCapacity === "number") entityMapCapacityB = msg.entityMapCapacity;
       if (typeof msg.wasmHeapBytes === "number") wasmHeapBytesB = msg.wasmHeapBytes;
+    } else if (msg.type === "reset-done") {
+      if (typeof msg.entityMapCapacity === "number") entityMapCapacityB = msg.entityMapCapacity;
+      if (typeof msg.wasmHeapBytes === "number") wasmHeapBytesB = msg.wasmHeapBytes;
+      shadowB.reset();
+      if (msg.renderState) {
+        const rs = msg.renderState as WorkerRenderState;
+        shadowB.applyWorkerState(rs, 0);
+        latestRenderState = shadowB.toGPURenderState();
+        const recyclable = collectRecyclableWorkerBuffers(rs);
+        if (recyclable.length > 0 && !destroyed) {
+          worker.postMessage({ type: "recycle", buffers: recyclable }, recyclable);
+        }
+      } else {
+        latestRenderState = null;
+      }
+      physicsFrames.length = 0;
+      pending.settleLifecycle<void>(msg.requestId as number, undefined);
+    } else if (msg.type === "snapshot-create-result") {
+      const result = msg.ok && msg.data instanceof ArrayBuffer
+        ? { wasmBytes: new Uint8Array(msg.data), entityIds: (msg.entityIds as number[] | undefined) ?? [] }
+        : null;
+      pending.settleLifecycle(msg.requestId as number, result);
+    } else if (msg.type === "snapshot-restore-result") {
+      if (typeof msg.entityMapCapacity === "number") entityMapCapacityB = msg.entityMapCapacity;
+      if (typeof msg.wasmHeapBytes === "number") wasmHeapBytesB = msg.wasmHeapBytes;
+      if (msg.ok && msg.renderState) {
+        const rs = msg.renderState as WorkerRenderState;
+        shadowB.reset();
+        shadowB.applyWorkerState(rs, rs.tickCount ?? 0);
+        latestRenderState = shadowB.toGPURenderState();
+        const recyclable = collectRecyclableWorkerBuffers(rs);
+        if (recyclable.length > 0 && !destroyed) {
+          worker.postMessage({ type: "recycle", buffers: recyclable }, recyclable);
+        }
+      }
+      pending.settleLifecycle(msg.requestId as number, {
+        ok: Boolean(msg.ok),
+        entityIds: (msg.entityIds as number[] | undefined) ?? [],
+      });
     } else if (msg.type === "error") {
       console.error("Engine Worker error:", msg.error);
       if (msg.stage === "wasm-load") {
@@ -562,6 +607,36 @@ export function createWorkerBridge(
       const { id, promise } = pending.addStateHash();
       if (!pending.isClosed) {
         worker.postMessage({ type: "state-hash", requestId: id });
+      }
+      return promise;
+    },
+    reset() {
+      const { id, promise } = pending.addLifecycle<void>();
+      if (!pending.isClosed) {
+        queryBatcher.clear();
+        commandBuffer.flush();
+        worker.postMessage({ type: "reset", requestId: id, head: producer.writeHead });
+      }
+      return promise;
+    },
+    snapshotCreate() {
+      const { id, promise } = pending.addLifecycle<{ wasmBytes: Uint8Array; entityIds: number[] } | null>();
+      if (!pending.isClosed) {
+        worker.postMessage({ type: "snapshot-create", requestId: id });
+      }
+      return promise;
+    },
+    snapshotRestore(wasmBytes: Uint8Array) {
+      const { id, promise } = pending.addLifecycle<{ ok: boolean; entityIds: number[] }>();
+      if (!pending.isClosed) {
+        queryBatcher.clear();
+        commandBuffer.flush();
+        const copy = new Uint8Array(wasmBytes.byteLength);
+        copy.set(wasmBytes);
+        worker.postMessage(
+          { type: "snapshot-restore", requestId: id, data: copy.buffer, head: producer.writeHead },
+          [copy.buffer],
+        );
       }
       return promise;
     },
@@ -949,6 +1024,30 @@ export function createFullIsolationBridge(
       if (msg.sharedStateSab instanceof SharedArrayBuffer && typeof msg.sharedStateCapacity === "number") {
         sharedReader.attach(msg.sharedStateSab, msg.sharedStateCapacity);
       }
+    } else if (msg.type === "reset-done") {
+      if (typeof msg.entityMapCapacity === "number") entityMapCapacityA = msg.entityMapCapacity;
+      if (typeof msg.wasmHeapBytes === "number") wasmHeapBytesA = msg.wasmHeapBytes;
+      if (msg.sharedStateSab instanceof SharedArrayBuffer && typeof msg.sharedStateCapacity === "number") {
+        sharedReader.attach(msg.sharedStateSab, msg.sharedStateCapacity);
+      }
+      sharedDebugLines = null;
+      physicsFramesA.length = 0;
+      pendingA.settleLifecycle<void>(msg.requestId as number, undefined);
+    } else if (msg.type === "snapshot-create-result") {
+      const result = msg.ok && msg.data instanceof ArrayBuffer
+        ? { wasmBytes: new Uint8Array(msg.data), entityIds: (msg.entityIds as number[] | undefined) ?? [] }
+        : null;
+      pendingA.settleLifecycle(msg.requestId as number, result);
+    } else if (msg.type === "snapshot-restore-result") {
+      if (typeof msg.entityMapCapacity === "number") entityMapCapacityA = msg.entityMapCapacity;
+      if (typeof msg.wasmHeapBytes === "number") wasmHeapBytesA = msg.wasmHeapBytes;
+      if (msg.sharedStateSab instanceof SharedArrayBuffer && typeof msg.sharedStateCapacity === "number") {
+        sharedReader.attach(msg.sharedStateSab, msg.sharedStateCapacity);
+      }
+      pendingA.settleLifecycle(msg.requestId as number, {
+        ok: Boolean(msg.ok),
+        entityIds: (msg.entityIds as number[] | undefined) ?? [],
+      });
     } else if (msg.type === "error") {
       console.error("ECS Worker error:", msg.error);
       if (msg.stage === "wasm-load") {
@@ -1297,6 +1396,36 @@ export function createFullIsolationBridge(
       const { id, promise } = pendingA.addStateHash();
       if (!pendingA.isClosed) {
         ecsWorker.postMessage({ type: "state-hash", requestId: id });
+      }
+      return promise;
+    },
+    reset() {
+      const { id, promise } = pendingA.addLifecycle<void>();
+      if (!pendingA.isClosed) {
+        queryBatcherA.clear();
+        commandBuffer.flush();
+        ecsWorker.postMessage({ type: "reset", requestId: id, head: producer.writeHead });
+      }
+      return promise;
+    },
+    snapshotCreate() {
+      const { id, promise } = pendingA.addLifecycle<{ wasmBytes: Uint8Array; entityIds: number[] } | null>();
+      if (!pendingA.isClosed) {
+        ecsWorker.postMessage({ type: "snapshot-create", requestId: id });
+      }
+      return promise;
+    },
+    snapshotRestore(wasmBytes: Uint8Array) {
+      const { id, promise } = pendingA.addLifecycle<{ ok: boolean; entityIds: number[] }>();
+      if (!pendingA.isClosed) {
+        queryBatcherA.clear();
+        commandBuffer.flush();
+        const copy = new Uint8Array(wasmBytes.byteLength);
+        copy.set(wasmBytes);
+        ecsWorker.postMessage(
+          { type: "snapshot-restore", requestId: id, data: copy.buffer, head: producer.writeHead },
+          [copy.buffer],
+        );
       }
       return promise;
     },
@@ -1726,6 +1855,13 @@ export async function createDirectBridge(
     latestRenderState = shadowC.toGPURenderState();
   }
 
+  function readDirectLiveEntityIds(): number[] {
+    const count = engine.engine_gpu_entity_count() >>> 0;
+    if (count === 0) return [];
+    const ptr = engine.engine_gpu_entity_ids_ptr() >>> 0;
+    return Array.from(new Uint32Array(engine.memory.buffer, ptr, count));
+  }
+
   return {
     mode: ExecutionMode.SingleThread,
     commandBuffer,
@@ -1735,6 +1871,53 @@ export async function createDirectBridge(
     },
     getStateHash() {
       return Promise.resolve(engine.engine_state_hash?.() ?? null);
+    },
+    reset() {
+      commandBuffer.flush();
+      ringReaderC.extractUnread(producer.writeHead);
+      engine.engine_reset?.();
+      shadowC.reset();
+      physicsFrames.length = 0;
+      lastCountC = 0;
+      lastIdsGenC = NaN;
+      lastLightingGenC = NaN;
+      publishDirectState(ticksC.send());
+      return Promise.resolve();
+    },
+    snapshotCreate() {
+      let wasmBytes: Uint8Array | null = null;
+      if (typeof engine.snapshotCreate === 'function') {
+        wasmBytes = engine.snapshotCreate();
+      } else if (typeof engine.engine_snapshot_create === 'function' && typeof engine.engine_snapshot_ptr === 'function') {
+        const len = engine.engine_snapshot_create() >>> 0;
+        const ptr = engine.engine_snapshot_ptr() >>> 0;
+        wasmBytes = len > 0 ? new Uint8Array(engine.memory.buffer, ptr, len).slice() : new Uint8Array(0);
+      }
+      if (!wasmBytes) return Promise.resolve(null);
+      return Promise.resolve({ wasmBytes, entityIds: readDirectLiveEntityIds() });
+    },
+    snapshotRestore(wasmBytes: Uint8Array) {
+      commandBuffer.flush();
+      ringReaderC.extractUnread(producer.writeHead);
+      let ok = false;
+      if (typeof engine.snapshotRestore === 'function') {
+        ok = engine.snapshotRestore(wasmBytes);
+      } else if (typeof engine.engine_snapshot_alloc === 'function' && typeof engine.engine_snapshot_restore === 'function') {
+        const len = wasmBytes.byteLength >>> 0;
+        const ptr = engine.engine_snapshot_alloc(len) >>> 0;
+        if (len > 0) new Uint8Array(engine.memory.buffer, ptr, len).set(wasmBytes);
+        ok = engine.engine_snapshot_restore(len) !== 0;
+      }
+      const entityIds = readDirectLiveEntityIds();
+      if (ok) {
+        shadowC.reset();
+        physicsFrames.length = 0;
+        lastCountC = 0;
+        lastIdsGenC = NaN;
+        lastLightingGenC = NaN;
+        publishDirectState(ticksC.send());
+      }
+      return Promise.resolve({ ok, entityIds });
     },
     setLoopConfig(config: LoopConfigUpdate) {
       applyDirectLoopConfig(config);

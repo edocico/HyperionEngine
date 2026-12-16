@@ -1351,7 +1351,7 @@ pub mod debug {
 // the uninterrupted original run (design doc §3.6, Invariant I-5).
 // ---------------------------------------------------------------------------
 
-#[cfg(all(feature = "physics-2d", feature = "dev-tools"))]
+#[cfg(feature = "physics-2d")]
 pub mod snapshot {
     use super::*;
     use crate::store::HyperionStore;
@@ -2920,7 +2920,6 @@ mod tests {
         assert!(!physics.collider_handles.contains_key(&2));
     }
 
-    #[cfg(feature = "dev-tools")]
     #[test]
     fn snapshot_round_trip_preserves_segment_and_existing_shapes() {
         use crate::ring_buffer::{Command, CommandType};

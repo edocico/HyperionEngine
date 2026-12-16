@@ -1,6 +1,14 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { validateConfig, MAX_GPU_ENTITIES, FIXED_TIMESTEP, WebGpuUnavailableError, type HyperionConfig } from './types';
+import {
+  validateConfig,
+  MAX_GPU_ENTITIES,
+  FIXED_TIMESTEP,
+  WebGpuUnavailableError,
+  serializeSnapshot,
+  deserializeSnapshot,
+  type HyperionConfig,
+} from './types';
 import {
   DEFAULT_PHYSICS_GRAVITY_X,
   DEFAULT_PHYSICS_GRAVITY_Y,
@@ -245,5 +253,27 @@ describe('C2.1 loop, timing & renderMode config options', () => {
     expect(() => validateConfig({ canvas, maxSubSteps: 0 })).toThrow(/maxSubSteps/);
     expect(() => validateConfig({ canvas, maxDeltaTime: 0 })).toThrow(/maxDeltaTime/);
     expect(() => validateConfig({ canvas, renderMode: 'bogus' as never })).toThrow(/renderMode/);
+  });
+
+  it('C2.2: validates entityIdReusePolicy and round-trips serializeSnapshot/deserializeSnapshot', () => {
+    expect(validateConfig({ canvas }).entityIdReusePolicy).toBe('fresh-first');
+    expect(validateConfig({ canvas, entityIdReusePolicy: 'eager' }).entityIdReusePolicy).toBe('eager');
+    expect(() => validateConfig({ canvas, entityIdReusePolicy: 'bad' as never })).toThrow(/entityIdReusePolicy/);
+
+    const raw = serializeSnapshot({
+      version: 1,
+      wasmBytes: new Uint8Array([1, 2, 3, 4]),
+      textures: { 65537: { url: '/tex/hero.png', opts: { filter: 'nearest' } } },
+      entityIds: [0, 3, 9],
+      loopConfig: { timeScale: 0.5, fixedTimestep: 1 / 120 },
+    });
+    const decoded = deserializeSnapshot(raw);
+    expect(decoded.version).toBe(1);
+    expect(decoded.wasmBytes).toEqual(new Uint8Array([1, 2, 3, 4]));
+    expect(decoded.textures[65537]).toEqual({ url: '/tex/hero.png', opts: { filter: 'nearest' } });
+    expect(decoded.entityIds).toEqual([0, 3, 9]);
+    expect(decoded.loopConfig).toEqual({ timeScale: 0.5, fixedTimestep: 1 / 120 });
+
+    expect(() => deserializeSnapshot(new Uint8Array([0, 1, 2]))).toThrow(/HYPS/);
   });
 });

@@ -3401,4 +3401,62 @@ describe('Hyperion.compact() WASM + shadow wiring (Task 18)', () => {
 
     engine.destroy();
   });
+
+  it('C2.2: clear(), reset(), createSnapshot()/restoreSnapshot() with texture URLs, and getStateHash()', async () => {
+    let activeIds: number[] = [];
+    const bridge = mockBridge();
+    const resetSpy = vi.fn(async () => {
+      activeIds = [];
+    });
+    let savedBytes: Uint8Array = new Uint8Array(0);
+    const snapCreateSpy = vi.fn(async () => ({
+      wasmBytes: new Uint8Array([0x48, 0x53, 0x4e, 0x50, 4, 0, 0, 0]),
+      entityIds: [...activeIds],
+    }));
+    const snapRestoreSpy = vi.fn(async (bytes: Uint8Array) => {
+      savedBytes = bytes;
+      return { ok: true, entityIds: [0, 5] };
+    });
+    const setLoopConfig = vi.fn();
+    (bridge as { reset?: typeof resetSpy }).reset = resetSpy;
+    (bridge as { snapshotCreate?: typeof snapCreateSpy }).snapshotCreate = snapCreateSpy;
+    (bridge as { snapshotRestore?: typeof snapRestoreSpy }).snapshotRestore = snapRestoreSpy;
+    (bridge as { setLoopConfig?: typeof setLoopConfig }).setLoopConfig = setLoopConfig;
+    (bridge as { getStateHash?: () => Promise<bigint | null> }).getStateHash = async () => 123456n;
+
+    const engine = Hyperion.fromParts(defaultConfig(), bridge, null);
+    engine.timeScale = 0.25;
+    engine.cam.position(4, 5, 6);
+    const e0 = engine.spawn();
+    activeIds.push(e0.id);
+    expect(engine.stats.entityCount).toBe(1);
+
+    // clear() resets WASM world & entities while preserving timeScale & camera
+    setLoopConfig.mockClear();
+    await engine.clear();
+    expect(resetSpy).toHaveBeenCalledTimes(1);
+    expect(engine.stats.entityCount).toBe(0);
+    expect(engine.timeScale).toBe(0.25);
+    expect(setLoopConfig).toHaveBeenCalledWith(expect.objectContaining({ timeScale: 0.25 }));
+
+    const e1 = engine.spawn();
+    activeIds = [e1.id];
+    const snap = await engine.createSnapshot();
+    expect(snap.version).toBe(1);
+    expect(snap.entityIds).toEqual([e1.id]);
+
+    // reset() also resets loopConfig & camera back to defaults
+    await engine.reset();
+    expect(resetSpy).toHaveBeenCalledTimes(2);
+    expect(engine.timeScale).toBe(1);
+
+    const ok = await engine.restoreSnapshot(snap);
+    expect(ok).toBe(true);
+    expect(savedBytes).toEqual(snap.wasmBytes);
+    expect(engine.stats.entityCount).toBe(2); // entityIds: [0, 5]
+    expect(engine.timeScale).toBe(0.25);
+
+    expect(await engine.getStateHash()).toBe(123456n);
+    engine.destroy();
+  });
 });

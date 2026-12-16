@@ -378,6 +378,13 @@ export interface OptionalCoreWasmExports {
   engine_ambient_b?(): number;
   engine_ambient_intensity?(): number;
   engine_lighting_backend?(): number;
+  engine_reset?(): void;
+  engine_snapshot_create?(): number;
+  engine_snapshot_ptr?(): number;
+  engine_snapshot_len?(): number;
+  engine_snapshot_alloc?(byteLen: number): number;
+  engine_snapshot_restore?(byteLen: number): number;
+  engine_state_hash?(): bigint;
 }
 
 export interface CmdScratchWasmExports {
@@ -429,13 +436,6 @@ export interface DevToolsWasmExports {
   engine_debug_list_entities?(outPtr: number, outLen: number, flags: number): number;
   engine_debug_get_components?(entityId: number, outPtr: number, outLen: number): number;
   engine_debug_generate_lines?(vertPtr: number, colorPtr: number, maxVerts: number): number;
-  engine_reset?(): void;
-  engine_snapshot_create?(): number;
-  engine_snapshot_ptr?(): number;
-  engine_snapshot_len?(): number;
-  engine_snapshot_alloc?(byteLen: number): number;
-  engine_snapshot_restore?(byteLen: number): number;
-  engine_state_hash?(): bigint;
   snapshotCreate?(): Uint8Array;
   snapshotRestore?(data: Uint8Array): boolean;
 }

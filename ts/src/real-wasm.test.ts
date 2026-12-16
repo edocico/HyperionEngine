@@ -274,12 +274,12 @@ describe.skipIf(!runRealTests).each(['C', 'B', 'A'] as const)(
 
       engine.compact({ entityMap: true, renderState: true, textures: false });
       if (mode === 'C') {
-        expect(engine.memoryStats.entityMapCapacity).toBe(10);
+        expect(engine.memoryStats.entityMapCapacity).toBe(1024);
       }
       await advance();
       await advance();
 
-      expect(engine.memoryStats.entityMapCapacity).toBe(10);
+      expect(engine.memoryStats.entityMapCapacity).toBe(1024);
       expect(latestViews!.entityCount).toBe(10);
       const afterBytes = latestViews!.transforms.buffer.byteLength;
       expect(afterBytes).toBeLessThan(beforeBytes);

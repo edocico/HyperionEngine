@@ -30,9 +30,9 @@ import type {
   ResolvedConfig, HyperionConfig, TextureHandle, HyperionStats, MemoryStats,
   CompactOptions, SpawnOptions, LoadTextureOptions, TextureInfo,
   TiledTexture, StandaloneTexture, KTX2Variants, PostProcessingOptions,
-  RenderMode,
+  RenderMode, HyperionSnapshot, SnapshotTextureRecord, LoopConfigUpdate,
 } from './types';
-import { WebGpuUnavailableError, validateConfig, spawnIs2D, FIXED_TIMESTEP } from './types';
+import { WebGpuUnavailableError, validateConfig, spawnIs2D, FIXED_TIMESTEP, MAX_EXTERNAL_ID } from './types';
 import { EntityIdAllocator, type IdOwner } from './entity-id-allocator';
 import { EntityHandle } from './entity-handle';
 import { GameLoop } from './game-loop';
@@ -125,7 +125,8 @@ export class Hyperion implements Disposable {
   private readonly remoteSelection: SelectionManager | null;
 
   /** External entity ids, reused under quarantine (not readonly: tests shrink it). */
-  private ids = new EntityIdAllocator();
+  private ids: EntityIdAllocator;
+  private readonly loadedTextures = new Map<number, SnapshotTextureRecord>();
   private warnedRawDespawn = false;
   private warnedAbsentPhysics = false;
   private entityCount = 0;
@@ -218,6 +219,7 @@ export class Hyperion implements Disposable {
       ? new SelectionManager(config.maxEntities, (op, id) => bridge.setSelection!(op, id))
       : null;
     this.prefabRegistry = new PrefabRegistry(this);
+    this.ids = new EntityIdAllocator(MAX_EXTERNAL_ID, config.entityIdReusePolicy ?? 'fresh-first');
     this._timeScale = config.timeScale ?? 1;
     this._fixedTimestep = config.fixedTimestep ?? FIXED_TIMESTEP;
     this._maxSubSteps = config.maxSubSteps ?? 10;
@@ -782,7 +784,7 @@ export class Hyperion implements Disposable {
    * entity.
    */
   private allocateId(owner: IdOwner): number {
-    const reused = !this.ids.hasFreshIds;
+    const reused = this.ids.willReuseNext;
     const id = this.ids.allocate(owner);
     if (reused) {
       this.forgetId(id);
@@ -859,16 +861,30 @@ export class Hyperion implements Disposable {
    */
   async loadTexture(url: string, tierOrOpts?: number | LoadTextureOptions): Promise<TextureHandle> {
     this.checkDestroyed();
-    if (this.renderer) return this.renderer.textureManager.loadTexture(url, tierOrOpts);
-    if (this.bridge.loadTexture) return this.bridge.loadTexture(url, tierOrOpts);
-    throw new Error('Cannot load textures: no renderer available');
+    let handle: TextureHandle;
+    if (this.renderer) handle = await this.renderer.textureManager.loadTexture(url, tierOrOpts);
+    else if (this.bridge.loadTexture) handle = await this.bridge.loadTexture(url, tierOrOpts);
+    else throw new Error('Cannot load textures: no renderer available');
+    const opts: LoadTextureOptions | undefined = typeof tierOrOpts === 'number'
+      ? { tier: tierOrOpts }
+      : tierOrOpts;
+    this.loadedTextures.set(Number(handle) >>> 0, {
+      url,
+      ...(opts !== undefined ? { opts } : {}),
+    });
+    return handle;
   }
 
   /** Decrement refcount and free a loaded texture layer when unused. Returns `false` if stale or without a renderer. */
   unloadTexture(handle: TextureHandle): boolean {
     this.checkDestroyed();
-    if (this.renderer) return this.renderer.textureManager.unloadTexture(handle);
-    return this.bridge.unloadTexture?.(handle) ?? false;
+    const removed = this.renderer
+      ? this.renderer.textureManager.unloadTexture(handle)
+      : (this.bridge.unloadTexture?.(handle) ?? false);
+    if (removed) {
+      this.loadedTextures.delete(Number(handle) >>> 0);
+    }
+    return removed;
   }
 
   /** Return dimensions, normalized UV sub-rect, and mip/filter metadata for a live {@link TextureHandle}. */
@@ -1096,6 +1112,146 @@ export class Hyperion implements Disposable {
         }
       });
     });
+  }
+
+  /**
+   * Clear all entities and transient world state in WASM & JS while preserving
+   * loaded textures, camera state, and current loop configuration.
+   */
+  async clear(): Promise<void> {
+    this.checkDestroyed();
+    await this.clearWorldState(false);
+  }
+
+  /**
+   * Reset the engine back to a clean initial state (empty world, default loop
+   * timing, and camera reset at origin).
+   */
+  async reset(): Promise<void> {
+    this.checkDestroyed();
+    await this.clearWorldState(true);
+  }
+
+  private async clearWorldState(resetLoopAndCamera: boolean): Promise<void> {
+    if (!this.bridge.reset) {
+      throw new Error('Active bridge does not support reset()');
+    }
+    await this.bridge.reset();
+    this.entityCount = 0;
+    this.ids.reset();
+    this.immediateState.clearAll();
+    this.selection?.clear();
+    this.physicsApi._clear(resetLoopAndCamera);
+    if (resetLoopAndCamera) {
+      this._timeScale = this.config.timeScale ?? 1;
+      this._fixedTimestep = this.config.fixedTimestep ?? FIXED_TIMESTEP;
+      this._maxSubSteps = this.config.maxSubSteps ?? 10;
+      this._interpolation = this.config.interpolation ?? true;
+      this.cameraApi.position(0, 0, 0);
+    }
+    this.bridge.setLoopConfig?.({
+      fixedTimestep: this._fixedTimestep,
+      maxSubSteps: this._maxSubSteps,
+      timeScale: this._timeScale,
+      interpolation: this._interpolation,
+    });
+  }
+
+  /** Capture a portable snapshot of WASM simulation state, texture asset URLs, and loop config. */
+  async createSnapshot(): Promise<HyperionSnapshot> {
+    this.checkDestroyed();
+    if (!this.bridge.snapshotCreate) {
+      throw new Error('Active bridge does not support snapshotCreate()');
+    }
+    const result = await this.bridge.snapshotCreate();
+    if (!result) {
+      throw new Error('Failed to create WASM engine snapshot');
+    }
+    const textures: Record<number, SnapshotTextureRecord> = {};
+    for (const [handle, rec] of this.loadedTextures) {
+      textures[handle] = { ...rec };
+    }
+    return {
+      version: 1,
+      wasmBytes: result.wasmBytes,
+      textures,
+      entityIds: [...result.entityIds],
+      loopConfig: {
+        fixedTimestep: this._fixedTimestep,
+        maxSubSteps: this._maxSubSteps,
+        timeScale: this._timeScale,
+        interpolation: this._interpolation,
+      },
+    };
+  }
+
+  /** Restore engine state from a {@link HyperionSnapshot}, resyncing IDs and reloading texture URLs if needed. */
+  async restoreSnapshot(snapshot: HyperionSnapshot): Promise<boolean> {
+    this.checkDestroyed();
+    if (snapshot.version !== 1) {
+      throw new Error(`Unsupported snapshot version: ${String(snapshot.version)}`);
+    }
+    if (!this.bridge.snapshotRestore) {
+      throw new Error('Active bridge does not support snapshotRestore()');
+    }
+    const res = await this.bridge.snapshotRestore(snapshot.wasmBytes);
+    if (!res.ok) return false;
+
+    const restoredIds = res.entityIds.length > 0 ? res.entityIds : snapshot.entityIds;
+    this.ids.resyncLive(restoredIds, 'handle');
+    this.entityCount = restoredIds.length;
+    this.immediateState.clearAll();
+    this.selection?.clear();
+    this.physicsApi._clear(false);
+
+    const cfg: LoopConfigUpdate = snapshot.loopConfig ?? {};
+    if (cfg.fixedTimestep !== undefined) this._fixedTimestep = cfg.fixedTimestep;
+    if (cfg.maxSubSteps !== undefined) this._maxSubSteps = cfg.maxSubSteps;
+    if (cfg.timeScale !== undefined) this._timeScale = cfg.timeScale;
+    if (cfg.interpolation !== undefined) this._interpolation = cfg.interpolation;
+    this.bridge.setLoopConfig?.({
+      fixedTimestep: this._fixedTimestep,
+      maxSubSteps: this._maxSubSteps,
+      timeScale: this._timeScale,
+      interpolation: this._interpolation,
+    });
+
+    const texEntries = Object.entries(snapshot.textures);
+    if (texEntries.length > 0 && this.hasRenderer) {
+      const remap = new Map<number, number>();
+      for (const [oldStr, rec] of texEntries) {
+        const oldHandle = Number(oldStr) >>> 0;
+        const existing = this.loadedTextures.get(oldHandle);
+        if (existing && existing.url === rec.url) continue;
+        const newHandle = await this.loadTexture(rec.url, rec.opts);
+        const newVal = Number(newHandle) >>> 0;
+        if (newVal !== oldHandle) {
+          remap.set(oldHandle, newVal);
+        }
+      }
+      if (remap.size > 0 && this.bridge.latestRenderState) {
+        const st = this.bridge.latestRenderState;
+        let remappedAny = false;
+        for (let i = 0; i < st.entityCount; i++) {
+          const oldTex = st.texIndices[i] >>> 0;
+          const nextTex = remap.get(oldTex);
+          if (nextTex !== undefined) {
+            this.bridge.commandBuffer.setTextureLayer(st.entityIds[i], nextTex);
+            remappedAny = true;
+          }
+        }
+        if (remappedAny) {
+          this.step(0);
+        }
+      }
+    }
+    return true;
+  }
+
+  /** Compute the canonical 64-bit FNV-1a simulation state hash (available in production too). */
+  getStateHash(): Promise<bigint | null> {
+    this.checkDestroyed();
+    return this.bridge.getStateHash?.() ?? Promise.resolve(null);
   }
 
   /** Pause the game loop (stops scheduling frames and skips ticks until resumed). */

@@ -22,8 +22,17 @@ export type {
   WebGpuUnavailableReason,
   RenderMode,
   LoopConfigUpdate,
+  EntityIdReusePolicy,
+  SnapshotTextureRecord,
+  HyperionSnapshot,
 } from './types';
-export { WebGpuUnavailableError, tonemapModeToIndex, FIXED_TIMESTEP } from './types';
+export {
+  WebGpuUnavailableError,
+  tonemapModeToIndex,
+  FIXED_TIMESTEP,
+  serializeSnapshot,
+  deserializeSnapshot,
+} from './types';
 export type { BackpressureMode } from './backpressure';
 export { withNearestFilter, packTextureIndex, unpackTextureIndex } from './texture-manager';
 export {

@@ -1,5 +1,4 @@
 //! Verification of snapshot_restore hardening findings. NOT part of the project.
-#![cfg(feature = "dev-tools")]
 
 use hyperion_core::engine::Engine;
 

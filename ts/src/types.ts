@@ -147,6 +147,87 @@ export class WebGpuUnavailableError extends Error {
 /** Frame execution scheduling mode for rendering. */
 export type RenderMode = 'continuous' | 'on-demand';
 
+/** External entity ID reuse policy for `EntityIdAllocator`. */
+export type EntityIdReusePolicy = 'fresh-first' | 'eager';
+
+/** Texture asset URL metadata stored alongside a `HyperionSnapshot`. */
+export interface SnapshotTextureRecord {
+  readonly url: string;
+  readonly opts?: LoadTextureOptions;
+}
+
+/** Portable engine snapshot combining WASM binary state, asset URLs, live IDs, and loop timing config. */
+export interface HyperionSnapshot {
+  readonly version: 1;
+  readonly wasmBytes: Uint8Array;
+  readonly textures: Readonly<Record<number, SnapshotTextureRecord>>;
+  readonly entityIds: readonly number[];
+  readonly loopConfig: LoopConfigUpdate;
+}
+
+/** Encode a `HyperionSnapshot` into standalone binary bytes (`"HYPS"` v1). */
+export function serializeSnapshot(snapshot: HyperionSnapshot): Uint8Array {
+  const metaJson = JSON.stringify({
+    textures: snapshot.textures,
+    entityIds: snapshot.entityIds,
+    loopConfig: snapshot.loopConfig,
+  });
+  const metaBytes = new TextEncoder().encode(metaJson);
+  const wasmBytes = snapshot.wasmBytes;
+  const total = 12 + metaBytes.byteLength + 4 + wasmBytes.byteLength;
+  const out = new Uint8Array(total);
+  const view = new DataView(out.buffer);
+  out[0] = 0x48; // 'H'
+  out[1] = 0x59; // 'Y'
+  out[2] = 0x50; // 'P'
+  out[3] = 0x53; // 'S'
+  view.setUint32(4, snapshot.version, true);
+  view.setUint32(8, metaBytes.byteLength, true);
+  out.set(metaBytes, 12);
+  view.setUint32(12 + metaBytes.byteLength, wasmBytes.byteLength, true);
+  out.set(wasmBytes, 16 + metaBytes.byteLength);
+  return out;
+}
+
+/** Decode binary `"HYPS"` v1 bytes back into a `HyperionSnapshot`. */
+export function deserializeSnapshot(bytes: Uint8Array): HyperionSnapshot {
+  if (
+    bytes.byteLength < 16
+    || bytes[0] !== 0x48
+    || bytes[1] !== 0x59
+    || bytes[2] !== 0x50
+    || bytes[3] !== 0x53
+  ) {
+    throw new Error('Invalid Hyperion snapshot: missing HYPS header');
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const version = view.getUint32(4, true);
+  if (version !== 1) {
+    throw new Error(`Unsupported Hyperion snapshot version: ${version}`);
+  }
+  const metaLen = view.getUint32(8, true);
+  const wasmLenOff = 12 + metaLen;
+  if (wasmLenOff + 4 > bytes.byteLength) {
+    throw new Error('Corrupt Hyperion snapshot: metadata length out of bounds');
+  }
+  const wasmLen = view.getUint32(wasmLenOff, true);
+  if (wasmLenOff + 4 + wasmLen > bytes.byteLength) {
+    throw new Error('Corrupt Hyperion snapshot: payload length out of bounds');
+  }
+  const meta = JSON.parse(new TextDecoder().decode(bytes.subarray(12, wasmLenOff))) as {
+    textures?: Record<number, SnapshotTextureRecord>;
+    entityIds?: number[];
+    loopConfig?: LoopConfigUpdate;
+  };
+  return {
+    version: 1,
+    wasmBytes: bytes.slice(wasmLenOff + 4, wasmLenOff + 4 + wasmLen),
+    textures: meta.textures ?? {},
+    entityIds: Array.isArray(meta.entityIds) ? meta.entityIds : [],
+    loopConfig: meta.loopConfig ?? {},
+  };
+}
+
 /** Partial runtime loop/timing parameters forwarded to WASM/workers. */
 export interface LoopConfigUpdate {
   readonly fixedTimestep?: number;
@@ -188,6 +269,8 @@ export interface HyperionConfig {
   maxDeltaTime?: number;
   /** Render scheduling mode: `'continuous'` (RAF loop) or `'on-demand'` (explicit requestRender). Default `'continuous'`. */
   renderMode?: RenderMode;
+  /** External entity ID reuse policy (`'fresh-first'` default or `'eager'`). */
+  entityIdReusePolicy?: EntityIdReusePolicy;
   /**
    * The physics world's scale and gravity. Default: y-up at one world unit
    * per meter, gravity (0, -9.81). `validateConfig` fills the defaults and
@@ -248,6 +331,7 @@ export interface ResolvedConfig {
   interpolation?: boolean;
   maxDeltaTime?: number;
   renderMode?: RenderMode;
+  entityIdReusePolicy?: EntityIdReusePolicy;
   physicsConfig: ResolvedPhysicsConfig;
   physics: false | '2d';
   headless: boolean;
@@ -370,6 +454,10 @@ export function validateConfig(config: HyperionConfig): ResolvedConfig {
   if (renderMode !== 'continuous' && renderMode !== 'on-demand') {
     throw new Error(`Invalid renderMode '${String(renderMode)}': expected 'continuous' or 'on-demand'`);
   }
+  const entityIdReusePolicy = config.entityIdReusePolicy ?? 'fresh-first';
+  if (entityIdReusePolicy !== 'fresh-first' && entityIdReusePolicy !== 'eager') {
+    throw new Error(`Invalid entityIdReusePolicy '${String(entityIdReusePolicy)}': expected 'fresh-first' or 'eager'`);
+  }
   const physics = config.physics === undefined ? false : config.physics;
   if (physics !== false && physics !== '2d') {
     throw new Error(`Invalid physics option '${String(physics)}': expected false or '2d'`);
@@ -409,6 +497,7 @@ export function validateConfig(config: HyperionConfig): ResolvedConfig {
     interpolation,
     maxDeltaTime,
     renderMode,
+    entityIdReusePolicy,
     physicsConfig: resolvePhysicsConfig(config.physicsConfig),
     physics,
     headless,
