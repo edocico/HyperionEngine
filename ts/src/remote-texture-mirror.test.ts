@@ -70,4 +70,49 @@ describe('RemoteTextureMirror (P8b)', () => {
     mirror.applyWorkerSnapshot(makeSnapshot({ compressedFormat: 'astc-4x4-unorm' }));
     expect(mirror.selectKTX2Variant(v)).toBe('a.astc.ktx2');
   });
+
+  it('Task 20: ignores snapshots with older stateSeq after local unload and updates existing.info on mipCount upgrade', () => {
+    const mirror = new RemoteTextureMirror();
+    const h1 = packTextureIndex(0, 1, false, false, 0);
+    const h1Nearest = packTextureIndex(0, 1, false, true, 0);
+    const info1: TextureInfo = {
+      width: 64, height: 64, tier: 0, layer: 1, overflow: false,
+      nearest: false, generation: 0, uvRect: [0, 0, 1, 1], mipCount: 1,
+    };
+    const snap2 = makeSnapshot({ stateSeq: 2, tierUtilization: [1 / 16, 0, 0, 0] });
+    snap2.textureTiers.tiers[0] = { size: 64, layers: 2, allocated: 16, overflowLayers: 0, overflowAllocated: 0 };
+
+    mirror.recordLoad(h1, info1, snap2);
+    expect(mirror.getInfo(h1)?.mipCount).toBe(1);
+
+    // Tier upgrades mipCount while handle slot already exists in mirror
+    const infoUpgraded: TextureInfo = { ...info1, nearest: true, mipCount: 7 };
+    const snap3 = makeSnapshot({ stateSeq: 3, tierUtilization: [1 / 16, 0, 0, 0] });
+    snap3.textureTiers.tiers[0] = { size: 64, layers: 2, allocated: 16, overflowLayers: 0, overflowAllocated: 0 };
+    mirror.recordLoad(h1Nearest, infoUpgraded, snap3);
+    expect(mirror.getInfo(h1)?.mipCount).toBe(7);
+    expect(mirror.getInfo(h1)?.nearest).toBe(false);
+    expect(mirror.getInfo(h1Nearest)?.mipCount).toBe(7);
+    expect(mirror.getInfo(h1Nearest)?.nearest).toBe(true);
+
+    // Drop refCount 2 -> 1 -> 0 so local unload runs at stateSeq 3
+    expect(mirror.unload(h1)).toBe(true);
+    expect(mirror.unload(h1Nearest)).toBe(true);
+    expect(Array.from(mirror.getLayerCounts())).toEqual([1, 0, 0, 0, 0, 0, 0, 0]);
+    expect(mirror.getTierUtilization()).toEqual([0, 0, 0, 0]);
+
+    // Stale worker snapshots (stateSeq <= 3) must NOT overwrite the newer local unload
+    mirror.applyWorkerSnapshot(snap2);
+    expect(Array.from(mirror.getLayerCounts())).toEqual([1, 0, 0, 0, 0, 0, 0, 0]);
+    expect(mirror.getTierUtilization()).toEqual([0, 0, 0, 0]);
+
+    mirror.applyWorkerSnapshot(snap3);
+    expect(Array.from(mirror.getLayerCounts())).toEqual([1, 0, 0, 0, 0, 0, 0, 0]);
+
+    // Newer worker snapshot (stateSeq 4) emitted after unload IS accepted
+    const snap4 = makeSnapshot({ stateSeq: 4, tierUtilization: [0, 0, 0, 0] });
+    snap4.textureTiers.tiers[0] = { size: 64, layers: 1, allocated: 16, overflowLayers: 0, overflowAllocated: 0 };
+    mirror.applyWorkerSnapshot(snap4);
+    expect(Array.from(mirror.getLayerCounts())).toEqual([1, 0, 0, 0, 0, 0, 0, 0]);
+  });
 });

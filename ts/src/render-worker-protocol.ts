@@ -60,6 +60,8 @@ export interface RemoteTextureStateSnapshot {
   readonly compressedFormat: GPUTextureFormat | null;
   readonly textureTiers: TextureTiersState;
   readonly tierUtilization: number[];
+  readonly stateSeq?: number;
+  readonly ackSeq?: number;
 }
 
 export type RemoteSelectionOp = 'select' | 'deselect' | 'clear';
@@ -94,7 +96,7 @@ export type RenderWorkerInMessage =
       readonly origWidth?: number;
       readonly origHeight?: number;
     }
-  | { readonly type: 'unload-texture'; readonly handle: TextureHandle }
+  | { readonly type: 'unload-texture'; readonly handle: TextureHandle; readonly clientSeq?: number }
   | {
       readonly type: 'load-tiled-texture';
       readonly requestId: number;
@@ -102,8 +104,8 @@ export type RenderWorkerInMessage =
       readonly opts?: { filter?: 'linear' | 'nearest'; mipmaps?: boolean };
       readonly tiledBitmaps?: TiledTextureBitmapData;
     }
-  | { readonly type: 'unload-tiled-texture'; readonly handles: readonly TextureHandle[] }
-  | { readonly type: 'compact-textures' }
+  | { readonly type: 'unload-tiled-texture'; readonly handles: readonly TextureHandle[]; readonly clientSeq?: number }
+  | { readonly type: 'compact-textures'; readonly clientSeq?: number }
   | {
       readonly type: 'particle-create';
       readonly remoteHandle: number;
@@ -140,6 +142,8 @@ export type RenderWorkerOutMessage =
       readonly gpuProfilingSupported?: boolean;
       readonly textureTiers?: TextureTiersState;
       readonly tierUtilization?: number[];
+      readonly stateSeq?: number;
+      readonly ackSeq?: number;
     }
   | { readonly type: 'gpu-stats'; readonly gpuBufferBytes: number }
   | {
@@ -147,6 +151,8 @@ export type RenderWorkerOutMessage =
       readonly compressedFormat: GPUTextureFormat | null;
       readonly textureTiers: TextureTiersState;
       readonly tierUtilization: number[];
+      readonly stateSeq?: number;
+      readonly ackSeq?: number;
     }
   | {
       readonly type: 'texture-result';
@@ -157,6 +163,8 @@ export type RenderWorkerOutMessage =
       readonly compressedFormat: GPUTextureFormat | null;
       readonly textureTiers: TextureTiersState;
       readonly tierUtilization: number[];
+      readonly stateSeq?: number;
+      readonly ackSeq?: number;
     }
   | {
       readonly type: 'texture-result';
@@ -180,6 +188,8 @@ export type RenderWorkerOutMessage =
       readonly compressedFormat: GPUTextureFormat | null;
       readonly textureTiers: TextureTiersState;
       readonly tierUtilization: number[];
+      readonly stateSeq?: number;
+      readonly ackSeq?: number;
     }
   | {
       readonly type: 'tiled-texture-result';

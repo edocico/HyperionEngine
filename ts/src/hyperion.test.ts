@@ -399,6 +399,58 @@ describe('Hyperion', () => {
     expect(handles).toEqual([0, 1, 2]);
   });
 
+  it('Task 20: loadTextures uses concurrent worker pool honoring concurrency and preserving order', async () => {
+    const renderer = mockRenderer();
+    const deferred = new Map<string, { resolve: (h: number) => void }>();
+    const started: string[] = [];
+    (renderer.textureManager.loadTexture as any).mockImplementation(
+      (url: string) =>
+        new Promise<number>((resolve) => {
+          started.push(url);
+          deferred.set(url, { resolve });
+        }),
+    );
+    const engine = Hyperion.fromParts(defaultConfig(), mockBridge(), renderer);
+
+    // concurrency: 4 starts all 4 fetches before the first resolves
+    const p = engine.loadTextures(['1.png', '2.png', '3.png', '4.png'], { concurrency: 4 });
+    expect(started).toEqual(['1.png', '2.png', '3.png', '4.png']);
+
+    // Resolve out of order -> returned handles must match input url order
+    deferred.get('4.png')!.resolve(40);
+    deferred.get('2.png')!.resolve(20);
+    deferred.get('1.png')!.resolve(10);
+    deferred.get('3.png')!.resolve(30);
+    expect(await p).toEqual([10, 20, 30, 40]);
+
+    // Default concurrency = 6 across 8 URLs -> 6 start immediately, remaining 2 queue behind
+    started.length = 0;
+    deferred.clear();
+    const progress: Array<[number, number]> = [];
+    const eight = ['a.png', 'b.png', 'c.png', 'd.png', 'e.png', 'f.png', 'g.png', 'h.png'];
+    const p8 = engine.loadTextures(eight, { onProgress: (l, t) => progress.push([l, t]) });
+    expect(started).toHaveLength(6);
+    deferred.get('a.png')!.resolve(1);
+    await vi.waitFor(() => expect(started).toHaveLength(7));
+    for (let i = 1; i < eight.length; i++) {
+      deferred.get(eight[i])!.resolve(i + 1);
+      await vi.waitFor(() => expect(progress.length).toBeGreaterThanOrEqual(i + 1));
+    }
+    expect(await p8).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(progress).toHaveLength(8);
+    expect(progress[7]).toEqual([8, 8]);
+
+    // concurrency: 0 clamps to min 1 (strictly 1 in flight at a time)
+    started.length = 0;
+    deferred.clear();
+    const pMin = engine.loadTextures(['x.png', 'y.png'], { concurrency: 0 });
+    expect(started).toEqual(['x.png']);
+    deferred.get('x.png')!.resolve(101);
+    await vi.waitFor(() => expect(started).toEqual(['x.png', 'y.png']));
+    deferred.get('y.png')!.resolve(102);
+    expect(await pMin).toEqual([101, 102]);
+  });
+
   it('loadTexture throws when no renderer', async () => {
     const engine = Hyperion.fromParts(defaultConfig(), mockBridge(), null);
     await expect(engine.loadTexture('/test.png')).rejects.toThrow('no renderer');

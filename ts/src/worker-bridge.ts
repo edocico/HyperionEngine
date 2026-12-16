@@ -596,12 +596,14 @@ export function createFullIsolationBridge(
     readonly resolve: (val: any) => void;
     readonly reject: (err: Error) => void;
     readonly timer: ReturnType<typeof setTimeout> | undefined;
+    readonly isTextureLoad: boolean;
     url?: string;
     tierOrOpts?: number | LoadTextureOptions;
     tiledOpts?: { filter?: 'linear' | 'nearest'; mipmaps?: boolean };
     bitmapAttempted?: boolean;
   }
   const pendingRpcs = new Map<number, PendingRpcEntry>();
+  const timedOutTextureRpcs = new Set<number>();
 
   async function loadFallbackBlob(
     reqUrl: string,
@@ -736,9 +738,11 @@ export function createFullIsolationBridge(
   function settleAllRpcs(err: Error): void {
     for (const entry of pendingRpcs.values()) {
       if (entry.timer !== undefined) clearTimeout(entry.timer);
+      if (entry.isTextureLoad) textureMirror.endPendingLoad();
       entry.reject(err);
     }
     pendingRpcs.clear();
+    timedOutTextureRpcs.clear();
   }
 
   function resolveRpc(id: number, value: unknown): void {
@@ -746,6 +750,7 @@ export function createFullIsolationBridge(
     if (!entry) return;
     if (entry.timer !== undefined) clearTimeout(entry.timer);
     pendingRpcs.delete(id);
+    if (entry.isTextureLoad) textureMirror.endPendingLoad();
     entry.resolve(value);
   }
 
@@ -754,6 +759,7 @@ export function createFullIsolationBridge(
     if (!entry) return;
     if (entry.timer !== undefined) clearTimeout(entry.timer);
     pendingRpcs.delete(id);
+    if (entry.isTextureLoad) textureMirror.endPendingLoad();
     entry.reject(new Error(message));
   }
 
@@ -928,6 +934,8 @@ export function createFullIsolationBridge(
             compressedFormat: msg.compressedFormat ?? null,
             textureTiers: msg.textureTiers,
             tierUtilization: msg.tierUtilization,
+            ...(msg.stateSeq !== undefined ? { stateSeq: msg.stateSeq } : {}),
+            ...(msg.ackSeq !== undefined ? { ackSeq: msg.ackSeq } : {}),
           });
         }
         supervisor.enableRenderWorkerMonitoring();
@@ -941,16 +949,25 @@ export function createFullIsolationBridge(
           compressedFormat: msg.compressedFormat,
           textureTiers: msg.textureTiers,
           tierUtilization: msg.tierUtilization,
+          ...(msg.stateSeq !== undefined ? { stateSeq: msg.stateSeq } : {}),
+          ...(msg.ackSeq !== undefined ? { ackSeq: msg.ackSeq } : {}),
         });
         break;
       case "texture-result": {
         const entry = pendingRpcs.get(msg.requestId);
-        if (!entry) break;
+        if (!entry) {
+          if (timedOutTextureRpcs.delete(msg.requestId) && msg.ok) {
+            renderWorker.postMessage({ type: "unload-texture", handle: msg.handle });
+          }
+          break;
+        }
         if (msg.ok) {
           textureMirror.recordLoad(msg.handle, msg.info, {
             compressedFormat: msg.compressedFormat,
             textureTiers: msg.textureTiers,
             tierUtilization: msg.tierUtilization,
+            ...(msg.stateSeq !== undefined ? { stateSeq: msg.stateSeq } : {}),
+            ...(msg.ackSeq !== undefined ? { ackSeq: msg.ackSeq } : {}),
           });
           resolveRpc(msg.requestId, msg.handle);
         } else if (
@@ -965,6 +982,7 @@ export function createFullIsolationBridge(
           prepareMainThreadTextureBitmap(reqUrl, tierOrOpts, msg.bytes)
             .then(({ bitmap, origWidth, origHeight }) => {
               if (destroyedA || !pendingRpcs.has(msg.requestId)) {
+                timedOutTextureRpcs.delete(msg.requestId);
                 try { bitmap.close(); } catch {}
                 return;
               }
@@ -990,16 +1008,35 @@ export function createFullIsolationBridge(
       }
       case "tiled-texture-result": {
         const entry = pendingRpcs.get(msg.requestId);
-        if (!entry) break;
+        if (!entry) {
+          if (timedOutTextureRpcs.delete(msg.requestId) && msg.ok) {
+            const handles = msg.tiles.map((t) => t.handle);
+            if (handles.length > 0) {
+              renderWorker.postMessage({ type: "unload-tiled-texture", handles });
+            }
+          }
+          break;
+        }
         if (msg.ok) {
-          textureMirror.applyWorkerSnapshot({
+          const snapshot = {
             compressedFormat: msg.compressedFormat,
             textureTiers: msg.textureTiers,
             tierUtilization: msg.tierUtilization,
-          });
-          msg.tiles.forEach((tile, i) => {
-            textureMirror.recordLoad(tile.handle, msg.tileInfos[i] ?? null);
-          });
+            ...(msg.stateSeq !== undefined ? { stateSeq: msg.stateSeq } : {}),
+            ...(msg.ackSeq !== undefined ? { ackSeq: msg.ackSeq } : {}),
+          };
+          if (msg.tiles.length === 0) {
+            textureMirror.applyWorkerSnapshot(snapshot);
+          } else {
+            const lastIdx = msg.tiles.length - 1;
+            for (let i = 0; i < msg.tiles.length; i++) {
+              textureMirror.recordLoad(
+                msg.tiles[i].handle,
+                msg.tileInfos[i] ?? null,
+                i === lastIdx ? snapshot : undefined,
+              );
+            }
+          }
           resolveRpc(msg.requestId, makeTiledFacade(msg));
         } else if (
           msg.retryWithMainThreadBitmap
@@ -1013,6 +1050,7 @@ export function createFullIsolationBridge(
           prepareMainThreadTiledBitmaps(reqUrl, msg.bytes)
             .then((tiledBitmaps) => {
               if (destroyedA || !pendingRpcs.has(msg.requestId)) {
+                timedOutTextureRpcs.delete(msg.requestId);
                 for (const t of tiledBitmaps.tiles) {
                   try { t.bitmap.close(); } catch {}
                 }
@@ -1078,10 +1116,16 @@ export function createFullIsolationBridge(
       return Promise.reject(new DOMException("Engine destroyed", "AbortError"));
     }
     const id = nextRpcId++;
+    const isTextureLoad = op === "loadTexture" || op === "loadTiledTexture";
+    if (isTextureLoad) textureMirror.beginPendingLoad();
     return new Promise<T>((resolve, reject) => {
       const timer = rpcTimeoutMs > 0
         ? setTimeout(() => {
             if (pendingRpcs.delete(id)) {
+              if (isTextureLoad) {
+                timedOutTextureRpcs.add(id);
+                textureMirror.endPendingLoad();
+              }
               reject(new Error(`RenderWorker RPC timeout (${rpcTimeoutMs}ms) during ${op}`));
             }
           }, rpcTimeoutMs)
@@ -1094,6 +1138,7 @@ export function createFullIsolationBridge(
         resolve,
         reject,
         timer,
+        isTextureLoad,
         url: meta?.url,
         tierOrOpts: meta?.tierOrOpts,
         tiledOpts: meta?.tiledOpts,
@@ -1262,7 +1307,8 @@ export function createFullIsolationBridge(
     unloadTexture(handle: TextureHandle) {
       const ok = textureMirror.unload(handle);
       if (ok) {
-        renderWorker.postMessage({ type: "unload-texture", handle });
+        const clientSeq = textureMirror.nextClientSeq();
+        renderWorker.postMessage({ type: "unload-texture", handle, clientSeq });
       }
       return ok;
     },
@@ -1288,13 +1334,15 @@ export function createFullIsolationBridge(
         if (!textureMirror.unload(t.handle)) all = false;
       }
       if (handles.length > 0) {
-        renderWorker.postMessage({ type: "unload-tiled-texture", handles });
+        const clientSeq = textureMirror.nextClientSeq();
+        renderWorker.postMessage({ type: "unload-tiled-texture", handles, clientSeq });
       }
       return all;
     },
     compactTextures() {
       textureMirror.compact();
-      renderWorker.postMessage({ type: "compact-textures" });
+      const clientSeq = textureMirror.nextClientSeq();
+      renderWorker.postMessage({ type: "compact-textures", clientSeq });
     },
     selectKTX2Variant(variants: KTX2Variants) {
       return textureMirror.selectKTX2Variant(variants);

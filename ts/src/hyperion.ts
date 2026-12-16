@@ -873,9 +873,10 @@ export class Hyperion implements Disposable {
   }
 
   /**
-   * Load multiple textures in sequence. Returns an array of TextureHandles
-   * in the same order as the input URLs. An optional `onProgress` callback
-   * is invoked after each texture finishes loading. Throws like `loadTexture`.
+   * Load multiple textures concurrently using a bounded worker pool
+   * (`concurrency` defaults to `6`, minimum `1`). Returns an array of
+   * TextureHandles in the same order as the input URLs. An optional `onProgress`
+   * callback is invoked after each texture finishes loading. Throws like `loadTexture`.
    */
   async loadTextures(
     urls: string[],
@@ -885,15 +886,27 @@ export class Hyperion implements Disposable {
     if (!this.renderer && !this.bridge.loadTexture) {
       throw new Error('Cannot load textures: no renderer available');
     }
+    if (urls.length === 0) return [];
 
-    const results: TextureHandle[] = [];
+    const requested = opts?.concurrency ?? 6;
+    const concurrency = Number.isNaN(requested)
+      ? 6
+      : Math.max(1, Math.floor(requested));
+    const workerCount = Math.min(urls.length, concurrency);
+    const results = new Array<TextureHandle>(urls.length);
+    let nextIndex = 0;
     let loaded = 0;
-    for (const url of urls) {
-      const handle = await this.loadTexture(url);
-      results.push(handle);
-      loaded++;
-      opts?.onProgress?.(loaded, urls.length);
-    }
+
+    const runWorker = async (): Promise<void> => {
+      while (nextIndex < urls.length) {
+        const idx = nextIndex++;
+        results[idx] = await this.loadTexture(urls[idx]);
+        loaded++;
+        opts?.onProgress?.(loaded, urls.length);
+      }
+    };
+
+    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
     return results;
   }
 

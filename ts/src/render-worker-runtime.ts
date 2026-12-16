@@ -9,6 +9,7 @@ import type { BloomConfig } from './render/passes/bloom-pass';
 import type { AcquiredWebGpuDevice, Renderer } from './renderer';
 import {
   collectDebugProbeTransferables,
+  type RemoteTextureStateSnapshot,
   type RenderOutlineOptions,
   type RenderWorkerInMessage,
   type RenderWorkerOutMessage,
@@ -115,6 +116,8 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
   let activeEcsPort: MessagePort | null = null;
   let lastReportedGpuBytes = -1;
   let uncapturedHandler: ((ev: Event) => void) | null = null;
+  let lastEmittedTextureStateSeq = 0;
+  let lastClientSeq = 0;
   const inFlightProbes = new Map<string, (reason: string) => void>();
   let queue: Promise<void> = Promise.resolve();
 
@@ -140,11 +143,22 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
     return hasRemoteCamera ? remoteCamera : fallbackCamera;
   }
 
+  function buildTextureSnapshot(tm: NonNullable<Renderer['textureManager']>): RemoteTextureStateSnapshot {
+    const snap = snapshotTextureState(tm);
+    const stateSeq = Math.max(snap.stateSeq ?? 0, lastEmittedTextureStateSeq + 1);
+    lastEmittedTextureStateSeq = stateSeq;
+    return {
+      ...snap,
+      stateSeq,
+      ackSeq: lastClientSeq,
+    };
+  }
+
   function emitTextureState(): void {
     if (!renderer?.textureManager) return;
     deps.post({
       type: 'texture-state',
-      ...snapshotTextureState(renderer.textureManager),
+      ...buildTextureSnapshot(renderer.textureManager),
     });
   }
 
@@ -335,7 +349,7 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
         ok: true,
         handle,
         info,
-        ...snapshotTextureState(tm),
+        ...buildTextureSnapshot(tm),
       });
     } catch (err) {
       closeIncomingBitmap(msg.bitmap);
@@ -386,7 +400,7 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
         tileSize: tiled.tileSize,
         tiles: tiled.tiles,
         tileInfos,
-        ...snapshotTextureState(tm),
+        ...buildTextureSnapshot(tm),
       });
     } catch (err) {
       closeIncomingTiledBitmaps(msg.tiledBitmaps);
@@ -595,7 +609,7 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
             (readyExtra as { gpuProfilingSupported?: boolean }).gpuProfilingSupported = renderer.gpuProfilingSupported;
           }
           if (renderer.textureManager) {
-            const snap = snapshotTextureState(renderer.textureManager);
+            const snap = buildTextureSnapshot(renderer.textureManager);
             Object.assign(readyExtra, snap);
           }
           deps.post({ type: 'ready', ...readyExtra });
@@ -667,6 +681,9 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
         case 'load-texture':
           return handleLoadTexture(msg);
         case 'unload-texture': {
+          if (msg.clientSeq !== undefined && msg.clientSeq > lastClientSeq) {
+            lastClientSeq = msg.clientSeq;
+          }
           if (renderer?.textureManager?.unloadTexture(msg.handle)) {
             emitTextureState();
           }
@@ -675,6 +692,9 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
         case 'load-tiled-texture':
           return handleLoadTiledTexture(msg);
         case 'unload-tiled-texture': {
+          if (msg.clientSeq !== undefined && msg.clientSeq > lastClientSeq) {
+            lastClientSeq = msg.clientSeq;
+          }
           if (renderer?.textureManager) {
             for (const h of msg.handles) renderer.textureManager.unloadTexture(h);
             emitTextureState();
@@ -682,6 +702,9 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
           return Promise.resolve();
         }
         case 'compact-textures': {
+          if (msg.clientSeq !== undefined && msg.clientSeq > lastClientSeq) {
+            lastClientSeq = msg.clientSeq;
+          }
           if (renderer?.textureManager) {
             renderer.textureManager.shrinkUnusedTiers();
             emitTextureState();

@@ -2120,4 +2120,189 @@ describe('P8b Mode A RenderWorker Command Channel, SAB growth, RPC lifecycle, an
     expect(bridgeA.latestRenderState?.transforms.buffer.byteLength).toBe(shrunkSab.byteLength);
     bridgeA.destroy();
   });
+
+  it('Task 20: Mode A emits cleanup unload-texture on late RPC after timeout, blocks stale stateSeq snapshots, and allows double unload across pending loads', async () => {
+    vi.useFakeTimers();
+    try {
+      const { bridge, ecs, render } = bootModeABridge({ rpcTimeoutMs: 500 });
+      ecs.deliver({ type: 'ready', features: { physics2d: false, devTools: false, physicsDebug: false } });
+      render.deliver({ type: 'prepared' });
+
+      const makeSnap = (tier0Layers: number, stateSeq: number, ackSeq?: number) => ({
+        compressedFormat: null as GPUTextureFormat | null,
+        textureTiers: {
+          compressedFormat: null as GPUTextureFormat | null,
+          tiers: [64, 128, 256, 512].map((size, i) => ({
+            size,
+            layers: i === 0 ? tier0Layers : 0,
+            allocated: i === 0 ? 16 : 0,
+            overflowLayers: 0,
+            overflowAllocated: 0,
+          })),
+        },
+        tierUtilization: [tier0Layers > 1 ? (tier0Layers - 1) / 16 : 0, 0, 0, 0],
+        stateSeq,
+        ...(ackSeq !== undefined ? { ackSeq } : {}),
+      });
+
+      render.deliver({ type: 'ready', ...makeSnap(1, 0) });
+      await bridge.ready();
+
+      // 1. Timed-out loadTexture RPC resolving later must send cleanup unload-texture to worker
+      const timedOutLoad = bridge.loadTexture!('slow.png');
+      const slowReq = render.postMessage.mock.calls
+        .filter((c) => (c[0] as { type: string }).type === 'load-texture')
+        .at(-1)![0] as { requestId: number };
+
+      vi.advanceTimersByTime(501);
+      await expect(timedOutLoad).rejects.toThrow(/RPC timeout \(500ms\)/);
+
+      const lateHandle = packTextureIndex(0, 1);
+      render.deliver({
+        type: 'texture-result',
+        requestId: slowReq.requestId,
+        ok: true,
+        handle: lateHandle,
+        info: {
+          width: 64, height: 64, tier: 0, layer: 1, overflow: false,
+          nearest: false, generation: 0, uvRect: [0, 0, 1, 1], mipCount: 1,
+        },
+        ...makeSnap(2, 1),
+      });
+
+      expect(render.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'unload-texture', handle: lateHandle }),
+      );
+      expect(bridge.getTextureInfo?.(lateHandle)).toBeNull();
+
+      // 2. Concurrent loads p1 & p2 for same asset: p1 resolves -> unloadTexture -> stale snapshot blocked -> p2 resolves -> 2nd unloadTexture succeeds
+      const p1 = bridge.loadTexture!('shared.png');
+      const p2 = bridge.loadTexture!('shared.png');
+      const reqs = render.postMessage.mock.calls
+        .filter((c) => (c[0] as { type: string }).type === 'load-texture' && (c[0] as { url: string }).url.includes('shared.png'))
+        .map((c) => (c[0] as { requestId: number }).requestId);
+      expect(reqs).toHaveLength(2);
+
+      const hShared = packTextureIndex(0, 2);
+      const sharedInfo = {
+        width: 64, height: 64, tier: 0, layer: 2, overflow: false,
+        nearest: false, generation: 0, uvRect: [0, 0, 1, 1] as [number, number, number, number], mipCount: 1,
+      };
+      render.deliver({
+        type: 'texture-result',
+        requestId: reqs[0],
+        ok: true,
+        handle: hShared,
+        info: sharedInfo,
+        ...makeSnap(3, 2),
+      });
+      const h1 = await p1;
+      expect(bridge.textureLayerCounts?.[0]).toBe(3);
+
+      // First unloadTexture runs while p2 is still pending
+      expect(bridge.unloadTexture?.(h1)).toBe(true);
+      expect(bridge.textureLayerCounts?.[0]).toBe(1);
+
+      // Stale worker snapshot with older stateSeq (<= 2) must not clobber the local unload
+      render.deliver({ type: 'texture-state', ...makeSnap(3, 2) });
+      expect(bridge.textureLayerCounts?.[0]).toBe(1);
+
+      // Now p2 (pending load from before unload) resolves with stale stateSeq 2 -> must NOT block 2nd unloadTexture!
+      render.deliver({
+        type: 'texture-result',
+        requestId: reqs[1],
+        ok: true,
+        handle: hShared,
+        info: sharedInfo,
+        ...makeSnap(3, 2),
+      });
+      const h2 = await p2;
+      expect(bridge.unloadTexture?.(h2)).toBe(true);
+
+      const unloadCalls = render.postMessage.mock.calls.filter(
+        (c) => (c[0] as { type: string; handle?: number }).type === 'unload-texture' && (c[0] as { handle?: number }).handle === hShared,
+      );
+      expect(unloadCalls).toHaveLength(2);
+
+      // 3. Concurrent loadTiledTexture timeout emits cleanup unload-tiled-texture, and unacked stateSeq (ackSeq < clientSeq) preserves optimistic unload
+      const timedOutTiled = bridge.loadTiledTexture!('slow-tiled.png');
+      const tiledReq = render.postMessage.mock.calls
+        .filter((c) => (c[0] as { type: string }).type === 'load-tiled-texture')
+        .at(-1)![0] as { requestId: number };
+      vi.advanceTimersByTime(501);
+      await expect(timedOutTiled).rejects.toThrow(/RPC timeout \(500ms\)/);
+
+      const tileH = packTextureIndex(3, 1);
+      render.deliver({
+        type: 'tiled-texture-result',
+        requestId: tiledReq.requestId,
+        ok: true,
+        width: 1024,
+        height: 512,
+        cols: 2,
+        rows: 1,
+        tileSize: 512,
+        tiles: [{ handle: tileH, col: 0, row: 0, width: 512, height: 512, uvRect: [0, 0, 1, 1] }],
+        tileInfos: [{
+          width: 512, height: 512, tier: 3, layer: 1, overflow: false,
+          nearest: false, generation: 0, uvRect: [0, 0, 1, 1], mipCount: 1,
+        }],
+        ...makeSnap(1, 3),
+      });
+      expect(render.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'unload-tiled-texture', handles: [tileH] }),
+      );
+
+      // 4. Unacked worker snapshot (ackSeq < clientSeq) from an in-flight Tier 1 load preserves Tier 0 local unload
+      const pTier0 = bridge.loadTexture!('t0.png');
+      const reqT0 = render.postMessage.mock.calls
+        .filter((c) => (c[0] as { type: string }).type === 'load-texture')
+        .at(-1)![0] as { requestId: number };
+      const hT0 = packTextureIndex(0, 1);
+      render.deliver({
+        type: 'texture-result',
+        requestId: reqT0.requestId,
+        ok: true,
+        handle: hT0,
+        info: {
+          width: 64, height: 64, tier: 0, layer: 1, overflow: false,
+          nearest: false, generation: 0, uvRect: [0, 0, 1, 1], mipCount: 1,
+        },
+        ...makeSnap(2, 3, 2),
+      });
+      await pTier0;
+
+      const pTier1 = bridge.loadTexture!('t1.png');
+      const reqT1 = render.postMessage.mock.calls
+        .filter((c) => (c[0] as { type: string }).type === 'load-texture')
+        .at(-1)![0] as { requestId: number };
+
+      expect(bridge.unloadTexture?.(hT0)).toBe(true);
+      expect(bridge.textureLayerCounts?.[0]).toBe(1);
+
+      const hT1 = packTextureIndex(1, 1);
+      const snapRace = makeSnap(2, 4, 2);
+      snapRace.textureTiers.tiers[1] = { size: 128, layers: 2, allocated: 16, overflowLayers: 0, overflowAllocated: 0 };
+      snapRace.tierUtilization = [1 / 16, 1 / 16, 0, 0];
+      render.deliver({
+        type: 'texture-result',
+        requestId: reqT1.requestId,
+        ok: true,
+        handle: hT1,
+        info: {
+          width: 128, height: 128, tier: 1, layer: 1, overflow: false,
+          nearest: false, generation: 0, uvRect: [0, 0, 1, 1], mipCount: 1,
+        },
+        ...snapRace,
+      });
+      await pTier1;
+      // Tier 0 stayed 1 (not reverted to 2 by unacked snapshot) while Tier 1 updated to 2
+      expect(bridge.textureLayerCounts?.[0]).toBe(1);
+      expect(bridge.textureLayerCounts?.[1]).toBe(2);
+
+      bridge.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

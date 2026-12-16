@@ -303,6 +303,13 @@ interface FetchJob {
   reject: (err: Error) => void;
 }
 
+interface InFlightEntry {
+  readonly promise: Promise<TextureHandle>;
+  readonly filter: 'linear' | 'nearest';
+  readonly mipmaps: boolean;
+  readonly job: FetchJob;
+}
+
 interface SlotRecord {
   cacheKey: string;
   bitmapKey: string;
@@ -323,6 +330,7 @@ interface TierState {
   mipCount: number;
   allocatedLayers: number;
   nextFreeLayer: number;
+  highWaterLayer: number;
   activeLayers: number;
   freeList: number[];
   generations: Uint16Array;
@@ -333,6 +341,7 @@ interface TierState {
   overflowMipCount: number;
   overflowAllocatedLayers: number;
   overflowNextFreeLayer: number;
+  overflowHighWaterLayer: number;
   overflowActiveLayers: number;
   overflowFreeList: number[];
   overflowGenerations: Uint16Array;
@@ -393,12 +402,14 @@ export class TextureManager {
   private readonly priorityQueue = new TexturePriorityQueue();
   private readonly jobByUrl = new Map<string, FetchJob>();
   private readonly cache = new Map<string, TextureHandle>();
-  private readonly inFlight = new Map<string, Promise<TextureHandle>>();
+  private readonly inFlight = new Map<string, InFlightEntry>();
   private readonly inFlightRefs = new Map<string, number>();
   private readonly bitmapCache = new Map<string, ImageBitmap>();
+  private readonly zeroBuffers = new Map<number, Uint8Array<ArrayBuffer>>();
   private readonly standaloneTextures = new Set<StandaloneTexture>();
   private loaded = 0;
   private total = 0;
+  private _stateSeq = 0;
   onProgress: ((loaded: number, total: number) => void) | null = null;
 
   /**
@@ -453,6 +464,7 @@ export class TextureManager {
         mipCount: primaryMips,
         allocatedLayers: 0,
         nextFreeLayer: 0,
+        highWaterLayer: 0,
         activeLayers: 0,
         freeList: [],
         generations: new Uint16Array(MAX_LAYERS_PER_TIER),
@@ -462,12 +474,46 @@ export class TextureManager {
         overflowMipCount: overflowMips,
         overflowAllocatedLayers: 0,
         overflowNextFreeLayer: 0,
+        overflowHighWaterLayer: 0,
         overflowActiveLayers: 0,
         overflowFreeList: [],
         overflowGenerations: new Uint16Array(MAX_LAYERS_PER_TIER),
         overflowSlots: new Array<SlotRecord | null>(MAX_LAYERS_PER_TIER).fill(null),
       });
     }
+  }
+
+  /** Monotonic sequence incremented on every TextureManager state mutation. */
+  get stateSeq(): number {
+    return this._stateSeq;
+  }
+
+  private getZeroBuffer(tierSize: number): Uint8Array<ArrayBuffer> {
+    let buf = this.zeroBuffers.get(tierSize);
+    if (!buf) {
+      buf = new Uint8Array(new ArrayBuffer(tierSize * tierSize * 4));
+      this.zeroBuffers.set(tierSize, buf);
+    }
+    return buf;
+  }
+
+  private clearLayerIfPartialReuse(
+    texture: GPUTexture,
+    format: GPUTextureFormat,
+    tierSize: number,
+    layer: number,
+    reused: boolean,
+    width: number,
+    height: number,
+  ): void {
+    if (!reused || format !== 'rgba8unorm') return;
+    if (width >= tierSize && height >= tierSize) return;
+    this.device.queue.writeTexture(
+      { texture, mipLevel: 0, origin: { x: 0, y: 0, z: layer } },
+      this.getZeroBuffer(tierSize),
+      { bytesPerRow: tierSize * 4, rowsPerImage: tierSize },
+      { width: tierSize, height: tierSize, depthOrArrayLayers: 1 },
+    );
   }
 
   private getMipmapGenerator(): GpuMipmapGenerator {
@@ -546,6 +592,7 @@ export class TextureManager {
       state.texture = newTexture;
       state.view = newView;
     }
+    this._stateSeq++;
     this.onViewsChanged?.();
   }
 
@@ -553,17 +600,17 @@ export class TextureManager {
    * Allocate a reusable layer slot in primary or overflow array of `tierIdx`.
    * Reuses entries from `freeList` before bumping `nextFreeLayer` and growing capacity.
    */
-  private allocateLayer(tierIdx: number, overflow: boolean): number {
+  private allocateLayer(tierIdx: number, overflow: boolean): { layer: number; reused: boolean } {
     const state = this.tiers[tierIdx];
     const freeList = overflow ? state.overflowFreeList : state.freeList;
     if (freeList.length > 0) {
-      const reused = freeList.pop()!;
+      const reusedLayer = freeList.pop()!;
       if (overflow) {
         state.overflowActiveLayers++;
       } else {
         state.activeLayers++;
       }
-      return reused;
+      return { layer: reusedLayer, reused: true };
     }
 
     if (overflow) {
@@ -574,7 +621,9 @@ export class TextureManager {
       }
       state.overflowNextFreeLayer++;
       state.overflowActiveLayers++;
-      return layer;
+      const reused = layer < state.overflowHighWaterLayer;
+      if (!reused) state.overflowHighWaterLayer = layer + 1;
+      return { layer, reused };
     }
 
     this.ensureTierCapacity(tierIdx, state.nextFreeLayer + 1);
@@ -586,7 +635,9 @@ export class TextureManager {
     }
     state.nextFreeLayer++;
     state.activeLayers++;
-    return layer;
+    const reused = layer < state.highWaterLayer;
+    if (!reused) state.highWaterLayer = layer + 1;
+    return { layer, reused };
   }
 
   /**
@@ -766,6 +817,7 @@ export class TextureManager {
       }
       if (state.overflowNextFreeLayer === 0) {
         state.overflowNextFreeLayer = 1;
+        state.overflowHighWaterLayer = 1;
       }
     } else if (oldTexture !== null && oldAllocatedLayers > 0) {
       const encoder = this.device.createCommandEncoder();
@@ -832,6 +884,7 @@ export class TextureManager {
       }
       if (state.nextFreeLayer === 0) {
         state.nextFreeLayer = 1;
+        state.highWaterLayer = 1;
       }
     } else if (oldTexture !== null && oldAllocatedLayers > 0) {
       const encoder = this.device.createCommandEncoder();
@@ -872,7 +925,10 @@ export class TextureManager {
     if (!rec) return false;
 
     rec.refCount--;
-    if (rec.refCount > 0) return true;
+    if (rec.refCount > 0) {
+      this._stateSeq++;
+      return true;
+    }
 
     this.cache.delete(rec.cacheKey);
     const bm = this.bitmapCache.get(rec.bitmapKey);
@@ -903,6 +959,7 @@ export class TextureManager {
         state.freeList = state.freeList.filter((l) => l < state.nextFreeLayer);
       }
     }
+    this._stateSeq++;
     return true;
   }
 
@@ -930,6 +987,7 @@ export class TextureManager {
           state.view = null;
           state.allocatedLayers = 0;
           state.nextFreeLayer = 0;
+          state.highWaterLayer = 0;
           state.freeList.length = 0;
           changed++;
         } else {
@@ -974,6 +1032,7 @@ export class TextureManager {
           state.overflowView = null;
           state.overflowAllocatedLayers = 0;
           state.overflowNextFreeLayer = 0;
+          state.overflowHighWaterLayer = 0;
           state.overflowFreeList.length = 0;
           changed++;
         } else {
@@ -1012,6 +1071,7 @@ export class TextureManager {
     }
 
     if (changed > 0) {
+      this._stateSeq++;
       this.onViewsChanged?.();
     }
     return changed;
@@ -1075,6 +1135,7 @@ export class TextureManager {
         if (opts.mipmaps && rec.mipCount === 1) {
           this.enableTierMipmaps(u.tier, u.overflow);
         }
+        this._stateSeq++;
         orig.close();
         return withNearestFilter(cached, opts.filter === 'nearest');
       }
@@ -1157,50 +1218,7 @@ export class TextureManager {
    */
   loadTexture(url: string, tierOrOpts?: number | LoadTextureOptions): Promise<TextureHandle> {
     const opts = normalizeOptions(url, tierOrOpts);
-    if (opts.tierOverride !== -1 && (opts.tierOverride < 0 || opts.tierOverride >= NUM_TIERS)) {
-      return Promise.reject(
-        new Error(`Invalid tier override: ${opts.tierOverride}, must be 0-${NUM_TIERS - 1}`),
-      );
-    }
-
-    const cached = this.cache.get(opts.cacheKey);
-    if (cached !== undefined) {
-      const u = unpackTextureIndex(cached);
-      const rec = this.slotRecord(u.tier, u.layer, u.overflow);
-      if (rec) {
-        rec.refCount++;
-        if (opts.mipmaps && rec.mipCount === 1) {
-          this.enableTierMipmaps(u.tier, u.overflow);
-        }
-        return Promise.resolve(withNearestFilter(cached, opts.filter === 'nearest'));
-      }
-      this.cache.delete(opts.cacheKey);
-    }
-
-    const existing = this.inFlight.get(opts.cacheKey);
-    if (existing !== undefined) {
-      this.inFlightRefs.set(opts.cacheKey, (this.inFlightRefs.get(opts.cacheKey) ?? 1) + 1);
-      return existing;
-    }
-
-    this.total++;
-    this.inFlightRefs.set(opts.cacheKey, 1);
-    const promise = new Promise<TextureHandle>((resolve, reject) => {
-      this.fetchQueue.push({
-        url,
-        queueKey: opts.cacheKey,
-        options: opts,
-        priority: Infinity,
-        resolve,
-        reject,
-      });
-      this.drainFetchQueue();
-    }).finally(() => {
-      this.inFlight.delete(opts.cacheKey);
-      this.inFlightRefs.delete(opts.cacheKey);
-    });
-    this.inFlight.set(opts.cacheKey, promise);
-    return promise;
+    return this.enqueueLoad(url, opts);
   }
 
   /**
@@ -1212,6 +1230,14 @@ export class TextureManager {
     tierOrOpts?: number | LoadTextureOptions,
   ): Promise<TextureHandle> {
     const opts = normalizeOptions(url, tierOrOpts);
+    return this.enqueueLoad(url, opts, priority);
+  }
+
+  private enqueueLoad(
+    url: string,
+    opts: NormalizedLoadOptions,
+    priority?: number,
+  ): Promise<TextureHandle> {
     if (opts.tierOverride !== -1 && (opts.tierOverride < 0 || opts.tierOverride >= NUM_TIERS)) {
       return Promise.reject(
         new Error(`Invalid tier override: ${opts.tierOverride}, must be 0-${NUM_TIERS - 1}`),
@@ -1227,6 +1253,7 @@ export class TextureManager {
         if (opts.mipmaps && rec.mipCount === 1) {
           this.enableTierMipmaps(u.tier, u.overflow);
         }
+        this._stateSeq++;
         return Promise.resolve(withNearestFilter(cached, opts.filter === 'nearest'));
       }
       this.cache.delete(opts.cacheKey);
@@ -1235,22 +1262,58 @@ export class TextureManager {
     const existing = this.inFlight.get(opts.cacheKey);
     if (existing !== undefined) {
       this.inFlightRefs.set(opts.cacheKey, (this.inFlightRefs.get(opts.cacheKey) ?? 1) + 1);
-      this.priorityQueue.updatePriority(opts.cacheKey, priority);
-      return existing;
+      if (priority !== undefined) {
+        this.priorityQueue.updatePriority(opts.cacheKey, priority);
+      }
+      const needsFilterChange = opts.filter !== existing.filter;
+      const needsMipUpgrade = opts.mipmaps && !existing.mipmaps;
+      if (opts.mipmaps) {
+        existing.job.options.mipmaps = true;
+      }
+      if (!needsFilterChange && !needsMipUpgrade) {
+        return existing.promise;
+      }
+      return existing.promise.then((handle) => {
+        if (opts.mipmaps) {
+          const u = unpackTextureIndex(handle);
+          const rec = this.slotRecord(u.tier, u.layer, u.overflow);
+          if (rec && rec.mipCount === 1) {
+            this.enableTierMipmaps(u.tier, u.overflow);
+          }
+        }
+        return withNearestFilter(handle, opts.filter === 'nearest');
+      });
     }
 
     this.total++;
     this.inFlightRefs.set(opts.cacheKey, 1);
+    let job!: FetchJob;
     const promise = new Promise<TextureHandle>((resolve, reject) => {
-      const job: FetchJob = { url, queueKey: opts.cacheKey, options: opts, priority, resolve, reject };
-      this.priorityQueue.enqueue(opts.cacheKey, priority);
-      this.jobByUrl.set(opts.cacheKey, job);
+      job = {
+        url,
+        queueKey: opts.cacheKey,
+        options: opts,
+        priority: priority ?? Infinity,
+        resolve,
+        reject,
+      };
+      if (priority !== undefined) {
+        this.priorityQueue.enqueue(opts.cacheKey, priority);
+        this.jobByUrl.set(opts.cacheKey, job);
+      } else {
+        this.fetchQueue.push(job);
+      }
       this.drainFetchQueue();
     }).finally(() => {
       this.inFlight.delete(opts.cacheKey);
       this.inFlightRefs.delete(opts.cacheKey);
     });
-    this.inFlight.set(opts.cacheKey, promise);
+    this.inFlight.set(opts.cacheKey, {
+      promise,
+      filter: opts.filter,
+      mipmaps: opts.mipmaps,
+      job,
+    });
     return promise;
   }
 
@@ -1292,12 +1355,15 @@ export class TextureManager {
       if (cell.sw <= 0 || cell.sh <= 0 || cell.sw > tierSize || cell.sh > tierSize) {
         throw new Error(`Invalid tile dimensions (${cell.sw}x${cell.sh}) for tier ${tierIdx} (${tierSize}px)`);
       }
-      const layer = this.allocateLayer(tierIdx, useOverflow);
+      const { layer, reused } = this.allocateLayer(tierIdx, useOverflow);
       const state = this.tiers[tierIdx];
       const targetTex = useOverflow ? state.overflowTexture! : state.texture!;
+      const format = useOverflow ? 'rgba8unorm' : state.format;
       const gens = useOverflow ? state.overflowGenerations : state.generations;
       const slots = useOverflow ? state.overflowSlots : state.slots;
       const mips = useOverflow ? state.overflowMipCount : state.mipCount;
+
+      this.clearLayerIfPartialReuse(targetTex, format, tierSize, layer, reused, cell.sw, cell.sh);
 
       this.device.queue.copyExternalImageToTexture(
         { source: crop },
@@ -1329,6 +1395,7 @@ export class TextureManager {
         mipCount: mips,
         baseHandle: handle,
       };
+      this._stateSeq++;
       return {
         handle,
         tile: {
@@ -1589,39 +1656,31 @@ export class TextureManager {
     let uvRect: UvRect;
 
     try {
-      if (options.preserveAspect) {
+      if (options.preserveAspect || options.tierOverride === -1) {
         const orig = await createImageBitmap(blob);
-        const spec = computeBitmapTargetSpec(orig.width, orig.height, {
-          ...(options.tierOverride !== -1 ? { tier: options.tierOverride } : {}),
-          preserveAspect: true,
-        });
-        actualTier = spec.tier;
-        uploadedWidth = spec.width;
-        uploadedHeight = spec.height;
-        uvRect = spec.uvRect;
-        if (!spec.needsResize) {
-          bitmap = orig;
-        } else {
-          orig.close();
-          bitmap = await createImageBitmap(blob, {
-            resizeWidth: uploadedWidth,
-            resizeHeight: uploadedHeight,
-            resizeQuality: 'high',
+        try {
+          const spec = computeBitmapTargetSpec(orig.width, orig.height, {
+            ...(options.tierOverride !== -1 ? { tier: options.tierOverride } : {}),
+            preserveAspect: options.preserveAspect,
           });
+          actualTier = spec.tier;
+          uploadedWidth = spec.width;
+          uploadedHeight = spec.height;
+          uvRect = spec.uvRect;
+          if (!spec.needsResize) {
+            bitmap = orig;
+          } else {
+            orig.close();
+            bitmap = await createImageBitmap(blob, {
+              resizeWidth: uploadedWidth,
+              resizeHeight: uploadedHeight,
+              resizeQuality: 'high',
+            });
+          }
+        } catch (err) {
+          try { orig.close(); } catch {}
+          throw err;
         }
-      } else if (options.tierOverride === -1) {
-        const origBitmap = await createImageBitmap(blob);
-        actualTier = selectTier(origBitmap.width, origBitmap.height);
-        origBitmap.close();
-        const targetSize = TIER_SIZES[actualTier];
-        bitmap = await createImageBitmap(blob, {
-          resizeWidth: targetSize,
-          resizeHeight: targetSize,
-          resizeQuality: 'high',
-        });
-        uploadedWidth = targetSize;
-        uploadedHeight = targetSize;
-        uvRect = [0, 0, 1, 1];
       } else {
         actualTier = options.tierOverride;
         const targetSize = TIER_SIZES[actualTier];
@@ -1665,8 +1724,9 @@ export class TextureManager {
     }
 
     let layer: number;
+    let reused: boolean;
     try {
-      layer = this.allocateLayer(actualTier, isOverflow);
+      ({ layer, reused } = this.allocateLayer(actualTier, isOverflow));
     } catch (err) {
       bitmap.close();
       throw err;
@@ -1674,9 +1734,20 @@ export class TextureManager {
 
     const state = this.tiers[actualTier];
     const targetTexture = isOverflow ? state.overflowTexture! : state.texture!;
+    const format = isOverflow ? 'rgba8unorm' : state.format;
     const mips = isOverflow ? state.overflowMipCount : state.mipCount;
     const gens = isOverflow ? state.overflowGenerations : state.generations;
     const slots = isOverflow ? state.overflowSlots : state.slots;
+
+    this.clearLayerIfPartialReuse(
+      targetTexture,
+      format,
+      state.size,
+      layer,
+      reused,
+      bitmap.width,
+      bitmap.height,
+    );
 
     this.device.queue.copyExternalImageToTexture(
       { source: bitmap },
@@ -1710,6 +1781,7 @@ export class TextureManager {
     };
 
     this.cache.set(options.cacheKey, baseHandle);
+    this._stateSeq++;
     this.loaded++;
     this.onProgress?.(this.loaded, this.total);
     return packTextureIndex(actualTier, layer, isOverflow, options.filter === 'nearest', generation);
@@ -1734,7 +1806,16 @@ export class TextureManager {
       const transcoder = await BasisTranscoder.getInstance();
       const result = transcoder.transcode(new Uint8Array(arrayBuffer), target);
 
-      const layer = this.allocateLayer(actualTier, false);
+      const { layer, reused } = this.allocateLayer(actualTier, false);
+      this.clearLayerIfPartialReuse(
+        state.texture!,
+        state.format,
+        state.size,
+        layer,
+        reused,
+        result.width,
+        result.height,
+      );
       const bytesPerRow = BasisTranscoder.blockBytesPerRow(result.width, target);
       this.device.queue.writeTexture(
         { texture: state.texture!, origin: { x: 0, y: 0, z: layer } },
@@ -1760,6 +1841,7 @@ export class TextureManager {
         baseHandle,
       };
       this.cache.set(options.cacheKey, baseHandle);
+      this._stateSeq++;
       this.loaded++;
       this.onProgress?.(this.loaded, this.total);
       job.resolve(packTextureIndex(actualTier, layer, false, options.filter === 'nearest', generation));
@@ -1789,7 +1871,16 @@ export class TextureManager {
       );
     }
 
-    const layer = this.allocateLayer(actualTier, false);
+    const { layer, reused } = this.allocateLayer(actualTier, false);
+    this.clearLayerIfPartialReuse(
+      state.texture!,
+      state.format,
+      state.size,
+      layer,
+      reused,
+      container.pixelWidth,
+      container.pixelHeight,
+    );
     const target =
       this.compressedFormat === 'bc7-rgba-unorm' ? 'bc7' as const
         : this.compressedFormat === 'astc-4x4-unorm' ? 'astc' as const
@@ -1829,6 +1920,7 @@ export class TextureManager {
     };
 
     this.cache.set(options.cacheKey, baseHandle);
+    this._stateSeq++;
     this.loaded++;
     this.onProgress?.(this.loaded, this.total);
     job.resolve(packTextureIndex(actualTier, layer, false, options.filter === 'nearest', generation));
@@ -1863,6 +1955,7 @@ export class TextureManager {
 
 /** Snapshot TextureManager tier/utilization state for Mode A worker -> main sync. */
 export function snapshotTextureState(tm: TextureManager): RemoteTextureStateSnapshot {
+  const seq = (tm as { stateSeq?: number }).stateSeq;
   return {
     compressedFormat: tm.compressedFormat,
     textureTiers: {
@@ -1876,5 +1969,6 @@ export function snapshotTextureState(tm: TextureManager): RemoteTextureStateSnap
       })),
     },
     tierUtilization: tm.getTierUtilization(),
+    ...(typeof seq === 'number' ? { stateSeq: seq } : {}),
   };
 }

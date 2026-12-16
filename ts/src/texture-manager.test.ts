@@ -1140,3 +1140,163 @@ describe("TextureManager 2.0 (P7): nearest, generational freeList, unload/compac
     expect(tm.unloadTiledTexture(tiled)).toBe(true);
   });
 });
+
+describe("Task 20: TextureManager inFlight dedup options, freeList zeroing, and single-decode exact square", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  function createMipAndWriteTrackingDevice() {
+    const createdTextures: GPUTextureDescriptor[] = [];
+    const ops: Array<
+      | { kind: "write"; layer: number; width: number; height: number; data: Uint8Array }
+      | { kind: "copy"; layer: number; width: number; height: number }
+    > = [];
+    const device = {
+      createSampler: () => ({}),
+      createShaderModule: () => ({}),
+      createRenderPipeline: () => ({}),
+      createBindGroup: () => ({}),
+      createTexture: (d: GPUTextureDescriptor) => {
+        createdTextures.push(d);
+        return { desc: d, createView: () => ({}), destroy: () => {} };
+      },
+      queue: {
+        writeTexture: (dst: any, data: Uint8Array, _layout: any, size: any) => {
+          ops.push({
+            kind: "write",
+            layer: dst.origin?.z ?? 0,
+            width: size.width,
+            height: size.height,
+            data,
+          });
+        },
+        copyExternalImageToTexture: (_src: any, dst: any, size: any) => {
+          ops.push({
+            kind: "copy",
+            layer: dst.origin?.z ?? 0,
+            width: size.width,
+            height: size.height,
+          });
+        },
+        submit: () => {},
+      },
+      createCommandEncoder: () => ({
+        copyTextureToTexture: () => {},
+        beginRenderPass: () => ({ setPipeline() {}, setBindGroup() {}, draw() {}, end() {} }),
+        finish: () => ({}),
+      }),
+    } as unknown as GPUDevice;
+    return { device, createdTextures, ops };
+  }
+
+  it("inFlight dedup applies nearest bit and upgrades tier mipmaps when concurrent callers pass different options", async () => {
+    let resolveFetch!: (res: unknown) => void;
+    const fetchMock = vi.fn(
+      () => new Promise((resolve) => { resolveFetch = resolve; }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: 64, height: 64, close: () => {} })));
+
+    const { device, createdTextures } = createMipAndWriteTrackingDevice();
+    const tm = new TextureManager(device);
+
+    const pLinear = tm.loadTexture("a.png", { filter: "linear" });
+    const pNearestMips = tm.loadTexture("a.png", { filter: "nearest", mipmaps: true });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    resolveFetch({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) });
+    const [hLinear, hNearestMips] = await Promise.all([pLinear, pNearestMips]);
+
+    expect(unpackTextureIndex(hLinear).nearest).toBe(false);
+    expect(unpackTextureIndex(hNearestMips).nearest).toBe(true);
+    expect(unpackTextureIndex(hNearestMips).layer).toBe(unpackTextureIndex(hLinear).layer);
+
+    const info = tm.getTextureInfo(hNearestMips)!;
+    expect(info.mipCount).toBe(mipLevelCount(64));
+    expect(info.mipCount).toBeGreaterThan(1);
+    expect(createdTextures.some((d) => d.mipLevelCount === mipLevelCount(64))).toBe(true);
+
+    // Reverse order: nearest first, linear second -> linear handle must NOT inherit nearest bit
+    let resolveFetch2!: (res: unknown) => void;
+    fetchMock.mockImplementationOnce(() => new Promise((resolve) => { resolveFetch2 = resolve; }));
+    const pFirstNearest = tm.loadTexture("b.png", { filter: "nearest" });
+    const pSecondLinear = tm.loadTexture("b.png", { filter: "linear" });
+    resolveFetch2({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) });
+    const [hFirst, hSecond] = await Promise.all([pFirstNearest, pSecondLinear]);
+    expect(unpackTextureIndex(hFirst).nearest).toBe(true);
+    expect(unpackTextureIndex(hSecond).nearest).toBe(false);
+  });
+
+  it("clears recycled freeList layer texels with a cached tier zero buffer before partial preserveAspect upload", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) })));
+    let nextDims = { w: 64, h: 64 };
+    vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: nextDims.w, height: nextDims.h, close: () => {} })));
+
+    const { device, ops } = createMipAndWriteTrackingDevice();
+    const tm = new TextureManager(device);
+
+    const h1 = await tm.loadTexture("slot1.png");
+    const h2 = await tm.loadTexture("slot2.png");
+    expect(unpackTextureIndex(h1).layer).toBe(1);
+    expect(unpackTextureIndex(h2).layer).toBe(2);
+
+    // Unloading layer 1 while layer 2 stays active puts layer 1 onto freeList
+    expect(tm.unloadTexture(h1)).toBe(true);
+
+    // Unload-only shouldn't upload; clear recorded ops before partial reuse
+    ops.length = 0;
+    nextDims = { w: 40, h: 20 };
+    const hSmall = await tm.loadTexture("small.png", { preserveAspect: true });
+    expect(unpackTextureIndex(hSmall).layer).toBe(1);
+
+    const layer1Ops = ops.filter((o) => o.layer === 1);
+    expect(layer1Ops).toHaveLength(2);
+    expect(layer1Ops[0].kind).toBe("write");
+    expect(layer1Ops[1]).toEqual({ kind: "copy", layer: 1, width: 40, height: 20 });
+
+    const clearWrite = layer1Ops[0] as Extract<typeof ops[number], { kind: "write" }>;
+    expect(clearWrite.width).toBe(64);
+    expect(clearWrite.height).toBe(64);
+    expect(clearWrite.data.byteLength).toBe(64 * 64 * 4);
+    expect(clearWrite.data.every((b) => b === 0)).toBe(true);
+
+    // Unloading layer 1 and reusing it again must reuse the same cached zero buffer
+    expect(tm.unloadTexture(hSmall)).toBe(true);
+    ops.length = 0;
+    nextDims = { w: 24, h: 16 };
+    const hSmall2 = await tm.loadTexture("small2.png", { preserveAspect: true });
+    expect(unpackTextureIndex(hSmall2).layer).toBe(1);
+    const secondClear = ops.find((o) => o.kind === "write" && o.layer === 1) as Extract<typeof ops[number], { kind: "write" }>;
+    expect(secondClear.data).toBe(clearWrite.data);
+
+    // Full-tier upload into a recycled freeList slot overwrites all pixels and skips zeroing
+    expect(tm.unloadTexture(hSmall2)).toBe(true);
+    ops.length = 0;
+    nextDims = { w: 64, h: 64 };
+    const hFullAgain = await tm.loadTexture("full-again.png");
+    expect(ops.filter((o) => o.kind === "write" && o.layer === 1)).toHaveLength(0);
+
+    // Collapsing nextFreeLayer (unload both layer 2 and layer 1) still clears layer 1 on partial reuse
+    expect(tm.unloadTexture(h2)).toBe(true);
+    expect(tm.unloadTexture(hFullAgain)).toBe(true);
+    ops.length = 0;
+    nextDims = { w: 32, h: 16 };
+    const hCollapsedReuse = await tm.loadTexture("collapsed-partial.png", { preserveAspect: true });
+    expect(unpackTextureIndex(hCollapsedReuse).layer).toBe(1);
+    expect(ops.some((o) => o.kind === "write" && o.layer === 1 && o.data.every((b) => b === 0))).toBe(true);
+  });
+
+  it("skips redundant second createImageBitmap when PNG already matches target tier size (256x256)", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) })));
+    const createBitmapSpy = vi.fn(async () => ({ width: 256, height: 256, close: vi.fn() }));
+    vi.stubGlobal("createImageBitmap", createBitmapSpy);
+
+    const tm = new TextureManager(createMockDevice());
+    const h = await tm.loadTexture("exact-256.png");
+    expect(createBitmapSpy).toHaveBeenCalledTimes(1);
+    const info = tm.getTextureInfo(h)!;
+    expect(info.tier).toBe(2);
+    expect(info.width).toBe(256);
+    expect(info.height).toBe(256);
+    expect(info.uvRect).toEqual([0, 0, 1, 1]);
+  });
+});
