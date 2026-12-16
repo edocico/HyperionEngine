@@ -20,6 +20,8 @@ export type {
   PhysicsConfigOptions,
   ResolvedPhysicsConfig,
   WebGpuUnavailableReason,
+  RenderMode,
+  LoopConfigUpdate,
 } from './types';
 export { WebGpuUnavailableError, tonemapModeToIndex, FIXED_TIMESTEP } from './types';
 export type { BackpressureMode } from './backpressure';

@@ -312,6 +312,42 @@ pub extern "C" fn engine_tick_count(handle: u32) -> u64 {
     with_slot(handle, 0, |slot| slot.engine.tick_count())
 }
 
+/// Returns the current sub-step interpolation factor `[0.0, 1.0]`.
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_interpolation_alpha(handle: u32) -> f32 {
+    with_slot(handle, 1.0, |slot| slot.engine.interpolation_alpha())
+}
+
+/// Enable or disable render interpolation between fixed ticks (`0` = off, non-zero = on).
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_set_interpolation(handle: u32, enabled: u32) {
+    with_slot_mut(handle, (), |slot| slot.engine.set_interpolation(enabled != 0));
+}
+
+/// Configure fixed timestep in seconds (`> 0.0`) or `0.0` for variable-dt mode.
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_set_fixed_timestep(handle: u32, dt: f32) {
+    with_slot_mut(handle, (), |slot| slot.engine.set_fixed_timestep(dt));
+}
+
+/// Configure maximum fixed sub-steps executed per frame (`>= 1`).
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_set_max_sub_steps(handle: u32, max_steps: u32) {
+    with_slot_mut(handle, (), |slot| slot.engine.set_max_sub_steps(max_steps));
+}
+
+/// Configure simulation time scale (`>= 0.0`, `1.0` normal speed).
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_set_time_scale(handle: u32, scale: f32) {
+    with_slot_mut(handle, (), |slot| slot.engine.set_time_scale(scale));
+}
+
+/// Step the simulation synchronously by `ticks` fixed ticks.
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_step_ticks(handle: u32, ticks: u32) {
+    with_slot_mut(handle, (), |slot| slot.engine.step_ticks(ticks));
+}
+
 /// Pointer to the transforms buffer (16 f32 per entity, mat4x4).
 #[unsafe(no_mangle)]
 pub extern "C" fn engine_gpu_transforms_ptr(handle: u32) -> *const f32 {

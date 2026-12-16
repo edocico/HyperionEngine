@@ -20,7 +20,7 @@ describe('validateConfig', () => {
     expect(cfg.backpressure).toBe('retry-queue');
     expect(cfg.preferredMode).toBe('auto');
     expect(cfg.scatterThreshold).toBe(0.3);
-    expect('fixedTimestep' in cfg).toBe(false);
+    expect(cfg.fixedTimestep).toBe(FIXED_TIMESTEP);
     expect('textureStreaming' in cfg).toBe(false);
     expect('streamingBudgetBytesPerFrame' in cfg).toBe(false);
     expect(FIXED_TIMESTEP).toBe(PROTO_FIXED_TIMESTEP);
@@ -209,5 +209,41 @@ describe('spatialConfig option (Task 22)', () => {
       expect(() => validateConfig({ canvas, spatialConfig: { rolloff: bad } })).toThrow(/rolloff/);
       expect(() => validateConfig({ canvas, spatialConfig: { maxDistance: bad } })).toThrow(/maxDistance/);
     }
+  });
+});
+
+describe('C2.1 loop, timing & renderMode config options', () => {
+  const canvas = {} as HTMLCanvasElement;
+
+  it('applies C2.1 loop defaults and validates overrides', () => {
+    const def = validateConfig({ canvas });
+    expect(def.fixedTimestep).toBeCloseTo(1 / 60, 8);
+    expect(def.maxSubSteps).toBe(10);
+    expect(def.timeScale).toBe(1);
+    expect(def.interpolation).toBe(true);
+    expect(def.maxDeltaTime).toBe(0.1);
+    expect(def.renderMode).toBe('continuous');
+
+    const custom = validateConfig({
+      canvas,
+      fixedTimestep: 0,
+      maxSubSteps: 4,
+      timeScale: 0.5,
+      interpolation: false,
+      maxDeltaTime: 0.05,
+      renderMode: 'on-demand',
+    });
+    expect(custom.fixedTimestep).toBe(0);
+    expect(custom.maxSubSteps).toBe(4);
+    expect(custom.timeScale).toBe(0.5);
+    expect(custom.interpolation).toBe(false);
+    expect(custom.maxDeltaTime).toBe(0.05);
+    expect(custom.renderMode).toBe('on-demand');
+
+    expect(() => validateConfig({ canvas, timeScale: -1 })).toThrow(/timeScale/);
+    expect(() => validateConfig({ canvas, fixedTimestep: -0.01 })).toThrow(/fixedTimestep/);
+    expect(() => validateConfig({ canvas, maxSubSteps: 0 })).toThrow(/maxSubSteps/);
+    expect(() => validateConfig({ canvas, maxDeltaTime: 0 })).toThrow(/maxDeltaTime/);
+    expect(() => validateConfig({ canvas, renderMode: 'bogus' as never })).toThrow(/renderMode/);
   });
 });

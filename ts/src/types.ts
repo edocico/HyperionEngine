@@ -144,6 +144,17 @@ export class WebGpuUnavailableError extends Error {
   }
 }
 
+/** Frame execution scheduling mode for rendering. */
+export type RenderMode = 'continuous' | 'on-demand';
+
+/** Partial runtime loop/timing parameters forwarded to WASM/workers. */
+export interface LoopConfigUpdate {
+  readonly fixedTimestep?: number;
+  readonly maxSubSteps?: number;
+  readonly timeScale?: number;
+  readonly interpolation?: boolean;
+}
+
 /** Configuration for Hyperion.create(). */
 export interface HyperionConfig {
   canvas: HTMLCanvasElement;
@@ -165,6 +176,18 @@ export interface HyperionConfig {
   scatterThreshold?: number;
   /** Maximum unacknowledged worker ticks in flight in Modes A and B. Default 2. */
   maxInFlightTicks?: number;
+  /** Fixed simulation timestep in seconds (`0` enables variable-dt). Default `1/60`. */
+  fixedTimestep?: number;
+  /** Spiral-of-death cap: maximum fixed sub-steps executed per frame. Default `10`. */
+  maxSubSteps?: number;
+  /** Simulation time multiplier (`>= 0`). Default `1.0`. */
+  timeScale?: number;
+  /** Enable sub-tick render transform interpolation (`>60 Hz` smoothing). Default `true`. */
+  interpolation?: boolean;
+  /** Maximum frame delta time passed to the loop (clamps tab-switch spikes). Default `0.1`. */
+  maxDeltaTime?: number;
+  /** Render scheduling mode: `'continuous'` (RAF loop) or `'on-demand'` (explicit requestRender). Default `'continuous'`. */
+  renderMode?: RenderMode;
   /**
    * The physics world's scale and gravity. Default: y-up at one world unit
    * per meter, gravity (0, -9.81). `validateConfig` fills the defaults and
@@ -219,6 +242,12 @@ export interface ResolvedConfig {
   powerPreference?: GPUPowerPreference;
   scatterThreshold: number;
   maxInFlightTicks?: number;
+  fixedTimestep?: number;
+  maxSubSteps?: number;
+  timeScale?: number;
+  interpolation?: boolean;
+  maxDeltaTime?: number;
+  renderMode?: RenderMode;
   physicsConfig: ResolvedPhysicsConfig;
   physics: false | '2d';
   headless: boolean;
@@ -317,6 +346,30 @@ export function validateConfig(config: HyperionConfig): ResolvedConfig {
   if (!Number.isInteger(maxInFlightTicks) || maxInFlightTicks < 1) {
     throw new Error(`maxInFlightTicks must be a positive integer >= 1, got ${String(maxInFlightTicks)}`);
   }
+  const fixedTimestep = config.fixedTimestep ?? FIXED_TIMESTEP;
+  if (!Number.isFinite(fixedTimestep) || fixedTimestep < 0) {
+    throw new Error(`fixedTimestep must be a finite number >= 0, got ${String(fixedTimestep)}`);
+  }
+  const maxSubSteps = config.maxSubSteps ?? 10;
+  if (!Number.isInteger(maxSubSteps) || maxSubSteps < 1) {
+    throw new Error(`maxSubSteps must be a positive integer >= 1, got ${String(maxSubSteps)}`);
+  }
+  const timeScale = config.timeScale ?? 1.0;
+  if (!Number.isFinite(timeScale) || timeScale < 0) {
+    throw new Error(`timeScale must be a finite number >= 0, got ${String(timeScale)}`);
+  }
+  const interpolation = config.interpolation ?? true;
+  if (typeof interpolation !== 'boolean') {
+    throw new Error(`interpolation must be a boolean, got ${String(interpolation)}`);
+  }
+  const maxDeltaTime = config.maxDeltaTime ?? 0.1;
+  if (!Number.isFinite(maxDeltaTime) || maxDeltaTime <= 0) {
+    throw new Error(`maxDeltaTime must be a finite number > 0, got ${String(maxDeltaTime)}`);
+  }
+  const renderMode = config.renderMode ?? 'continuous';
+  if (renderMode !== 'continuous' && renderMode !== 'on-demand') {
+    throw new Error(`Invalid renderMode '${String(renderMode)}': expected 'continuous' or 'on-demand'`);
+  }
   const physics = config.physics === undefined ? false : config.physics;
   if (physics !== false && physics !== '2d') {
     throw new Error(`Invalid physics option '${String(physics)}': expected false or '2d'`);
@@ -350,6 +403,12 @@ export function validateConfig(config: HyperionConfig): ResolvedConfig {
     powerPreference,
     scatterThreshold,
     maxInFlightTicks,
+    fixedTimestep,
+    maxSubSteps,
+    timeScale,
+    interpolation,
+    maxDeltaTime,
+    renderMode,
     physicsConfig: resolvePhysicsConfig(config.physicsConfig),
     physics,
     headless,

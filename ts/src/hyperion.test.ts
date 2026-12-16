@@ -3297,4 +3297,108 @@ describe('Hyperion.compact() WASM + shadow wiring (Task 18)', () => {
     expect(bounds[0]).toBe(0);
     engine.destroy();
   });
+
+  it('C2.1: running/paused/stop, loop setters, step/stepTicks, renderMode and requestRender', () => {
+    const rafQueue = new Map<number, FrameRequestCallback>();
+    let nextRaf = 1;
+    vi.stubGlobal('requestAnimationFrame', vi.fn((cb: FrameRequestCallback) => {
+      const id = nextRaf++;
+      rafQueue.set(id, cb);
+      return id;
+    }));
+    vi.stubGlobal('cancelAnimationFrame', vi.fn((id: number) => {
+      rafQueue.delete(id);
+    }));
+
+    const setLoopConfig = vi.fn();
+    const stepTicks = vi.fn();
+    const setRenderMode = vi.fn();
+    const requestRender = vi.fn();
+    const setPaused = vi.fn();
+    const tick = vi.fn();
+    const bridge = mockBridge();
+    bridge.tick = tick;
+    (bridge as { setLoopConfig?: typeof setLoopConfig }).setLoopConfig = setLoopConfig;
+    (bridge as { stepTicks?: typeof stepTicks }).stepTicks = stepTicks;
+    (bridge as { setRenderMode?: typeof setRenderMode }).setRenderMode = setRenderMode;
+    (bridge as { requestRender?: typeof requestRender }).requestRender = requestRender;
+    (bridge as { setPaused?: typeof setPaused }).setPaused = setPaused;
+    (bridge as { interpolationAlpha?: number }).interpolationAlpha = 0.625;
+
+    const engine = Hyperion.fromParts(defaultConfig(), bridge, null);
+    expect(engine.running).toBe(false);
+    expect(engine.paused).toBe(false);
+    expect(engine.timeScale).toBe(1);
+    expect(engine.maxSubSteps).toBe(10);
+    expect(engine.interpolation).toBe(true);
+    expect(engine.interpolationAlpha).toBe(0.625);
+    expect(engine.renderMode).toBe('continuous');
+
+    // start() -> pause() -> stop() clears running & paused cleanly
+    engine.start();
+    expect(engine.running).toBe(true);
+    expect(engine.paused).toBe(false);
+    expect(rafQueue.size).toBe(1);
+
+    engine.pause();
+    expect(engine.running).toBe(true);
+    expect(engine.paused).toBe(true);
+    expect(rafQueue.size).toBe(0);
+
+    engine.stop();
+    expect(engine.running).toBe(false);
+    expect(engine.paused).toBe(false);
+    expect(setPaused).toHaveBeenLastCalledWith(true);
+
+    // Timing & interpolation property validation and forwarding
+    engine.timeScale = 0.5;
+    engine.fixedTimestep = 1 / 120;
+    engine.maxSubSteps = 4;
+    engine.interpolation = false;
+    expect(engine.timeScale).toBe(0.5);
+    expect(engine.fixedTimestep).toBeCloseTo(1 / 120, 6);
+    expect(engine.maxSubSteps).toBe(4);
+    expect(engine.interpolation).toBe(false);
+    expect(setLoopConfig).toHaveBeenCalledWith({ timeScale: 0.5 });
+    expect(setLoopConfig).toHaveBeenCalledWith({ fixedTimestep: 1 / 120 });
+    expect(setLoopConfig).toHaveBeenCalledWith({ maxSubSteps: 4 });
+    expect(setLoopConfig).toHaveBeenCalledWith({ interpolation: false });
+
+    expect(() => { engine.timeScale = -1; }).toThrow(RangeError);
+    expect(() => { engine.fixedTimestep = Number.NaN; }).toThrow(RangeError);
+    expect(() => { engine.maxSubSteps = 0; }).toThrow(RangeError);
+    expect(() => { engine.step(-0.1); }).toThrow(RangeError);
+    expect(() => { engine.stepTicks(1.5); }).toThrow(RangeError);
+
+    // step() & stepTicks() run hooks synchronously without scheduling RAF
+    const phases: string[] = [];
+    engine.addHook('preTick', () => phases.push('pre'));
+    engine.addHook('postTick', () => phases.push('post'));
+    engine.step(0.02);
+    expect(tick).toHaveBeenCalledWith(0.02);
+    expect(phases).toEqual(['pre', 'post']);
+
+    phases.length = 0;
+    engine.stepTicks(5);
+    expect(stepTicks).toHaveBeenCalledWith(5);
+    expect(phases).toEqual(['pre', 'post']);
+
+    // on-demand renderMode + requestRender forwards to loop & bridge
+    engine.renderMode = 'on-demand';
+    expect(engine.renderMode).toBe('on-demand');
+    expect(setRenderMode).toHaveBeenCalledWith('on-demand');
+
+    engine.start();
+    const initialCb = Array.from(rafQueue.values())[0];
+    rafQueue.clear();
+    initialCb(16);
+    // In on-demand mode, frame does NOT self-rearm
+    expect(rafQueue.size).toBe(0);
+
+    engine.requestRender();
+    expect(requestRender).toHaveBeenCalledTimes(1);
+    expect(rafQueue.size).toBe(1);
+
+    engine.destroy();
+  });
 });

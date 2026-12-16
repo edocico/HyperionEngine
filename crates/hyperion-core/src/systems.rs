@@ -21,6 +21,7 @@ pub fn velocity_system(store: &mut HyperionStore, dt: f32) {
         if !store.has_velocity(s) || !store.is_active(s) || store.is_physics_controlled(s) {
             continue;
         }
+        store.record_prev_before_move(s);
         let v = store.velocity[s];
         store.pos[s][0] += v[0] * dt;
         store.pos[s][1] += v[1] * dt;
@@ -31,33 +32,67 @@ pub fn velocity_system(store: &mut HyperionStore, dt: f32) {
     }
 }
 
-/// Compute local column-major 4x4 matrix of slot `s` from its store columns.
+/// Shortest-arc delta between two radian angles wrapped to `[-PI, PI]`.
 #[inline]
-pub fn local_matrix_of(store: &HyperionStore, s: usize) -> [f32; 16] {
+fn wrap_angle_pi(delta: f32) -> f32 {
+    use std::f32::consts::{PI, TAU};
+    let mut d = (delta + PI).rem_euclid(TAU) - PI;
+    if d < -PI {
+        d += TAU;
+    }
+    d
+}
+
+/// Compute local column-major 4x4 matrix of slot `s` blended with `alpha` in `[0, 1]`.
+#[inline]
+pub fn local_matrix_of_interpolated(store: &HyperionStore, s: usize, alpha: f32) -> [f32; 16] {
+    let interp = alpha < 1.0 && store.is_interpolating(s);
     if store.is_2d(s) {
-        let p = store.pos[s];
-        let angle = store.rot[s][0];
-        let sc = store.scale[s];
+        let curr_p = store.pos[s];
+        let curr_a = store.rot[s][0];
+        let curr_sc = store.scale[s];
+        let (px, py, angle, sx, sy) = if interp {
+            let prev_p = store.prev_pos[s];
+            let prev_a = store.prev_rot[s][0];
+            let prev_sc = store.prev_scale[s];
+            let da = wrap_angle_pi(curr_a - prev_a);
+            (
+                prev_p[0] + (curr_p[0] - prev_p[0]) * alpha,
+                prev_p[1] + (curr_p[1] - prev_p[1]) * alpha,
+                prev_a + da * alpha,
+                prev_sc[0] + (curr_sc[0] - prev_sc[0]) * alpha,
+                prev_sc[1] + (curr_sc[1] - prev_sc[1]) * alpha,
+            )
+        } else {
+            (curr_p[0], curr_p[1], curr_a, curr_sc[0], curr_sc[1])
+        };
         let (sin, cos) = angle.sin_cos();
-        let z = if store.has_depth(s) { 0.0 - p[2] } else { 0.0 };
+        let z = if store.has_depth(s) { 0.0 - curr_p[2] } else { 0.0 };
         [
-            sc[0] * cos,
-            sc[0] * sin,
+            sx * cos,
+            sx * sin,
             0.0,
             0.0,
-            -sc[1] * sin,
-            sc[1] * cos,
+            -sy * sin,
+            sy * cos,
             0.0,
             0.0,
             0.0,
             0.0,
             1.0,
             0.0,
-            p[0],
-            p[1],
+            px,
+            py,
             z,
             1.0,
         ]
+    } else if interp {
+        let p = Vec3::from_array(store.prev_pos[s]).lerp(Vec3::from_array(store.pos[s]), alpha);
+        let r0 = Quat::from_array(store.prev_rot[s]).normalize();
+        let r1 = Quat::from_array(store.rot[s]).normalize();
+        let r = r0.slerp(r1, alpha);
+        let sc = Vec3::from_array(store.prev_scale[s]).lerp(Vec3::from_array(store.scale[s]), alpha);
+        Mat4::from_scale_rotation_translation(sc, r, p).to_cols_array()
     } else {
         let p = Vec3::from_array(store.pos[s]);
         let r = Quat::from_array(store.rot[s]);
@@ -66,10 +101,15 @@ pub fn local_matrix_of(store: &HyperionStore, s: usize) -> [f32; 16] {
     }
 }
 
-/// Recompute world `gpu_transforms` and `gpu_bounds[0..3]` for every dirty
-/// entity and its active non-physics descendants without per-frame heap
-/// allocations or `HashMap` lookups.
-pub fn transform_and_propagate(store: &mut HyperionStore) {
+/// Compute local column-major 4x4 matrix of slot `s` from its store columns.
+#[inline]
+pub fn local_matrix_of(store: &HyperionStore, s: usize) -> [f32; 16] {
+    local_matrix_of_interpolated(store, s, 1.0)
+}
+
+/// Recompute world `gpu_transforms` and `gpu_bounds[0..3]` using render interpolation `alpha`.
+pub fn transform_and_propagate_with_alpha(store: &mut HyperionStore, alpha: f32) {
+    let alpha = alpha.clamp(0.0, 1.0);
     let len = store.len();
     if len == 0 || store.dirty_tracker.transform_dirty_count() == 0 {
         return;
@@ -90,7 +130,7 @@ pub fn transform_and_propagate(store: &mut HyperionStore) {
             if !store.is_active(s) {
                 continue;
             }
-            let mat = local_matrix_of(store, s);
+            let mat = local_matrix_of_interpolated(store, s, alpha);
             store.set_model_matrix(s, &mat);
         }
         return;
@@ -121,7 +161,7 @@ pub fn transform_and_propagate(store: &mut HyperionStore) {
             continue;
         }
         if store.parent_ext[s] == NO_LINK || store.is_physics_controlled(s) {
-            let mat = local_matrix_of(store, s);
+            let mat = local_matrix_of_interpolated(store, s, alpha);
             store.set_model_matrix(s, &mat);
             if store.first_child_ext[s] != NO_LINK {
                 store.hier_roots.push((s as u32, 0));
@@ -170,7 +210,7 @@ pub fn transform_and_propagate(store: &mut HyperionStore) {
             continue;
         }
         if broken {
-            let mat = local_matrix_of(store, s);
+            let mat = local_matrix_of_interpolated(store, s, alpha);
             store.set_model_matrix(s, &mat);
             continue;
         }
@@ -179,7 +219,7 @@ pub fn transform_and_propagate(store: &mut HyperionStore) {
             .slot_of(store.parent_ext[s])
             .expect("validated parent slot");
         let parent_mat = Mat4::from_cols_array(store.model_matrix(parent_slot));
-        let local_mat = Mat4::from_cols_array(&local_matrix_of(store, s));
+        let local_mat = Mat4::from_cols_array(&local_matrix_of_interpolated(store, s, alpha));
         let world_mat = (parent_mat * local_mat).to_cols_array();
         store.set_model_matrix(s, &world_mat);
         if store.first_child_ext[s] != NO_LINK && depth < MAX_HIERARCHY_DEPTH {
@@ -208,7 +248,7 @@ pub fn transform_and_propagate(store: &mut HyperionStore) {
             if !store.is_active(cs) || store.is_physics_controlled(cs) {
                 continue;
             }
-            let local_mat = Mat4::from_cols_array(&local_matrix_of(store, cs));
+            let local_mat = Mat4::from_cols_array(&local_matrix_of_interpolated(store, cs, alpha));
             let world_mat = (parent_mat * local_mat).to_cols_array();
             store.set_model_matrix(cs, &world_mat);
             store.dirty_tracker.mark_transform_dirty(cs);
@@ -217,6 +257,11 @@ pub fn transform_and_propagate(store: &mut HyperionStore) {
             }
         }
     }
+}
+
+/// Recompute world `gpu_transforms` and `gpu_bounds[0..3]` at `alpha = 1.0`.
+pub fn transform_and_propagate(store: &mut HyperionStore) {
+    transform_and_propagate_with_alpha(store, 1.0);
 }
 
 /// Recompute `gpu_bounds[slot * 4 + 3]` in a single dirty-driven pass for all

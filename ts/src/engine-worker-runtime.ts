@@ -5,7 +5,7 @@ const EMPTY_TRANSFER: Transferable[] = [];
 const HAS_SHARED_ARRAY_BUFFER = typeof SharedArrayBuffer !== 'undefined';
 import { MAX_GPU_ENTITIES } from './protocol.generated';
 import { SharedRenderStateWriter } from './shared-render-state';
-import type { ResolvedPhysicsConfig } from './types';
+import type { LoopConfigUpdate, ResolvedPhysicsConfig } from './types';
 import {
   BUILD_META,
   EMPTY_WASM_FEATURES,
@@ -49,6 +49,7 @@ export type EngineWorkerInMessage =
       readonly sharedStateSab?: SharedArrayBuffer;
       readonly sharedStateCapacity?: number;
       readonly maxEntities?: number;
+      readonly loopConfig?: LoopConfigUpdate;
     }
   | {
       readonly type: 'recycle';
@@ -57,6 +58,16 @@ export type EngineWorkerInMessage =
   | {
       readonly type: 'tick';
       readonly dt: number;
+      readonly seq?: number;
+      readonly head?: number;
+    }
+  | {
+      readonly type: 'loop-config';
+      readonly config: LoopConfigUpdate;
+    }
+  | {
+      readonly type: 'step-ticks';
+      readonly ticks: number;
       readonly seq?: number;
       readonly head?: number;
     }
@@ -96,6 +107,7 @@ export type EngineWorkerOutMessage =
       readonly dt: number;
       readonly seq?: number;
       readonly tickCount: number;
+      readonly interpolationAlpha?: number;
       readonly wasmHeapBytes?: number;
       readonly entityMapCapacity?: number;
       readonly rejectedCommands?: number;
@@ -158,6 +170,117 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
   let sharedWriter: SharedRenderStateWriter | null = null;
   let queue: Promise<void> = Promise.resolve();
 
+  function applyLoopConfig(instance: PhysicsWasmEngine, cfg?: LoopConfigUpdate): void {
+    if (!cfg) return;
+    if (cfg.fixedTimestep !== undefined) instance.engine_set_fixed_timestep?.(cfg.fixedTimestep);
+    if (cfg.maxSubSteps !== undefined) instance.engine_set_max_sub_steps?.(cfg.maxSubSteps);
+    if (cfg.timeScale !== undefined) instance.engine_set_time_scale?.(cfg.timeScale);
+    if (cfg.interpolation !== undefined) instance.engine_set_interpolation?.(cfg.interpolation ? 1 : 0);
+  }
+
+  function emitTickOutputs(dt: number, seq: number | undefined): void {
+    if (!wasm || !commandHeader) return;
+    if (commandBufferShared) {
+      Atomics.add(commandHeader, HEARTBEAT_W1_OFFSET, 1);
+    } else {
+      commandHeader[HEARTBEAT_W1_OFFSET] = (commandHeader[HEARTBEAT_W1_OFFSET] + 1) | 0;
+    }
+
+    const tickCount = Number(wasm.engine_tick_count());
+    const interpolationAlpha = typeof wasm.engine_interpolation_alpha === 'function'
+      ? wasm.engine_interpolation_alpha()
+      : 1;
+    const { renderState, transfer } = captureRenderState(
+      wasm,
+      bufferPool,
+      deltaTracker,
+      scatterThreshold,
+    );
+
+    let physics: PhysicsFrame | undefined;
+    let mainTransfer: Transferable[] = EMPTY_TRANSFER;
+    if (features.physics2d) {
+      const captured = capturePhysicsFrame(wasm as unknown as PhysicsWireWasm);
+      if (!isPhysicsFrameEmpty(captured)) {
+        physics = captured;
+        mainTransfer = physicsFrameTransferables(captured);
+      }
+    }
+
+    const entityMapCapacity = typeof wasm.engine_entity_map_capacity === 'function'
+      ? (wasm.engine_entity_map_capacity() >>> 0)
+      : undefined;
+    const rejectedCommands = typeof wasm.engine_rejected_command_count === 'function'
+      ? (wasm.engine_rejected_command_count() >>> 0)
+      : undefined;
+    const droppedCommandBytes = typeof wasm.engine_dropped_command_bytes === 'function'
+      ? (wasm.engine_dropped_command_bytes() >>> 0)
+      : undefined;
+
+    if (renderPort) {
+      let dbgCopy: ArrayBuffer | undefined;
+      let dbgLen = 0;
+      if (renderState.physicsDebugLines && renderState.physicsDebugLinesLen) {
+        dbgLen = renderState.physicsDebugLinesLen;
+        const copy = new Float32Array(dbgLen);
+        copy.set(new Float32Array(renderState.physicsDebugLines, 0, dbgLen));
+        dbgCopy = copy.buffer;
+        if (mainTransfer === EMPTY_TRANSFER) {
+          mainTransfer = [dbgCopy];
+        } else {
+          mainTransfer.push(dbgCopy);
+        }
+      }
+      const resized = sharedWriter?.writeFromWasm(
+        wasm,
+        renderState.kind ?? 'full',
+        tickCount,
+      ) ?? null;
+
+      renderState.tickCount = tickCount;
+      renderState.tickSeq = seq;
+      renderPort.postMessage({ renderState }, transfer);
+
+      deps.post(
+        {
+          type: 'tick-done',
+          dt,
+          seq,
+          tickCount,
+          interpolationAlpha,
+          wasmHeapBytes: wasm.memory.buffer.byteLength,
+          ...(entityMapCapacity !== undefined ? { entityMapCapacity } : {}),
+          ...(rejectedCommands !== undefined ? { rejectedCommands } : {}),
+          ...(droppedCommandBytes !== undefined ? { droppedCommandBytes } : {}),
+          ...(physics ? { physics } : {}),
+          ...(resized ? { sharedStateSab: resized.resizedSab, sharedStateCapacity: resized.capacity } : {}),
+          ...(dbgCopy ? { physicsDebugLines: dbgCopy, physicsDebugLinesLen: dbgLen } : {}),
+        },
+        mainTransfer,
+      );
+    } else {
+      const allTransfer = mainTransfer.length === 0
+        ? (transfer.length === 0 ? EMPTY_TRANSFER : transfer)
+        : (transfer.length === 0 ? mainTransfer : [...transfer, ...mainTransfer]);
+      deps.post(
+        {
+          type: 'tick-done',
+          dt,
+          seq,
+          tickCount,
+          interpolationAlpha,
+          wasmHeapBytes: wasm.memory.buffer.byteLength,
+          ...(entityMapCapacity !== undefined ? { entityMapCapacity } : {}),
+          ...(rejectedCommands !== undefined ? { rejectedCommands } : {}),
+          ...(droppedCommandBytes !== undefined ? { droppedCommandBytes } : {}),
+          renderState,
+          ...(physics ? { physics } : {}),
+        },
+        allTransfer,
+      );
+    }
+  }
+
   const handleMessage = async (msg: EngineWorkerInMessage): Promise<void> => {
       switch (msg.type) {
         case 'init': {
@@ -178,6 +301,7 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
             const instance = glue as unknown as PhysicsWasmEngine;
 
             instance.engine_init();
+            applyLoopConfig(instance, msg.loopConfig);
             if (detected.physics2d && msg.physicsConfig) {
               const { gravity, unitsPerMeter } = msg.physicsConfig;
               const ok = instance.engine_physics_configure?.(gravity.x, gravity.y, unitsPerMeter);
@@ -288,6 +412,26 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
           break;
         }
 
+        case 'loop-config': {
+          if (wasm) applyLoopConfig(wasm, msg.config);
+          return;
+        }
+
+        case 'step-ticks': {
+          if (!wasm || !commandBuffer || !ringReader || !commandHeader) return;
+          try {
+            const { bytes } = ringReader.extractUnread(msg.head);
+            if (bytes.length > 0) {
+              wasm.engine_push_commands(bytes);
+            }
+            wasm.engine_step_ticks?.(msg.ticks);
+            emitTickOutputs(0, msg.seq);
+          } catch (e) {
+            deps.post({ type: 'error', error: e instanceof Error ? e.message : String(e) });
+          }
+          break;
+        }
+
         case 'tick': {
           if (!wasm || !commandBuffer || !ringReader || !commandHeader) return;
           try {
@@ -296,107 +440,7 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
               wasm.engine_push_commands(bytes);
             }
             wasm.engine_update(msg.dt);
-
-            // Increment heartbeat for supervisor monitoring
-            if (commandBufferShared) {
-              Atomics.add(commandHeader, HEARTBEAT_W1_OFFSET, 1);
-            } else {
-              commandHeader[HEARTBEAT_W1_OFFSET] = (commandHeader[HEARTBEAT_W1_OFFSET] + 1) | 0;
-            }
-
-            const tickCount = Number(wasm.engine_tick_count());
-            // One message per tick, empty world included (its renderState carries
-            // no arrays and transfers nothing): see worker-render-state.ts.
-            const { renderState, transfer } = captureRenderState(
-              wasm,
-              bufferPool,
-              deltaTracker,
-              scatterThreshold,
-            );
-
-            let physics: PhysicsFrame | undefined;
-            let mainTransfer: Transferable[] = EMPTY_TRANSFER;
-            if (features.physics2d) {
-              const captured = capturePhysicsFrame(wasm as unknown as PhysicsWireWasm);
-              if (!isPhysicsFrameEmpty(captured)) {
-                physics = captured;
-                mainTransfer = physicsFrameTransferables(captured);
-              }
-            }
-
-            const entityMapCapacity = typeof wasm.engine_entity_map_capacity === 'function'
-              ? (wasm.engine_entity_map_capacity() >>> 0)
-              : undefined;
-            const rejectedCommands = typeof wasm.engine_rejected_command_count === 'function'
-              ? (wasm.engine_rejected_command_count() >>> 0)
-              : undefined;
-            const droppedCommandBytes = typeof wasm.engine_dropped_command_bytes === 'function'
-              ? (wasm.engine_dropped_command_bytes() >>> 0)
-              : undefined;
-
-            if (renderPort) {
-              // Mode A direct transport (P8b): ship WorkerRenderState directly to
-              // Render Worker over MessageChannel and publish Main Thread's view
-              // via double-buffered SharedRenderState SAB (zero Main Thread copy).
-              let dbgCopy: ArrayBuffer | undefined;
-              let dbgLen = 0;
-              if (renderState.physicsDebugLines && renderState.physicsDebugLinesLen) {
-                dbgLen = renderState.physicsDebugLinesLen;
-                const copy = new Float32Array(dbgLen);
-                copy.set(new Float32Array(renderState.physicsDebugLines, 0, dbgLen));
-                dbgCopy = copy.buffer;
-                if (mainTransfer === EMPTY_TRANSFER) {
-                  mainTransfer = [dbgCopy];
-                } else {
-                  mainTransfer.push(dbgCopy);
-                }
-              }
-              const resized = sharedWriter?.writeFromWasm(
-                wasm,
-                renderState.kind ?? 'full',
-                tickCount,
-              ) ?? null;
-
-              renderState.tickCount = tickCount;
-              renderState.tickSeq = msg.seq;
-              renderPort.postMessage({ renderState }, transfer);
-
-              deps.post(
-                {
-                  type: 'tick-done',
-                  dt: msg.dt,
-                  seq: msg.seq,
-                  tickCount,
-                  wasmHeapBytes: wasm.memory.buffer.byteLength,
-                  ...(entityMapCapacity !== undefined ? { entityMapCapacity } : {}),
-                  ...(rejectedCommands !== undefined ? { rejectedCommands } : {}),
-                  ...(droppedCommandBytes !== undefined ? { droppedCommandBytes } : {}),
-                  ...(physics ? { physics } : {}),
-                  ...(resized ? { sharedStateSab: resized.resizedSab, sharedStateCapacity: resized.capacity } : {}),
-                  ...(dbgCopy ? { physicsDebugLines: dbgCopy, physicsDebugLinesLen: dbgLen } : {}),
-                },
-                mainTransfer,
-              );
-            } else {
-              const allTransfer = mainTransfer.length === 0
-                ? (transfer.length === 0 ? EMPTY_TRANSFER : transfer)
-                : (transfer.length === 0 ? mainTransfer : [...transfer, ...mainTransfer]);
-              deps.post(
-                {
-                  type: 'tick-done',
-                  dt: msg.dt,
-                  seq: msg.seq,
-                  tickCount,
-                  wasmHeapBytes: wasm.memory.buffer.byteLength,
-                  ...(entityMapCapacity !== undefined ? { entityMapCapacity } : {}),
-                  ...(rejectedCommands !== undefined ? { rejectedCommands } : {}),
-                  ...(droppedCommandBytes !== undefined ? { droppedCommandBytes } : {}),
-                  renderState,
-                  ...(physics ? { physics } : {}),
-                },
-                allTransfer,
-              );
-            }
+            emitTickOutputs(msg.dt, msg.seq);
           } catch (e) {
             deps.post({ type: 'error', error: e instanceof Error ? e.message : String(e) });
           }

@@ -30,6 +30,7 @@ import type {
   ResolvedConfig, HyperionConfig, TextureHandle, HyperionStats, MemoryStats,
   CompactOptions, SpawnOptions, LoadTextureOptions, TextureInfo,
   TiledTexture, StandaloneTexture, KTX2Variants, PostProcessingOptions,
+  RenderMode,
 } from './types';
 import { WebGpuUnavailableError, validateConfig, spawnIs2D, FIXED_TIMESTEP } from './types';
 import { EntityIdAllocator, type IdOwner } from './entity-id-allocator';
@@ -138,6 +139,10 @@ export class Hyperion implements Disposable {
   private lastImmediateVersion = -1;
   private lastRejectedCommands = 0;
   private lastDroppedCommandBytes = 0;
+  private _timeScale: number;
+  private _fixedTimestep: number;
+  private _maxSubSteps: number;
+  private _interpolation: boolean;
 
   private constructor(
     config: ResolvedConfig,
@@ -213,7 +218,14 @@ export class Hyperion implements Disposable {
       ? new SelectionManager(config.maxEntities, (op, id) => bridge.setSelection!(op, id))
       : null;
     this.prefabRegistry = new PrefabRegistry(this);
-    this.loop = new GameLoop((dt) => this.tick(dt), config.onError);
+    this._timeScale = config.timeScale ?? 1;
+    this._fixedTimestep = config.fixedTimestep ?? FIXED_TIMESTEP;
+    this._maxSubSteps = config.maxSubSteps ?? 10;
+    this._interpolation = config.interpolation ?? true;
+    this.loop = new GameLoop((dt) => this.tick(dt), config.onError, {
+      maxDeltaTime: config.maxDeltaTime,
+      renderMode: config.renderMode,
+    });
   }
 
   /** Logical canvas pixel dimensions `[width, height]` preserved across Mode A OffscreenCanvas transfer. */
@@ -276,6 +288,13 @@ export class Hyperion implements Disposable {
       scatterThreshold: config.scatterThreshold,
       maxInFlightTicks: config.maxInFlightTicks,
       maxEntities: config.maxEntities,
+      loopConfig: {
+        fixedTimestep: config.fixedTimestep,
+        maxSubSteps: config.maxSubSteps,
+        timeScale: config.timeScale,
+        interpolation: config.interpolation,
+      },
+      renderMode: config.renderMode,
     };
 
     let bridge: EngineBridge | null = null;
@@ -944,12 +963,139 @@ export class Hyperion implements Disposable {
     return results;
   }
 
+  /** Whether the game loop is currently started (`start()` called without `stop()`). */
+  get running(): boolean {
+    return this.loop.running;
+  }
+
+  /** Whether the game loop is currently paused. */
+  get paused(): boolean {
+    return this.loop.paused;
+  }
+
+  /** Simulation time multiplier (`>= 0`, `1` = normal speed, `0` = frozen simulation). */
+  get timeScale(): number {
+    return this._timeScale;
+  }
+
+  set timeScale(value: number) {
+    this.checkDestroyed();
+    if (!Number.isFinite(value) || value < 0) {
+      throw new RangeError(`Hyperion.timeScale must be finite >= 0, got ${String(value)}`);
+    }
+    this._timeScale = value;
+    this.bridge.setLoopConfig?.({ timeScale: value });
+  }
+
+  /** Fixed simulation timestep in seconds (`> 0`), or `0` for variable-dt mode. */
+  get fixedTimestep(): number {
+    return this._fixedTimestep;
+  }
+
+  set fixedTimestep(value: number) {
+    this.checkDestroyed();
+    if (!Number.isFinite(value) || value < 0) {
+      throw new RangeError(`Hyperion.fixedTimestep must be finite >= 0, got ${String(value)}`);
+    }
+    this._fixedTimestep = value;
+    this.bridge.setLoopConfig?.({ fixedTimestep: value });
+  }
+
+  /** Maximum fixed sub-steps executed per frame (spiral-of-death cap, integer `>= 1`). */
+  get maxSubSteps(): number {
+    return this._maxSubSteps;
+  }
+
+  set maxSubSteps(value: number) {
+    this.checkDestroyed();
+    if (!Number.isInteger(value) || value < 1) {
+      throw new RangeError(`Hyperion.maxSubSteps must be an integer >= 1, got ${String(value)}`);
+    }
+    this._maxSubSteps = value;
+    this.bridge.setLoopConfig?.({ maxSubSteps: value });
+  }
+
+  /** Whether sub-step render transform interpolation between fixed ticks is enabled. */
+  get interpolation(): boolean {
+    return this._interpolation;
+  }
+
+  set interpolation(enabled: boolean) {
+    this.checkDestroyed();
+    this._interpolation = Boolean(enabled);
+    this.bridge.setLoopConfig?.({ interpolation: this._interpolation });
+  }
+
+  /** Latest sub-step interpolation factor `[0, 1]` produced by the simulation engine. */
+  get interpolationAlpha(): number {
+    return this.bridge.interpolationAlpha ?? 1;
+  }
+
+  /** Scheduling mode: `'continuous'` (RAF loop) or `'on-demand'` (explicit `requestRender`). */
+  get renderMode(): RenderMode {
+    return this.loop.renderMode;
+  }
+
+  set renderMode(mode: RenderMode) {
+    this.checkDestroyed();
+    if (mode !== 'continuous' && mode !== 'on-demand') {
+      throw new RangeError(`Hyperion.renderMode must be 'continuous' or 'on-demand', got ${String(mode)}`);
+    }
+    this.loop.setRenderMode(mode);
+    this.bridge.setRenderMode?.(mode);
+  }
+
   /** Start the game loop (requestAnimationFrame). */
   start(): void {
     this.checkDestroyed();
     const wasRunning = this.loop.running;
     this.loop.start();
     if (!wasRunning) this.bridge.setPaused?.(false);
+  }
+
+  /** Stop the game loop and cancel any scheduled frame. */
+  stop(): void {
+    this.loop.stop();
+    this.inputManager.resetFrame();
+    void this.audioManager.suspend();
+    if (!this.destroyed) this.bridge.setPaused?.(true);
+  }
+
+  /** Request a single rendered frame when running in `'on-demand'` renderMode. */
+  requestRender(): void {
+    this.checkDestroyed();
+    this.loop.requestFrame();
+    this.bridge.requestRender?.();
+  }
+
+  /** Advance simulation + hooks + render synchronously by `dt` seconds without RAF. */
+  step(dt: number): void {
+    this.checkDestroyed();
+    if (!Number.isFinite(dt) || dt < 0) {
+      throw new RangeError(`Hyperion.step(dt) must be finite >= 0, got ${String(dt)}`);
+    }
+    this.loop.stepOnce(dt);
+  }
+
+  /** Advance simulation synchronously by an exact integer number of fixed ticks. */
+  stepTicks(ticks: number): void {
+    this.checkDestroyed();
+    if (!Number.isInteger(ticks) || ticks < 0) {
+      throw new RangeError(`Hyperion.stepTicks(ticks) must be an integer >= 0, got ${String(ticks)}`);
+    }
+    const tickDt = this._fixedTimestep > 0 ? this._fixedTimestep : FIXED_TIMESTEP;
+    const totalDt = ticks * tickDt;
+    this.loop.stepWith(totalDt, () => {
+      this.runTickStep(0, () => {
+        if (this.bridge.stepTicks) {
+          this.bridge.stepTicks(ticks);
+        } else {
+          for (let i = 0; i < ticks; i++) {
+            this.bridge.tick(tickDt);
+          }
+        }
+      });
+    });
   }
 
   /** Pause the game loop (stops scheduling frames and skips ticks until resumed). */
@@ -1001,6 +1147,8 @@ export class Hyperion implements Disposable {
     // Mode B/C skips ticks while paused; repaint immediately so the resized swapchain is not stale.
     if (this.renderer && this.loop.paused && this.bridge.latestRenderState) {
       this.renderFrame(this.bridge.latestRenderState, 0);
+    } else if (this.renderer && this.loop.running && !this.loop.paused && this.loop.renderMode === 'on-demand') {
+      this.loop.requestFrame();
     }
   }
 
@@ -1284,6 +1432,10 @@ export class Hyperion implements Disposable {
 
   /** Per-frame tick: advance the ECS then render if state is available. */
   private tick(dt: number): void {
+    this.runTickStep(dt, () => this.bridge.tick(dt));
+  }
+
+  private runTickStep(dt: number, advanceBridge: () => void): void {
     // Send camera position to WASM before tick so it can extrapolate during simulation
     if (this.audioManager.autoFollowCamera) {
       this.bridge.commandBuffer.setListenerPosition(this.cameraApi.x, this.cameraApi.y, 0);
@@ -1295,7 +1447,7 @@ export class Hyperion implements Disposable {
       if (this.destroyed) return;
     }
 
-    this.bridge.tick(dt);
+    advanceBridge();
     if (this.destroyed) return;
     this.checkCommandRejectionCounters();
 

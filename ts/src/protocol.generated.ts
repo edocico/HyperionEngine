@@ -358,6 +358,12 @@ export interface OptionalCoreWasmExports {
   engine_clear_panic?(): void;
   engine_dropped_command_bytes?(): number;
   engine_rejected_command_count?(): number;
+  engine_interpolation_alpha?(): number;
+  engine_set_interpolation?(enabled: number): void;
+  engine_set_fixed_timestep?(dt: number): void;
+  engine_set_max_sub_steps?(maxSteps: number): void;
+  engine_set_time_scale?(scale: number): void;
+  engine_step_ticks?(ticks: number): void;
   engine_gpu_transparent_count?(): number;
   engine_gpu_entity_ids_generation?(): number;
   engine_gpu_light_slots_ptr?(): number;
@@ -485,6 +491,8 @@ export const RENDER_WORKER_COMMANDS = [
   'debug-probe-sort',
   'set-debug-overlay',
   'set-paused',
+  'set-render-mode',
+  'request-render',
   'shutdown',
 ] as const;
 export type RenderWorkerCommandType = (typeof RENDER_WORKER_COMMANDS)[number];

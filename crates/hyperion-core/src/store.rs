@@ -23,6 +23,8 @@ pub const FLAG_BOUNDS_OVERRIDE: u32 = 1 << 3;
 pub const FLAG_PHYSICS_CONTROLLED: u32 = 1 << 4;
 pub const FLAG_HAS_LIGHT_FLAGS: u32 = 1 << 5;
 pub const FLAG_HAS_VELOCITY: u32 = 1 << 6;
+pub const FLAG_INTERP_SNAP: u32 = 1 << 7;
+pub const FLAG_HAS_PREV_DELTA: u32 = 1 << 8;
 
 const IDENTITY_MAT4: [f32; 16] = [
     1.0, 0.0, 0.0, 0.0, // col 0
@@ -52,6 +54,11 @@ pub struct HyperionStore {
     /// 3D: `Scale [sx, sy, sz]`. 2D: `[sx, sy, 1.0]`.
     pub(crate) scale: Vec<[f32; 3]>,
     pub(crate) velocity: Vec<[f32; 3]>,
+    pub(crate) prev_pos: Vec<[f32; 3]>,
+    pub(crate) prev_rot: Vec<[f32; 4]>,
+    pub(crate) prev_scale: Vec<[f32; 3]>,
+    slot_to_interp_idx: Vec<u32>,
+    pub(crate) interpolating_slots: Vec<u32>,
 
     // ── Intrusive O(1) hierarchy using external IDs (swap-remove safe) ──
     pub(crate) parent_ext: Vec<u32>,
@@ -101,6 +108,11 @@ impl HyperionStore {
             rot: Vec::new(),
             scale: Vec::new(),
             velocity: Vec::new(),
+            prev_pos: Vec::new(),
+            prev_rot: Vec::new(),
+            prev_scale: Vec::new(),
+            slot_to_interp_idx: Vec::new(),
+            interpolating_slots: Vec::new(),
             parent_ext: Vec::new(),
             first_child_ext: Vec::new(),
             next_sibling_ext: Vec::new(),
@@ -141,6 +153,10 @@ impl HyperionStore {
         self.rot.reserve(additional);
         self.scale.reserve(additional);
         self.velocity.reserve(additional);
+        self.prev_pos.reserve(additional);
+        self.prev_rot.reserve(additional);
+        self.prev_scale.reserve(additional);
+        self.slot_to_interp_idx.reserve(additional);
         self.parent_ext.reserve(additional);
         self.first_child_ext.reserve(additional);
         self.next_sibling_ext.reserve(additional);
@@ -415,6 +431,10 @@ impl HyperionStore {
         self.rot.push([0.0, 0.0, 0.0, 1.0]);
         self.scale.push([1.0; 3]);
         self.velocity.push([0.0; 3]);
+        self.prev_pos.push([0.0; 3]);
+        self.prev_rot.push([0.0, 0.0, 0.0, 1.0]);
+        self.prev_scale.push([1.0; 3]);
+        self.slot_to_interp_idx.push(NO_LINK);
 
         self.parent_ext.push(NO_LINK);
         self.first_child_ext.push(NO_LINK);
@@ -456,7 +476,7 @@ impl HyperionStore {
             }
         }
 
-        // 3. Decrement counters & remove slot from compact lighting indices
+        // 3. Decrement counters & remove slot from compact lighting/interp indices
         let word1 = self.gpu_render_meta[slot * 2 + 1];
         if (word1 & RENDER_META_TRANSPARENT_BIT != 0) && (word1 & RENDER_META_HIDDEN_BIT == 0) {
             self.transparent_count -= 1;
@@ -465,6 +485,11 @@ impl HyperionStore {
             self.nonzero_velocity_count -= 1;
         }
         self.remove_from_all_lighting_lists(slot_u32);
+        Self::remove_compact_slot(
+            &mut self.interpolating_slots,
+            &mut self.slot_to_interp_idx,
+            slot_u32,
+        );
 
         // 4. Swap-remove `last` into `slot`
         let last = self.count as usize - 1;
@@ -473,6 +498,10 @@ impl HyperionStore {
             let moved_ext = self.gpu_entity_ids[slot];
             self.entity_map.remap(moved_ext, slot as u32);
             self.remap_moved_lighting_slots(slot);
+            let ii = self.slot_to_interp_idx[slot];
+            if ii != NO_LINK {
+                self.interpolating_slots[ii as usize] = slot as u32;
+            }
             self.dirty_tracker.mark_all_dirty(slot);
         }
 
@@ -501,6 +530,10 @@ impl HyperionStore {
         self.rot[dst] = self.rot[src];
         self.scale[dst] = self.scale[src];
         self.velocity[dst] = self.velocity[src];
+        self.prev_pos[dst] = self.prev_pos[src];
+        self.prev_rot[dst] = self.prev_rot[src];
+        self.prev_scale[dst] = self.prev_scale[src];
+        self.slot_to_interp_idx[dst] = self.slot_to_interp_idx[src];
 
         self.parent_ext[dst] = self.parent_ext[src];
         self.first_child_ext[dst] = self.first_child_ext[src];
@@ -523,6 +556,10 @@ impl HyperionStore {
         self.rot.truncate(new_count);
         self.scale.truncate(new_count);
         self.velocity.truncate(new_count);
+        self.prev_pos.truncate(new_count);
+        self.prev_rot.truncate(new_count);
+        self.prev_scale.truncate(new_count);
+        self.slot_to_interp_idx.truncate(new_count);
         self.parent_ext.truncate(new_count);
         self.first_child_ext.truncate(new_count);
         self.next_sibling_ext.truncate(new_count);
@@ -883,6 +920,7 @@ impl HyperionStore {
         self.gpu_light_slots.clear();
         self.gpu_occluder_slots.clear();
         self.gpu_receiver_slots.clear();
+        self.interpolating_slots.clear();
         self.count = 0;
         self.parented_count = 0;
         self.nonzero_velocity_count = 0;
@@ -911,6 +949,11 @@ impl HyperionStore {
         self.rot.shrink_to_fit();
         self.scale.shrink_to_fit();
         self.velocity.shrink_to_fit();
+        self.prev_pos.shrink_to_fit();
+        self.prev_rot.shrink_to_fit();
+        self.prev_scale.shrink_to_fit();
+        self.slot_to_interp_idx.shrink_to_fit();
+        self.interpolating_slots.shrink_to_fit();
         self.parent_ext.shrink_to_fit();
         self.first_child_ext.shrink_to_fit();
         self.next_sibling_ext.shrink_to_fit();
@@ -934,6 +977,73 @@ impl HyperionStore {
         self.hier_children.shrink_to_fit();
         self.hier_stack.clear();
         self.hier_stack.shrink_to_fit();
+    }
+
+    #[inline]
+    pub fn is_interpolating(&self, slot: usize) -> bool {
+        self.flags[slot] & FLAG_HAS_PREV_DELTA != 0 && self.flags[slot] & FLAG_INTERP_SNAP == 0
+    }
+
+    /// Snapshot previous poses only for slots modified in the prior tick (`O(movers)`).
+    pub fn begin_fixed_tick_interpolation(&mut self) {
+        for &slot_u32 in &self.interpolating_slots {
+            let s = slot_u32 as usize;
+            self.prev_pos[s] = self.pos[s];
+            self.prev_rot[s] = self.rot[s];
+            self.prev_scale[s] = self.scale[s];
+            self.flags[s] &= !(FLAG_HAS_PREV_DELTA | FLAG_INTERP_SNAP);
+            self.slot_to_interp_idx[s] = NO_LINK;
+        }
+        self.interpolating_slots.clear();
+    }
+
+    /// Capture current pose into `prev_*` before a fixed-tick physics/velocity step mutates it.
+    #[inline]
+    pub fn record_prev_before_move(&mut self, slot: usize) {
+        if self.flags[slot] & FLAG_INTERP_SNAP != 0 {
+            self.prev_pos[slot] = self.pos[slot];
+            self.prev_rot[slot] = self.rot[slot];
+            self.prev_scale[slot] = self.scale[slot];
+            return;
+        }
+        if self.flags[slot] & FLAG_HAS_PREV_DELTA == 0 {
+            self.prev_pos[slot] = self.pos[slot];
+            self.prev_rot[slot] = self.rot[slot];
+            self.prev_scale[slot] = self.scale[slot];
+            self.flags[slot] |= FLAG_HAS_PREV_DELTA;
+            Self::add_compact_slot(
+                &mut self.interpolating_slots,
+                &mut self.slot_to_interp_idx,
+                slot as u32,
+            );
+        }
+    }
+
+    /// Snap `prev_* = curr` on explicit direct setters so future velocity/physics
+    /// ticks can still record deltas, while the immediate pose never smears.
+    #[inline]
+    pub fn snap_interpolation(&mut self, slot: usize) {
+        self.prev_pos[slot] = self.pos[slot];
+        self.prev_rot[slot] = self.rot[slot];
+        self.prev_scale[slot] = self.scale[slot];
+        self.flags[slot] &= !(FLAG_HAS_PREV_DELTA | FLAG_INTERP_SNAP);
+        Self::remove_compact_slot(
+            &mut self.interpolating_slots,
+            &mut self.slot_to_interp_idx,
+            slot as u32,
+        );
+    }
+
+    /// Arm one-tick teleport snap consumed by `physics_sync_post` after Rapier's step.
+    #[inline]
+    pub fn mark_physics_teleport_snap(&mut self, slot: usize) {
+        self.snap_interpolation(slot);
+        self.flags[slot] |= FLAG_INTERP_SNAP;
+    }
+
+    /// Snap all active interpolation deltas (e.g. variable-dt mode or `step_ticks`).
+    pub fn clear_all_interpolation_deltas(&mut self) {
+        self.begin_fixed_tick_interpolation();
     }
 
     #[inline]

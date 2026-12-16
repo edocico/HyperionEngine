@@ -157,6 +157,12 @@
     { "name": "engine_rejected_command_count", "arity": 0, "params": [], "returnType": "number", "group": "coreOptional", "handleBound": true },
     { "name": "engine_update", "arity": 1, "params": [{ "name": "dt", "tsType": "number" }], "returnType": "void", "group": "core", "handleBound": true },
     { "name": "engine_tick_count", "arity": 0, "params": [], "returnType": "bigint", "group": "core", "handleBound": true },
+    { "name": "engine_interpolation_alpha", "arity": 0, "params": [], "returnType": "number", "group": "coreOptional", "handleBound": true },
+    { "name": "engine_set_interpolation", "arity": 1, "params": [{ "name": "enabled", "tsType": "number" }], "returnType": "void", "group": "coreOptional", "handleBound": true },
+    { "name": "engine_set_fixed_timestep", "arity": 1, "params": [{ "name": "dt", "tsType": "number" }], "returnType": "void", "group": "coreOptional", "handleBound": true },
+    { "name": "engine_set_max_sub_steps", "arity": 1, "params": [{ "name": "maxSteps", "tsType": "number" }], "returnType": "void", "group": "coreOptional", "handleBound": true },
+    { "name": "engine_set_time_scale", "arity": 1, "params": [{ "name": "scale", "tsType": "number" }], "returnType": "void", "group": "coreOptional", "handleBound": true },
+    { "name": "engine_step_ticks", "arity": 1, "params": [{ "name": "ticks", "tsType": "number" }], "returnType": "void", "group": "coreOptional", "handleBound": true },
     { "name": "engine_gpu_transforms_ptr", "arity": 0, "params": [], "returnType": "number", "group": "core", "handleBound": true },
     { "name": "engine_gpu_transforms_f32_len", "arity": 0, "params": [], "returnType": "number", "group": "core", "handleBound": true },
     { "name": "engine_gpu_bounds_ptr", "arity": 0, "params": [], "returnType": "number", "group": "core", "handleBound": true },
@@ -252,6 +258,8 @@
       "debug-probe-sort",
       "set-debug-overlay",
       "set-paused",
+      "set-render-mode",
+      "request-render",
       "shutdown"
     ],
     "events": [

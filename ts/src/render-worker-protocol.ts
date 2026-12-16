@@ -10,6 +10,7 @@ import type { TransparentSortReadback } from './render/transparent-sort-probe';
 import type {
   LoadTextureOptions,
   PostProcessingOptions,
+  RenderMode,
   TextureHandle,
   TextureInfo,
   TiledTextureTile,
@@ -132,6 +133,8 @@ export type RenderWorkerInMessage =
       readonly maxItems?: number;
     }
   | { readonly type: 'set-paused'; readonly paused: boolean }
+  | { readonly type: 'set-render-mode'; readonly mode: RenderMode }
+  | { readonly type: 'request-render' }
   | { readonly type: 'shutdown' };
 
 /** Outbound event channel messages (Render Worker -> Main Thread). */

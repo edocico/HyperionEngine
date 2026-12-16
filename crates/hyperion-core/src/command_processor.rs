@@ -92,6 +92,7 @@ pub fn apply_core_command(cmd: &Command, store: &mut HyperionStore) {
             if !store.is_2d(s) {
                 store.pos[s][2] = z;
             }
+            store.snap_interpolation(s);
             store.dirty_tracker.mark_transform_dirty(s);
         }
         CommandType::SetRotation => {
@@ -113,6 +114,7 @@ pub fn apply_core_command(cmd: &Command, store: &mut HyperionStore) {
             } else {
                 store.rot[s] = [qx, qy, qz, qw];
             }
+            store.snap_interpolation(s);
             store.dirty_tracker.mark_transform_dirty(s);
         }
         CommandType::SetRotation2D => {
@@ -129,6 +131,7 @@ pub fn apply_core_command(cmd: &Command, store: &mut HyperionStore) {
             } else {
                 store.rot[s] = Quat::from_rotation_z(angle).to_array();
             }
+            store.snap_interpolation(s);
             store.dirty_tracker.mark_transform_dirty(s);
         }
         CommandType::SetScale => {
@@ -145,6 +148,7 @@ pub fn apply_core_command(cmd: &Command, store: &mut HyperionStore) {
             if !store.is_2d(s) {
                 store.scale[s][2] = sz;
             }
+            store.snap_interpolation(s);
             store.dirty_tracker.mark_transform_dirty(s);
         }
         CommandType::SetDepth => {
@@ -162,6 +166,7 @@ pub fn apply_core_command(cmd: &Command, store: &mut HyperionStore) {
             }
             store.pos[s][2] = depth;
             store.flags[s] |= FLAG_HAS_DEPTH;
+            store.snap_interpolation(s);
             store.dirty_tracker.mark_transform_dirty(s);
         }
         CommandType::SetVelocity => {
