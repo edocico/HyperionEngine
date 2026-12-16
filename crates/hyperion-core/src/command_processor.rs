@@ -234,6 +234,17 @@ pub fn apply_core_command(cmd: &Command, store: &mut HyperionStore) {
             };
             store.set_render_meta_word1(s, new_w);
         }
+        CommandType::SetActive => {
+            let Some(&raw_active) = cmd.payload.first() else {
+                store.entity_map.note_rejected_id();
+                return;
+            };
+            let Some(s) = store.slot_of(cmd.entity_id) else {
+                store.entity_map.note_rejected_id();
+                return;
+            };
+            store.set_active(s, raw_active != 0);
+        }
         CommandType::SetParent => {
             let parent_ext = u32::from_le_bytes(cmd.payload[0..4].try_into().unwrap());
             store.set_parent(cmd.entity_id, parent_ext);
@@ -262,6 +273,7 @@ pub fn apply_core_command(cmd: &Command, store: &mut HyperionStore) {
             };
             store.gpu_prim_params_mut_slice(s)[4..8].copy_from_slice(&vals);
             store.dirty_tracker.mark_meta_dirty(s);
+            store.dirty_tracker.mark_bounds_dirty(s);
         }
         CommandType::SetBoundingRadius => {
             let r = f32::from_le_bytes(cmd.payload[0..4].try_into().unwrap());
@@ -572,5 +584,61 @@ mod tests {
         assert!(!CommandType::SetPhysicsDebugRender.is_physics_only());
         assert!(!CommandType::SetBoundingRadius.is_engine_level());
         assert!(!CommandType::SetBoundingRadius.is_physics_only());
+    }
+
+    #[test]
+    fn c15_set_prim_params1_marks_bounds_dirty_for_line_width() {
+        let mut s = HyperionStore::new();
+        let mut prim = [0u8; 16];
+        prim[0] = crate::components::PRIM_TYPE_LINE;
+        let mut p0 = [0u8; 16];
+        // Line from (0,0) to (1,0)
+        p0[8..12].copy_from_slice(&1.0f32.to_le_bytes());
+        let mut p1_thin = [0u8; 16];
+        p1_thin[0..4].copy_from_slice(&0.5f32.to_le_bytes()); // width = 0.5, widthMode = 0 (world)
+        process_commands(
+            &[
+                spawn(1, true),
+                cmd(CommandType::SetRenderPrimitive, 1, prim),
+                cmd(CommandType::SetPrimParams0, 1, p0),
+                cmd(CommandType::SetPrimParams1, 1, p1_thin),
+            ],
+            &mut s,
+        );
+        crate::systems::transform_and_propagate(&mut s);
+        crate::systems::update_bounding_radii(&mut s);
+        s.dirty_tracker.clear();
+
+        let slot = s.slot_of(1).unwrap();
+        let r_thin = s.gpu_bounds()[slot * 4 + 3];
+
+        // Increase world width in params[4] via SetPrimParams1 only
+        let mut p1_wide = [0u8; 16];
+        p1_wide[0..4].copy_from_slice(&8.0f32.to_le_bytes());
+        process_commands(&[cmd(CommandType::SetPrimParams1, 1, p1_wide)], &mut s);
+        assert!(s.dirty_tracker.is_bounds_dirty(slot));
+        crate::systems::update_bounding_radii(&mut s);
+        let r_wide = s.gpu_bounds()[slot * 4 + 3];
+        assert!(r_wide > r_thin + 1.0, "expected larger line radius after SetPrimParams1, got {r_wide} vs {r_thin}");
+    }
+
+    #[test]
+    fn c15_set_active_command_toggles_flag_and_rejects_unmapped() {
+        let mut s = HyperionStore::new();
+        process_commands(&[spawn(9, true)], &mut s);
+        let slot = s.slot_of(9).unwrap();
+        assert!(s.is_active(slot));
+
+        let mut off = [0u8; 16];
+        off[0] = 0;
+        let mut on = [0u8; 16];
+        on[0] = 1;
+        process_commands(&[cmd(CommandType::SetActive, 9, off)], &mut s);
+        assert!(!s.is_active(slot));
+        process_commands(&[cmd(CommandType::SetActive, 9, on)], &mut s);
+        assert!(s.is_active(slot));
+
+        process_commands(&[cmd(CommandType::SetActive, 999, off)], &mut s);
+        assert_eq!(s.entity_map.rejected_ids(), 1);
     }
 }

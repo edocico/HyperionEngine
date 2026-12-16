@@ -1,4 +1,5 @@
 import { Camera } from './camera';
+import { CameraSyncRing } from './camera-sync-ring';
 import { BoundsVisualizerPass } from './debug/bounds-visualizer';
 import { ImmediateState } from './immediate-state';
 import type { LightingQuality } from './lighting-api';
@@ -77,6 +78,8 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
   const fallbackCamera = new Camera();
   const remoteCamera = { viewProjection: new Float32Array(16) };
   let hasRemoteCamera = false;
+  let cameraSyncRing: CameraSyncRing | null = null;
+  let latestTickSeq = -1;
 
   let preAcquired: AcquiredWebGpuDevice | undefined;
   let renderer: Renderer | null = null;
@@ -84,7 +87,6 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
   let heartbeatHeader: Int32Array | null = null;
   const shadow = new RenderStateShadow();
   const immediateState = new ImmediateState();
-  let hadImmediateOverrides = false;
 
   // Pending state arriving before `attach-canvas` finishes.
   let pendingQuality: LightingQuality | null = null;
@@ -140,6 +142,14 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
   }
 
   function activeCamera(): { viewProjection: Float32Array } {
+    if (cameraSyncRing) {
+      if (latestTickSeq >= 0 && cameraSyncRing.readForSeq(latestTickSeq, remoteCamera.viewProjection)) {
+        return remoteCamera;
+      }
+      if (cameraSyncRing.readLatest(remoteCamera.viewProjection) >= 0) {
+        return remoteCamera;
+      }
+    }
     return hasRemoteCamera ? remoteCamera : fallbackCamera;
   }
 
@@ -234,6 +244,7 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
   function drawFrame(dt: number): void {
     if (!renderer || !shadow.hasReceivedFrame) return;
     const state = shadow.toGPURenderState();
+    immediateState.pruneExpired(state.tickCount);
     if (boundsVisualizerEnabled && boundsVisualizerPass) {
       boundsVisualizerPass.generateFromBounds(state.bounds, state.entityCount, state.renderMeta);
     }
@@ -244,11 +255,15 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
         state.bounds,
         state.entityIds,
         state.entityCount,
+        state.entityIdsGeneration,
       );
     }
-    const forceFull = patchedImmediate || hadImmediateOverrides;
-    hadImmediateOverrides = patchedImmediate;
-    renderer.render(state, activeCamera(), dt, forceFull);
+    const extraSlots = immediateState.collectExtraScatterSlots();
+    if (extraSlots.length > 0) {
+      renderer.render(state, activeCamera(), dt, false, extraSlots);
+    } else {
+      renderer.render(state, activeCamera(), dt, false);
+    }
     if (patchedImmediate) {
       immediateState.restore(state.transforms, state.bounds);
     }
@@ -510,6 +525,7 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
           offscreenCanvas.width = width;
           offscreenCanvas.height = height;
           heartbeatHeader = msg.commandBuffer ? new Int32Array(msg.commandBuffer, 0, 8) : null;
+          cameraSyncRing = msg.cameraSyncSab ? new CameraSyncRing(msg.cameraSyncSab) : null;
 
           const onLost = (reason: string) => {
             if (deviceLost || shutDown) return;
@@ -588,6 +604,9 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
             if (shutDown) return;
             if (e.data && 'renderState' in e.data && e.data.renderState) {
               const rs = e.data.renderState as WorkerRenderState;
+              if (typeof rs.tickSeq === 'number') {
+                latestTickSeq = rs.tickSeq;
+              }
               shadow.applyWorkerState(rs, rs.tickCount ?? 0);
               const recyclable = collectRecyclableWorkerBuffers(rs);
               if (recyclable.length > 0 && typeof msg.ecsPort.postMessage === 'function') {
@@ -745,8 +764,20 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
         }
         case 'immediate-patch': {
           immediateState.clearAll();
-          for (const [id, x, y, z] of msg.entries) {
-            immediateState.set(id, x, y, z);
+          for (const entry of msg.entries) {
+            if (!('entityId' in entry)) {
+              const [id, x, y, z] = entry;
+              immediateState.set(id, x, y, z);
+            } else {
+              const opts = entry;
+              immediateState.setTransform(opts.entityId, {
+                ...(opts.hasPos ? { x: opts.x, y: opts.y, z: opts.z } : {}),
+                ...(opts.hasRot2D ? { rotZ: opts.rotZ } : {}),
+                ...(opts.hasRotQuat ? { rotation: [opts.qx, opts.qy, opts.qz, opts.qw] as const } : {}),
+                ...(opts.hasScale ? { scaleX: opts.scaleX, scaleY: opts.scaleY, scaleZ: opts.scaleZ } : {}),
+                ...(opts.expiresAtTick !== undefined ? { expiresAtTick: opts.expiresAtTick } : {}),
+              });
+            }
           }
           return Promise.resolve();
         }

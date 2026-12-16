@@ -128,7 +128,6 @@ export class Hyperion implements Disposable {
   private warnedRawDespawn = false;
   private warnedAbsentPhysics = false;
   private entityCount = 0;
-  private hadImmediateOverrides = false;
   private destroyed = false;
   private profiler: ProfilerOverlay | null = null;
   private profilerHook: ((dt: number) => void) | null = null;
@@ -168,7 +167,7 @@ export class Hyperion implements Disposable {
     this.cameraApi = new CameraAPI(this.camera);
     this.leakDetector = new LeakDetector();
     this.rawApi = new RawAPI(bridge.commandBuffer, {
-      allocate: () => this.allocateId('raw'),
+      allocate: () => this.allocateRawId(),
       release: (id) => this.releaseRawId(id),
       isLive: (id) => this.ids.isLive(id),
     });
@@ -274,6 +273,8 @@ export class Hyperion implements Disposable {
       onOverflow: config.onOverflow,
       onWorkerTimeout: config.onWorkerTimeout,
       powerPreference: config.powerPreference,
+      scatterThreshold: config.scatterThreshold,
+      maxInFlightTicks: config.maxInFlightTicks,
       maxEntities: config.maxEntities,
     };
 
@@ -632,7 +633,25 @@ export class Hyperion implements Disposable {
           cssW, cssH,
         );
 
-        return hitTestRay(ray, state.bounds, state.entityIds, undefined, state.renderMeta);
+        let patchedImmediate = false;
+        if (this.immediateState.count > 0) {
+          this.immediateState.pruneExpired(state.tickCount);
+          patchedImmediate = this.immediateState.patchAndCapture(
+            state.transforms,
+            state.bounds,
+            state.entityIds,
+            state.entityCount,
+            state.entityIdsGeneration,
+            false,
+          );
+        }
+        try {
+          return hitTestRay(ray, state.bounds, state.entityIds, undefined, state.renderMeta);
+        } finally {
+          if (patchedImmediate) {
+            this.immediateState.restore(state.transforms, state.bounds);
+          }
+        }
       },
     };
   }
@@ -753,6 +772,18 @@ export class Hyperion implements Disposable {
     return id;
   }
 
+  private allocateRawId(): number {
+    if (this.entityCount >= this.config.maxEntities) {
+      throw new Error(
+        `Entity limit reached (${this.config.maxEntities}). ` +
+        `Destroy existing entities before spawning more.`,
+      );
+    }
+    const id = this.allocateId('raw');
+    this.entityCount++;
+    return id;
+  }
+
   /** `raw.despawn(id)`: returns whether the despawn should be sent. */
   private releaseRawId(id: number): boolean {
     const owner = this.ids.ownerOf(id);
@@ -766,6 +797,7 @@ export class Hyperion implements Disposable {
       }
       return false;
     }
+    this.entityCount--;
     this.ids.free(id);
     this.forgetId(id);
     return true;
@@ -777,7 +809,7 @@ export class Hyperion implements Disposable {
    * the old entity may still need is dropped at release instead (`tick`).
    */
   private forgetId(id: number): void {
-    this.immediateState.clear(id);
+    this.immediateState.forgetEntity(id);
     this.selection?.deselect(id);
     this.renderer?.particleSystem.forgetEntity(id);
     this.bridge.forgetParticleEntity?.(id);
@@ -1316,6 +1348,7 @@ export class Hyperion implements Disposable {
   /** Render one frame through the main-thread renderer, applying and restoring any immediate overrides. */
   private renderFrame(state: GPURenderState, dt: number): void {
     if (!this.renderer) return;
+    this.immediateState.pruneExpired(state.tickCount);
     let patchedImmediate = false;
     if (state.entityIds && this.immediateState.count > 0) {
       patchedImmediate = this.immediateState.patchAndCapture(
@@ -1323,12 +1356,16 @@ export class Hyperion implements Disposable {
         state.bounds,
         state.entityIds,
         state.entityCount,
+        state.entityIdsGeneration,
       );
     }
-    const forceFull = patchedImmediate || this.hadImmediateOverrides;
-    this.hadImmediateOverrides = patchedImmediate;
+    const extraSlots = this.immediateState.collectExtraScatterSlots();
     try {
-      this.renderer.render(state, this.camera, dt, forceFull);
+      if (extraSlots.length > 0) {
+        this.renderer.render(state, this.camera, dt, false, extraSlots);
+      } else {
+        this.renderer.render(state, this.camera, dt, false);
+      }
     } finally {
       if (patchedImmediate) {
         this.immediateState.restore(state.transforms, state.bounds);

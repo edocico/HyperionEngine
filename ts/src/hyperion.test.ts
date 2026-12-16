@@ -2471,16 +2471,20 @@ describe('Hyperion.create Mode A onDeviceLost & P16 fallback rules (step 10)', (
     engA.destroy();
   });
 
-  it('ImmediateState patches non-destructively around renderer.render and forces full upload while active and on clear (P6a)', () => {
+  it('ImmediateState patches non-destructively around renderer.render and emits targeted extraScatterSlots without forceFull (C1-D6)', () => {
     const bridge = mockBridge();
     const transforms = new Float32Array(16);
     transforms[12] = 10; transforms[13] = 20; transforms[14] = -3;
     const bounds = new Float32Array([10, 20, -3, 1]);
     const entityIds = new Uint32Array([42]);
-    let seenRenderCalls: Array<{ tx: number; forceFull: boolean | undefined }> = [];
+    const seenRenderCalls: Array<{ tx: number; forceFull: boolean | undefined; extraSlots: number[] }> = [];
     const renderer = mockRenderer();
-    renderer.render = vi.fn((state, _cam, _dt, forceFull?: boolean) => {
-      seenRenderCalls.push({ tx: state.transforms[12], forceFull });
+    renderer.render = vi.fn((state, _cam, _dt, forceFull?: boolean, extraSlots?: Uint32Array | null) => {
+      seenRenderCalls.push({
+        tx: state.transforms[12],
+        forceFull,
+        extraSlots: extraSlots ? Array.from(extraSlots) : [],
+      });
     }) as Renderer['render'];
 
     (bridge as { latestRenderState: typeof bridge.latestRenderState }).latestRenderState = {
@@ -2507,21 +2511,21 @@ describe('Hyperion.create Mode A onDeviceLost & P16 fallback rules (step 10)', (
       tick(dt: number): void;
     });
 
-    // Tick 1: override active -> renderer sees patched value + forceFull=true, shadow restored after render!
+    // Tick 1: override active -> renderer sees patched value, forceFull=false and targeted extraSlots=[0], shadow restored
     imm.immediateState.set(42, 99, 88, null);
     imm.tick(1 / 60);
-    expect(seenRenderCalls[0]).toEqual({ tx: 99, forceFull: true });
+    expect(seenRenderCalls[0]).toEqual({ tx: 99, forceFull: false, extraSlots: [0] });
     expect(transforms[12]).toBe(10);
     expect(bounds[0]).toBe(10);
 
-    // Tick 2: override cleared -> first frame after clear still passes forceFull=true to flush GPU shadow
+    // Tick 2: override cleared -> first frame after clear still emits extraSlots=[0] with forceFull=false to flush GPU slot
     imm.immediateState.clear(42);
     imm.tick(1 / 60);
-    expect(seenRenderCalls[1]).toEqual({ tx: 10, forceFull: true });
+    expect(seenRenderCalls[1]).toEqual({ tx: 10, forceFull: false, extraSlots: [0] });
 
-    // Tick 3: steady -> forceFull=false
+    // Tick 3: steady -> empty extraSlots and forceFull=false
     imm.tick(1 / 60);
-    expect(seenRenderCalls[2]).toEqual({ tx: 10, forceFull: false });
+    expect(seenRenderCalls[2]).toEqual({ tx: 10, forceFull: false, extraSlots: [] });
     eng.destroy();
   });
 });
@@ -3222,5 +3226,75 @@ describe('Hyperion.compact() WASM + shadow wiring (Task 18)', () => {
     } finally {
       warnSpy.mockRestore();
     }
+  });
+
+  it('tracks RawAPI spawn/despawn in engine.stats.entityCount and enforces maxEntities (C1.5)', () => {
+    const cfg = defaultConfig();
+    cfg.maxEntities = 3;
+    const engine = Hyperion.fromParts(cfg, mockBridge(), null);
+    const h0 = engine.spawn();
+    const r1 = engine.raw.spawn();
+    const r2 = engine.raw.spawn();
+    expect(engine.stats.entityCount).toBe(3);
+
+    expect(() => engine.raw.spawn()).toThrow(/Entity limit reached \(3\)/);
+    expect(engine.stats.entityCount).toBe(3);
+
+    engine.raw.despawn(r1);
+    expect(engine.stats.entityCount).toBe(2);
+    const r3 = engine.raw.spawn();
+    expect(r3).toBeTypeOf('number');
+    expect(engine.stats.entityCount).toBe(3);
+
+    h0.destroy();
+    engine.raw.despawn(r2);
+    engine.raw.despawn(r3);
+    expect(engine.stats.entityCount).toBe(0);
+    engine.destroy();
+  });
+
+  it('picking.hitTest observes active ImmediateState overrides coherently and restores shadow buffers (C1.5)', () => {
+    const bridge = mockBridge();
+    const transforms = new Float32Array(16);
+    transforms[0] = 1; transforms[5] = 1; transforms[10] = 1; transforms[15] = 1;
+    const bounds = new Float32Array([0, 0, -5, 2]);
+    const entityIds = new Uint32Array([77]);
+    (bridge as { latestRenderState: typeof bridge.latestRenderState }).latestRenderState = {
+      entityCount: 1,
+      transforms,
+      bounds,
+      renderMeta: new Uint32Array([0, 0]),
+      texIndices: new Uint32Array(1),
+      primParams: new Float32Array(8),
+      entityIds,
+      listenerX: 0, listenerY: 0, listenerZ: 0,
+      ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0,
+      transparentCount: 0, entityIdsGeneration: 1,
+      tickCount: 1,
+      dirtyCount: 0, dirtyRatio: 0, stagingData: null, dirtyIndices: null,
+    };
+    const cfg = defaultConfig();
+    cfg.canvas = {
+      width: 100,
+      height: 100,
+      clientWidth: 100,
+      clientHeight: 100,
+    } as unknown as HTMLCanvasElement;
+    const engine = Hyperion.fromParts(cfg, bridge, null);
+    engine.cam.setOrthographic(20, 20, 0.1, 100);
+    engine.cam.position(0, 0, 0);
+
+    // Initially centered at (0, 0) -> center pixel (50, 50) hits 77
+    expect(engine.picking.hitTest(50, 50)).toBe(77);
+
+    // Move entity immediately to (6, 0) without waiting for WASM
+    const imm = (engine as unknown as { immediateState: { set(id: number, x: number, y: number, z: number | null): void } }).immediateState;
+    imm.set(77, 6, 0, null);
+    expect(engine.picking.hitTest(50, 50)).toBeNull();
+    // x = +6 in [-10, +10] maps to cssX = 80
+    expect(engine.picking.hitTest(80, 50)).toBe(77);
+    // Underlying shadow bounds restored
+    expect(bounds[0]).toBe(0);
+    engine.destroy();
   });
 });

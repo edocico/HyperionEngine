@@ -94,10 +94,11 @@ export const CommandType = {
   CreateSegmentCollider: 59,
   ResetForces: 60,
   AddTorque: 61,
+  SetActive: 62,
 } as const;
 export type CommandType = (typeof CommandType)[keyof typeof CommandType];
 
-export const MAX_COMMAND_TYPE = 62;
+export const MAX_COMMAND_TYPE = 63;
 
 export const PAYLOAD_SIZES: Record<CommandType, number> = {
   [CommandType.Noop]: 0,
@@ -162,6 +163,7 @@ export const PAYLOAD_SIZES: Record<CommandType, number> = {
   [CommandType.CreateSegmentCollider]: 16,
   [CommandType.ResetForces]: 0,
   [CommandType.AddTorque]: 4,
+  [CommandType.SetActive]: 1,
 };
 
 export const ENGINE_LEVEL_COMMANDS: ReadonlySet<number> = new Set<number>([

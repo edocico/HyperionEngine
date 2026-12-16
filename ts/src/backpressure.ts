@@ -1071,6 +1071,11 @@ export class BackpressuredProducer {
     return this.writeCommand(CommandType.SetVisible, entityId, this._u8_1);
   }
 
+  setActive(entityId: number, active: boolean): boolean {
+    this._u8_1[0] = active ? 1 : 0;
+    return this.writeCommand(CommandType.SetActive, entityId, this._u8_1);
+  }
+
   // ── Physics: body ──
 
   createRigidBody(entityId: number, bodyType: number): boolean {

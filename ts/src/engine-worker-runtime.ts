@@ -358,6 +358,7 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
               ) ?? null;
 
               renderState.tickCount = tickCount;
+              renderState.tickSeq = msg.seq;
               renderPort.postMessage({ renderState }, transfer);
 
               deps.post(

@@ -223,11 +223,11 @@ pub fn transform_and_propagate(store: &mut HyperionStore) {
 /// entities without `FLAG_BOUNDS_OVERRIDE`.
 pub fn update_bounding_radii(store: &mut HyperionStore) {
     let len = store.len();
-    if len == 0 || !store.dirty_tracker.any_dirty() {
+    if len == 0 || !store.dirty_tracker.has_transform_or_bounds_dirty() {
         return;
     }
     store.hier_children.clear();
-    for s in store.dirty_tracker.iter_any_dirty(len) {
+    for s in store.dirty_tracker.iter_transform_or_bounds_dirty(len) {
         store.hier_children.push(s as u32);
     }
     let n = store.hier_children.len();

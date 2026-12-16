@@ -55,6 +55,8 @@ export type { AttachOptions, KeyCallback, ClickCallback, PointerMoveCallback, Sc
 export { hitTestRay } from './hit-tester';
 export type { Ray } from './hit-tester';
 export { ImmediateState } from './immediate-state';
+export type { ImmediateTransformOptions, ImmediateOverrideRecord } from './immediate-state';
+export { CameraSyncRing } from './camera-sync-ring';
 export type { FontAtlas, GlyphMetrics } from './text/font-atlas';
 export { loadFontAtlas } from './text/font-atlas';
 export { layoutText } from './text/text-layout';

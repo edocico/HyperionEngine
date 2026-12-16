@@ -40,6 +40,7 @@ import {
   persistentWarning, untexturedSpriteKeys, untexturedSpriteMessage, UNTEXTURED_SPRITE_MS, textureLayerCounts,
 } from './render/frame-inputs';
 import { MAX_GPU_ENTITIES, WebGpuUnavailableError, type PostProcessingOptions } from './types';
+import { STAGING_STRIDE } from './protocol.generated';
 import pixelProbeShaderCode from './shaders/pixel-probe.wgsl?raw';
 
 // 24 draw entries (12 opaque + 12 transparent) x 5 u32 x 4 bytes = 480 bytes
@@ -108,6 +109,157 @@ export function normalizeMaxEntities(maxEntities?: number): number {
   return Math.max(1, Math.min(MAX_GPU_ENTITIES, Math.floor(maxEntities)));
 }
 
+export interface ExtraPackScratch {
+  staging: Uint32Array;
+  indices: Uint32Array;
+  seen: Set<number>;
+}
+
+export function createExtraPackScratch(): ExtraPackScratch {
+  return {
+    staging: new Uint32Array(0),
+    indices: new Uint32Array(0),
+    seen: new Set<number>(),
+  };
+}
+
+/**
+ * Pack additional `extraSlots` (e.g. from `ImmediateState 2.0`) into a deduplicated
+ * scatter upload without promoting the frame to `forceFullUpload` (`C1-D6`).
+ */
+export function packExtraScatterSlots(
+  state: Pick<GPURenderState, 'transforms' | 'bounds' | 'renderMeta' | 'texIndices' | 'primParams'>,
+  extraSlots: Uint32Array,
+  safeCount: number,
+  existingStaging: Uint32Array | null,
+  existingIndices: Uint32Array | null,
+  existingCount: number,
+  scatterThreshold: number,
+  scratch: ExtraPackScratch = createExtraPackScratch(),
+): GpuUploadPlan {
+  if (safeCount <= 0) return NO_GPU_UPLOAD;
+  scratch.seen.clear();
+
+  let validExisting = 0;
+  if (existingIndices && existingCount > 0) {
+    for (let i = 0; i < existingCount; i++) {
+      const s = existingIndices[i];
+      if (s < safeCount && !scratch.seen.has(s)) {
+        scratch.seen.add(s);
+        validExisting++;
+      }
+    }
+  }
+
+  let extraNew = 0;
+  for (let i = 0; i < extraSlots.length; i++) {
+    const s = extraSlots[i];
+    if (s < safeCount && !scratch.seen.has(s)) {
+      scratch.seen.add(s);
+      extraNew++;
+    }
+  }
+
+  const totalCount = validExisting + extraNew;
+  if (totalCount === 0) return NO_GPU_UPLOAD;
+  const dirtyRatio = totalCount / safeCount;
+  if (dirtyRatio > scatterThreshold) {
+    return {
+      mode: 'full',
+      dirtyCount: 0,
+      dirtyRatio: 0,
+      stagingData: null,
+      dirtyIndices: null,
+    };
+  }
+
+  const neededStaging = totalCount * STAGING_STRIDE;
+  if (scratch.staging.length < neededStaging) {
+    let cap = Math.max(64, scratch.staging.length);
+    while (cap < neededStaging) cap *= 2;
+    scratch.staging = new Uint32Array(cap);
+  }
+  if (scratch.indices.length < totalCount) {
+    let cap = Math.max(16, scratch.indices.length);
+    while (cap < totalCount) cap *= 2;
+    scratch.indices = new Uint32Array(cap);
+  }
+
+  const tBits = new Uint32Array(state.transforms.buffer, state.transforms.byteOffset, state.transforms.byteLength >>> 2);
+  const bBits = new Uint32Array(state.bounds.buffer, state.bounds.byteOffset, state.bounds.byteLength >>> 2);
+  const meta = state.renderMeta;
+  const tex = state.texIndices;
+  const pBits = state.primParams
+    ? new Uint32Array(state.primParams.buffer, state.primParams.byteOffset, state.primParams.byteLength >>> 2)
+    : null;
+
+  scratch.seen.clear();
+  let outPos = 0;
+
+  if (existingIndices && existingCount > 0) {
+    for (let i = 0; i < existingCount; i++) {
+      const s = existingIndices[i];
+      if (s >= safeCount || scratch.seen.has(s)) continue;
+      scratch.seen.add(s);
+      scratch.indices[outPos] = s;
+      const dst = outPos * STAGING_STRIDE;
+      if (existingStaging && (i + 1) * STAGING_STRIDE <= existingStaging.length) {
+        const src = i * STAGING_STRIDE;
+        for (let w = 0; w < STAGING_STRIDE; w++) {
+          scratch.staging[dst + w] = existingStaging[src + w];
+        }
+      } else {
+        packSingleSlot(scratch.staging, dst, s, tBits, bBits, meta, tex, pBits);
+      }
+      outPos++;
+    }
+  }
+
+  for (let i = 0; i < extraSlots.length; i++) {
+    const s = extraSlots[i];
+    if (s >= safeCount || scratch.seen.has(s)) continue;
+    scratch.seen.add(s);
+    scratch.indices[outPos] = s;
+    packSingleSlot(scratch.staging, outPos * STAGING_STRIDE, s, tBits, bBits, meta, tex, pBits);
+    outPos++;
+  }
+
+  return {
+    mode: 'scatter',
+    dirtyCount: outPos,
+    dirtyRatio: outPos / safeCount,
+    stagingData: scratch.staging.subarray(0, outPos * STAGING_STRIDE),
+    dirtyIndices: scratch.indices.subarray(0, outPos),
+  };
+}
+
+function packSingleSlot(
+  outStaging: Uint32Array,
+  dst: number,
+  slot: number,
+  tBits: Uint32Array,
+  bBits: Uint32Array,
+  meta: Uint32Array,
+  tex: Uint32Array,
+  pBits: Uint32Array | null,
+): void {
+  const t = slot * 16;
+  for (let j = 0; j < 16; j++) outStaging[dst + j] = tBits[t + j];
+  const b = slot * 4;
+  for (let j = 0; j < 4; j++) outStaging[dst + 16 + j] = bBits[b + j];
+  const m = slot * 2;
+  outStaging[dst + 20] = meta[m];
+  outStaging[dst + 21] = meta[m + 1];
+  outStaging[dst + 22] = tex[slot];
+  if (pBits) {
+    const p = slot * 8;
+    for (let j = 0; j < 8; j++) outStaging[dst + 23 + j] = pBits[p + j];
+  } else {
+    for (let j = 0; j < 8; j++) outStaging[dst + 23 + j] = 0;
+  }
+  outStaging[dst + 31] = 0;
+}
+
 export interface OutlineOptions {
   color: [number, number, number, number];
   width: number;
@@ -119,6 +271,7 @@ export interface Renderer {
     camera: { viewProjection: Float32Array },
     dt?: number,
     forceFullUpload?: boolean,
+    extraScatterSlots?: Uint32Array | null,
   ): void;
   readonly textureManager: TextureManager;
   readonly selectionManager: SelectionManager;
@@ -815,6 +968,7 @@ export async function createRenderer(
   }
 
   let cancelPieceReloads = (): void => {};
+  const extraPackScratch = createExtraPackScratch();
 
   // --- 9. Build the Renderer object ---
   const rendererObj: Renderer = {
@@ -911,7 +1065,7 @@ export async function createRenderer(
       void requests.reloadShader(passName === 'basic' ? 'quad' : passName, shaderCode);
     },
 
-    render(state: GPURenderState, camera: { viewProjection: Float32Array }, dt?: number, forceFullUpload = false) {
+    render(state: GPURenderState, camera: { viewProjection: Float32Array }, dt?: number, forceFullUpload = false, extraScatterSlots?: Uint32Array | null) {
       if (deviceLost || destroyed) return;
       frameStamp = nextFrameStamp(frameStamp);
       followBackend(state.lightingBackend);
@@ -941,7 +1095,7 @@ export async function createRenderer(
       // - 'scatter': upload only dirty entities via GPU compute ScatterPass
       // - 'full': upload dense SoA columns (baseline, > threshold, forced, or uninitialized)
       // - 'none': static frame — reuse persistent GPU buffers with zero writeBuffer calls
-      const plan = resolveGpuUploadPlan(
+      let plan = resolveGpuUploadPlan(
         state,
         safeCount,
         resolvedScatterThreshold,
@@ -949,6 +1103,26 @@ export async function createRenderer(
         gpuInitialized,
         forceFullUpload,
       );
+      if (
+        extraScatterSlots
+        && extraScatterSlots.length > 0
+        && safeCount > 0
+        && gpuInitialized
+        && !forceFullUpload
+        && scatterPass
+        && (plan.mode === 'scatter' || plan.mode === 'none')
+      ) {
+        plan = packExtraScatterSlots(
+          state,
+          extraScatterSlots,
+          safeCount,
+          plan.stagingData,
+          plan.dirtyIndices,
+          plan.dirtyCount,
+          resolvedScatterThreshold,
+          extraPackScratch,
+        );
+      }
       const useScatter = plan.mode === 'scatter' && scatterPass && plan.stagingData && plan.dirtyIndices;
       let usedScatter = false;
 

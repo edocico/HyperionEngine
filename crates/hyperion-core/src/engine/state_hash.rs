@@ -37,7 +37,7 @@ impl Engine {
         h.u64(self.tick_count);
 
         let mut kids = Vec::new();
-        for (ext_id, slot_u32) in self.store.entity_map.iter_mapped() {
+        for (ext_id, slot_u32) in self.store.entity_map.sorted_mapped() {
             let s = slot_u32 as usize;
             h.u32(ext_id);
             if self.store.is_2d(s) {

@@ -12,7 +12,7 @@ impl Engine {
     /// Writes external IDs of mapped entities into `out`.
     pub fn debug_list_entities(&self, out: &mut [u32], active_only: bool) -> u32 {
         let mut written = 0usize;
-        for (ext_id, slot_u32) in self.store.entity_map.iter_mapped() {
+        for (ext_id, slot_u32) in self.store.entity_map.sorted_mapped() {
             if written >= out.len() {
                 break;
             }

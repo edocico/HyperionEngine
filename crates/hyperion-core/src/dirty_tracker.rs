@@ -145,6 +145,51 @@ impl Iterator for BitSetOnesIter<'_> {
     }
 }
 
+/// Word-accelerated iterator over the union `(a | b)` of two bitsets `< limit`.
+pub struct DirtyPairIter<'a> {
+    a: &'a [u64],
+    b: &'a [u64],
+    limit: usize,
+    max_words: usize,
+    word_idx: usize,
+    cur_word: u64,
+}
+
+impl<'a> DirtyPairIter<'a> {
+    #[inline]
+    fn load_word(&self, word_idx: usize) -> u64 {
+        let aw = self.a.get(word_idx).copied().unwrap_or(0);
+        let bw = self.b.get(word_idx).copied().unwrap_or(0);
+        aw | bw
+    }
+}
+
+impl Iterator for DirtyPairIter<'_> {
+    type Item = usize;
+
+    #[inline]
+    fn next(&mut self) -> Option<usize> {
+        loop {
+            if self.cur_word != 0 {
+                let tz = self.cur_word.trailing_zeros() as usize;
+                self.cur_word &= self.cur_word - 1;
+                let idx = (self.word_idx << 6) + tz;
+                if idx < self.limit {
+                    return Some(idx);
+                }
+                self.word_idx = self.max_words;
+                self.cur_word = 0;
+                return None;
+            }
+            self.word_idx += 1;
+            if self.word_idx >= self.max_words {
+                return None;
+            }
+            self.cur_word = self.load_word(self.word_idx);
+        }
+    }
+}
+
 /// Word-accelerated iterator over the union `(t | b | m)` of three bitsets `< limit`.
 pub struct DirtyUnionIter<'a> {
     t: &'a [u64],
@@ -257,6 +302,11 @@ impl DirtyTracker {
             || !self.meta_dirty.is_empty()
     }
 
+    #[inline]
+    pub fn has_transform_or_bounds_dirty(&self) -> bool {
+        !self.transform_dirty.is_empty() || !self.bounds_dirty.is_empty()
+    }
+
     pub fn transform_dirty_count(&self) -> usize {
         self.transform_dirty.count()
     }
@@ -271,6 +321,29 @@ impl DirtyTracker {
 
     pub fn iter_transform_dirty(&self, limit: usize) -> BitSetOnesIter<'_> {
         self.transform_dirty.iter_ones(limit)
+    }
+
+    pub fn iter_transform_or_bounds_dirty(&self, limit: usize) -> DirtyPairIter<'_> {
+        let a = self.transform_dirty.words();
+        let b = self.bounds_dirty.words();
+        let words_len = a.len().max(b.len());
+        let max_words = if limit == 0 {
+            0
+        } else {
+            limit.div_ceil(64).min(words_len)
+        };
+        let mut iter = DirtyPairIter {
+            a,
+            b,
+            limit,
+            max_words,
+            word_idx: 0,
+            cur_word: 0,
+        };
+        if max_words > 0 {
+            iter.cur_word = iter.load_word(0);
+        }
+        iter
     }
 
     pub fn iter_any_dirty(&self, limit: usize) -> DirtyUnionIter<'_> {
@@ -375,5 +448,22 @@ mod tests {
         dt.clear();
         assert!(!dt.any_dirty());
         assert_eq!(dt.iter_any_dirty(300).count(), 0);
+    }
+
+    #[test]
+    fn c15_dirty_pair_iter_excludes_meta_only_slots() {
+        let mut dt = DirtyTracker::new();
+        dt.mark_meta_dirty(2);
+        dt.mark_meta_dirty(130);
+        assert!(!dt.has_transform_or_bounds_dirty());
+        assert_eq!(dt.iter_transform_or_bounds_dirty(200).collect::<Vec<_>>(), Vec::<usize>::new());
+
+        dt.mark_transform_dirty(1);
+        dt.mark_bounds_dirty(64);
+        dt.mark_transform_dirty(64);
+        dt.mark_bounds_dirty(205);
+        assert!(dt.has_transform_or_bounds_dirty());
+        assert_eq!(dt.iter_transform_or_bounds_dirty(200).collect::<Vec<_>>(), vec![1, 64]);
+        assert_eq!(dt.iter_transform_or_bounds_dirty(210).collect::<Vec<_>>(), vec![1, 64, 205]);
     }
 }

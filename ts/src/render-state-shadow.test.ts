@@ -121,7 +121,7 @@ describe('RenderStateShadow (P6a)', () => {
     expect(view2.consumeGpuUpload!(0.5).mode).toBe('none');
   });
 
-  it('promotes coalesced multi-deltas to full GPU upload when unconsumed, avoiding scatter.wgsl data races', () => {
+  it('coalesces overlapping multi-deltas in-place without duplicate indices and promotes to full only above scatterThreshold', () => {
     const shadow = new RenderStateShadow();
     const baseSoa = makeSoA(20, 1);
     shadow.applyWorkerState({
@@ -140,7 +140,7 @@ describe('RenderStateShadow (P6a)', () => {
     // Consume initial baseline
     expect(shadow.toGPURenderState().consumeGpuUpload!(0.3).mode).toBe('full');
 
-    // Delta 1 and Delta 2 both arrive before RAF calls consumeGpuUpload()
+    // Delta 1 and Delta 2 both arrive before RAF calls consumeGpuUpload() (2 unique slots / 20 = 0.1 <= 0.3)
     const s1 = makeSoA(20, 10);
     const d1 = packScatter([3], s1);
     shadow.applyWorkerState({
@@ -162,8 +162,20 @@ describe('RenderStateShadow (P6a)', () => {
     const view = shadow.toGPURenderState();
     // CPU shadow reflects both deltas cleanly
     expect(Array.from(view.transforms.subarray(3 * 16, 4 * 16))).toEqual(Array.from(s2.transforms.subarray(3 * 16, 4 * 16)));
-    // Coalesced GPU upload promotes to 'full' to avoid duplicate-index race in scatter.wgsl
-    expect(view.consumeGpuUpload!(0.3).mode).toBe('full');
+    // Coalesced GPU upload stays 'scatter' with deduplicated [3, 7]
+    const plan = view.consumeGpuUpload!(0.3);
+    expect(plan.mode).toBe('scatter');
+    expect(Array.from(plan.dirtyIndices!)).toEqual([3, 7]);
+
+    // When coalesced count exceeds scatterThreshold (0.1), promotes to 'full'
+    const d3 = packScatter([0, 1, 2], s2);
+    shadow.applyWorkerState({
+      kind: 'scatter', entityCount: 20, dirtyCount: 3, dirtyRatio: 0.15, ...d3,
+      listenerX: 0, listenerY: 0, listenerZ: 0,
+      ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0,
+      transparentCount: 0, entityIdsGeneration: 1,
+    }, 4);
+    expect(shadow.toGPURenderState().consumeGpuUpload!(0.1).mode).toBe('full');
   });
 
   it('handles swap-remove despawns (middle and tail) and steady-state zero reallocations', () => {
@@ -420,5 +432,62 @@ describe('RenderStateShadow (P6a)', () => {
     expect(shadow.compact(0)).toBe(true);
     expect(shadow.toGPURenderState().transforms.buffer.byteLength).toBe(0);
     expect(shadow.compact(0)).toBe(false);
+  });
+
+  it('coalesces consecutive unconsumed scatter deltas in-place without promoting to full upload (C1.5)', () => {
+    const shadow = new RenderStateShadow();
+    const n = 20;
+    const base = makeSoA(n, 1);
+    shadow.applyWorkerState({
+      kind: 'full',
+      entityCount: n,
+      transforms: base.transforms.buffer,
+      bounds: base.bounds.buffer,
+      renderMeta: base.renderMeta.buffer,
+      texIndices: base.texIndices.buffer,
+      primParams: base.primParams.buffer,
+      entityIds: base.entityIds.buffer,
+      listenerX: 0, listenerY: 0, listenerZ: 0,
+      ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0,
+      transparentCount: 0, entityIdsGeneration: 1,
+    });
+    expect(shadow.toGPURenderState().consumeGpuUpload?.(0.3).mode).toBe('full');
+
+    // Delta 1 touches slots [1, 5] (dirtyRatio = 2/20 = 0.1)
+    const d1SoA = makeSoA(n, 100);
+    const d1 = packScatter([1, 5], d1SoA);
+    shadow.applyWorkerState({
+      kind: 'scatter',
+      entityCount: n,
+      dirtyCount: 2,
+      dirtyRatio: 2 / n,
+      stagingData: d1.stagingData,
+      dirtyIndices: d1.dirtyIndices,
+      listenerX: 0, listenerY: 0, listenerZ: 0,
+      ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0,
+      transparentCount: 0, entityIdsGeneration: 1,
+    });
+
+    // Delta 2 before GPU consume touches overlapping slot 5 and new slot 9 (3 unique / 20 = 0.15 <= 0.3)
+    const d2SoA = makeSoA(n, 200);
+    const d2 = packScatter([5, 9], d2SoA);
+    shadow.applyWorkerState({
+      kind: 'scatter',
+      entityCount: n,
+      dirtyCount: 2,
+      dirtyRatio: 2 / n,
+      stagingData: d2.stagingData,
+      dirtyIndices: d2.dirtyIndices,
+      listenerX: 0, listenerY: 0, listenerZ: 0,
+      ambientR: 0, ambientG: 0, ambientB: 0, ambientIntensity: 1, lightingBackend: 0,
+      transparentCount: 0, entityIdsGeneration: 1,
+    });
+
+    const plan = shadow.toGPURenderState().consumeGpuUpload!(0.3);
+    expect(plan.mode).toBe('scatter');
+    expect(plan.dirtyCount).toBe(3);
+    expect(Array.from(plan.dirtyIndices!)).toEqual([1, 5, 9]);
+    const f32 = new Float32Array(plan.stagingData!.buffer, plan.stagingData!.byteOffset, plan.dirtyCount * STAGING_STRIDE);
+    expect(f32[1 * STAGING_STRIDE + 12]).toBe(d2SoA.transforms[5 * 16 + 12]);
   });
 });

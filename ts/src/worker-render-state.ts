@@ -96,6 +96,8 @@ export interface WorkerRenderState {
    * Mode A's bridge forwards only `{ renderState }`, so its render worker reads 0.
    */
   tickCount?: number;
+  /** Monotonic ECS tick sequence stamped in Mode A for CameraSyncRing correlation (`C1-D5`). */
+  tickSeq?: number;
 }
 
 /** Collect unique non-empty transferable `ArrayBuffer`s attached to a `WorkerRenderState`. */

@@ -607,7 +607,7 @@ mod tests {
 
     #[test]
     fn reset_forces_and_add_torque_protocol_entries_match_wire_contract() {
-        assert_eq!(MAX_COMMAND_TYPE, 62);
+        assert_eq!(MAX_COMMAND_TYPE, 63);
         assert_eq!(CommandType::from_u8(60), Some(CommandType::ResetForces));
         assert_eq!(CommandType::ResetForces.payload_size(), 0);
         assert_eq!(CommandType::ResetForces.message_size(), 8);
@@ -619,6 +619,12 @@ mod tests {
         assert_eq!(CommandType::AddTorque.message_size(), 12);
         assert!(CommandType::AddTorque.is_physics_only());
         assert!(!CommandType::AddTorque.is_engine_level());
+
+        assert_eq!(CommandType::from_u8(62), Some(CommandType::SetActive));
+        assert_eq!(CommandType::SetActive.payload_size(), 1);
+        assert_eq!(CommandType::SetActive.message_size(), 12);
+        assert!(!CommandType::SetActive.is_physics_only());
+        assert!(!CommandType::SetActive.is_engine_level());
     }
 
     #[test]

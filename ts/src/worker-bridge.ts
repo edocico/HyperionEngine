@@ -62,6 +62,8 @@ import {
   RingBufferReader,
 } from "./ring-buffer";
 import { BackpressuredProducer, type BackpressureMode } from "./backpressure";
+import { CameraSyncRing } from "./camera-sync-ring";
+import type { ImmediateOverrideRecord } from "./immediate-state";
 import { WorkerSupervisor } from "./supervisor";
 import { TickSequencer } from "./tick-sequencer";
 import {
@@ -88,6 +90,8 @@ export interface BridgeOptions {
   powerPreference?: GPUPowerPreference;
   scatterThreshold?: number;
   maxEntities?: number;
+  /** Maximum unacknowledged ticks in flight for Modes A and B flow-control (default 2). */
+  maxInFlightTicks?: number;
   /** Mode A RPC timeout in ms (textures/probes). Default 30000. */
   rpcTimeoutMs?: number;
 }
@@ -188,7 +192,9 @@ export interface EngineBridge {
   setBloom?(enabled: boolean, config?: BloomConfig): void;
   setOutlines?(enabled: boolean, options?: RenderOutlineOptions): void;
   setSelection?(op: RemoteSelectionOp, entityId?: number): void;
-  setImmediateOverrides?(entries: ReadonlyArray<readonly [number, number, number, number | null]>): void;
+  setImmediateOverrides?(
+    entries: ReadonlyArray<ImmediateOverrideRecord | readonly [number, number, number, number | null]>,
+  ): void;
   loadTexture?(url: string, tierOrOpts?: number | LoadTextureOptions): Promise<TextureHandle>;
   unloadTexture?(handle: TextureHandle): boolean;
   getTextureInfo?(handle: TextureHandle): TextureInfo | null;
@@ -320,6 +326,7 @@ export function createWorkerBridge(
   });
 
   let w1TicksSinceCheckB = 0;
+  const maxInFlightTicks = Math.max(1, Math.floor(options.maxInFlightTicks ?? 2));
   const ticks = new TickSequencer();
   const supervisor = new WorkerSupervisor(sab, {
     onTimeout: (workerId) => {
@@ -449,6 +456,7 @@ export function createWorkerBridge(
       return wasmFeatures;
     },
     tick(dt: number) {
+      if ((ticks.nextSeq - 1) - ticks.processed.seq >= maxInFlightTicks) return;
       w1TicksSinceCheckB++;
       queryBatcher.flush();
       commandBuffer.flush();
@@ -573,6 +581,8 @@ export function createFullIsolationBridge(
 
   // MessageChannel: ECS Worker -> Render Worker (direct state + buffer recycling).
   const channel = new MessageChannel();
+  const maxInFlightTicksA = Math.max(1, Math.floor(options.maxInFlightTicks ?? 2));
+  const cameraSyncRing = new CameraSyncRing();
   const initialSharedCap = Math.min(options.maxEntities ?? MAX_GPU_ENTITIES, 256);
   const initialSharedSab = new SharedArrayBuffer(computeSharedRenderStateByteLength(initialSharedCap));
   const sharedReader = new SharedRenderStateReader(initialSharedSab, initialSharedCap);
@@ -816,6 +826,7 @@ export function createFullIsolationBridge(
           height: Math.max(1, Math.floor(canvas.clientHeight * dpr)),
           ecsPort: channel.port2,
           commandBuffer: sab,
+          cameraSyncSab: cameraSyncRing.buffer,
           ...(options.scatterThreshold !== undefined ? { scatterThreshold: options.scatterThreshold } : {}),
           ...(options.maxEntities !== undefined ? { maxEntities: options.maxEntities } : {}),
         },
@@ -1195,6 +1206,7 @@ export function createFullIsolationBridge(
       return wasmFeaturesA;
     },
     tick(dt: number) {
+      if ((ticksA.nextSeq - 1) - ticksA.processed.seq >= maxInFlightTicksA) return;
       w1TicksSinceCheckA++;
       queryBatcherA.flush();
       commandBuffer.flush();
@@ -1296,8 +1308,7 @@ export function createFullIsolationBridge(
       renderWorker.postMessage({ type: "resize", width, height });
     },
     setCameraViewProjection(vp: Float32Array) {
-      const copy = new Float32Array(vp);
-      renderWorker.postMessage({ type: "camera-update", viewProjection: copy }, [copy.buffer]);
+      cameraSyncRing.write(ticksA.nextSeq, vp);
     },
     setLightingQuality(quality: LightingQuality) {
       renderWorker.postMessage({ type: "lighting-quality", quality });
@@ -1314,7 +1325,9 @@ export function createFullIsolationBridge(
     setSelection(op: RemoteSelectionOp, entityId?: number) {
       renderWorker.postMessage({ type: "set-selection", op, ...(entityId !== undefined ? { entityId } : {}) });
     },
-    setImmediateOverrides(entries: ReadonlyArray<readonly [number, number, number, number | null]>) {
+    setImmediateOverrides(
+      entries: ReadonlyArray<ImmediateOverrideRecord | readonly [number, number, number, number | null]>,
+    ) {
       renderWorker.postMessage({ type: "immediate-patch", entries: [...entries] });
     },
     loadTexture(url: string, tierOrOpts?: number | LoadTextureOptions) {

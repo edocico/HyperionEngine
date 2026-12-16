@@ -365,4 +365,44 @@ describe('createRenderer deviceLost / destroyed render guard (Task 12)', () => {
     expect(writeBuffer).not.toHaveBeenCalled();
     expect(submit).not.toHaveBeenCalled();
   });
+
+  it('merges extraScatterSlots without duplicates via ScatterPass while keeping forceFullUpload = false (C1.5)', async () => {
+    const rendererMod = await import('./renderer') as unknown as {
+      packExtraScatterSlots?: (
+        state: any,
+        extraSlots: Uint32Array,
+        safeCount: number,
+        existingStaging: Uint32Array | null,
+        existingIndices: Uint32Array | null,
+        existingCount: number,
+        scatterThreshold: number,
+      ) => { mode: 'scatter' | 'full'; dirtyCount: number; stagingData: Uint32Array | null; dirtyIndices: Uint32Array | null };
+    };
+    expect(rendererMod.packExtraScatterSlots).toBeTypeOf('function');
+    const entityCount = 20;
+    const transforms = new Float32Array(entityCount * 16);
+    transforms[12] = 42;
+    transforms[16 * 3 + 12] = 77;
+    const state = {
+      entityCount,
+      transforms,
+      bounds: new Float32Array(entityCount * 4),
+      renderMeta: new Uint32Array(entityCount * 2),
+      texIndices: new Uint32Array(entityCount),
+      primParams: new Float32Array(entityCount * 8),
+      entityIds: new Uint32Array(entityCount),
+    };
+    const merged = rendererMod.packExtraScatterSlots!(
+      state,
+      new Uint32Array([0, 3]),
+      entityCount,
+      null,
+      new Uint32Array([3]),
+      1,
+      0.3,
+    );
+    expect(merged.mode).toBe('scatter');
+    expect(merged.dirtyCount).toBe(2);
+    expect(Array.from(merged.dirtyIndices!)).toEqual([3, 0]);
+  });
 });

@@ -2305,4 +2305,49 @@ describe('P8b Mode A RenderWorker Command Channel, SAB growth, RPC lifecycle, an
       vi.useRealTimers();
     }
   });
+
+  it('enforces maxInFlightTicks flow-control in Modes A and B without losing queued commands (C1.5)', () => {
+    vi.stubGlobal('Worker', FakeWorker);
+    vi.stubGlobal('MessageChannel', FakeChannel);
+    vi.stubGlobal('crossOriginIsolated', true);
+    vi.stubGlobal('window', { devicePixelRatio: 1 });
+
+    // Mode B with maxInFlightTicks = 2
+    FakeWorker.all = [];
+    const bB = createWorkerBridge({ maxInFlightTicks: 2 } as any);
+    const wB = FakeWorker.all[0];
+    bB.commandBuffer.spawnEntity(1, true);
+    bB.tick(1 / 60); // inFlight = 1 (seq 1)
+    bB.tick(1 / 60); // inFlight = 2 (seq 2)
+    bB.commandBuffer.setPosition(1, 5, 6, 0);
+    bB.tick(1 / 60); // skipped because 2 ticks already in flight
+
+    const sentTicksB1 = wB.postMessage.mock.calls.filter((c) => (c[0] as { type: string }).type === 'tick');
+    expect(sentTicksB1).toHaveLength(2);
+
+    // Ack seq 1 -> frees a slot -> next tick sends seq 3
+    wB.deliver({ type: 'tick-done', seq: 1, tickCount: 1 });
+    bB.tick(1 / 60);
+    const sentTicksB2 = wB.postMessage.mock.calls.filter((c) => (c[0] as { type: string }).type === 'tick');
+    expect(sentTicksB2).toHaveLength(3);
+    expect((sentTicksB2[2][0] as { seq: number }).seq).toBe(3);
+    bB.destroy();
+
+    // Mode A with maxInFlightTicks = 1
+    FakeWorker.all = [];
+    const canvas = {
+      clientWidth: 800,
+      clientHeight: 600,
+      transferControlToOffscreen: () => ({}),
+    } as unknown as HTMLCanvasElement;
+    const bA = createFullIsolationBridge(canvas, { maxInFlightTicks: 1 } as any);
+    const ecsA = FakeWorker.all.find((w) => w.url.href.includes('engine-worker'))!;
+    bA.tick(1 / 60); // seq 1
+    bA.tick(1 / 60); // capped
+    expect(ecsA.postMessage.mock.calls.filter((c) => (c[0] as { type: string }).type === 'tick')).toHaveLength(1);
+    ecsA.deliver({ type: 'tick-done', seq: 1, tickCount: 1 });
+    bA.tick(1 / 60); // seq 2 allowed
+    expect(ecsA.postMessage.mock.calls.filter((c) => (c[0] as { type: string }).type === 'tick')).toHaveLength(2);
+    bA.destroy();
+  });
 });

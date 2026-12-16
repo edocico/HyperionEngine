@@ -44,7 +44,7 @@ impl Engine {
         buf.extend_from_slice(&SNAPSHOT_VERSION.to_le_bytes());
         buf.extend_from_slice(&self.tick_count.to_le_bytes());
 
-        let mapped: Vec<(u32, u32)> = self.store.entity_map.iter_mapped().collect();
+        let mapped: Vec<(u32, u32)> = self.store.entity_map.sorted_mapped();
         buf.extend_from_slice(&(mapped.len() as u32).to_le_bytes());
         buf.extend_from_slice(&(mapped.len() as u32).to_le_bytes());
 
