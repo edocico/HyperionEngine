@@ -1084,6 +1084,9 @@ export async function createRenderer(
 
     render(state: GPURenderState, camera: { viewProjection: Float32Array }, dt?: number, forceFullUpload = false, extraScatterSlots?: Uint32Array | null) {
       if (deviceLost || destroyed) return;
+      if (textureManager.hasPendingStreams?.()) {
+        void textureManager.tickStreaming?.();
+      }
       frameStamp = nextFrameStamp(frameStamp);
       followBackend(state.lightingBackend);
       if (dev && !warnedMissingSortInputs) {

@@ -45,14 +45,14 @@
 - [x] **Verify & Commit (`C3.2`):** `scripts/preflight.sh`, commit `feat(c3): tabella indirection GPU texTable, validazione generation e deframmentazione VRAM reale`.
 
 ### `C3.3` — Corsie Ibride >512 px / Standalone, Wrap/Aniso, Texture Dinamiche & `gpuTextureBytes`
-- [ ] **RED:** test per >512 px auto-standalone, `StandaloneTexture.handle`, `Binding Array` prelude patching, `addressModeU/V` + `maxAnisotropy`, `createDynamicTexture`/`updateTexture` (A/B/C) e `memoryStats.gpuTextureBytes`.
-- [ ] **GREEN:** aggiornare `types.ts`, `shader-registry.ts`, `primitive-bindings.ts`, `prelude.wgsl`, `quad.wgsl`, `forward-pass.ts`, `renderer.ts`, `texture-manager.ts`, `remote-texture-mirror.ts`, `render-worker-protocol.ts`, `render-worker-runtime.ts`, `worker-bridge.ts`, `hyperion.ts`.
-- [ ] **Verify & Commit (`C3.3`):** `scripts/preflight.sh`, commit `feat(c3): architettura ibrida Binding Arrays/Standalone >512px, wrap/aniso, texture dinamiche e gpuTextureBytes`.
+- [x] **RED:** test per >512 px auto-standalone, `StandaloneTexture.handle`, `Binding Array` prelude patching, `addressModeU/V` + `maxAnisotropy`, `createDynamicTexture`/`updateTexture` (A/B/C) e `memoryStats.gpuTextureBytes`.
+- [x] **GREEN:** aggiornare `types.ts`, `shader-registry.ts`, `primitive-bindings.ts`, `prelude.wgsl`, `quad.wgsl`, `forward-pass.ts`, `renderer.ts`, `texture-manager.ts`, `remote-texture-mirror.ts`, `render-worker-protocol.ts`, `render-worker-runtime.ts`, `worker-bridge.ts`, `hyperion.ts`.
+- [x] **Verify & Commit (`C3.3`):** `scripts/preflight.sh`, commit `feat(c3): architettura ibrida Binding Arrays/Standalone >512px, wrap/aniso, texture dinamiche e gpuTextureBytes`.
 
 ### `C3.4` — Basis Worker Pool, ETC2, Multi-Mip KTX2, Streaming & Fixture Reali
-- [ ] **RED:** test su `ktx2-parser.ts` (ETC2 + DFD sRGB/premul), `BasisTranscoder.transcodeAllMips` su `.ktx2` reale in Node (`bc7`, `astc`, `etc2`, `rgba8`), `BasisWorkerPool`, `KTX2StreamLoader` + `StreamingScheduler`.
-- [ ] **GREEN:** implementare `ktx2-parser.ts`, `basis-transcoder.ts`, `basis-worker.ts`, `basis-worker-pool.ts`, `ktx2-stream-loader.ts`, `texture-streaming.ts`, `texture-manager.ts`, `build-lib.mjs`, generare fixture `ts/public/textures/c3-quadrant-{uastc,rgba8-srgb}.ktx2`.
-- [ ] **Verify & Commit (`C3.4`):** `scripts/preflight.sh`, commit `feat(c3): Basis Worker pool, supporto ETC2, multi-mip KTX2, streaming reale e fixture .ktx2`.
+- [x] **RED:** test su `ktx2-parser.ts` (ETC2 + DFD sRGB/premul), `BasisTranscoder.transcodeAllMips` su `.ktx2` reale in Node (`bc7`, `astc`, `etc2`, `rgba8`), `BasisWorkerPool`, `KTX2StreamLoader` + `StreamingScheduler`.
+- [x] **GREEN:** implementare `ktx2-parser.ts`, `basis-transcoder.ts`, `basis-worker.ts`, `basis-worker-pool.ts`, `ktx2-stream-loader.ts`, `texture-streaming.ts`, `texture-manager.ts`, `build-lib.mjs`, generare fixture `ts/public/textures/c3-quadrant-{uastc,rgba8-srgb}.ktx2`.
+- [x] **Verify & Commit (`C3.4`):** `scripts/preflight.sh`, commit `feat(c3): Basis Worker pool, supporto ETC2, multi-mip KTX2, streaming reale e fixture .ktx2`.
 
 ### `C3.5` — Suite Integrazione `C3` & 7 Check GPU Live
 - [ ] Implementare `ts/src/c3-texture-color-ktx2.test.ts`.

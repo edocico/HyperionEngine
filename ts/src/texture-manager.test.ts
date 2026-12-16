@@ -2039,3 +2039,188 @@ describe("C3.3: 6 samplers, standalone auto-routing, dynamic textures, and gpuTe
     expect([...writeTextures[0].data]).toEqual([200, 100, 50, 128]);
   });
 });
+
+describe("C3.4: ETC2, multi-mip BasisWorkerPool, Compatibility premultiply, and KTX2 streaming", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  function createKtx2Device() {
+    const writes: Array<{ mip: number; width: number; height: number; format: GPUTextureFormat; data: Uint8Array }> = [];
+    const device = {
+      createSampler: () => ({}),
+      createShaderModule: () => ({}),
+      createBuffer: (desc: any) => ({ desc, data: new Uint32Array(Math.ceil((desc.size ?? 16) / 4)), destroy() {} }),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+      createBindGroup: () => ({}),
+      createTexture: (desc: any) => ({
+        desc,
+        createView: () => ({}),
+        destroy() {},
+      }),
+      queue: {
+        writeTexture: (dst: any, data: ArrayBufferView | ArrayBuffer, _layout: any, size: any) => {
+          const bytes = data instanceof ArrayBuffer
+            ? new Uint8Array(data.slice(0))
+            : new Uint8Array(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
+          writes.push({
+            mip: dst.mipLevel ?? 0,
+            width: size.width,
+            height: size.height,
+            format: dst.texture.desc.format,
+            data: bytes,
+          });
+        },
+        copyExternalImageToTexture: () => {},
+        writeBuffer: () => {},
+        submit: () => {},
+      },
+      createCommandEncoder: () => ({
+        copyTextureToTexture: () => {},
+        beginRenderPass: () => ({ setPipeline() {}, setBindGroup() {}, setScissorRect() {}, draw() {}, end() {} }),
+        finish: () => ({}),
+      }),
+    } as unknown as GPUDevice;
+    return { device, writes };
+  }
+
+  function makeKtx2(opts: {
+    vkFormat: number;
+    width: number;
+    height: number;
+    mipPayloads: Uint8Array[];
+    isSRGB?: boolean;
+    isPremultiplied?: boolean;
+  }): ArrayBuffer {
+    const dfdOff = 80 + opts.mipPayloads.length * 24;
+    const dfdLen = 28;
+    let dataOff = dfdOff + dfdLen;
+    const offsets: number[] = [];
+    for (const p of opts.mipPayloads) {
+      offsets.push(dataOff);
+      dataOff += p.byteLength;
+    }
+    const buf = new ArrayBuffer(dataOff);
+    const u8 = new Uint8Array(buf);
+    const dv = new DataView(buf);
+    u8.set([0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A], 0);
+    dv.setUint32(12, opts.vkFormat, true);
+    dv.setUint32(16, 1, true);
+    dv.setUint32(20, opts.width, true);
+    dv.setUint32(24, opts.height, true);
+    dv.setUint32(36, 1, true);
+    dv.setUint32(40, opts.mipPayloads.length, true);
+    dv.setUint32(48, dfdOff, true);
+    dv.setUint32(52, dfdLen, true);
+    for (let i = 0; i < opts.mipPayloads.length; i++) {
+      const b = 80 + i * 24;
+      dv.setBigUint64(b, BigInt(offsets[i]), true);
+      dv.setBigUint64(b + 8, BigInt(opts.mipPayloads[i].byteLength), true);
+      dv.setBigUint64(b + 16, BigInt(opts.mipPayloads[i].byteLength), true);
+      u8.set(opts.mipPayloads[i], offsets[i]);
+    }
+    dv.setUint32(dfdOff, dfdLen, true);
+    dv.setUint16(dfdOff + 8, 2, true);
+    dv.setUint16(dfdOff + 10, dfdLen - 4, true);
+    u8[dfdOff + 14] = opts.isSRGB === false ? 1 : 2;
+    u8[dfdOff + 15] = opts.isPremultiplied ? 1 : 0;
+    return buf;
+  }
+
+  it("supports etc2-rgba8unorm variant selection and direct ETC2 KTX2 multi-mip upload", async () => {
+    const { device, writes } = createKtx2Device();
+    const tm = new TextureManager(device, { compressedFormat: "etc2-rgba8unorm" });
+    expect(tm.selectKTX2Variant({ etc2: "a.etc2.ktx2", bc7: "a.bc7.ktx2", rgba8: "a.rgba8.ktx2" })).toBe("a.etc2.ktx2");
+
+    const buf = makeKtx2({
+      vkFormat: 152, // ETC2_R8G8B8A8_SRGB_BLOCK
+      width: 64,
+      height: 64,
+      mipPayloads: [new Uint8Array(16 * 16 * 16), new Uint8Array(8 * 8 * 16), new Uint8Array(4 * 4 * 16)],
+      isSRGB: true,
+      isPremultiplied: true,
+    });
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, arrayBuffer: async () => buf })));
+
+    const h = await tm.loadTexture("sprite.etc2.ktx2");
+    expect(tm.getTextureInfo(h)?.mipCount).toBe(3);
+    expect(writes.filter((w) => w.format === "etc2-rgba8unorm-srgb").map((w) => w.mip)).toEqual([0, 1, 2]);
+  });
+
+  it("premultiplies straight sRGB RGBA8 transcoded mips in Compatibility Mode and uploads all transcoded mips", async () => {
+    vi.stubGlobal("Worker", undefined);
+    const mockMips = [
+      { level: 0, width: 64, height: 64, format: "rgba8unorm" as GPUTextureFormat, data: new Uint8Array(64 * 64 * 4) },
+      { level: 1, width: 32, height: 32, format: "rgba8unorm" as GPUTextureFormat, data: new Uint8Array(32 * 32 * 4) },
+    ];
+    for (let i = 0; i < mockMips.length; i++) {
+      const d = mockMips[i].data;
+      for (let p = 0; p < d.length; p += 4) {
+        d[p] = 255; d[p + 1] = 255; d[p + 2] = 255; d[p + 3] = 128; // straight white @ 50% alpha
+      }
+    }
+    vi.spyOn(BasisTranscoder, "getInstance").mockResolvedValue({
+      transcodeAllMips: vi.fn().mockReturnValue(mockMips),
+    } as unknown as BasisTranscoder);
+
+    const ktxBuf = makeKtx2({
+      vkFormat: 0, // VK_FORMAT.UNDEFINED -> needs Basis transcoding
+      width: 64,
+      height: 64,
+      mipPayloads: [new Uint8Array(32)],
+      isSRGB: true,
+      isPremultiplied: false,
+    });
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, arrayBuffer: async () => ktxBuf })));
+
+    const { device, writes } = createKtx2Device();
+    const tm = new TextureManager(device); // Compatibility Mode: compressedFormat = null -> rgba8 target
+    const h = await tm.loadTexture("compat.uastc.ktx2");
+    expect(tm.getTextureInfo(h)?.mipCount).toBe(2);
+    const mip0 = writes.find((w) => w.mip === 0 && w.width === 64 && w.data[3] === 128);
+    expect(mip0).toBeDefined();
+    // Straight white (255, 255, 255, 128) in sRGB premultiplied -> ~187
+    expect(mip0!.data[0]).toBeLessThan(210);
+    expect(mip0!.data[0]).toBeGreaterThan(170);
+  });
+
+  it("streams progressive KTX2 mips via streamTexture + tickStreaming and falls back when Range is unsupported", async () => {
+    const { device, writes } = createKtx2Device();
+    const tm = new TextureManager(device);
+
+    const fakeLoader = {
+      isRangeSupported: vi.fn(async () => true),
+      fetchHeader: vi.fn(async () => ({
+        vkFormat: 43,
+        pixelWidth: 64,
+        pixelHeight: 64,
+        levelCount: 2,
+        supercompressionScheme: 0,
+        sgdByteOffset: 0,
+        sgdByteLength: 0,
+        levels: [
+          { byteOffset: 128, byteLength: 64 * 64 * 4, uncompressedByteLength: 64 * 64 * 4 },
+          { byteOffset: 128 + 64 * 64 * 4, byteLength: 32 * 32 * 4, uncompressedByteLength: 32 * 32 * 4 },
+        ],
+      })),
+      fetchSGD: vi.fn(async () => new ArrayBuffer(0)),
+      fetchMipLevel: vi.fn(async (_u: string, _h: any, lvl: number) =>
+        new ArrayBuffer(lvl === 0 ? 64 * 64 * 4 : 32 * 32 * 4),
+      ),
+    } as any;
+
+    const p = tm.streamTexture("streamed.ktx2", 0, undefined, fakeLoader);
+    expect(tm.hasPendingStreams()).toBe(true);
+    for (let i = 0; i < 6; i++) {
+      await tm.tickStreaming();
+    }
+    const handle = await p;
+    expect(tm.getTextureInfo(handle)?.mipCount).toBe(2);
+    expect(writes.filter((w) => w.width === 32 || w.width === 64).map((w) => w.mip)).toContain(1);
+    expect(writes.filter((w) => w.width === 32 || w.width === 64).map((w) => w.mip)).toContain(0);
+    expect(tm.hasPendingStreams()).toBe(false);
+  });
+});

@@ -212,6 +212,7 @@ export class RemoteTextureMirror {
   selectKTX2Variant(variants: KTX2Variants): string | null {
     if (this.compressedFormat === 'bc7-rgba-unorm' && variants.bc7) return variants.bc7;
     if (this.compressedFormat === 'astc-4x4-unorm' && variants.astc) return variants.astc;
+    if (this.compressedFormat === 'etc2-rgba8unorm' && variants.etc2) return variants.etc2;
     if (variants.rgba8) return variants.rgba8;
     return variants.fallback ?? null;
   }

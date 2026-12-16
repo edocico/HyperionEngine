@@ -1103,6 +1103,30 @@ export class Hyperion implements Disposable {
     return handle;
   }
 
+  /**
+   * Stream a KTX2 texture progressively via HTTP Range requests (coarsest mip
+   * first, falling back cleanly to {@link loadTexture} if Range is unavailable).
+   */
+  async streamTexture(
+    url: string,
+    priority = 0,
+    tierOrOpts?: number | LoadTextureOptions,
+  ): Promise<TextureHandle> {
+    this.checkDestroyed();
+    let handle: TextureHandle;
+    if (this.renderer) handle = await this.renderer.textureManager.streamTexture(url, priority, tierOrOpts);
+    else if (this.bridge.loadTexture) handle = await this.bridge.loadTexture(url, tierOrOpts);
+    else throw new Error('Cannot stream textures: no renderer available');
+    const opts: LoadTextureOptions | undefined = typeof tierOrOpts === 'number'
+      ? { tier: tierOrOpts }
+      : tierOrOpts;
+    this.loadedTextures.set(Number(handle) >>> 0, {
+      url,
+      ...(opts !== undefined ? { opts } : {}),
+    });
+    return handle;
+  }
+
   /** Decrement refcount and free a loaded texture layer when unused. Returns `false` if stale or without a renderer. */
   unloadTexture(handle: TextureHandle): boolean {
     this.checkDestroyed();

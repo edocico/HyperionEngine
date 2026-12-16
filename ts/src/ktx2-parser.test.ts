@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { parseKTX2, KTX2_MAGIC, isKTX2 } from './ktx2-parser';
+import { parseKTX2, KTX2_MAGIC, VK_FORMAT, isKTX2 } from './ktx2-parser';
 
 /** Build a minimal valid KTX2 buffer with given header fields and optional KVD entries. */
 function buildKTX2Buffer(opts: {
@@ -256,5 +256,59 @@ describe('isKTX2', () => {
   it('returns false for wrong magic bytes', () => {
     const buf = new ArrayBuffer(128);
     expect(isKTX2(buf)).toBe(false);
+  });
+});
+
+describe('C3.4: ETC2 formats and KTX2 DFD parsing', () => {
+  it('exposes ETC2_R8G8B8A8_UNORM_BLOCK (151) and ETC2_R8G8B8A8_SRGB_BLOCK (152)', () => {
+    expect((VK_FORMAT as Record<string, number>).ETC2_R8G8B8A8_UNORM_BLOCK).toBe(151);
+    expect((VK_FORMAT as Record<string, number>).ETC2_R8G8B8A8_SRGB_BLOCK).toBe(152);
+  });
+
+  it('parses DFD block to extract isSRGB (transferFunction === 2) and isPremultiplied (flags bit 0)', () => {
+    // 80-byte header + 24-byte level index + 28-byte minimal DFD block (totalSize=28) + 64-byte level0
+    const dfdOffset = 80 + 24;
+    const dfdLength = 28;
+    const dataOffset = dfdOffset + dfdLength;
+    const buf = new ArrayBuffer(dataOffset + 64);
+    const u8 = new Uint8Array(buf);
+    const view = new DataView(buf);
+    u8.set(KTX2_MAGIC, 0);
+    view.setUint32(12, VK_FORMAT.UNDEFINED, true);
+    view.setUint32(16, 1, true);
+    view.setUint32(20, 64, true);
+    view.setUint32(24, 64, true);
+    view.setUint32(36, 1, true);
+    view.setUint32(40, 1, true);
+    view.setUint32(48, dfdOffset, true); // dfdByteOffset
+    view.setUint32(52, dfdLength, true); // dfdByteLength
+    view.setBigUint64(80, BigInt(dataOffset), true);
+    view.setBigUint64(88, 64n, true);
+    view.setBigUint64(96, 64n, true);
+
+    // KTX2 DFD totalSize (u32) + basic DFD header:
+    // +4: vendorId(u16) + descriptorType(u16)
+    // +8: versionNumber(u16) + descriptorBlockSize(u16)
+    // +12: colorModel(u8), colorPrimaries(u8), transferFunction(u8), flags(u8)
+    view.setUint32(dfdOffset + 0, dfdLength, true);
+    view.setUint16(dfdOffset + 4, 0, true);
+    view.setUint16(dfdOffset + 6, 0, true);
+    view.setUint16(dfdOffset + 8, 2, true);
+    view.setUint16(dfdOffset + 10, dfdLength - 4, true);
+    u8[dfdOffset + 12] = 166; // KHR_DF_MODEL_UASTC
+    u8[dfdOffset + 13] = 1;   // BT709
+    u8[dfdOffset + 14] = 2;   // KHR_DF_TRANSFER_SRGB
+    u8[dfdOffset + 15] = 0;   // straight alpha (not premultiplied)
+
+    const parsedStraight = parseKTX2(buf);
+    expect((parsedStraight as { isSRGB?: boolean }).isSRGB).toBe(true);
+    expect((parsedStraight as { isPremultiplied?: boolean }).isPremultiplied).toBe(false);
+
+    // Flip flags bit 0 -> premultiplied = true, transferFunction = 1 -> linear
+    u8[dfdOffset + 14] = 1;
+    u8[dfdOffset + 15] = 1;
+    const parsedLinearPremul = parseKTX2(buf);
+    expect((parsedLinearPremul as { isSRGB?: boolean }).isSRGB).toBe(false);
+    expect((parsedLinearPremul as { isPremultiplied?: boolean }).isPremultiplied).toBe(true);
   });
 });

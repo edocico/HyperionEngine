@@ -138,6 +138,7 @@ export function tonemapModeToIndex(mode: TonemapMode): number {
 export interface KTX2Variants {
   bc7?: string;
   astc?: string;
+  etc2?: string;
   rgba8?: string;
   fallback?: string;
 }

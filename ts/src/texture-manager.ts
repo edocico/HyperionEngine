@@ -1,6 +1,9 @@
 import { premultiplyRgba8Srgb } from './color';
 import { isKTX2, parseKTX2, VK_FORMAT } from './ktx2-parser';
-import { BasisTranscoder } from './basis-transcoder';
+import { BasisTranscoder, type TranscodeTarget } from './basis-transcoder';
+import { BasisWorkerPool } from './basis-worker-pool';
+import { KTX2StreamLoader, type KTX2StreamHeader } from './ktx2-stream-loader';
+import { StreamingScheduler } from './texture-streaming';
 import { GpuMipmapGenerator } from './render/mipmap-generator';
 import { isCompressedFormat, toSrgbFormat, toUnormFormat } from './render/formats';
 import type { RemoteTextureStateSnapshot, TiledTextureBitmapData } from './render-worker-protocol';
@@ -508,6 +511,23 @@ export class TextureManager {
   private readonly standaloneEntries = new Array<StandaloneEntry | null>(MAX_LAYERS_PER_TIER).fill(null);
   private readonly standaloneFreeSlots: number[] = [];
   private standaloneNextSlot = 1;
+  private basisPool: BasisWorkerPool | null = null;
+  private streamingScheduler: StreamingScheduler | null = null;
+  private readonly activeStreams = new Map<string, {
+    url: string;
+    options: NormalizedLoadOptions;
+    priority: number;
+    layer: number;
+    physLayer: number;
+    isOverflow: boolean;
+    actualTier: number;
+    target: TranscodeTarget;
+    targetFormat: GPUTextureFormat;
+    allocated: boolean;
+    uploadedMips: number;
+    resolve: (h: TextureHandle) => void;
+    reject: (err: Error) => void;
+  }>();
   private readonly extBindings = new Array<StandaloneEntry | null>(MAX_STANDALONE_SLOTS).fill(null);
   private readonly extPlaceholders = new Array<{ texture: GPUTexture; view: GPUTextureView } | null>(MAX_STANDALONE_SLOTS).fill(null);
   private readonly texTableData = new Uint32Array(TEX_TABLE_TOTAL_ENTRIES * TEX_TABLE_ENTRY_WORDS);
@@ -1719,9 +1739,224 @@ export class TextureManager {
   selectKTX2Variant(variants: KTX2Variants): string | null {
     if (this.compressedFormat === 'bc7-rgba-unorm' && variants.bc7) return variants.bc7;
     if (this.compressedFormat === 'astc-4x4-unorm' && variants.astc) return variants.astc;
+    if (this.compressedFormat === 'etc2-rgba8unorm' && variants.etc2) return variants.etc2;
     if (variants.rgba8) return variants.rgba8;
     return variants.fallback ?? null;
   }
+
+  private getBasisPool(): BasisWorkerPool {
+    if (!this.basisPool) {
+      this.basisPool = new BasisWorkerPool();
+    }
+    return this.basisPool;
+  }
+
+  /** Whether any progressive KTX2 streams are waiting for ticks. */
+  hasPendingStreams(): boolean {
+    return this.activeStreams.size > 0 || (this.streamingScheduler?.pendingCount ?? 0) > 0;
+  }
+
+  private getStreamingScheduler(loader?: KTX2StreamLoader): StreamingScheduler {
+    if (!this.streamingScheduler || loader) {
+      this.streamingScheduler = new StreamingScheduler(undefined, loader ?? new KTX2StreamLoader());
+    }
+    return this.streamingScheduler;
+  }
+
+  /** Advance active progressive KTX2 streams by one frame budget tick. */
+  async tickStreaming(): Promise<void> {
+    if (!this.streamingScheduler || this.activeStreams.size === 0) return;
+    await this.streamingScheduler.tick();
+    for (const [url, stream] of Array.from(this.activeStreams.entries())) {
+      const state = this.streamingScheduler.getState(url);
+      if (!state) continue;
+      if (state === 'error') {
+        this.activeStreams.delete(url);
+        this.streamingScheduler.remove(url);
+        this.loadTextureWithPriority(stream.url, stream.priority, {
+          ...(stream.options.tierOverride !== -1 ? { tier: stream.options.tierOverride } : {}),
+          filter: stream.options.filter,
+          preserveAspect: stream.options.preserveAspect,
+          mipmaps: stream.options.mipmaps,
+          addressModeU: stream.options.addressModeU,
+          addressModeV: stream.options.addressModeV,
+          anisotropy: stream.options.anisotropy,
+          colorSpace: stream.options.colorSpace,
+        }).then(stream.resolve, stream.reject);
+        continue;
+      }
+      if (state === 'complete') {
+        if (!stream.allocated) {
+          this.activeStreams.delete(url);
+          this.streamingScheduler.remove(url);
+          this.loadTextureWithPriority(stream.url, stream.priority, {
+            ...(stream.options.tierOverride !== -1 ? { tier: stream.options.tierOverride } : {}),
+            filter: stream.options.filter,
+            preserveAspect: stream.options.preserveAspect,
+            mipmaps: stream.options.mipmaps,
+            addressModeU: stream.options.addressModeU,
+            addressModeV: stream.options.addressModeV,
+            anisotropy: stream.options.anisotropy,
+            colorSpace: stream.options.colorSpace,
+          }).then(stream.resolve, stream.reject);
+          continue;
+        }
+        const tierState = this.tiers[stream.actualTier];
+        const gens = stream.isOverflow ? tierState.overflowGenerations : tierState.generations;
+        const slots = stream.isOverflow ? tierState.overflowSlots : tierState.slots;
+        const hdr = this.streamingScheduler.getHeader(url)!;
+        const generation = gens[stream.layer];
+        const uvRect: UvRect = stream.options.preserveAspect
+          ? [0, 0, hdr.pixelWidth / tierState.size, hdr.pixelHeight / tierState.size]
+          : [0, 0, 1, 1];
+        const baseHandle = packTextureIndex(stream.actualTier, stream.layer, stream.isOverflow, false, generation);
+        slots[stream.layer] = {
+          cacheKey: stream.options.cacheKey,
+          bitmapKey: stream.options.cacheKey,
+          refCount: 1,
+          width: hdr.pixelWidth,
+          height: hdr.pixelHeight,
+          uvRect,
+          mipCount: stream.uploadedMips,
+          baseHandle,
+          samplerMode: stream.options.samplerMode,
+        };
+        this.writeTexTableEntry(this.texTableBucket(stream.actualTier, stream.isOverflow), stream.layer, {
+          physLayer: stream.physLayer,
+          physTier: stream.actualTier,
+          overflow: stream.isOverflow,
+          samplerMode: stream.options.samplerMode,
+          linear: false,
+          generation,
+          standaloneSlot: 0,
+          width: hdr.pixelWidth,
+          height: hdr.pixelHeight,
+          tracked: true,
+        });
+        this.cache.set(stream.options.cacheKey, baseHandle);
+        this._stateSeq++;
+        this.activeStreams.delete(url);
+        this.streamingScheduler.remove(url);
+        stream.resolve(
+          packTextureIndex(
+            stream.actualTier,
+            stream.layer,
+            stream.isOverflow,
+            stream.options.filter === 'nearest',
+            generation,
+          ),
+        );
+      }
+    }
+  }
+
+  /**
+   * Progressively stream a KTX2 texture via HTTP Range (coarsest mip first),
+   * falling back cleanly to {@link loadTextureWithPriority} for non-Range servers
+   * or supercompressed Basis files.
+   */
+  streamTexture(
+    url: string,
+    priority = 0,
+    tierOrOpts?: number | LoadTextureOptions,
+    loaderOverride?: KTX2StreamLoader,
+  ): Promise<TextureHandle> {
+    const opts = normalizeOptions(url, tierOrOpts);
+    const cached = this.cache.get(opts.cacheKey);
+    if (cached !== undefined) {
+      const u = unpackTextureIndex(cached);
+      const rec = this.slotRecord(u.tier, u.layer, u.overflow);
+      if (rec) {
+        rec.refCount++;
+        this._stateSeq++;
+        return Promise.resolve(withNearestFilter(cached, opts.filter === 'nearest'));
+      }
+      this.cache.delete(opts.cacheKey);
+    }
+
+    const scheduler = this.getStreamingScheduler(loaderOverride);
+    return new Promise<TextureHandle>((resolve, reject) => {
+      const streamEntry = {
+        url,
+        options: opts,
+        priority,
+        layer: 0,
+        physLayer: 0,
+        isOverflow: false,
+        actualTier: 0,
+        target: 'rgba8' as TranscodeTarget,
+        targetFormat: OVERFLOW_TIER_FORMAT as GPUTextureFormat,
+        allocated: false,
+        uploadedMips: 0,
+        resolve,
+        reject,
+      };
+      this.activeStreams.set(url, streamEntry);
+      scheduler.enqueue(url, priority, (level: number, data: ArrayBuffer, header: KTX2StreamHeader) => {
+        if (header.supercompressionScheme !== 0 || header.vkFormat === VK_FORMAT.UNDEFINED) {
+          // Cannot progressively upload single BasisLZ/UASTC mips without full container; abort stream -> fallback.
+          scheduler.remove(url);
+          this.activeStreams.delete(url);
+          this.loadTextureWithPriority(url, priority, tierOrOpts).then(resolve, reject);
+          return;
+        }
+        if (!streamEntry.allocated) {
+          const isBC7 = header.vkFormat === VK_FORMAT.BC7_UNORM_BLOCK || header.vkFormat === VK_FORMAT.BC7_SRGB_BLOCK;
+          const isASTC = header.vkFormat === VK_FORMAT.ASTC_4x4_UNORM_BLOCK || header.vkFormat === VK_FORMAT.ASTC_4x4_SRGB_BLOCK;
+          const isETC2 = header.vkFormat === VK_FORMAT.ETC2_R8G8B8A8_UNORM_BLOCK || header.vkFormat === VK_FORMAT.ETC2_R8G8B8A8_SRGB_BLOCK;
+          const isRGBA8 = header.vkFormat === VK_FORMAT.R8G8B8A8_UNORM || header.vkFormat === VK_FORMAT.R8G8B8A8_SRGB;
+          streamEntry.actualTier = opts.tierOverride === -1
+            ? selectTier(header.pixelWidth, header.pixelHeight)
+            : opts.tierOverride;
+          const tierState = this.tiers[streamEntry.actualTier];
+          streamEntry.isOverflow = isRGBA8 && this.compressedFormat !== null;
+          streamEntry.targetFormat = streamEntry.isOverflow ? OVERFLOW_TIER_FORMAT : tierState.format;
+          const baseFormat = toUnormFormat(streamEntry.targetFormat);
+          const formatMatches =
+            (baseFormat === 'bc7-rgba-unorm' && isBC7)
+            || (baseFormat === 'astc-4x4-unorm' && isASTC)
+            || (baseFormat === 'etc2-rgba8unorm' && isETC2)
+            || (baseFormat === 'rgba8unorm' && isRGBA8);
+          if (!formatMatches || header.pixelWidth > tierState.size || header.pixelHeight > tierState.size) {
+            scheduler.remove(url);
+            this.activeStreams.delete(url);
+            reject(new Error(`Stream KTX2 format/size mismatch for ${url}`));
+            return;
+          }
+          streamEntry.target =
+            baseFormat === 'bc7-rgba-unorm' ? 'bc7'
+              : baseFormat === 'astc-4x4-unorm' ? 'astc'
+                : baseFormat === 'etc2-rgba8unorm' ? 'etc2'
+                  : 'rgba8';
+          if (header.levelCount > 1) {
+            this.upgradeTierMipCount(streamEntry.actualTier, streamEntry.isOverflow);
+          }
+          const alloc = this.allocateLayer(streamEntry.actualTier, streamEntry.isOverflow);
+          streamEntry.layer = alloc.layer;
+          streamEntry.physLayer = alloc.physLayer;
+          streamEntry.allocated = true;
+        }
+        const tierState = this.tiers[streamEntry.actualTier];
+        const tex = streamEntry.isOverflow ? tierState.overflowTexture! : tierState.texture!;
+        const tierMips = streamEntry.isOverflow ? tierState.overflowMipCount : tierState.mipCount;
+        if (level < tierMips) {
+          this.writeKtx2Level(
+            tex,
+            streamEntry.physLayer,
+            level,
+            header.pixelWidth,
+            header.pixelHeight,
+            streamEntry.target,
+            new Uint8Array(data),
+          );
+          streamEntry.uploadedMips++;
+        }
+      });
+    });
+  }
+
+  /** Alias for {@link streamTexture}. */
+  streamKTX2Texture = this.streamTexture.bind(this);
 
   /**
    * Load a texture from an already-decoded and pre-sized `ImageBitmap` produced
@@ -2813,7 +3048,7 @@ export class TextureManager {
     mip: number,
     baseWidth: number,
     baseHeight: number,
-    target: 'bc7' | 'astc' | 'rgba8',
+    target: TranscodeTarget,
     data: Uint8Array,
   ): void {
     const isCompressed = target !== 'rgba8';
@@ -2895,19 +3130,27 @@ export class TextureManager {
       container.supercompressionScheme !== 0 || container.vkFormat === VK_FORMAT.UNDEFINED;
 
     if (needsTranscoding) {
-      const target =
-        this.compressedFormat === 'bc7-rgba-unorm' ? 'bc7' as const
-          : this.compressedFormat === 'astc-4x4-unorm' ? 'astc' as const
-            : 'rgba8' as const;
-      const transcoder = await BasisTranscoder.getInstance();
-      const result = transcoder.transcode(new Uint8Array(arrayBuffer), target);
-      if (result.width > state.size || result.height > state.size) {
+      const cf = this.compressedFormat ? toUnormFormat(this.compressedFormat) : null;
+      const target: TranscodeTarget =
+        cf === 'bc7-rgba-unorm' ? 'bc7'
+          : cf === 'astc-4x4-unorm' ? 'astc'
+            : cf === 'etc2-rgba8unorm' ? 'etc2'
+              : 'rgba8';
+      const mips = await this.getBasisPool().transcodeAllMips(new Uint8Array(arrayBuffer), target);
+      if (mips.length === 0) {
+        throw new Error('BasisTranscoder: zero mip levels produced');
+      }
+      const baseW = mips[0].width;
+      const baseH = mips[0].height;
+      if (baseW > state.size || baseH > state.size) {
         throw new Error(
-          `KTX2 dimensions (${result.width}x${result.height}) exceed tier ${actualTier} (${state.size}px)`,
+          `KTX2 dimensions (${baseW}x${baseH}) exceed tier ${actualTier} (${state.size}px)`,
         );
       }
 
-      if (target === 'rgba8' && options.mipmaps) {
+      if (mips.length > 1) {
+        this.upgradeTierMipCount(actualTier, false);
+      } else if (target === 'rgba8' && options.mipmaps) {
         this.enableTierMipmaps(actualTier, false);
       }
       const { layer, physLayer, reused } = this.allocateLayer(actualTier, false);
@@ -2917,32 +3160,43 @@ export class TextureManager {
         state.size,
         physLayer,
         reused,
-        result.width,
-        result.height,
+        baseW,
+        baseH,
       );
-      this.writeKtx2Level(state.texture!, physLayer, 0, result.width, result.height, target, result.data);
+      const maxUploadMips = Math.min(mips.length, state.mipCount);
+      for (let m = 0; m < maxUploadMips; m++) {
+        const mipRes = mips[m];
+        const uploadData =
+          target === 'rgba8' && container.isSRGB && !container.isPremultiplied
+            ? premultiplyRgba8Srgb(mipRes.data)
+            : mipRes.data;
+        this.writeKtx2Level(state.texture!, physLayer, mipRes.level, baseW, baseH, target, uploadData);
+      }
 
-      let reportedMipCount = 1;
-      if (target === 'rgba8' && state.mipCount > 1) {
+      let reportedMipCount = maxUploadMips;
+      if (target === 'rgba8' && maxUploadMips === 1 && state.mipCount > 1) {
         const encoder = this.device.createCommandEncoder();
         const gen = this.getMipmapGenerator();
         gen.beginBatch();
-        gen.generateLayer(encoder, state.texture!, physLayer, state.mipCount, result.width, result.height, state.size, state.size, state.format);
+        gen.generateLayer(encoder, state.texture!, physLayer, state.mipCount, baseW, baseH, state.size, state.size, state.format);
         this.device.queue.submit([encoder.finish()]);
         reportedMipCount = state.mipCount;
       }
 
-      this.finalizeKtx2Upload(job, actualTier, layer, physLayer, false, result.width, result.height, reportedMipCount);
+      this.finalizeKtx2Upload(job, actualTier, layer, physLayer, false, baseW, baseH, reportedMipCount);
       return;
     }
 
-    // Direct upload — fast path for pre-compressed KTX2 (BC7 / ASTC / R8G8B8A8)
+    // Direct upload — fast path for pre-compressed KTX2 (BC7 / ASTC / ETC2 / R8G8B8A8)
     const isBC7 =
       container.vkFormat === VK_FORMAT.BC7_UNORM_BLOCK ||
       container.vkFormat === VK_FORMAT.BC7_SRGB_BLOCK;
     const isASTC =
       container.vkFormat === VK_FORMAT.ASTC_4x4_UNORM_BLOCK ||
       container.vkFormat === VK_FORMAT.ASTC_4x4_SRGB_BLOCK;
+    const isETC2 =
+      container.vkFormat === VK_FORMAT.ETC2_R8G8B8A8_UNORM_BLOCK ||
+      container.vkFormat === VK_FORMAT.ETC2_R8G8B8A8_SRGB_BLOCK;
     const isRGBA8 =
       container.vkFormat === VK_FORMAT.R8G8B8A8_UNORM ||
       container.vkFormat === VK_FORMAT.R8G8B8A8_SRGB;
@@ -2953,6 +3207,7 @@ export class TextureManager {
     const formatMatchesTier =
       (baseFormat === 'bc7-rgba-unorm' && isBC7) ||
       (baseFormat === 'astc-4x4-unorm' && isASTC) ||
+      (baseFormat === 'etc2-rgba8unorm' && isETC2) ||
       (baseFormat === 'rgba8unorm' && isRGBA8);
 
     if (!formatMatchesTier) {
@@ -2966,10 +3221,11 @@ export class TextureManager {
       );
     }
 
-    const target: 'bc7' | 'astc' | 'rgba8' =
+    const target: TranscodeTarget =
       baseFormat === 'bc7-rgba-unorm' ? 'bc7'
         : baseFormat === 'astc-4x4-unorm' ? 'astc'
-          : 'rgba8';
+          : baseFormat === 'etc2-rgba8unorm' ? 'etc2'
+            : 'rgba8';
     const isCompressed = target !== 'rgba8';
 
     if (container.levels.length > 1) {
@@ -2995,7 +3251,11 @@ export class TextureManager {
     const maxUploadMips = Math.min(container.levels.length, tierMips);
     for (let mip = 0; mip < maxUploadMips; mip++) {
       const level = container.levels[mip];
-      const levelData = new Uint8Array(arrayBuffer, level.offset, level.length);
+      const rawLevelData = new Uint8Array(arrayBuffer, level.offset, level.length);
+      const levelData =
+        isRGBA8 && container.isSRGB && !container.isPremultiplied
+          ? premultiplyRgba8Srgb(rawLevelData)
+          : rawLevelData;
       this.writeKtx2Level(
         targetTexture,
         physLayer,
@@ -3077,6 +3337,11 @@ export class TextureManager {
     }
     this.premultiplyScratch.clear();
     this.mipmapGenerator?.destroy();
+    this.basisPool?.destroy();
+    this.basisPool = null;
+    this.streamingScheduler?.destroy();
+    this.streamingScheduler = null;
+    this.activeStreams.clear();
     for (const bm of this.bitmapCache.values()) bm.close();
     this.bitmapCache.clear();
   }
