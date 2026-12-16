@@ -8,6 +8,8 @@
 
 **Spec:** [`docs/plans/2026-12-15-competitive-readiness-roadmap.md`](2026-12-15-competitive-readiness-roadmap.md) (Milestone `C1`, Decisione `2`, Decisione `5A`).
 
+**Stato:** Completato (`feat/c1-multi-instance-protocol-v2`) — evidenze verifica `preflight.sh --full` (16/16) e GPU live Apple Metal in [`docs/plans/assets/2026-12-16-c1-multi-instance-protocol-v2/README.md`](assets/2026-12-16-c1-multi-instance-protocol-v2/README.md).
+
 ---
 
 ## Deviazioni Approvate da `hyperion-masterplan.md` & Discrepanze Audit
@@ -81,48 +83,48 @@
 
 ## Checklist Esecutiva `C1.1` — Multi-Instance Isolation (TS)
 
-- [ ] **RED:** scrivere test per isolamento `ShaderRegistry` multi-renderer, assenza dei 16 campi statici mutabili sui pass, deregister Vite HMR dopo `destroy()`, e cache `WebAssembly.Module` in `wasm-loader` (1 compile + 2 memorie isolate + eviction su errore).
-- [ ] **GREEN (`ShaderRegistry` & Pass Statics):** creare `ts/src/render/shader-registry.ts` e `ts/src/render/hmr-registry.ts`; rimuovere tutti i 16 campi statici mutabili da `ScatterPass`, `CullPass`, `ForwardPass`, `FXAATonemapPass`, `BloomPass`, `TransparentSortPass`, `SdfChainStage`, `OutlinePass`, `LightAccumStage`, `LineBatchPass` (aggiornando `LightGroupsPass`, `DebugLinePass`, `BoundsVisualizerPass`); migrare `renderer.ts` a stato 100% per-istanza con cleanup HMR su `destroy()`; aggiornare i test unitari dei pass.
-- [ ] **GREEN (`WebAssembly.Module` cache):** implementare `compiledModuleCache` + `clearWasmModuleCache()` in `ts/src/wasm-loader.ts` con `WebAssembly.compile` / `compileStreaming` condivisi per URL ed eviction su rejection.
-- [ ] **Verify & Commit (`C1.1`):** `npx --prefix ts vitest run --root ts`, `scripts/preflight.sh`, commit `feat(c1): rimozione statici pass, ShaderRegistry per-istanza, cleanup HMR e cache WebAssembly.Module`.
+- [x] **RED:** scrivere test per isolamento `ShaderRegistry` multi-renderer, assenza dei 16 campi statici mutabili sui pass, deregister Vite HMR dopo `destroy()`, e cache `WebAssembly.Module` in `wasm-loader` (1 compile + 2 memorie isolate + eviction su errore).
+- [x] **GREEN (`ShaderRegistry` & Pass Statics):** creare `ts/src/render/shader-registry.ts` e `ts/src/render/hmr-registry.ts`; rimuovere tutti i 16 campi statici mutabili da `ScatterPass`, `CullPass`, `ForwardPass`, `FXAATonemapPass`, `BloomPass`, `TransparentSortPass`, `SdfChainStage`, `OutlinePass`, `LightAccumStage`, `LineBatchPass` (aggiornando `LightGroupsPass`, `DebugLinePass`, `BoundsVisualizerPass`); migrare `renderer.ts` a stato 100% per-istanza con cleanup HMR su `destroy()`; aggiornare i test unitari dei pass.
+- [x] **GREEN (`WebAssembly.Module` cache):** implementare `compiledModuleCache` + `clearWasmModuleCache()` in `ts/src/wasm-loader.ts` con `WebAssembly.compile` / `compileStreaming` condivisi per URL ed eviction su rejection.
+- [x] **Verify & Commit (`C1.1`):** `npx --prefix ts vitest run --root ts`, `scripts/preflight.sh`, commit `feat(c1): rimozione statici pass, ShaderRegistry per-istanza, cleanup HMR e cache WebAssembly.Module`.
 
 ---
 
 ## Checklist Esecutiva `C1.2` — C-ABI Handle-Based Rust WASM + Panic Buffer Zero-Import
 
-- [ ] **RED:** test Rust multi-handle (`engine_create`/`engine_destroy`, generazioni anti-use-after-free, handle `0` e stale sicuri) + test formatter panic buffer 1024 B (`engine_last_panic_ptr`/`len`/`clear`); test TS `wrapWasmExports` multi-handle su singola istanza WASM reale + `WasmPanicError` con `imports === 0`.
-- [ ] **GREEN (SSOT & Rust):** aggiornare `protocol/protocol.json` e `scripts/gen-protocol.mjs` (`handleBound`, `engine_create`, `engine_destroy`, `engine_last_panic_*`, `HANDLE_BOUND_WASM_EXPORTS`); implementare `ENGINE_SLOTS` generazionale e panic hook zero-alloc in `crates/hyperion-core/src/lib.rs` rimuovendo `static mut ENGINE/CMD_SCRATCH/SNAPSHOT_BUF`; aggiornare `ts/src/wasm-loader.ts`, `ts/src/worker-bridge.ts`, `ts/src/engine-worker-runtime.ts`, `scripts/determinism-cross-version.mjs`.
-- [ ] **Verify & Commit (`C1.2`):** `npm --prefix ts run gen:protocol && npm --prefix ts run check:protocol`, build release `core` + `physics` WASM, `check:wasm-exports` (`imports=0`), `check:wasm-size`, `scripts/preflight.sh`, commit `feat(c1): C-ABI Rust handle-based (engine_create/destroy) e panic buffer zero-import`.
+- [x] **RED:** test Rust multi-handle (`engine_create`/`engine_destroy`, generazioni anti-use-after-free, handle `0` e stale sicuri) + test formatter panic buffer 1024 B (`engine_last_panic_ptr`/`len`/`clear`); test TS `wrapWasmExports` multi-handle su singola istanza WASM reale + `WasmPanicError` con `imports === 0`.
+- [x] **GREEN (SSOT & Rust):** aggiornare `protocol/protocol.json` e `scripts/gen-protocol.mjs` (`handleBound`, `engine_create`, `engine_destroy`, `engine_last_panic_*`, `HANDLE_BOUND_WASM_EXPORTS`); implementare `ENGINE_SLOTS` generazionale e panic hook zero-alloc in `crates/hyperion-core/src/lib.rs` rimuovendo `static mut ENGINE/CMD_SCRATCH/SNAPSHOT_BUF`; aggiornare `ts/src/wasm-loader.ts`, `ts/src/worker-bridge.ts`, `ts/src/engine-worker-runtime.ts`, `scripts/determinism-cross-version.mjs`.
+- [x] **Verify & Commit (`C1.2`):** `npm --prefix ts run gen:protocol && npm --prefix ts run check:protocol`, build release `core` + `physics` WASM, `check:wasm-exports` (`imports=0`), `check:wasm-size`, `scripts/preflight.sh`, commit `feat(c1): C-ABI Rust handle-based (engine_create/destroy) e panic buffer zero-import`.
 
 ---
 
 ## Checklist Esecutiva `C1.3` — Protocollo Binario v2, Ring 2 MB, `BATCH_CONT`, Resync, Plugin `64..127` & `CommandTape v2`
 
-- [ ] **RED:** test Rust/TS su framing 8 B allineato a 4 B (payload 0..16 e wrap boundary), default ring 2 MB, resync dopo opcode ignoto senza perdere il batch successivo, skip plugin opcode `64..127`, `BATCH_CONT` per `engine.batch()` atomico senza origin-flash/collisioni fantasma (anche diviso tra due push), e `CommandTape v2` con lettura `version: 1`.
-- [ ] **GREEN (Protocollo & Engine):** aggiornare `protocol/protocol.json` (`version: 2`, `defaultCapacity: 2097152`, costanti v2) + `scripts/gen-protocol.mjs`; aggiornare `RingBufferProducer` (`ts/src/ring-buffer.ts`), `PrioritizedCommandQueue` + `BackpressuredProducer` + `Hyperion.batch` (`ts/src/backpressure.ts`, `ts/src/hyperion.ts`), parser & `batch_staging` (`crates/hyperion-core/src/ring_buffer.rs`, `engine/mod.rs`, `lib.rs`), `CommandTape v2` / `ReplayPlayer` (`ts/src/replay/*`), più i fixture byte-level dei test esistenti.
-- [ ] **Verify & Commit (`C1.3`):** rigenera SSOT e WASM (`core` + `physics`), `scripts/preflight.sh`, commit `feat(c1): protocollo binario v2, ring 2 MB, resync, BATCH_CONT atomico e CommandTape v2`.
+- [x] **RED:** test Rust/TS su framing 8 B allineato a 4 B (payload 0..16 e wrap boundary), default ring 2 MB, resync dopo opcode ignoto senza perdere il batch successivo, skip plugin opcode `64..127`, `BATCH_CONT` per `engine.batch()` atomico senza origin-flash/collisioni fantasma (anche diviso tra due push), e `CommandTape v2` con lettura `version: 1`.
+- [x] **GREEN (Protocollo & Engine):** aggiornare `protocol/protocol.json` (`version: 2`, `defaultCapacity: 2097152`, costanti v2) + `scripts/gen-protocol.mjs`; aggiornare `RingBufferProducer` (`ts/src/ring-buffer.ts`), `PrioritizedCommandQueue` + `BackpressuredProducer` + `Hyperion.batch` (`ts/src/backpressure.ts`, `ts/src/hyperion.ts`), parser & `batch_staging` (`crates/hyperion-core/src/ring_buffer.rs`, `engine/mod.rs`, `lib.rs`), `CommandTape v2` / `ReplayPlayer` (`ts/src/replay/*`), più i fixture byte-level dei test esistenti.
+- [x] **Verify & Commit (`C1.3`):** rigenera SSOT e WASM (`core` + `physics`), `scripts/preflight.sh`, commit `feat(c1): protocollo binario v2, ring 2 MB, resync, BATCH_CONT atomico e CommandTape v2`.
 
 ---
 
 ## Checklist Esecutiva `C1.4` — Hot Path Zero-Alloc & Osservabilità (`rejected`/`dropped`)
 
-- [ ] **RED:** test `BackpressuredProducer` zero-alloc + safety cap `critical`; test `RingBufferReader` / `createRingBuffer` Node/SSR senza `Atomics` error su `ArrayBuffer`; test `OutlinePass.prepare()` e `ParticleSystem.uploadConfig()` zero allocazioni per-frame; test Rust & TS end-to-end per `rejectedCommands` e `droppedCommandBytes` su `engine.stats` e dev warnings.
-- [ ] **GREEN:** scratch + `SlotPool` piatto + `Int32Array` circular `criticalQueue` con safety cap in `ts/src/backpressure.ts`; `RingBufferReader` & SSR-safe atomics in `ts/src/ring-buffer.ts` e `ts/src/supervisor.ts`; parser streaming zero-alloc `for_each_command` + rimozione `RingBufferConsumer` in `crates/hyperion-core/src/ring_buffer.rs` e `verify_ring.rs`; caching header/transfer arrays in `engine-worker-runtime.ts`; scratch in `OutlinePass`, `ParticleSystem`, `worker-bridge.ts`; `note_rejected_id()` su tutti i rami di rifiuto in Rust e propagation su `EngineBridge` + `HyperionStats`.
-- [ ] **Verify & Commit (`C1.4`):** rigenera WASM (`core` + `physics`), `scripts/preflight.sh`, commit `perf(c1): hot path zero-alloc, parser streaming Rust, cap critical, SSR-safe ring e contatori rejected/dropped`.
+- [x] **RED:** test `BackpressuredProducer` zero-alloc + safety cap `critical`; test `RingBufferReader` / `createRingBuffer` Node/SSR senza `Atomics` error su `ArrayBuffer`; test `OutlinePass.prepare()` e `ParticleSystem.uploadConfig()` zero allocazioni per-frame; test Rust & TS end-to-end per `rejectedCommands` e `droppedCommandBytes` su `engine.stats` e dev warnings.
+- [x] **GREEN:** scratch + `SlotPool` piatto + `Int32Array` circular `criticalQueue` con safety cap in `ts/src/backpressure.ts`; `RingBufferReader` & SSR-safe atomics in `ts/src/ring-buffer.ts` e `ts/src/supervisor.ts`; parser streaming zero-alloc `for_each_command` + rimozione `RingBufferConsumer` in `crates/hyperion-core/src/ring_buffer.rs` e `verify_ring.rs`; caching header/transfer arrays in `engine-worker-runtime.ts`; scratch in `OutlinePass`, `ParticleSystem`, `worker-bridge.ts`; `note_rejected_id()` su tutti i rami di rifiuto in Rust e propagation su `EngineBridge` + `HyperionStats`.
+- [x] **Verify & Commit (`C1.4`):** rigenera WASM (`core` + `physics`), `scripts/preflight.sh`, commit `perf(c1): hot path zero-alloc, parser streaming Rust, cap critical, SSR-safe ring e contatori rejected/dropped`.
 
 ---
 
 ## Checklist Esecutiva `C1.5` — Debito `HyperionStore`, Flow-Control, Mode A Camera Sync & `ImmediateState 2.0`
 
-- [ ] **RED:** test Rust per `SetActive = 62`, enforcement `MAX_GPU_ENTITIES` in `store.rs::spawn`, `SetPrimParams1` bounds dirty, `update_bounding_radii` su solo transform/bounds dirty, `EntityMap` `O(live_entities)`; test TS per `RawAPI.spawn()` su `maxEntities`/`entityCount`, `maxInFlightTicks` Mode A/B, `RenderStateShadow` multi-delta coalescing senza demotion a full upload, `CameraSyncRing` Mode A, e `ImmediateState 2.0` (pos+rot+scale, figli, `O(K)`, targeted scatter senza `forceFull`, auto-expire, picking coerente).
-- [ ] **GREEN:** `SetActive = 62` in SSOT + Rust + TS (`EntityHandle.active`, `RawAPI.setActive`); `MAX_GPU_ENTITIES` + `RawAPI` count; `SetPrimParams1` & `DirtyPairIter`; `EntityMap` dense list; `maxInFlightTicks` in `worker-bridge.ts`; `RenderStateShadow` in-place scatter coalescing; `ts/src/camera-sync-ring.ts` + cablaggio Mode A; `ImmediateState 2.0` + `packExtraScatterSlots` in `renderer.ts` + picking & Mode A protocol.
-- [ ] **Verify & Commit (`C1.5`):** rigenera SSOT e WASM (`core` + `physics`), `scripts/preflight.sh`, commit `feat(c1): SetActive, cap MAX_GPU_ENTITIES, EntityMap O(live), flow-control, scatter coalescing, Mode A camera sync e ImmediateState 2.0`.
+- [x] **RED:** test Rust per `SetActive = 62`, enforcement `MAX_GPU_ENTITIES` in `store.rs::spawn`, `SetPrimParams1` bounds dirty, `update_bounding_radii` su solo transform/bounds dirty, `EntityMap` `O(live_entities)`; test TS per `RawAPI.spawn()` su `maxEntities`/`entityCount`, `maxInFlightTicks` Mode A/B, `RenderStateShadow` multi-delta coalescing senza demotion a full upload, `CameraSyncRing` Mode A, e `ImmediateState 2.0` (pos+rot+scale, figli, `O(K)`, targeted scatter senza `forceFull`, auto-expire, picking coerente).
+- [x] **GREEN:** `SetActive = 62` in SSOT + Rust + TS (`EntityHandle.active`, `RawAPI.setActive`); `MAX_GPU_ENTITIES` + `RawAPI` count; `SetPrimParams1` & `DirtyPairIter`; `EntityMap` dense list; `maxInFlightTicks` in `worker-bridge.ts`; `RenderStateShadow` in-place scatter coalescing; `ts/src/camera-sync-ring.ts` + cablaggio Mode A; `ImmediateState 2.0` + `packExtraScatterSlots` in `renderer.ts` + picking & Mode A protocol.
+- [x] **Verify & Commit (`C1.5`):** rigenera SSOT e WASM (`core` + `physics`), `scripts/preflight.sh`, commit `feat(c1): SetActive, cap MAX_GPU_ENTITIES, EntityMap O(live), flow-control, scatter coalescing, Mode A camera sync e ImmediateState 2.0`.
 
 ---
 
 ## Checklist Esecutiva `C1.6` — Stress Test, `preflight.sh --full`, `/gpu-check` Apple Metal, Review & Chiusura
 
-- [ ] **RED/GREEN (`c1-multi-instance-stress.test.ts`):** 2 istanze simultanee con shader recompile & `powerPreference` isolati sulla stessa WASM reale, burst 100k entità su ring 2 MB, cap `100_000`, stress zero-alloc + multi-delta scatter + `ImmediateState 2.0`.
-- [ ] **Preflight `--full`:** `caffeinate -dimsu bash scripts/preflight.sh --full` → 16/16 verdi, WASM size nei budget (`core < 200 KiB`, `physics < 400 KiB` gzip), Naga 25/25, `imports=0`.
-- [ ] **`/gpu-check` Reale Apple Metal:** verifica tutti i 6 URL dell'harness + test live multi-canvas 2 istanze simultanee via `chrome-devtools-gpu`; registra evidenze in [`docs/plans/assets/2026-12-16-c1-multi-instance-protocol-v2/README.md`](assets/2026-12-16-c1-multi-instance-protocol-v2/README.md).
-- [ ] **Review, Doc & Merge:** verifica checklist `.claude/agents/`, aggiorna spunte in questo piano, roadmap, `CLAUDE.md` e `MEMORY.md`, riesegui `scripts/preflight.sh`, committa docs, poi `git checkout master && git merge --no-ff feat/c1-multi-instance-protocol-v2` e `git push origin master`.
+- [x] **RED/GREEN (`c1-multi-instance-stress.test.ts`):** 2 istanze simultanee con shader recompile & `powerPreference` isolati sulla stessa WASM reale, burst 100k entità su ring 2 MB, cap `100_000`, stress zero-alloc + multi-delta scatter + `ImmediateState 2.0`.
+- [x] **Preflight `--full`:** `caffeinate -dimsu bash scripts/preflight.sh --full` → 16/16 verdi, WASM size nei budget (`core < 200 KiB`, `physics < 400 KiB` gzip), Naga 25/25, `imports=0`.
+- [x] **`/gpu-check` Reale Apple Metal:** verifica tutti i 6 URL dell'harness + test live multi-canvas 2 istanze simultanee via `chrome-devtools-gpu`; registra evidenze in [`docs/plans/assets/2026-12-16-c1-multi-instance-protocol-v2/README.md`](assets/2026-12-16-c1-multi-instance-protocol-v2/README.md).
+- [x] **Review, Doc & Merge:** verifica checklist `.claude/agents/`, aggiorna spunte in questo piano, roadmap, `CLAUDE.md` e `MEMORY.md`, riesegui `scripts/preflight.sh`, committa docs, poi `git checkout master && git merge --no-ff feat/c1-multi-instance-protocol-v2` e `git push origin master`.
