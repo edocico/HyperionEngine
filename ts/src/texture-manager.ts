@@ -45,6 +45,7 @@ const TEX_TABLE_ENTRY_WORDS = 4; // 16 bytes per TexTableEntry
 const TEX_TABLE_TOTAL_ENTRIES = TEX_TABLE_BUCKETS * MAX_LAYERS_PER_TIER; // 2304
 const TEX_TABLE_BYTES = TEX_TABLE_TOTAL_ENTRIES * TEX_TABLE_ENTRY_WORDS * 4; // 36,864 B
 const TEX_FLAG_TRACKED = 0x80000000;
+const TEX_FLAG_PREMULTIPLIED = 1 << 24;
 
 const GENERATION_MASK = TEX_HANDLE_GENERATION_MASK;
 const NEAREST_BIT = TEX_HANDLE_NEAREST_BIT;
@@ -328,6 +329,7 @@ interface StandaloneEntry {
   format: GPUTextureFormat;
   colorSpace: TextureColorSpace;
   samplerMode: number;
+  premultiplied?: boolean;
   refCount: number;
   generation: number;
   cacheKey: string | null;
@@ -338,13 +340,17 @@ function normalizeAnisotropy(anisotropy?: boolean | number): boolean {
   return typeof anisotropy === 'number' ? anisotropy > 1 : Boolean(anisotropy);
 }
 
+/**
+ * Resolves base GPU sampler mode (wrap + anisotropy). Nearest vs linear is
+ * carried orthogonally per handle in `TEX_HANDLE_NEAREST_BIT` so both share one
+ * GPU layer and `texTable` entry cleanly while preserving wrap modes.
+ */
 function resolveSamplerMode(opts?: {
   filter?: 'linear' | 'nearest';
   addressModeU?: TextureAddressMode;
   addressModeV?: TextureAddressMode;
   anisotropy?: boolean | number;
 }): number {
-  if (opts?.filter === 'nearest') return 1;
   const u = opts?.addressModeU ?? 'clamp';
   const v = opts?.addressModeV ?? 'clamp';
   const aniso = normalizeAnisotropy(opts?.anisotropy);
@@ -380,6 +386,7 @@ interface SlotRecord {
   mipCount: number;
   baseHandle: TextureHandle;
   samplerMode?: number;
+  premultiplied?: boolean;
 }
 
 /** Per-tier state for lazy allocation, generational free-list reuse, defragmentation, and mipmaps. */
@@ -679,6 +686,7 @@ export class TextureManager {
       overflow: boolean;
       samplerMode: number;
       linear: boolean;
+      premultiplied?: boolean;
       generation: number;
       standaloneSlot: number;
       width: number;
@@ -689,6 +697,7 @@ export class TextureManager {
     const wordOff = (bucket * MAX_LAYERS_PER_TIER + (slot & 0xFF)) * TEX_TABLE_ENTRY_WORDS;
     const flags =
       ((opts.tracked ? TEX_FLAG_TRACKED : 0)
+        | (opts.premultiplied ? TEX_FLAG_PREMULTIPLIED : 0)
         | ((opts.standaloneSlot & 0x1F) << 19)
         | ((opts.generation & GENERATION_MASK) << 8)
         | ((opts.linear ? 1 : 0) << 7)
@@ -759,7 +768,7 @@ export class TextureManager {
     contentHeight: number,
     mips: number,
     premultiply: boolean,
-  ): void {
+  ): boolean {
     const isUncompressed = !isCompressedFormat(format);
     const canUniformPass =
       typeof this.device.createBuffer === 'function'
@@ -767,13 +776,15 @@ export class TextureManager {
       && typeof this.device.queue?.writeBuffer === 'function';
     const needPremultiply = premultiply && isUncompressed && canUniformPass;
     const needMips = mips > 1 && isUncompressed;
-    if (!needPremultiply && !needMips) return;
+    if (!needPremultiply && !needMips) return false;
 
     const gen = this.getMipmapGenerator();
     gen.beginBatch();
     const encoder = this.device.createCommandEncoder();
+    let didPremultiply = false;
 
     if (needPremultiply && typeof encoder.copyTextureToTexture === 'function') {
+      didPremultiply = true;
       const scratchKey = `${tierSize}:${format}`;
       let scratch = this.premultiplyScratch.get(scratchKey);
       if (!scratch) {
@@ -797,6 +808,7 @@ export class TextureManager {
       gen.generateLayer(encoder, targetTexture, layer, mips, contentWidth, contentHeight, tierSize, tierSize, format);
     }
     this.device.queue.submit([encoder.finish()]);
+    return didPremultiply;
   }
 
   private slotRecord(tier: number, layer: number, overflow: boolean): SlotRecord | null {
@@ -1576,12 +1588,13 @@ export class TextureManager {
         }
         const rec = slots[m.logical];
         if (rec) {
-          this.writeTexTableEntry(bucket, m.logical, {
+        this.writeTexTableEntry(bucket, m.logical, {
             physLayer: m.dst,
             physTier: tierIdx,
             overflow,
             samplerMode: rec.samplerMode ?? 0,
             linear: false,
+            premultiplied: rec.premultiplied ?? false,
             generation: gens[m.logical],
             standaloneSlot: 0,
             width: rec.width,
@@ -2265,9 +2278,9 @@ export class TextureManager {
         { width: cell.sw, height: cell.sh },
       );
 
-      this.premultiplyAndGenerateMips(targetTex, format, tierSize, physLayer, cell.sw, cell.sh, mips, true);
+      const didPremultiply = this.premultiplyAndGenerateMips(targetTex, format, tierSize, physLayer, cell.sw, cell.sh, mips, true);
 
-      const samplerMode = opts?.filter === 'nearest' ? 1 : 0;
+      const samplerMode = 0;
       const handle = packTextureIndex(
         tierIdx,
         layer,
@@ -2286,6 +2299,7 @@ export class TextureManager {
         mipCount: mips,
         baseHandle: handle,
         samplerMode,
+        premultiplied: didPremultiply,
       };
       this.writeTexTableEntry(this.texTableBucket(tierIdx, useOverflow), layer, {
         physLayer,
@@ -2293,6 +2307,7 @@ export class TextureManager {
         overflow: useOverflow,
         samplerMode,
         linear: false,
+        premultiplied: didPremultiply,
         generation: gens[layer],
         standaloneSlot: 0,
         width: cell.sw,
@@ -2516,11 +2531,13 @@ export class TextureManager {
       typeof this.device.createBuffer === 'function'
       && typeof this.device.createBindGroupLayout === 'function'
       && typeof this.device.queue?.writeBuffer === 'function';
+    let didPremultiply = false;
     if ((!isLinear && canUniformPass) || mipCount > 1) {
       const enc = this.device.createCommandEncoder();
       const gen = this.getMipmapGenerator();
       gen.beginBatch();
       if (!isLinear && canUniformPass && typeof enc.copyTextureToTexture === 'function') {
+        didPremultiply = true;
         const scratchKey = `${width}x${height}:${format}`;
         let scratch = this.premultiplyScratch.get(scratchKey);
         if (!scratch) {
@@ -2557,6 +2574,7 @@ export class TextureManager {
       format,
       colorSpace: options.colorSpace,
       samplerMode: options.samplerMode,
+      premultiplied: didPremultiply,
       refCount,
       generation,
       cacheKey: registerCache ? options.cacheKey : null,
@@ -2571,6 +2589,7 @@ export class TextureManager {
       overflow: false,
       samplerMode: options.samplerMode,
       linear: isLinear,
+      premultiplied: didPremultiply,
       generation,
       standaloneSlot: extSlot,
       width,
@@ -2651,6 +2670,7 @@ export class TextureManager {
       format,
       colorSpace,
       samplerMode,
+      premultiplied: !isLinear,
       refCount: 1,
       generation,
       cacheKey: null,
@@ -2665,6 +2685,7 @@ export class TextureManager {
       overflow: false,
       samplerMode,
       linear: isLinear,
+      premultiplied: !isLinear,
       generation,
       standaloneSlot: extSlot,
       width: w,
@@ -2991,7 +3012,7 @@ export class TextureManager {
       { width: bitmap.width, height: bitmap.height },
     );
 
-    this.premultiplyAndGenerateMips(
+    const didPremultiply = this.premultiplyAndGenerateMips(
       targetTexture,
       format,
       state.size,
@@ -3021,6 +3042,7 @@ export class TextureManager {
       mipCount: mips,
       baseHandle,
       samplerMode,
+      premultiplied: didPremultiply,
     };
     this.writeTexTableEntry(this.texTableBucket(actualTier, isOverflow), layer, {
       physLayer,
@@ -3028,6 +3050,7 @@ export class TextureManager {
       overflow: isOverflow,
       samplerMode,
       linear: false,
+      premultiplied: didPremultiply,
       generation,
       standaloneSlot: 0,
       width: uploadedWidth,
@@ -3073,6 +3096,7 @@ export class TextureManager {
     width: number,
     height: number,
     mipCount: number,
+    premultiplied = false,
   ): void {
     const { options } = job;
     const state = this.tiers[actualTier];
@@ -3095,6 +3119,7 @@ export class TextureManager {
       mipCount,
       baseHandle,
       samplerMode,
+      premultiplied,
     };
     this.writeTexTableEntry(this.texTableBucket(actualTier, isOverflow), layer, {
       physLayer,
@@ -3102,6 +3127,7 @@ export class TextureManager {
       overflow: isOverflow,
       samplerMode,
       linear: false,
+      premultiplied,
       generation,
       standaloneSlot: 0,
       width,
@@ -3183,7 +3209,8 @@ export class TextureManager {
         reportedMipCount = state.mipCount;
       }
 
-      this.finalizeKtx2Upload(job, actualTier, layer, physLayer, false, baseW, baseH, reportedMipCount);
+      const didPremultiply = container.isPremultiplied || (target === 'rgba8' && container.isSRGB);
+      this.finalizeKtx2Upload(job, actualTier, layer, physLayer, false, baseW, baseH, reportedMipCount, didPremultiply);
       return;
     }
 
@@ -3277,6 +3304,7 @@ export class TextureManager {
       reportedMipCount = tierMips;
     }
 
+    const didPremultiply = container.isPremultiplied || (isRGBA8 && container.isSRGB);
     this.finalizeKtx2Upload(
       job,
       actualTier,
@@ -3286,6 +3314,7 @@ export class TextureManager {
       container.pixelWidth,
       container.pixelHeight,
       reportedMipCount,
+      didPremultiply,
     );
   }
 

@@ -116,7 +116,7 @@ fn line_shade(in: VertexOutput) -> vec4f {
     // Read color from texture (with overflow support); packed index 0 is
     // white (sampleTierOrWhite). Only the colour is replaced here — the
     // stroke's coverage below still applies.
-    var color = sampleTierOrWhite(in);
+    var color = adjustSampledTexel(sampleTierOrWhite(applyNearestWrap(in)), in);
 
     // SDF dash pattern (if dashLen > 0)
     if (dashLen > 0.0) {

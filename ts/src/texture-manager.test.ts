@@ -2038,6 +2038,48 @@ describe("C3.3: 6 samplers, standalone auto-routing, dynamic textures, and gpuTe
     expect(writeTextures).toHaveLength(1);
     expect([...writeTextures[0].data]).toEqual([200, 100, 50, 128]);
   });
+
+  it("keeps nearest/linear orthogonal to wrap mode in texTable and sets TEX_FLAG_PREMULTIPLIED accurately", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) })));
+    vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: 64, height: 64, close: vi.fn() })));
+
+    const { device } = createC33MockDevice();
+    const tm = new TextureManager(device) as any;
+    const texTableBuf = tm.getTexTableBuffer() as { data: Uint32Array };
+
+    // 1. Loading nearest then linear on same URL shares layer and keeps tableSampler=0
+    const hNear = await tm.loadTexture("shared-split.png", { tier: 0, filter: "nearest" });
+    const hLin = await tm.loadTexture("shared-split.png", { tier: 0, filter: "linear" });
+    const uNear = unpackTextureIndex(hNear);
+    const uLin = unpackTextureIndex(hLin);
+    expect(uNear.nearest).toBe(true);
+    expect(uLin.nearest).toBe(false);
+    expect(uNear.layer).toBe(uLin.layer);
+    const sharedFlags = texTableBuf.data[(uNear.tier * 256 + uNear.layer) * 4 + 1];
+    expect((sharedFlags >>> 4) & 0x7).toBe(0); // clamp
+    expect((sharedFlags >>> 24) & 1).toBe(1); // TEX_FLAG_PREMULTIPLIED for uncompressed sRGB bitmap
+
+    // 2. repeat + nearest preserves tableSampler=2 (repeat) AND nearest bit on handle
+    const hRepeatNear = await tm.loadTexture("tile.png", {
+      addressModeU: "repeat",
+      addressModeV: "repeat",
+      filter: "nearest",
+    });
+    const uRep = unpackTextureIndex(hRepeatNear);
+    expect(uRep.nearest).toBe(true);
+    const repFlags = texTableBuf.data[(uRep.tier * 256 + uRep.layer) * 4 + 1];
+    expect((repFlags >>> 4) & 0x7).toBe(2);
+
+    // 3. Dynamic textures: sRGB sets TEX_FLAG_PREMULTIPLIED=1, linear sets 0
+    const hDynSrgb = tm.createDynamicTexture(4, 4, { colorSpace: "srgb" });
+    const hDynLin = tm.createDynamicTexture(4, 4, { colorSpace: "linear" });
+    const uDynSrgb = unpackTextureIndex(hDynSrgb);
+    const uDynLin = unpackTextureIndex(hDynLin);
+    const dynSrgbFlags = texTableBuf.data[(8 * 256 + uDynSrgb.layer) * 4 + 1];
+    const dynLinFlags = texTableBuf.data[(8 * 256 + uDynLin.layer) * 4 + 1];
+    expect((dynSrgbFlags >>> 24) & 1).toBe(1);
+    expect((dynLinFlags >>> 24) & 1).toBe(0);
+  });
 });
 
 describe("C3.4: ETC2, multi-mip BasisWorkerPool, Compatibility premultiply, and KTX2 streaming", () => {

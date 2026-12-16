@@ -77,7 +77,7 @@ fn quad_shade(in: VertexOutput) -> vec4f {
     let tint = select(vec4f(1.0), vec4f(tintR, tintG, tintB, max(tintA, 0.0)), hasTint);
     let tintLin = srgbToLinear(tint.rgb);
 
-    let texColor = sampleTierOrWhiteGrad(mapped, texDdx, texDdy);
+    let texColor = adjustSampledTexel(sampleTierOrWhiteGrad(applyNearestWrap(mapped), texDdx, texDdy), in);
     let extraA = tint.a * entityAlpha(in.entityIdx);
     let premulScale = select(1.0, extraA, in.transparent != 0u);
     return vec4f(texColor.rgb * tintLin * premulScale, texColor.a * extraA);

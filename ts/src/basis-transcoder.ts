@@ -98,9 +98,28 @@ export class BasisTranscoder {
   }
 
   private static async loadAndInit(): Promise<BasisTranscoder> {
-    const { default: createModule } = await import(
-      '../vendor/basis_transcoder.js'
-    );
+    const mod = (await import('../vendor/basis_transcoder.js')) as Record<string, unknown>;
+    let createModule = (
+      typeof mod.default === 'function'
+        ? mod.default
+        : typeof (mod.default as { default?: unknown } | undefined)?.default === 'function'
+          ? (mod.default as { default: unknown }).default
+          : typeof (globalThis as unknown as { BASIS?: unknown }).BASIS === 'function'
+            ? (globalThis as unknown as { BASIS?: unknown }).BASIS
+            : null
+    ) as ((opts: Record<string, unknown>) => Promise<BasisModule>) | null;
+    if (!createModule && typeof fetch === 'function') {
+      const scriptUrl = new URL('../vendor/basis_transcoder.js', import.meta.url);
+      const res = await fetch(scriptUrl);
+      if (res.ok) {
+        const code = await res.text();
+        const factory = new Function(`${code}\nreturn typeof BASIS === 'function' ? BASIS : null;`) as () => typeof createModule;
+        createModule = factory();
+      }
+    }
+    if (typeof createModule !== 'function') {
+      throw new Error('BasisTranscoder: BASIS module factory not found');
+    }
     const basisWasmUrl = new URL('../vendor/basis_transcoder.wasm', import.meta.url);
     let initOpts: Record<string, unknown>;
     if (basisWasmUrl.protocol === 'file:') {

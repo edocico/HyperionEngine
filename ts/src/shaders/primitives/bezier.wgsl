@@ -136,7 +136,7 @@ fn bezier_shade(in: VertexOutput) -> vec4f {
     // Sample color from texture tier (with overflow support); packed index 0
     // is white (sampleTierOrWhite). Only the colour is replaced here — the
     // stroke's coverage below still applies.
-    let color = sampleTierOrWhite(in);
+    let color = adjustSampledTexel(sampleTierOrWhite(applyNearestWrap(in)), in);
     let coverage = aa * entityAlpha(in.entityIdx);
     let rgb = color.rgb * select(1.0, coverage, in.transparent != 0u);
     return vec4f(rgb, color.a * coverage);

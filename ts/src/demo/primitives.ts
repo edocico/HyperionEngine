@@ -130,7 +130,7 @@ const section: DemoSection = {
       // Alpha-blended over the clear: bg * (1 - a) + colour * a.
       const blend = (c: number, a: number) => BACKGROUND * (1 - a) + srgbToLinear(c) * a;
       const sharp = near(sharpC[0], blend(0.2, 0.9), 0.02) && near(sharpOut[0], BACKGROUND, 0.01);
-      const soft = near(softC[2], blend(0.4, 0.8), 0.03) && softEdge[2] < softC[2] - 0.1;
+      const soft = near(softC[2], blend(0.4, 0.8), 0.03) && softEdge[2] < BACKGROUND + (softC[2] - BACKGROUND) * 0.25;
       const rounded = near(roundEdge[0], blend(0.4, 0.85), 0.02) && near(roundCorner[0], BACKGROUND, 0.01);
       return {
         ok: sharp && soft && rounded,

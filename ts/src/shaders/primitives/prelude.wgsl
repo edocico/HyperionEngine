@@ -198,6 +198,8 @@ struct ResolvedTex {
     samplerMode: u32,
     standaloneSlot: u32,
     isLinear: u32,
+    isPremultiplied: u32,
+    nearestWrapMode: u32,
     width: u32,
     height: u32,
 };
@@ -229,8 +231,18 @@ fn resolveTexEntry(packed: u32) -> ResolvedTex {
             out.physTier = entry.physTierAndFlags & 0x7u;
             out.isOverflow = (entry.physTierAndFlags >> 3u) & 1u;
             let tableSampler = (entry.physTierAndFlags >> 4u) & 0x7u;
-            out.samplerMode = select(tableSampler, 1u, tableSampler == 0u && handleNearest != 0u);
+            if (handleNearest != 0u) {
+                out.samplerMode = 1u;
+                if (tableSampler == 2u || tableSampler == 5u) {
+                    out.nearestWrapMode = 1u;
+                } else if (tableSampler == 3u) {
+                    out.nearestWrapMode = 2u;
+                }
+            } else {
+                out.samplerMode = tableSampler;
+            }
             out.isLinear = (entry.physTierAndFlags >> 7u) & 1u;
+            out.isPremultiplied = (entry.physTierAndFlags >> 24u) & 1u;
             out.standaloneSlot = (entry.physTierAndFlags >> 19u) & 0x1Fu;
             out.physLayer = entry.physLayer;
             out.width = entry.width;
@@ -626,6 +638,41 @@ fn sampleTier(in: VertexOutput) -> vec4f {
 // texture coordinates). light-accum.wgsl copies these two lines before it
 // samples a sprite light's cookie. Before round step 8 every image was drawn
 // upside down.
+fn applyNearestWrap(in: VertexOutput) -> VertexOutput {
+    if (in.isOverflow == 0u && in.texTier == 0u && in.texLayer == 0u) {
+        return in;
+    }
+    let res = resolveTexEntry(in.texPacked);
+    if (res.nearestWrapMode == 0u) {
+        return in;
+    }
+    var out = in;
+    if (res.nearestWrapMode == 1u) {
+        out.uv = fract(in.uv);
+    } else if (res.nearestWrapMode == 2u) {
+        let p = fract(in.uv * 0.5) * 2.0;
+        out.uv = select(p, 2.0 - p, p > vec2f(1.0));
+    }
+    return out;
+}
+
+fn adjustSampledTexel(texColor: vec4f, in: VertexOutput) -> vec4f {
+    if (in.isOverflow == 0u && in.texTier == 0u && in.texLayer == 0u) {
+        return texColor;
+    }
+    let res = resolveTexEntry(in.texPacked);
+    if (in.transparent == 0u) {
+        if (res.isPremultiplied != 0u && texColor.a > 1e-4 && texColor.a < 0.9999) {
+            return vec4f(texColor.rgb / texColor.a, texColor.a);
+        }
+        return texColor;
+    }
+    if (res.isPremultiplied == 0u) {
+        return vec4f(texColor.rgb * texColor.a, texColor.a);
+    }
+    return texColor;
+}
+
 fn sampleTierOrWhiteLod(in: VertexOutput, lod: f32) -> vec4f {
     if (in.isOverflow == 0u && in.texTier == 0u && in.texLayer == 0u) {
         return vec4f(1.0);

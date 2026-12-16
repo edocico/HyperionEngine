@@ -103,12 +103,12 @@ export async function runTexture3Checks(
 
     // ── 2. Premultiplied alpha (no dark halo) ──────────────────────────────
     {
-      const bgWhite = trackEntity(
+      trackEntity(
         engine.spawn({ mode: '2d' }).position(cx, cy).scale(6, 6).depth(2).tint(1, 1, 1, 1),
       );
       const dynTex = trackTex(await engine.createDynamicTexture(4, 4, { colorSpace: 'srgb', filter: 'nearest' }));
       engine.updateTexture(dynTex, solidRgbaBytes(4, 4, 255, 0, 0, 128));
-      const fgRed = trackEntity(
+      trackEntity(
         engine.spawn({ mode: '2d' }).position(cx, cy).scale(4, 4).depth(1).transparent().texture(dynTex),
       );
       await frames(4);
@@ -119,8 +119,6 @@ export async function runTexture3Checks(
         return { ok, detail: `hdr=${fmt(px.slice(0, 3))} (expected ~(1.0, 0.5, 0.5))` };
       });
       releaseAllTracked();
-      bgWhite.destroy();
-      fgRed.destroy();
       await frames(2);
     }
 
@@ -256,40 +254,55 @@ export async function runTexture3Checks(
 
       const redPng = solidPng(255, 0, 0);
       const greenPng = solidPng(0, 255, 0);
+      const growthBucket = (n: number) => [16, 32, 64, 128, 256].find((s) => s >= n) ?? 256;
+      const t0Before = engine.debug?.textureTiers()?.tiers[0];
+      const baseUsed = t0Before ? Math.max(t0Before.layers, t0Before.overflowLayers) : 0;
+      const numGreen = 2;
+      const survTarget = growthBucket(baseUsed + numGreen + 1);
+      const numRed = Math.max(15, survTarget - baseUsed + 2);
+      const runTag = Math.random().toString(36).slice(2, 8);
 
       const batchHandles: TextureHandle[] = [];
-      for (let i = 0; i < 15; i++) {
-        batchHandles.push(await engine.loadTexture(`${redPng}#c3defrag-${i}`, 0));
-      }
-      for (let i = 15; i < 20; i++) {
-        batchHandles.push(await engine.loadTexture(`${greenPng}#c3defrag-${i}`, 0));
-      }
-      const staleHandle = batchHandles[0];
-      const survivorHandle = batchHandles[16];
-      for (let i = 0; i < 15; i++) {
-        engine.unloadTexture(batchHandles[i]);
-      }
-      engine.compact({ textures: true });
+      try {
+        for (let i = 0; i < numRed; i++) {
+          batchHandles.push(await engine.loadTexture(`${redPng}#c3defrag-${runTag}-${i}`, 0));
+        }
+        for (let i = 0; i < numGreen; i++) {
+          batchHandles.push(await engine.loadTexture(`${greenPng}#c3defrag-${runTag}-g-${i}`, 0));
+        }
+        const t0Peak = engine.debug?.textureTiers()?.tiers[0];
+        const peakAlloc = t0Peak ? Math.max(t0Peak.allocated, t0Peak.overflowAllocated) : 0;
+        const staleHandle = batchHandles[0];
+        const survivorHandle = batchHandles[numRed];
+        for (let i = 0; i < numRed; i++) {
+          engine.unloadTexture(batchHandles[i]);
+        }
+        engine.compact({ textures: true });
 
-      const survivorQuad = trackEntity(engine.spawn({ mode: '2d' }).position(cx - 2.5, cy).scale(3, 3).texture(survivorHandle));
-      const staleQuad = trackEntity(engine.spawn({ mode: '2d' }).position(cx + 2.5, cy).scale(3, 3).transparent().texture(staleHandle));
-      await frames(4);
-      await pixelCheck(reporter, 'C3: VRAM defrag + stale handle guard', engine, async (probe) => {
-        const [survPx, stalePx] = await probe('scene-hdr', [[cx - 2.5, cy], [cx + 2.5, cy]]);
-        const tier0 = engine.debug?.textureTiers()?.tiers[0];
-        const compacted = tier0 ? Math.max(tier0.allocated, tier0.overflowAllocated) <= 16 : true;
-        const survOk = survPx[1] > 0.85 && survPx[0] < 0.1 && survPx[2] < 0.1;
-        const staleOk = near(stalePx[0], BACKGROUND, 0.08) && near(stalePx[1], BACKGROUND, 0.08);
-        const errorsOk = (witness?.count ?? 0) === 0;
-        return {
-          ok: compacted && survOk && staleOk && errorsOk,
-          detail: `alloc=${tier0?.allocated}/${tier0?.overflowAllocated}, surv=${fmt(survPx.slice(0, 3))}, stale=${fmt(stalePx.slice(0, 3))}, gpuErr=${witness?.count ?? 0}`,
-        };
-      });
-      survivorQuad.destroy();
-      staleQuad.destroy();
-      for (let i = 15; i < 20; i++) engine.unloadTexture(batchHandles[i]);
-      engine.compact({ textures: true });
+        const survivorQuad = trackEntity(engine.spawn({ mode: '2d' }).position(cx - 2.5, cy).scale(3, 3).texture(survivorHandle));
+        const staleQuad = trackEntity(engine.spawn({ mode: '2d' }).position(cx + 2.5, cy).scale(3, 3).transparent().texture(staleHandle));
+        await frames(4);
+        await pixelCheck(reporter, 'C3: VRAM defrag + stale handle guard', engine, async (probe) => {
+          const [survPx, stalePx] = await probe('scene-hdr', [[cx - 2.5, cy], [cx + 2.5, cy]]);
+          const tier0 = engine.debug?.textureTiers()?.tiers[0];
+          const afterAlloc = tier0 ? Math.max(tier0.allocated, tier0.overflowAllocated) : 0;
+          const compacted = tier0 ? afterAlloc < peakAlloc && afterAlloc <= survTarget : true;
+          const survOk = survPx[1] > 0.85 && survPx[0] < 0.1 && survPx[2] < 0.1;
+          const staleOk = near(stalePx[0], BACKGROUND, 0.08) && near(stalePx[1], BACKGROUND, 0.08);
+          const errorsOk = (witness?.count ?? 0) === 0;
+          return {
+            ok: compacted && survOk && staleOk && errorsOk,
+            detail: `alloc=${afterAlloc}/${peakAlloc} (target<=${survTarget}), surv=${fmt(survPx.slice(0, 3))}, stale=${fmt(stalePx.slice(0, 3))}, gpuErr=${witness?.count ?? 0}`,
+          };
+        });
+        survivorQuad.destroy();
+        staleQuad.destroy();
+      } finally {
+        for (let i = numRed; i < batchHandles.length; i++) {
+          engine.unloadTexture(batchHandles[i]);
+        }
+        engine.compact({ textures: true });
+      }
     } catch (err) {
       reportTextureLoadFailure(reporter, 'C3: VRAM defrag + stale handle guard', 'defrag PNGs', err);
     }
