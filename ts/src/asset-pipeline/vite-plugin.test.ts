@@ -45,6 +45,33 @@ describe('hyperionAssets', () => {
     expect(writeFileSync).toHaveBeenCalled();
   });
 
+  it('normalizes ./public/ and Windows backslash separators for URL prefix', async () => {
+    const { existsSync } = await import('node:fs');
+    const { scanTextures } = await import('./scanner');
+    (existsSync as any).mockReturnValue(true);
+
+    const p1 = hyperionAssets({ textureDir: './public/textures', outputFile: 'src/gen/assets.ts' });
+    (p1.buildStart as Function).call({});
+    expect(scanTextures).toHaveBeenLastCalledWith(expect.any(String), '/textures');
+
+    const p2 = hyperionAssets({ textureDir: '.\\public\\sprites\\ui', outputFile: 'src/gen/assets.ts' });
+    (p2.buildStart as Function).call({});
+    expect(scanTextures).toHaveBeenLastCalledWith(expect.any(String), '/sprites/ui');
+  });
+
+  it('does not scan or throw ENOENT when textureDir does not exist', async () => {
+    const { existsSync } = await import('node:fs');
+    const { scanTextures } = await import('./scanner');
+    (existsSync as any).mockReturnValue(false);
+    (scanTextures as any).mockImplementation(() => {
+      throw new Error('ENOENT: no such file or directory');
+    });
+
+    const plugin = hyperionAssets({ textureDir: 'public/missing', outputFile: 'src/gen/assets.ts' });
+    expect(() => (plugin.buildStart as Function).call({})).not.toThrow();
+    expect(scanTextures).not.toHaveBeenCalled();
+  });
+
   it('has configureServer hook for watch mode', () => {
     const plugin = hyperionAssets({
       textureDir: 'public/textures',
