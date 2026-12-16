@@ -62,7 +62,7 @@ ONDATA 5 (Ecosistema & Kit)      C12 Prefab/Scene/Assets ──▶ C13 Game Kit 
 | **C0** | 1 | Bonifica Bug Live Critici & Hygiene Immediata | WGSL, Camera/DPR, Input, Mode A/SAB, Loop, Rust/Fisica, Texture/KTX2, Audio, `__DEV__`, Docs | `[x]` Completato (`master @ e69eeca`) | Nessuno |
 | **C1** | 1 | Multi-Instance Pulito, Protocollo v2 & Trasporto Zero-Alloc | Rimozione statici pass, C-ABI handle, Ring v2 8 B + 2 MB, zero-alloc producer/parser, `ImmediateState` 2.0 | `[x]` Completato (`master @ ffd75ac`) | `C0` |
 | **C2** | 1 | Loop, Interpolazione >60 Hz, ECS Readback & Lifecycle Produzione | Interpolazione, `timeScale`, on-demand render, `spawn` `'2d'` default, `clear()`, cascade despawn, `RawAPI` parità | `[x]` Completato (`feat/c2-loop-interpolation-ecs-readback`) | `C1` |
-| **C3** | 2 | Texture Model 3.0, Color Pipeline sRGB/Lineare & KTX2/Basis | Pipeline sRGB↔lineare, premultiplied alpha, Binding Arrays + Standalone, wrap/aniso, texture dinamiche, KTX2 worker pool | `[/]` In corso (`feat/c3-texture-model-3-color-ktx2`) | `C1` |
+| **C3** | 2 | Texture Model 3.0, Color Pipeline sRGB/Lineare & KTX2/Basis | Pipeline sRGB↔lineare, premultiplied alpha, Binding Arrays + Standalone, wrap/aniso, texture dinamiche, KTX2 worker pool | `[x]` Completato (`feat/c3-texture-model-3-color-ktx2`) | `C1` |
 | **C4** | 2 | Blend Modes, Clipping/Masking, RTT, Camera 2.0 & Plugin Mode A | Blend modes, alpha cutout, scissor/stencil, RTT, transparent canvas, MSAA, Bind Group 3, plugin grafici Mode A | `[ ]` Da iniziare | `C2`, `C3` |
 | **C5** | 2 | Primitive Vettoriali 2D, Testo MSDF 2.0, Lighting 2.0 & Particelle 2.0 | RoundedRect/9-slice/SVG/Line2/Gradient2/BoxShadow2/Mesh, MSDF completo+runtime glyphs, Normal+GI, Particelle RenderGraph | `[ ]` Da iniziare | `C3`, `C4` |
 | **C6** | 3 | Fisica 2D 2.0 (Rapier2D Completo, Performance & `physics-lite`) | Fix O(N²)/O(D×J), LockedAxes/SetVel/Multi-collider/Convex/Polyline/One-Way/CastShape/Dettagli eventi, `physics: 'lite'` | `[ ]` Da iniziare | `C1`, `C2` |
@@ -116,7 +116,7 @@ ONDATA 5 (Ecosistema & Kit)      C12 Prefab/Scene/Assets ──▶ C13 Game Kit 
 ---
 
 ### `C3` — Texture Model 3.0, Color Pipeline sRGB/Lineare & KTX2/Basis *(Ondata 2)*
-- [/] **Stato:** In corso (`feat/c3-texture-model-3-color-ktx2`) — piano esecutivo in [`docs/plans/2026-12-16-c3-texture-model-3-color-ktx2-plan.md`](2026-12-16-c3-texture-model-3-color-ktx2-plan.md)
+- [x] **Stato:** **Completato** (`feat/c3-texture-model-3-color-ktx2`, verificato su Apple GPU / Metal in [`docs/plans/assets/2026-12-16-c3-texture-model-3-color-ktx2/README.md`](assets/2026-12-16-c3-texture-model-3-color-ktx2/README.md)) — piano esecutivo in [`docs/plans/2026-12-16-c3-texture-model-3-color-ktx2-plan.md`](2026-12-16-c3-texture-model-3-color-ktx2-plan.md)
 - **Prerequisiti:** `C1`.
 - **Ambito (include Decisione 3):**
   - *Color Pipeline Corretta:* formati `*-srgb` (`rgba8unorm-srgb`, `bc7-rgba-srgb`, `astc-4x4-srgb`) per albedo vs `unorm` per mappe dati lineari, conversione sRGB→lineare su `tint`/`gradient`/luci, mipmap/blending/lighting/bloom/ACES/PBR-Neutral in spazio lineare e encoding lineare→sRGB in output.

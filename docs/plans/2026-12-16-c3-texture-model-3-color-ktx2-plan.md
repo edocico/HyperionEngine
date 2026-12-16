@@ -60,6 +60,6 @@
 - [x] **Verify & Commit (`C3.5`):** `scripts/preflight.sh`, commit `test(c3): suite integrazione C3 e 7 check GPU live nell'harness`.
 
 ### `C3.6` — Verifica Completa (`--full` + Apple Metal-3 `/gpu-check`), Docs, Merge & Push
-- [ ] `caffeinate -dimsu bash scripts/preflight.sh --full` → `16/16` PASS (`naga`, `test:pack-smoke`, WASM budget, zero import).
-- [ ] `/gpu-check` su Apple Metal-3 per tutti e 6 gli URL (`?mode=B&bench`, `?mode=C&bench`, `?mode=A&bench`, `?mode=auto&bench`, `?physics&mode=A`, `?physics&mode=B`) + 7 nuovi check `C3` verdi + report `docs/plans/assets/2026-12-16-c3-texture-model-3-color-ktx2/README.md`.
-- [ ] Aggiornare `CLAUDE.md`, `MEMORY.md`, roadmap e questo piano; `scripts/preflight.sh` verde; commit docs, merge `--no-ff` su `master` e push su `origin/master`.
+- [x] `caffeinate -dimsu bash scripts/preflight.sh --full` → `16/16` PASS (`naga`, `test:pack-smoke`, WASM budget, zero import).
+- [x] `/gpu-check` su Apple Metal-3 per tutti e 6 gli URL (`?mode=B&bench`, `?mode=C&bench`, `?mode=A&bench`, `?mode=auto&bench`, `?physics&mode=A`, `?physics&mode=B`) + 7 nuovi check `C3` verdi + report `docs/plans/assets/2026-12-16-c3-texture-model-3-color-ktx2/README.md`.
+- [x] Aggiornare `CLAUDE.md`, `MEMORY.md`, roadmap e questo piano; `scripts/preflight.sh` verde; commit docs, merge `--no-ff` su `master` e push su `origin/master`.
