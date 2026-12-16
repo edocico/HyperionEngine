@@ -302,4 +302,24 @@ describe('ParticleSystem entity tracking', () => {
     // 2nd emitter's spawn dispatch is the 4th compute dispatch
     expect(computeDispatches[3]).toBe(maxWorkgroups);
   });
+
+  it('reuses config scratch ArrayBuffer across uploadConfig() updates (C1.4)', () => {
+    const device = mockDevice();
+    const ps = new ParticleSystem(device);
+    ps.setupPipelines('sim', 'render', 'bgra8unorm' as GPUTextureFormat);
+    ps.createEmitter(DEFAULT_PARTICLE_CONFIG);
+
+    const pass = { setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() {}, setIndexBuffer() {}, drawIndexed() {}, end() {} };
+    const encoder = { beginComputePass: () => pass, beginRenderPass: () => pass } as unknown as GPUCommandEncoder;
+    const writeSpy = vi.mocked(device.queue.writeBuffer);
+
+    ps.update(encoder, {} as GPUTextureView, new Float32Array(16), 1 / 60);
+    const firstBuf = writeSpy.mock.calls.find((c) => c[2] instanceof ArrayBuffer && c[2].byteLength === 112)?.[2];
+    expect(firstBuf).toBeDefined();
+
+    writeSpy.mockClear();
+    ps.update(encoder, {} as GPUTextureView, new Float32Array(16), 1 / 60);
+    const secondBuf = writeSpy.mock.calls.find((c) => c[2] instanceof ArrayBuffer && c[2].byteLength === 112)?.[2];
+    expect(secondBuf).toBe(firstBuf);
+  });
 });

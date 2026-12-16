@@ -152,6 +152,8 @@ fn process_single_command_physics(
                 physics
                     .pending_bodies
                     .insert(cmd.entity_id, PendingRigidBody::new(cmd.payload[0]));
+            } else {
+                store.entity_map.note_rejected_id();
             }
         }
         CommandType::CreateCollider => {
@@ -160,6 +162,8 @@ fn process_single_command_physics(
                 physics
                     .pending_colliders
                     .insert(cmd.entity_id, PendingCollider::from_payload(&cmd.payload));
+            } else {
+                store.entity_map.note_rejected_id();
             }
         }
         CommandType::CreateSegmentCollider => {
@@ -168,21 +172,28 @@ fn process_single_command_physics(
                 physics
                     .pending_colliders
                     .insert(cmd.entity_id, PendingCollider::from_segment_payload(&cmd.payload));
+            } else {
+                store.entity_map.note_rejected_id();
             }
         }
         CommandType::DestroyRigidBody => {
             if let Some(slot) = store.slot_of(cmd.entity_id) {
                 physics_detach_body(cmd.entity_id, slot, store, physics);
+            } else {
+                store.entity_map.note_rejected_id();
             }
         }
         CommandType::DestroyCollider => {
             if store.entity_map.contains(cmd.entity_id) {
                 remove_live_collider(cmd.entity_id, physics);
                 physics.pending_colliders.remove(&cmd.entity_id);
+            } else {
+                store.entity_map.note_rejected_id();
             }
         }
         CommandType::CreateRevoluteJoint => {
             if joint_command_rejected(cmd, store, physics) {
+                store.entity_map.note_rejected_id();
                 return;
             }
             let joint_id = u32::from_le_bytes(cmd.payload[0..4].try_into().unwrap());
@@ -190,6 +201,7 @@ fn process_single_command_physics(
             let anchor_ax = f32::from_le_bytes(cmd.payload[8..12].try_into().unwrap());
             let anchor_ay = f32::from_le_bytes(cmd.payload[12..16].try_into().unwrap());
             if !anchor_ax.is_finite() || !anchor_ay.is_finite() {
+                store.entity_map.note_rejected_id();
                 return;
             }
             physics.pending_joint_overrides.remove(&joint_id);
@@ -205,6 +217,7 @@ fn process_single_command_physics(
         }
         CommandType::CreatePrismaticJoint => {
             if joint_command_rejected(cmd, store, physics) {
+                store.entity_map.note_rejected_id();
                 return;
             }
             let joint_id = u32::from_le_bytes(cmd.payload[0..4].try_into().unwrap());
@@ -221,6 +234,7 @@ fn process_single_command_physics(
         }
         CommandType::CreateFixedJoint => {
             if joint_command_rejected(cmd, store, physics) {
+                store.entity_map.note_rejected_id();
                 return;
             }
             let joint_id = u32::from_le_bytes(cmd.payload[0..4].try_into().unwrap());
@@ -235,12 +249,14 @@ fn process_single_command_physics(
         }
         CommandType::CreateRopeJoint => {
             if joint_command_rejected(cmd, store, physics) {
+                store.entity_map.note_rejected_id();
                 return;
             }
             let joint_id = u32::from_le_bytes(cmd.payload[0..4].try_into().unwrap());
             let entity_b_ext = u32::from_le_bytes(cmd.payload[4..8].try_into().unwrap());
             let max_dist = f32::from_le_bytes(cmd.payload[8..12].try_into().unwrap());
             if !max_dist.is_finite() || max_dist < 0.0 {
+                store.entity_map.note_rejected_id();
                 return;
             }
             physics.pending_joint_overrides.remove(&joint_id);
@@ -253,12 +269,14 @@ fn process_single_command_physics(
         }
         CommandType::CreateSpringJoint => {
             if joint_command_rejected(cmd, store, physics) {
+                store.entity_map.note_rejected_id();
                 return;
             }
             let joint_id = u32::from_le_bytes(cmd.payload[0..4].try_into().unwrap());
             let entity_b_ext = u32::from_le_bytes(cmd.payload[4..8].try_into().unwrap());
             let rest_length = f32::from_le_bytes(cmd.payload[8..12].try_into().unwrap());
             if !rest_length.is_finite() || rest_length < 0.0 {
+                store.entity_map.note_rejected_id();
                 return;
             }
             physics.pending_joint_overrides.remove(&joint_id);
@@ -296,6 +314,7 @@ fn process_single_command_physics(
                     let f = |o: usize| f32::from_le_bytes(cmd.payload[o..o + 4].try_into().unwrap());
                     let (x, y, rot) = (f(0), f(4), f(8));
                     if !x.is_finite() || !y.is_finite() || !rot.is_finite() {
+                        store.entity_map.note_rejected_id();
                         return;
                     }
                     (x, y, Some(rot), cmd.payload[12] & 0x01 != 0)
@@ -344,6 +363,7 @@ fn process_single_command_physics(
             let target_vel = f32::from_le_bytes(cmd.payload[4..8].try_into().unwrap());
             let max_force = f32::from_le_bytes(cmd.payload[8..12].try_into().unwrap());
             if !target_vel.is_finite() || !max_force.is_finite() {
+                store.entity_map.note_rejected_id();
                 return;
             }
             if let Some(entry) = physics.joint_map.get(&joint_id) {
@@ -356,6 +376,8 @@ fn process_single_command_physics(
                     .entry(joint_id)
                     .or_default()
                     .motor = Some((target_vel, max_force));
+            } else {
+                store.entity_map.note_rejected_id();
             }
         }
         CommandType::SetJointLimits => {
@@ -363,6 +385,7 @@ fn process_single_command_physics(
             let min = f32::from_le_bytes(cmd.payload[4..8].try_into().unwrap());
             let max = f32::from_le_bytes(cmd.payload[8..12].try_into().unwrap());
             if !min.is_finite() || !max.is_finite() || min > max {
+                store.entity_map.note_rejected_id();
                 return;
             }
             if let Some(entry) = physics.joint_map.get(&joint_id) {
@@ -375,6 +398,8 @@ fn process_single_command_physics(
                     .entry(joint_id)
                     .or_default()
                     .limits = Some((min, max));
+            } else {
+                store.entity_map.note_rejected_id();
             }
         }
         CommandType::SetSpringParams => {
@@ -382,6 +407,7 @@ fn process_single_command_physics(
             let stiffness = f32::from_le_bytes(cmd.payload[4..8].try_into().unwrap());
             let damping = f32::from_le_bytes(cmd.payload[8..12].try_into().unwrap());
             if !stiffness.is_finite() || !damping.is_finite() {
+                store.entity_map.note_rejected_id();
                 return;
             }
             if let Some(entry) = physics.joint_map.get(&joint_id) {
@@ -398,6 +424,8 @@ fn process_single_command_physics(
                     .entry(joint_id)
                     .or_default()
                     .spring = Some((stiffness, damping));
+            } else {
+                store.entity_map.note_rejected_id();
             }
         }
         CommandType::SetJointAnchorA => {
@@ -405,6 +433,7 @@ fn process_single_command_physics(
             let ax = f32::from_le_bytes(cmd.payload[4..8].try_into().unwrap());
             let ay = f32::from_le_bytes(cmd.payload[8..12].try_into().unwrap());
             if !ax.is_finite() || !ay.is_finite() {
+                store.entity_map.note_rejected_id();
                 return;
             }
             if let Some(entry) = physics.joint_map.get(&joint_id) {
@@ -419,6 +448,8 @@ fn process_single_command_physics(
                     .entry(joint_id)
                     .or_default()
                     .anchor_a = Some((ax, ay));
+            } else {
+                store.entity_map.note_rejected_id();
             }
         }
         CommandType::SetJointAnchorB => {
@@ -426,6 +457,7 @@ fn process_single_command_physics(
             let bx = f32::from_le_bytes(cmd.payload[4..8].try_into().unwrap());
             let by = f32::from_le_bytes(cmd.payload[8..12].try_into().unwrap());
             if !bx.is_finite() || !by.is_finite() {
+                store.entity_map.note_rejected_id();
                 return;
             }
             if let Some(entry) = physics.joint_map.get(&joint_id) {
@@ -440,10 +472,13 @@ fn process_single_command_physics(
                     .entry(joint_id)
                     .or_default()
                     .anchor_b = Some((bx, by));
+            } else {
+                store.entity_map.note_rejected_id();
             }
         }
         CommandType::CreateCharacterController => {
             if !store.entity_map.contains(cmd.entity_id) {
+                store.entity_map.note_rejected_id();
                 return;
             }
             let up = physics.default_character_up();
@@ -463,11 +498,14 @@ fn process_single_command_physics(
             let uy = f32::from_le_bytes(cmd.payload[4..8].try_into().unwrap());
             let len = (ux * ux + uy * uy).sqrt();
             if !len.is_finite() || len <= f32::EPSILON {
+                store.entity_map.note_rejected_id();
                 return;
             }
             if let Some(entry) = physics.character_map.get_mut(&cmd.entity_id) {
                 entry.controller.up = rapier2d::math::Vector::new(ux / len, uy / len);
                 entry.up_explicit = true;
+            } else {
+                store.entity_map.note_rejected_id();
             }
         }
         CommandType::DestroyCharacterController => {
@@ -485,6 +523,7 @@ fn process_single_command_physics(
                 let step_w = u16::from_le_bytes(cmd.payload[11..13].try_into().unwrap());
                 let snap_d = u16::from_le_bytes(cmd.payload[13..15].try_into().unwrap());
                 if !climb.is_finite() || !slide_angle.is_finite() {
+                    store.entity_map.note_rejected_id();
                     return;
                 }
 
@@ -521,15 +560,19 @@ fn process_single_command_physics(
                 } else {
                     None
                 };
+            } else {
+                store.entity_map.note_rejected_id();
             }
         }
         CommandType::MoveCharacter => {
             let dx = f32::from_le_bytes(cmd.payload[0..4].try_into().unwrap());
             let dy = f32::from_le_bytes(cmd.payload[4..8].try_into().unwrap());
             if !dx.is_finite() || !dy.is_finite() {
+                store.entity_map.note_rejected_id();
                 return;
             }
             if !store.entity_map.contains(cmd.entity_id) {
+                store.entity_map.note_rejected_id();
                 return;
             }
             match physics
@@ -552,6 +595,8 @@ fn process_single_command_physics(
         | CommandType::SetColliderEvents => {
             if store.entity_map.contains(cmd.entity_id) {
                 apply_collider_override(cmd, physics);
+            } else {
+                store.entity_map.note_rejected_id();
             }
         }
         CommandType::SetGravityScale
@@ -564,6 +609,7 @@ fn process_single_command_physics(
         | CommandType::AddTorque
         | CommandType::ResetForces => {
             if !store.entity_map.contains(cmd.entity_id) {
+                store.entity_map.note_rejected_id();
                 return;
             }
             let is_force_cmd = matches!(

@@ -1729,4 +1729,37 @@ describe('PHYSICS_ONLY_COMMANDS and setAbsentPhysicsHook (P14)', () => {
     expect(after.byteLength).toBe(12);
     expect(after[1]).toBe(0x00);
   });
+
+  it('enforces maxCriticalQueueSize safety cap with +1024 DespawnEntity emergency headroom and dev warning (C1.4)', () => {
+    const sab = new SharedArrayBuffer(32 + 4096);
+    const rb = new RingBufferProducer(sab);
+    const onOverflow = vi.fn();
+    const bpDefault = new BackpressuredProducer(rb);
+    expect((bpDefault as unknown as { maxCriticalQueueSize: number }).maxCriticalQueueSize).toBe(262_144);
+
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const bp = new BackpressuredProducer(rb, { maxCriticalQueueSize: 4, onOverflow });
+      for (let id = 1; id <= 6; id++) {
+        bp.spawnEntity(id, true);
+      }
+      // 4 fit within cap, 2 non-Despawn criticals dropped
+      expect(bp.pendingCount).toBe(4);
+      expect(bp.totalDroppedCount).toBe(2);
+      expect(rb.overflowCounter).toBe(2);
+      expect(onOverflow).toHaveBeenCalledWith(2);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+
+      // DespawnEntity still succeeds within emergency headroom (+1024)
+      expect(bp.despawnEntity(1)).toBe(true);
+      expect(bp.despawnEntity(2)).toBe(true);
+      expect(bp.pendingCount).toBe(6);
+
+      const stats = bp.flush();
+      expect(stats.writtenCount).toBe(6);
+      expect(bp.pendingCount).toBe(0);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
 });

@@ -80,9 +80,11 @@ pub fn apply_core_command(cmd: &Command, store: &mut HyperionStore) {
         }
         CommandType::SetPosition => {
             let Some([x, y, z]) = read_vec3(&cmd.payload, 0) else {
+                store.entity_map.note_rejected_id();
                 return;
             };
             let Some(s) = store.slot_of(cmd.entity_id) else {
+                store.entity_map.note_rejected_id();
                 return;
             };
             store.pos[s][0] = x;
@@ -94,14 +96,17 @@ pub fn apply_core_command(cmd: &Command, store: &mut HyperionStore) {
         }
         CommandType::SetRotation => {
             let Some([qx, qy, qz, qw]) = read_vec4(&cmd.payload, 0) else {
+                store.entity_map.note_rejected_id();
                 return;
             };
             let Some(s) = store.slot_of(cmd.entity_id) else {
+                store.entity_map.note_rejected_id();
                 return;
             };
             if store.is_2d(s) {
                 let q = Rotation(Quat::from_xyzw(qx, qy, qz, qw));
                 let Some(angle) = q.z_angle() else {
+                    store.entity_map.note_rejected_id();
                     return;
                 };
                 store.rot[s][0] = angle;
@@ -112,9 +117,11 @@ pub fn apply_core_command(cmd: &Command, store: &mut HyperionStore) {
         }
         CommandType::SetRotation2D => {
             let Some(angle) = read_f32(&cmd.payload) else {
+                store.entity_map.note_rejected_id();
                 return;
             };
             let Some(s) = store.slot_of(cmd.entity_id) else {
+                store.entity_map.note_rejected_id();
                 return;
             };
             if store.is_2d(s) {
@@ -126,9 +133,11 @@ pub fn apply_core_command(cmd: &Command, store: &mut HyperionStore) {
         }
         CommandType::SetScale => {
             let Some([sx, sy, sz]) = read_vec3(&cmd.payload, 0) else {
+                store.entity_map.note_rejected_id();
                 return;
             };
             let Some(s) = store.slot_of(cmd.entity_id) else {
+                store.entity_map.note_rejected_id();
                 return;
             };
             store.scale[s][0] = sx;
@@ -140,12 +149,15 @@ pub fn apply_core_command(cmd: &Command, store: &mut HyperionStore) {
         }
         CommandType::SetDepth => {
             let Some(depth) = read_f32(&cmd.payload) else {
+                store.entity_map.note_rejected_id();
                 return;
             };
             let Some(s) = store.slot_of(cmd.entity_id) else {
+                store.entity_map.note_rejected_id();
                 return;
             };
             if !store.is_2d(s) {
+                store.entity_map.note_rejected_id();
                 return;
             }
             store.pos[s][2] = depth;
@@ -154,9 +166,11 @@ pub fn apply_core_command(cmd: &Command, store: &mut HyperionStore) {
         }
         CommandType::SetVelocity => {
             let Some(vel) = read_vec3(&cmd.payload, 0) else {
+                store.entity_map.note_rejected_id();
                 return;
             };
             let Some(s) = store.slot_of(cmd.entity_id) else {
+                store.entity_map.note_rejected_id();
                 return;
             };
             store.set_velocity(s, vel);
@@ -164,6 +178,7 @@ pub fn apply_core_command(cmd: &Command, store: &mut HyperionStore) {
         CommandType::SetTextureLayer => {
             let packed = u32::from_le_bytes(cmd.payload[0..4].try_into().unwrap());
             let Some(s) = store.slot_of(cmd.entity_id) else {
+                store.entity_map.note_rejected_id();
                 return;
             };
             store.set_tex_index(s, packed);
@@ -171,12 +186,14 @@ pub fn apply_core_command(cmd: &Command, store: &mut HyperionStore) {
         CommandType::SetMeshHandle => {
             let handle = u32::from_le_bytes(cmd.payload[0..4].try_into().unwrap());
             let Some(s) = store.slot_of(cmd.entity_id) else {
+                store.entity_map.note_rejected_id();
                 return;
             };
             store.set_mesh_handle(s, handle);
         }
         CommandType::SetRenderPrimitive => {
             let Some(s) = store.slot_of(cmd.entity_id) else {
+                store.entity_map.note_rejected_id();
                 return;
             };
             let prim = cmd.payload[0];
@@ -192,6 +209,7 @@ pub fn apply_core_command(cmd: &Command, store: &mut HyperionStore) {
         CommandType::SetTransparent => {
             let on = cmd.payload[0] == 1;
             let Some(s) = store.slot_of(cmd.entity_id) else {
+                store.entity_map.note_rejected_id();
                 return;
             };
             let old = store.gpu_render_meta()[s * 2 + 1];
@@ -205,6 +223,7 @@ pub fn apply_core_command(cmd: &Command, store: &mut HyperionStore) {
         CommandType::SetVisible => {
             let visible = cmd.payload[0] != 0;
             let Some(s) = store.slot_of(cmd.entity_id) else {
+                store.entity_map.note_rejected_id();
                 return;
             };
             let old = store.gpu_render_meta()[s * 2 + 1];
@@ -221,9 +240,11 @@ pub fn apply_core_command(cmd: &Command, store: &mut HyperionStore) {
         }
         CommandType::SetPrimParams0 => {
             let Some(vals) = read_vec4(&cmd.payload, 0) else {
+                store.entity_map.note_rejected_id();
                 return;
             };
             let Some(s) = store.slot_of(cmd.entity_id) else {
+                store.entity_map.note_rejected_id();
                 return;
             };
             store.gpu_prim_params_mut_slice(s)[0..4].copy_from_slice(&vals);
@@ -232,9 +253,11 @@ pub fn apply_core_command(cmd: &Command, store: &mut HyperionStore) {
         }
         CommandType::SetPrimParams1 => {
             let Some(vals) = read_vec4(&cmd.payload, 0) else {
+                store.entity_map.note_rejected_id();
                 return;
             };
             let Some(s) = store.slot_of(cmd.entity_id) else {
+                store.entity_map.note_rejected_id();
                 return;
             };
             store.gpu_prim_params_mut_slice(s)[4..8].copy_from_slice(&vals);
@@ -243,6 +266,7 @@ pub fn apply_core_command(cmd: &Command, store: &mut HyperionStore) {
         CommandType::SetBoundingRadius => {
             let r = f32::from_le_bytes(cmd.payload[0..4].try_into().unwrap());
             let Some(s) = store.slot_of(cmd.entity_id) else {
+                store.entity_map.note_rejected_id();
                 return;
             };
             if r.is_finite() && r >= 0.0 {
@@ -253,6 +277,7 @@ pub fn apply_core_command(cmd: &Command, store: &mut HyperionStore) {
         }
         CommandType::SetLightFlags => {
             let Some(s) = store.slot_of(cmd.entity_id) else {
+                store.entity_map.note_rejected_id();
                 return;
             };
             let old = store.gpu_render_meta()[s * 2 + 1];
@@ -279,6 +304,7 @@ pub fn apply_core_command(cmd: &Command, store: &mut HyperionStore) {
         }
         CommandType::SetLightingFlags => {
             let Some(s) = store.slot_of(cmd.entity_id) else {
+                store.entity_map.note_rejected_id();
                 return;
             };
             let bits = cmd.payload[0];

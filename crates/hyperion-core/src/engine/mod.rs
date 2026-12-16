@@ -36,6 +36,8 @@ pub struct Engine {
     pub(crate) tick_count: u64,
     pub(crate) dropped_command_bytes: u32,
     pub(crate) batch_staging: Vec<Command>,
+    pub(crate) cmd_dispatch_buf: Vec<Command>,
+    pub(crate) frame_staging: Vec<(Option<Command>, u8)>,
     pub(crate) listener_pos: [f32; 3],
     pub(crate) listener_prev_pos: [f32; 3],
     pub(crate) listener_vel: [f32; 3],
@@ -69,6 +71,8 @@ impl Engine {
             tick_count: 0,
             dropped_command_bytes: 0,
             batch_staging: Vec::new(),
+            cmd_dispatch_buf: Vec::new(),
+            frame_staging: Vec::new(),
             listener_pos: [0.0; 3],
             listener_prev_pos: [0.0; 3],
             listener_vel: [0.0; 3],
@@ -81,21 +85,26 @@ impl Engine {
         }
     }
 
-    /// Parse and execute v2 wire bytes, honoring `CMD_FLAG_BATCH_CONT` so
-    /// multi-command atomic batches commit together even across push/tick splits.
+    /// Parse and execute v2 wire bytes using reusable buffers (zero heap allocs
+    /// in steady state), honoring `CMD_FLAG_BATCH_CONT` across push/tick splits.
     pub fn process_command_bytes(&mut self, bytes: &[u8]) {
         use crate::protocol_gen::CMD_FLAG_BATCH_CONT;
 
-        let parsed = crate::ring_buffer::parse_commands_checked(bytes);
-        if parsed.dropped_bytes > 0 {
-            self.note_dropped_command_bytes(parsed.dropped_bytes);
+        let mut frames = std::mem::take(&mut self.frame_staging);
+        frames.clear();
+        let (_consumed, dropped, rejected) = crate::ring_buffer::for_each_v2_record(bytes, |opt, flags| {
+            frames.push((opt, flags));
+        });
+        if dropped > 0 {
+            self.note_dropped_command_bytes(dropped);
         }
-        for _ in 0..parsed.rejected_count {
+        for _ in 0..rejected {
             self.store.entity_map.note_rejected_id();
         }
 
-        let mut immediate: Vec<Command> = Vec::new();
-        for (opt_cmd, flags) in parsed.frames {
+        let mut immediate = std::mem::take(&mut self.cmd_dispatch_buf);
+        immediate.clear();
+        for (opt_cmd, flags) in frames.drain(..) {
             let cont = (flags & CMD_FLAG_BATCH_CONT) != 0;
             if cont || !self.batch_staging.is_empty() {
                 if !immediate.is_empty() {
@@ -117,7 +126,10 @@ impl Engine {
         }
         if !immediate.is_empty() {
             self.process_commands(&immediate);
+            immediate.clear();
         }
+        self.cmd_dispatch_buf = immediate;
+        self.frame_staging = frames;
     }
 
     /// Apply a batch of commands before `update()`.
@@ -136,6 +148,7 @@ impl Engine {
                     let y = f32::from_le_bytes(cmd.payload[4..8].try_into().unwrap());
                     let z = f32::from_le_bytes(cmd.payload[8..12].try_into().unwrap());
                     if !(x.is_finite() && y.is_finite() && z.is_finite()) {
+                        self.store.entity_map.note_rejected_id();
                         continue;
                     }
                     let new_pos = [x, y, z];
@@ -159,12 +172,15 @@ impl Engine {
                     }
                     if v.iter().all(|c| c.is_finite()) {
                         self.ambient_light = v;
+                    } else {
+                        self.store.entity_map.note_rejected_id();
                     }
                 }
                 CommandType::SetLightingBackend => {
                     self.lighting_backend = if cmd.payload[0] <= 2 {
                         cmd.payload[0]
                     } else {
+                        self.store.entity_map.note_rejected_id();
                         0
                     };
                 }
@@ -346,6 +362,9 @@ impl Engine {
     /// Release excess heap capacity across the entity store and auxiliary buffers.
     pub fn shrink_to_fit(&mut self) {
         self.store.shrink_to_fit();
+        self.batch_staging.shrink_to_fit();
+        self.cmd_dispatch_buf.shrink_to_fit();
+        self.frame_staging.shrink_to_fit();
         #[cfg(feature = "physics-debug")]
         {
             if !self.debug_render_enabled {
@@ -461,6 +480,8 @@ impl Engine {
         self.tick_count = 0;
         self.dropped_command_bytes = 0;
         self.batch_staging.clear();
+        self.cmd_dispatch_buf.clear();
+        self.frame_staging.clear();
         self.listener_pos = [0.0; 3];
         self.listener_prev_pos = [0.0; 3];
         self.listener_vel = [0.0; 3];
@@ -1350,5 +1371,38 @@ mod tests {
         assert_eq!(m[13], 60.0);
         assert_eq!(m[0], 2.0);
         assert_eq!(m[5], 3.0);
+    }
+
+    #[test]
+    fn c14_rejected_and_dropped_counters_cover_all_rejection_branches() {
+        let mut engine = Engine::new();
+        engine.process_commands(&[cmd(CommandType::SpawnEntity, 1, {
+            let mut p = [0u8; 16];
+            p[0] = 1;
+            p
+        })]);
+
+        let before = engine.rejected_command_count();
+        // 1. Missing target entity (id 999)
+        engine.process_commands(&[make_pos(999, 1.0, 2.0, 0.0)]);
+        // 2. Non-finite position on valid entity 1
+        engine.process_commands(&[make_pos(1, f32::NAN, 0.0, 0.0)]);
+        // 3. Invalid primitive type (>= NUM_PRIM_TYPES) on entity 1
+        let mut bad_prim = [0u8; 16];
+        bad_prim[0] = 250;
+        engine.process_commands(&[cmd(CommandType::SetRenderPrimitive, 1, bad_prim)]);
+        // 4. Non-finite ambient light & out-of-range lighting backend & non-finite listener
+        engine.process_commands(&[ambient_cmd(f32::INFINITY, 0.0, 0.0, 1.0)]);
+        engine.process_commands(&[backend_cmd(99)]);
+        engine.process_commands(&[set_listener_cmd(f32::NAN, 0.0, 0.0)]);
+
+        assert_eq!(engine.rejected_command_count(), before + 6);
+
+        // 5. Unknown v2 opcode increments both dropped_command_bytes and rejected_command_count
+        let mut bad_wire = Vec::new();
+        bad_wire.extend_from_slice(&[200u8, 0, 4, 0, 0, 0, 0, 0, 1, 2, 3, 4]);
+        engine.process_command_bytes(&bad_wire);
+        assert_eq!(engine.dropped_command_bytes(), 12);
+        assert_eq!(engine.rejected_command_count(), before + 7);
     }
 }

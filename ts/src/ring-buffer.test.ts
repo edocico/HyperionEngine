@@ -561,4 +561,40 @@ describe('Binary Protocol v2 framing and 2 MB default capacity (C1.3)', () => {
     expect(bytes[22]).toBe(0xCC);
     expect(bytes[23]).toBe(0);
   });
+
+  it('RingBufferReader reuses scratch buffer across frames and works SSR-safe on plain ArrayBuffer (C1.4)', async () => {
+    const { RingBufferReader } = await import('./ring-buffer') as {
+      RingBufferReader: new (buf: SharedArrayBuffer | ArrayBuffer) => {
+        extractUnread(limit?: number): { bytes: Uint8Array; capacity: number };
+      };
+    };
+    const { WorkerSupervisor } = await import('./supervisor');
+
+    // SSR / Node fallback: plain ArrayBuffer (no SharedArrayBuffer Atomics TypeError)
+    const plain = new ArrayBuffer(HEADER_SIZE + 128);
+    const prod = new RingBufferProducer(plain as unknown as SharedArrayBuffer);
+    const reader = new RingBufferReader(plain);
+    const sup = new WorkerSupervisor(plain as unknown as SharedArrayBuffer, {});
+
+    expect(() => sup.check()).not.toThrow();
+
+    prod.spawnEntity(1, true);
+    const f1 = reader.extractUnread();
+    expect(f1.bytes.byteLength).toBe(12);
+
+    prod.spawnEntity(2, true);
+    const f2 = reader.extractUnread();
+    expect(f2.bytes.byteLength).toBe(12);
+    expect(f2.bytes.buffer).toBe(f1.bytes.buffer); // scratch buffer reused across frames
+
+    // Cross wrap-around still reuses the same scratch backing buffer
+    for (let i = 3; i <= 10; i++) prod.spawnEntity(i, true);
+    const f3 = reader.extractUnread();
+    expect(f3.bytes.byteLength).toBe(96);
+    prod.spawnEntity(11, true);
+    prod.spawnEntity(12, true);
+    const f4 = reader.extractUnread();
+    expect(f4.bytes.byteLength).toBe(24);
+    expect(f4.bytes.buffer).toBe(f3.bytes.buffer);
+  });
 });

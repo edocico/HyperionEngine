@@ -24,8 +24,22 @@ export interface SupervisorCheckOptions {
  * Monitors Worker 1 (ECS) and optionally Worker 2 (Render, Mode A) heartbeats
  * over the SharedArrayBuffer header.
  */
+const HAS_SHARED_ARRAY_BUFFER = typeof SharedArrayBuffer !== 'undefined';
+
+function atomicLoad(view: Int32Array, index: number, shared: boolean): number {
+  return shared ? Atomics.load(view, index) : view[index];
+}
+
+function atomicAdd(view: Int32Array, index: number, value: number, shared: boolean): number {
+  if (shared) return Atomics.add(view, index, value);
+  const prev = view[index];
+  view[index] = (prev + value) | 0;
+  return prev;
+}
+
 export class WorkerSupervisor {
   private header: Int32Array;
+  private readonly shared: boolean;
   private lastHeartbeat: number = 0;
   private missedBeats: number = 0;
   private timedOut = false;
@@ -36,13 +50,14 @@ export class WorkerSupervisor {
   private maxMissed: number;
   private onTimeout?: (workerId: 1 | 2) => void;
 
-  constructor(sab: SharedArrayBuffer, config: SupervisorConfig) {
+  constructor(sab: SharedArrayBuffer | ArrayBuffer, config: SupervisorConfig) {
+    this.shared = HAS_SHARED_ARRAY_BUFFER && sab instanceof SharedArrayBuffer;
     this.header = new Int32Array(sab, 0, 8); // 32-byte header = 8 i32 slots
     this.maxMissed = config.maxMissedBeats ?? 3;
     this.onTimeout = config.onTimeout;
-    this.lastHeartbeat = Atomics.load(this.header, HEARTBEAT_W1_OFFSET);
+    this.lastHeartbeat = atomicLoad(this.header, HEARTBEAT_W1_OFFSET, this.shared);
     this.monitorW2 = config.monitorRenderWorker === true;
-    this.lastHeartbeatW2 = Atomics.load(this.header, HEARTBEAT_W2_OFFSET);
+    this.lastHeartbeatW2 = atomicLoad(this.header, HEARTBEAT_W2_OFFSET, this.shared);
   }
 
   /** Begin monitoring Render Worker (worker 2) once GPU startup has settled. */
@@ -51,7 +66,7 @@ export class WorkerSupervisor {
     this.monitorW2 = true;
     this.timedOutW2 = false;
     this.missedBeatsW2 = 0;
-    this.lastHeartbeatW2 = Atomics.load(this.header, HEARTBEAT_W2_OFFSET);
+    this.lastHeartbeatW2 = atomicLoad(this.header, HEARTBEAT_W2_OFFSET, this.shared);
   }
 
   check(opts?: SupervisorCheckOptions): void {
@@ -59,7 +74,7 @@ export class WorkerSupervisor {
     const w2Expected = opts?.w2Expected ?? true;
 
     if (!this.timedOut) {
-      const current = Atomics.load(this.header, HEARTBEAT_W1_OFFSET);
+      const current = atomicLoad(this.header, HEARTBEAT_W1_OFFSET, this.shared);
       if (!w1Expected) {
         this.missedBeats = 0;
         this.lastHeartbeat = current;
@@ -75,7 +90,7 @@ export class WorkerSupervisor {
       }
     }
     if (this.monitorW2 && !this.timedOutW2) {
-      const currentW2 = Atomics.load(this.header, HEARTBEAT_W2_OFFSET);
+      const currentW2 = atomicLoad(this.header, HEARTBEAT_W2_OFFSET, this.shared);
       if (!w2Expected) {
         this.missedBeatsW2 = 0;
         this.lastHeartbeatW2 = currentW2;
@@ -95,18 +110,18 @@ export class WorkerSupervisor {
   reset(): void {
     this.timedOut = false;
     this.missedBeats = 0;
-    this.lastHeartbeat = Atomics.load(this.header, HEARTBEAT_W1_OFFSET);
+    this.lastHeartbeat = atomicLoad(this.header, HEARTBEAT_W1_OFFSET, this.shared);
     this.timedOutW2 = false;
     this.missedBeatsW2 = 0;
-    this.lastHeartbeatW2 = Atomics.load(this.header, HEARTBEAT_W2_OFFSET);
+    this.lastHeartbeatW2 = atomicLoad(this.header, HEARTBEAT_W2_OFFSET, this.shared);
   }
 
   get overflowCount(): number {
-    return Atomics.load(this.header, OVERFLOW_COUNTER_OFFSET);
+    return atomicLoad(this.header, OVERFLOW_COUNTER_OFFSET, this.shared);
   }
 
   incrementHeartbeat(workerIndex: number): void {
     const idx = workerIndex === 1 ? HEARTBEAT_W1_OFFSET : HEARTBEAT_W2_OFFSET;
-    Atomics.add(this.header, idx, 1);
+    atomicAdd(this.header, idx, 1, this.shared);
   }
 }

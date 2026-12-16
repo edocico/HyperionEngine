@@ -55,7 +55,8 @@ describe('ProfilerOverlay', () => {
     // update without show — should not throw
     profiler.update({
       fps: 60, entityCount: 1000, mode: 'C', tickCount: 500,
-      overflowCount: 0, frameDt: 0.016, frameTimeAvg: 0.016, frameTimeMax: 0.02,
+      overflowCount: 0, rejectedCommands: 0, droppedCommandBytes: 0,
+      frameDt: 0.016, frameTimeAvg: 0.016, frameTimeMax: 0.02,
     });
   });
 });

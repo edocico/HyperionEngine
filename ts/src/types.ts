@@ -229,6 +229,8 @@ export interface HyperionStats {
   mode: string;
   tickCount: number;
   overflowCount: number;
+  rejectedCommands: number;
+  droppedCommandBytes: number;
   frameDt: number;
   frameTimeAvg: number;
   frameTimeMax: number;

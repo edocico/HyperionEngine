@@ -137,6 +137,8 @@ export class Hyperion implements Disposable {
   private viewportHeight = 0;
   private lastCameraVersion = -1;
   private lastImmediateVersion = -1;
+  private lastRejectedCommands = 0;
+  private lastDroppedCommandBytes = 0;
 
   private constructor(
     config: ResolvedConfig,
@@ -681,6 +683,8 @@ export class Hyperion implements Disposable {
       mode: this.mode,
       tickCount: this.bridge.latestRenderState?.tickCount ?? 0,
       overflowCount: this.bridge.commandBuffer.overflowCount ?? this.bridge.commandBuffer.pendingCount,
+      rejectedCommands: this.bridge.rejectedCommands ?? 0,
+      droppedCommandBytes: this.bridge.droppedCommandBytes ?? 0,
       frameDt: this.loop.frameDt,
       frameTimeAvg: this.loop.frameTimeAvg,
       frameTimeMax: this.loop.frameTimeMax,
@@ -1261,6 +1265,7 @@ export class Hyperion implements Disposable {
 
     this.bridge.tick(dt);
     if (this.destroyed) return;
+    this.checkCommandRejectionCounters();
 
     const postFrames = this.bridge.takePhysicsFrames?.();
     if (postFrames && postFrames.length > 0) {
@@ -1328,6 +1333,20 @@ export class Hyperion implements Disposable {
       if (patchedImmediate) {
         this.immediateState.restore(state.transforms, state.bounds);
       }
+    }
+  }
+
+  private checkCommandRejectionCounters(): void {
+    const rejected = this.bridge.rejectedCommands ?? 0;
+    const dropped = this.bridge.droppedCommandBytes ?? 0;
+    if (rejected > this.lastRejectedCommands || dropped > this.lastDroppedCommandBytes) {
+      if (typeof __DEV__ !== 'undefined' && __DEV__) {
+        console.warn(
+          `[Hyperion] WASM rejected/dropped ring commands: rejectedCommands=${rejected}, droppedCommandBytes=${dropped}.`,
+        );
+      }
+      this.lastRejectedCommands = rejected;
+      this.lastDroppedCommandBytes = dropped;
     }
   }
 

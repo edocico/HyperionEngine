@@ -59,7 +59,7 @@ function wasmBuildErrorFromMsg(msg: Record<string, unknown>, fallbackBuild: Wasm
 import {
   createRingBuffer,
   RingBufferProducer,
-  extractUnread,
+  RingBufferReader,
 } from "./ring-buffer";
 import { BackpressuredProducer, type BackpressureMode } from "./backpressure";
 import { WorkerSupervisor } from "./supervisor";
@@ -243,6 +243,10 @@ export interface EngineBridge {
   readonly entityMapCapacity?: number;
   /** Latest GPU entity/sort/scatter buffer allocation in Mode A's render worker. */
   readonly gpuBufferBytes?: number;
+  /** Count of malformed/rejected commands observed in WASM since bridge creation. */
+  readonly rejectedCommands?: number;
+  /** Total dropped ring bytes on unknown-opcode resync in WASM since bridge creation. */
+  readonly droppedCommandBytes?: number;
 }
 
 function createQueryBatcher(worker: Worker, pending: PendingRequests) {
@@ -354,6 +358,8 @@ export function createWorkerBridge(
   let latestRenderState: GPURenderState | null = null;
   let wasmHeapBytesB = 0;
   let entityMapCapacityB = 0;
+  let rejectedCommandsB = 0;
+  let droppedCommandBytesB = 0;
 
   const shadowB = new RenderStateShadow();
 
@@ -383,6 +389,8 @@ export function createWorkerBridge(
       ticks.ack(msg.seq, msg.tickCount);
       if (typeof msg.wasmHeapBytes === "number") wasmHeapBytesB = msg.wasmHeapBytes;
       if (typeof msg.entityMapCapacity === "number") entityMapCapacityB = msg.entityMapCapacity;
+      if (typeof msg.rejectedCommands === "number") rejectedCommandsB = msg.rejectedCommands;
+      if (typeof msg.droppedCommandBytes === "number") droppedCommandBytesB = msg.droppedCommandBytes;
       if (wasmFeatures.physics2d) {
         physicsFrames.push((msg.physics as PhysicsFrame | undefined) ?? EMPTY_PHYSICS_FRAME);
       }
@@ -477,6 +485,12 @@ export function createWorkerBridge(
     },
     get entityMapCapacity() {
       return entityMapCapacityB;
+    },
+    get rejectedCommands() {
+      return rejectedCommandsB;
+    },
+    get droppedCommandBytes() {
+      return droppedCommandBytesB;
     },
     compactWasm(opts: { entityMap: boolean; renderState: boolean; aggressive?: boolean }) {
       if (destroyed) return;
@@ -818,6 +832,8 @@ export function createFullIsolationBridge(
   let wasmHeapBytesA = 0;
   let entityMapCapacityA = 0;
   let gpuBufferBytesA = 0;
+  let rejectedCommandsA = 0;
+  let droppedCommandBytesA = 0;
 
   ecsWorker.onerror = (event) => {
     if (destroyedA) return;
@@ -847,6 +863,8 @@ export function createFullIsolationBridge(
       ticksA.ack(msg.seq, msg.tickCount);
       if (typeof msg.wasmHeapBytes === "number") wasmHeapBytesA = msg.wasmHeapBytes;
       if (typeof msg.entityMapCapacity === "number") entityMapCapacityA = msg.entityMapCapacity;
+      if (typeof msg.rejectedCommands === "number") rejectedCommandsA = msg.rejectedCommands;
+      if (typeof msg.droppedCommandBytes === "number") droppedCommandBytesA = msg.droppedCommandBytes;
       if (msg.sharedStateSab instanceof SharedArrayBuffer && typeof msg.sharedStateCapacity === "number") {
         sharedReader.attach(msg.sharedStateSab, msg.sharedStateCapacity);
       }
@@ -1257,6 +1275,12 @@ export function createFullIsolationBridge(
     get gpuBufferBytes() {
       return gpuBufferBytesA;
     },
+    get rejectedCommands() {
+      return rejectedCommandsA;
+    },
+    get droppedCommandBytes() {
+      return droppedCommandBytesA;
+    },
     compactWasm(opts: { entityMap: boolean; renderState: boolean; aggressive?: boolean }) {
       if (destroyedA) return;
       if (opts.entityMap || opts.renderState) {
@@ -1469,10 +1493,13 @@ export async function createDirectBridge(
   const ticksC = new TickSequencer();
   const physicsFrames: PhysicsFrame[] = [];
   const shadowC = new RenderStateShadow();
+  const ringReaderC = new RingBufferReader(buffer);
   const scatterThresholdC = options.scatterThreshold ?? 0.3;
   let lastCountC = 0;
   let lastIdsGenC = NaN;
   let lastLightingGenC = NaN;
+  let rejectedCommandsC = 0;
+  let droppedCommandBytesC = 0;
 
   return {
     mode: ExecutionMode.SingleThread,
@@ -1485,11 +1512,17 @@ export async function createDirectBridge(
       commandBuffer.flush();
       const head = producer.writeHead;
       const seq = ticksC.send();
-      const { bytes } = extractUnread(buffer as SharedArrayBuffer, head);
+      const { bytes } = ringReaderC.extractUnread(head);
       if (bytes.length > 0) {
         engine.engine_push_commands(bytes);
       }
       engine.engine_update(dt);
+      if (typeof engine.engine_rejected_command_count === 'function') {
+        rejectedCommandsC = engine.engine_rejected_command_count() >>> 0;
+      }
+      if (typeof engine.engine_dropped_command_bytes === 'function') {
+        droppedCommandBytesC = engine.engine_dropped_command_bytes() >>> 0;
+      }
 
       const tickCount = Number(engine.engine_tick_count());
       ticksC.ack(seq, tickCount); // push and update are synchronous here
@@ -1643,6 +1676,12 @@ export async function createDirectBridge(
     },
     get entityMapCapacity() {
       return (engine.engine_entity_map_capacity?.() ?? 0) >>> 0;
+    },
+    get rejectedCommands() {
+      return rejectedCommandsC;
+    },
+    get droppedCommandBytes() {
+      return droppedCommandBytesC;
     },
     compactWasm(opts: { entityMap: boolean; renderState: boolean; aggressive?: boolean }) {
       if (opts.entityMap) {

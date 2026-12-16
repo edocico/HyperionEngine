@@ -272,6 +272,23 @@ describe('OutlinePass', () => {
       h.cleanup();
     }
   });
+
+  it('reuses JFA scratch ArrayBuffer across steady-state prepare() calls without per-frame allocation (C1.4)', () => {
+    const h = makeOutlineHarness();
+    try {
+      const writeSpy = vi.spyOn(h.device.queue, 'writeBuffer');
+      h.runFrame(256, 256, 1);
+      const firstJfa = writeSpy.mock.calls.find((c) => c[2] instanceof ArrayBuffer && c[2].byteLength === 8 * 256)?.[2];
+      expect(firstJfa).toBeDefined();
+
+      writeSpy.mockClear();
+      h.runFrame(256, 256, 1);
+      const secondJfa = writeSpy.mock.calls.find((c) => c[2] instanceof ArrayBuffer && c[2].byteLength === 8 * 256)?.[2];
+      expect(secondJfa).toBe(firstJfa);
+    } finally {
+      h.cleanup();
+    }
+  });
 });
 
 describe('Outline WGSL contracts (textureLoad, zero samplers, relative texel-delta f16 JFA)', () => {

@@ -3191,4 +3191,36 @@ describe('Hyperion.compact() WASM + shadow wiring (Task 18)', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('exposes rejectedCommands and droppedCommandBytes on engine.stats across bridges and emits dev warning on growth (C1.4)', () => {
+    const bridge = mockBridge() as ReturnType<typeof mockBridge> & {
+      rejectedCommands?: number;
+      droppedCommandBytes?: number;
+    };
+    bridge.rejectedCommands = 0;
+    bridge.droppedCommandBytes = 0;
+
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const engine = Hyperion.fromParts(defaultConfig(), bridge, null);
+      expect(engine.stats.rejectedCommands).toBe(0);
+      expect(engine.stats.droppedCommandBytes).toBe(0);
+
+      bridge.rejectedCommands = 3;
+      bridge.droppedCommandBytes = 24;
+      const tickFn = (engine as unknown as { tick(dt: number): void }).tick.bind(engine);
+      tickFn(1 / 60);
+
+      expect(engine.stats.rejectedCommands).toBe(3);
+      expect(engine.stats.droppedCommandBytes).toBe(24);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+
+      // No repeat warning while counters stay constant
+      tickFn(1 / 60);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      engine.destroy();
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
 });
