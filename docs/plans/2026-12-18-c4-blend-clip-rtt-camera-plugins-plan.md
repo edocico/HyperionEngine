@@ -45,7 +45,7 @@
 - [x] `scripts/preflight.sh` verde e commit `feat(c4): Plugin System v3 (Mode A parity), Bind Group 3, Material API e primitive 64..127`.
 
 ### `C4.6` — Suite Integrazione, Check GPU Live (`Apple Metal-3`), Docs, Merge & Push
-- [ ] `ts/src/c4-render-camera-plugins.test.ts` + 8 check GPU live in `ts/src/demo/c4-checks.ts` (integrati in `ts/src/demo/rendering-fx.ts`).
-- [ ] `caffeinate -dimsu bash scripts/preflight.sh --full` → `16/16` PASS; commit suite + check demo.
-- [ ] `/gpu-check` su Apple Metal-3 per tutti e 6 gli URL (`?mode=B&bench`, `?mode=C&bench`, `?mode=A&bench`, `?mode=auto&bench`, `?physics&mode=A`, `?physics&mode=B`) + 8 nuovi check `C4:` verdi + report `docs/plans/assets/2026-12-18-c4-blend-clip-rtt-camera-plugins/README.md`.
-- [ ] Aggiornare `CLAUDE.md`, `MEMORY.md`, roadmap e questo piano; `scripts/preflight.sh` verde; commit docs, merge `--no-ff` su `master` e push su `origin/master`.
+- [x] `ts/src/c4-render-camera-plugins.test.ts` + 8 check GPU live in `ts/src/demo/c4-checks.ts` (integrati in `ts/src/demo/rendering-fx.ts`).
+- [x] `caffeinate -dimsu bash scripts/preflight.sh --full` → `16/16` PASS; commit suite + check demo.
+- [x] `/gpu-check` su Apple Metal-3 per tutti e 6 gli URL (`?mode=B&bench`, `?mode=C&bench`, `?mode=A&bench`, `?mode=auto&bench`, `?physics&mode=A`, `?physics&mode=B`) + 8 nuovi check `C4:` verdi + report `docs/plans/assets/2026-12-18-c4-blend-clip-rtt-camera-plugins/README.md`.
+- [x] Aggiornare `CLAUDE.md`, `MEMORY.md`, roadmap e questo piano; `scripts/preflight.sh` verde; commit docs, merge `--no-ff` su `master` e push su `origin/master`.
