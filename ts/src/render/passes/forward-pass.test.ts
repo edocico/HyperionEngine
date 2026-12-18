@@ -1207,4 +1207,66 @@ describe('ForwardPass C4.1: blend modes, depth-stencil, scissor, alphaMask & ent
     pass.setSampleCount(1);
     expect(pass.msaa).toBe(1);
   });
+
+  it('excludes custom primitive types 64..127 from indirect opaquePipelines while drawing them via specialRuns (C4.5/C4.6)', () => {
+    const indirectOffsets: number[] = [];
+    const directDraws: number[] = [];
+    const device = {
+      createBuffer: (d: GPUBufferDescriptor) => ({ size: d.size, usage: d.usage, destroy() {} }),
+      createShaderModule: (d: GPUShaderModuleDescriptor) => ({ label: d.label, code: d.code }),
+      createSampler: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: (d: GPUPipelineLayoutDescriptor) => ({ groups: [...d.bindGroupLayouts] }),
+      createRenderPipeline: (desc: GPURenderPipelineDescriptor) => ({ desc }),
+      createBindGroup: (d: GPUBindGroupDescriptor) => ({ layout: d.layout, entries: [...d.entries] }),
+      createTexture: (d: GPUTextureDescriptor) => ({ createView: () => ({ label: d.format }), destroy() {} }),
+      queue: { writeBuffer() {}, writeTexture() {} },
+    } as unknown as GPUDevice;
+
+    const sceneHdrView = { label: 'scene-hdr' } as unknown as GPUTextureView;
+    const { pass, pool } = setUpOnPool({}, device, { 0: 'quad' }, 'uber');
+    pool.setTextureView('scene-hdr', sceneHdrView);
+    pass.registerPrimitiveType(64, 'fn custom_fs(in: VertexOutput) -> vec4f { return vec4f(1.0); }');
+
+    const encoder = {
+      beginRenderPass: () => ({
+        setPipeline() {}, setVertexBuffer() {}, setIndexBuffer() {}, setBindGroup() {},
+        setViewport() {}, setScissorRect() {}, setStencilReference() {},
+        drawIndexed(_idx: number, instCount: number) { directDraws.push(instCount); },
+        drawIndexedIndirect(_buf: GPUBuffer, offset: number) { indirectOffsets.push(offset); },
+        end() {},
+      }),
+    } as unknown as GPUCommandEncoder;
+
+    // 1. Standard indirect frame: custom primitive 64 must never touch drawIndexedIndirect (>= 480)
+    const fastFrame: FrameState = {
+      entityCount: 1,
+      transforms: new Float32Array(16),
+      bounds: new Float32Array(4),
+      renderMeta: new Uint32Array([0, 0]),
+      texIndices: new Uint32Array([0]),
+      primParams: new Float32Array(8),
+      entityIds: new Uint32Array([1]),
+      cameraViewProjection: new Float32Array(16),
+      canvasWidth: 200,
+      canvasHeight: 100,
+      deltaTime: 0.016,
+      transparentCount: 0,
+      frameStamp: 1,
+    };
+    pass.prepare(device, fastFrame);
+    pass.execute(encoder, fastFrame, pool);
+    expect(indirectOffsets.length).toBeGreaterThan(0);
+    expect(indirectOffsets.every((off) => off < 480)).toBe(true);
+
+    // 2. Special frame using EntityRenderState custom primitive 64 draws via drawIndexed
+    indirectOffsets.length = 0;
+    const ers = new EntityRenderState();
+    ers.setCustomPrimType(1, 64);
+    const customFrame: FrameState = { ...fastFrame, entityRenderState: ers, frameStamp: 2 };
+    pass.prepare(device, customFrame);
+    pass.execute(encoder, customFrame, pool);
+    expect(indirectOffsets).toHaveLength(0);
+    expect(directDraws).toEqual([1]);
+  });
 });

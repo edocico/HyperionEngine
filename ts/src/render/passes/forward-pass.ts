@@ -314,19 +314,6 @@ export class ForwardPass implements RenderPass {
     }
     if (!mod) return;
     this.shaderModules.set(typeId, mod);
-    const vertexBufferLayout: GPUVertexBufferLayout = {
-      arrayStride: 12,
-      attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' as GPUVertexFormat }],
-    };
-    const multisampleOpt = this.sampleCount === 4 ? { multisample: { count: 4 } } : {};
-    this.opaquePipelines.set(typeId, this.device.createRenderPipeline({
-      layout: this.pipelineLayout,
-      vertex: { module: mod, entryPoint: 'vs_main', buffers: [vertexBufferLayout] },
-      fragment: { module: mod, entryPoint: 'fs_main', targets: [{ format: SCENE_HDR_FORMAT }] },
-      depthStencil: { format: 'depth24plus-stencil8', depthWriteEnabled: true, depthCompare: 'less' },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-      ...multisampleOpt,
-    }));
   }
 
   setup(device: GPUDevice, resources: ResourcePool): void {
@@ -634,7 +621,7 @@ export class ForwardPass implements RenderPass {
 
   private getOrBuildSpecialPipeline(run: DrawRun, samples: 1 | 4 = this.sampleCount, frame?: FrameState): GPURenderPipeline | null {
     const customMatMod = run.materialId > 0 ? (frame?.resolveMaterialModule?.(run.materialId) ?? null) : null;
-    if (!customMatMod && samples === this.sampleCount && !run.isTransparent && run.blendMode === 0 && !run.stencilMode && run.writeColor) {
+    if (!customMatMod && samples === this.sampleCount && !run.isTransparent && run.blendMode === 0 && !run.stencilMode && run.writeColor && run.primType < 64) {
       return this.opaquePipelines.get(run.primType) ?? null;
     }
     if (!customMatMod && samples === this.sampleCount && run.isTransparent && run.blendMode === 0 && !run.stencilMode && run.writeColor && run.primType < 64) {
