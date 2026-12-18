@@ -832,10 +832,10 @@ describe('createRenderWorkerRuntime (Step 10)', () => {
     });
 
     await h.runtime.onMessage({
-      type: 'set-debug-overlay',
-      overlay: 'bounds-visualizer',
-      enabled: true,
-      maxItems: 16,
+      type: 'register-worker-pass',
+      name: 'bounds-visualizer',
+      moduleUrl: 'hyperion:bounds-visualizer',
+      params: { enabled: true, maxItems: 16 },
     });
     const bvPass = addedPasses[0] as BoundsVisualizerPass;
 
@@ -890,10 +890,10 @@ describe('createRenderWorkerRuntime (Step 10)', () => {
 
     // Enable bounds-visualizer with maxItems = 16
     await h.runtime.onMessage({
-      type: 'set-debug-overlay',
-      overlay: 'bounds-visualizer',
-      enabled: true,
-      maxItems: 16,
+      type: 'register-worker-pass',
+      name: 'bounds-visualizer',
+      moduleUrl: 'hyperion:bounds-visualizer',
+      params: { enabled: true, maxItems: 16 },
     });
     expect(addPass).toHaveBeenCalledTimes(1);
     const bvPass1 = addedPasses[0] as BoundsVisualizerPass;
@@ -903,19 +903,18 @@ describe('createRenderWorkerRuntime (Step 10)', () => {
 
     // Disable bounds-visualizer -> must removePass('bounds-visualizer') + destroy()
     await h.runtime.onMessage({
-      type: 'set-debug-overlay',
-      overlay: 'bounds-visualizer',
-      enabled: false,
+      type: 'unregister-worker-pass',
+      name: 'bounds-visualizer',
     });
     expect(removePass).toHaveBeenCalledWith('bounds-visualizer');
     expect(bvDestroy1).toHaveBeenCalledTimes(1);
 
     // Re-enable with new maxItems = 64 -> must create a fresh BoundsVisualizerPass with new capacity
     await h.runtime.onMessage({
-      type: 'set-debug-overlay',
-      overlay: 'bounds-visualizer',
-      enabled: true,
-      maxItems: 64,
+      type: 'register-worker-pass',
+      name: 'bounds-visualizer',
+      moduleUrl: 'hyperion:bounds-visualizer',
+      params: { enabled: true, maxItems: 64 },
     });
     expect(addPass).toHaveBeenCalledTimes(2);
     const bvPass2 = addedPasses[1] as BoundsVisualizerPass;
@@ -924,10 +923,10 @@ describe('createRenderWorkerRuntime (Step 10)', () => {
 
     // Enable physics-debug with maxItems = 100
     await h.runtime.onMessage({
-      type: 'set-debug-overlay',
-      overlay: 'physics-debug',
-      enabled: true,
-      maxItems: 100,
+      type: 'register-worker-pass',
+      name: 'physics-debug',
+      moduleUrl: 'hyperion:physics-debug',
+      params: { enabled: true, maxItems: 100 },
     });
     expect(addPass).toHaveBeenCalledTimes(3);
     const pdPass1 = addedPasses[2] as DebugLinePass;
@@ -937,19 +936,18 @@ describe('createRenderWorkerRuntime (Step 10)', () => {
 
     // Disable physics-debug -> must removePass('physics-debug') + destroy()
     await h.runtime.onMessage({
-      type: 'set-debug-overlay',
-      overlay: 'physics-debug',
-      enabled: false,
+      type: 'unregister-worker-pass',
+      name: 'physics-debug',
     });
     expect(removePass).toHaveBeenCalledWith('physics-debug');
     expect(pdDestroy1).toHaveBeenCalledTimes(1);
 
     // Re-enable physics-debug with new maxItems = 250 -> must recreate with new capacity
     await h.runtime.onMessage({
-      type: 'set-debug-overlay',
-      overlay: 'physics-debug',
-      enabled: true,
-      maxItems: 250,
+      type: 'register-worker-pass',
+      name: 'physics-debug',
+      moduleUrl: 'hyperion:physics-debug',
+      params: { enabled: true, maxItems: 250 },
     });
     expect(addPass).toHaveBeenCalledTimes(4);
     const pdPass2 = addedPasses[3] as DebugLinePass;
@@ -1007,10 +1005,10 @@ describe('createRenderWorkerRuntime (Step 10)', () => {
       commandBuffer: sab,
     });
     await runtime.onMessage({
-      type: 'set-debug-overlay',
-      overlay: 'bounds-visualizer',
-      enabled: true,
-      maxItems: 8,
+      type: 'register-worker-pass',
+      name: 'bounds-visualizer',
+      moduleUrl: 'hyperion:bounds-visualizer',
+      params: { enabled: true, maxItems: 8 },
     });
     const bvDestroySpy = vi.spyOn(addedPasses[0], 'destroy');
 
@@ -1796,5 +1794,59 @@ describe('createRenderWorkerRuntime (Step 10)', () => {
     expect(updateTexture).toHaveBeenCalledTimes(1);
     expect(updateTexture.mock.calls[0][1]).toBeInstanceOf(Uint8Array);
     expect(updateTexture.mock.calls[0][2]).toEqual({ x: 1, y: 2, width: 1, height: 1 });
+  });
+
+  it('detaches builtin worker passes by pass.name rather than alias when remounting or unregistering', async () => {
+    const activePasses = new Map<string, { destroy: () => void }>();
+    const addPass = vi.fn((pass: { name: string; destroy: () => void }) => {
+      if (activePasses.has(pass.name)) {
+        throw new Error(`RenderPass '${pass.name}' already registered`);
+      }
+      activePasses.set(pass.name, pass);
+    });
+    const removePass = vi.fn((name: string) => activePasses.delete(name));
+
+    const runtime = createRenderWorkerRuntime({
+      createRenderer: vi.fn(async () => ({
+        device: { addEventListener: vi.fn(), removeEventListener: vi.fn() },
+        textureManager: { compressedFormat: null, getLayerCount: () => 0, getAllocatedLayers: () => 0, getOverflowLayerCount: () => 0, getOverflowAllocatedLayers: () => 0, getTierUtilization: () => [0, 0, 0, 0] },
+        addPass,
+        removePass,
+        render: vi.fn(),
+        destroy: vi.fn(),
+      }) as any),
+      acquireDevice: vi.fn(),
+      post: vi.fn(),
+      requestFrame: () => 1,
+      cancelFrame: () => {},
+    });
+
+    await runtime.onMessage({
+      type: 'attach-canvas',
+      canvas: { width: 100, height: 100 } as unknown as OffscreenCanvas,
+      width: 100,
+      height: 100,
+      ecsPort: { onmessage: null, postMessage: vi.fn() } as unknown as MessagePort,
+    });
+
+    await runtime.onMessage({
+      type: 'register-worker-pass',
+      name: 'custom-alias',
+      moduleUrl: 'hyperion:bounds-visualizer',
+      params: { enabled: false, maxItems: 64 },
+    });
+    expect(addPass).toHaveBeenCalledTimes(1);
+
+    await runtime.onMessage({
+      type: 'update-worker-pass',
+      name: 'custom-alias',
+      params: { enabled: false, maxItems: 32 },
+    });
+    expect(removePass).toHaveBeenCalledWith('bounds-visualizer');
+    expect(addPass).toHaveBeenCalledTimes(2);
+
+    await runtime.onMessage({ type: 'unregister-worker-pass', name: 'custom-alias' });
+    expect(removePass).toHaveBeenCalledTimes(2);
+    expect(activePasses.size).toBe(0);
   });
 });

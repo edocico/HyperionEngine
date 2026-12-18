@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { RENDER_META_RECEIVES_LIGHT_BIT } from '../../protocol.generated';
 import { ForwardPass } from './forward-pass';
+import { EntityRenderState } from '../entity-render-state';
 import { BUCKETS_PER_TYPE, OPAQUE_DRAW_BUCKETS } from './cull-pass';
 import { primitiveGroup0LayoutEntries, textureTierLayoutEntries } from '../primitive-bindings';
 import { ResourcePool } from '../resource-pool';
@@ -35,7 +36,7 @@ const UBER_STUB = 'uber stub';
  * back, for identity checks); `omit` leaves the named ones out of the pool.
  */
 function setUpOnPool(
-  passOptions: { lit?: boolean }, device: GPUDevice, sources: Record<number, string>, uber = UBER_STUB,
+  passOptions: { lit?: boolean; sampleCount?: 1 | 4 }, device: GPUDevice, sources: Record<number, string>, uber = UBER_STUB,
   { omit = [] }: { omit?: string[] } = {},
 ): { pass: ForwardPass; pool: ResourcePool } {
   const pool = new ResourcePool();
@@ -203,11 +204,11 @@ function setUpForward(options?: { lit?: boolean }, uberSource = UBER_STUB) {
 // for every pipeline, or the draw fails validation. With lighting off, group 2
 // binds a 1×1 placeholder and the lighting uniform says "disabled".
 describe('ForwardPass @group(2): the light buffer', () => {
-  it('builds every pipeline on a three-group layout; group 2 is texture, filtering sampler, uniform', () => {
+  it('builds every pipeline on a four-group layout; group 2 is texture, filtering sampler, uniform', () => {
     const { pipelineLayouts, layouts } = setUpForward();
     expect(pipelineLayouts.length).toBeGreaterThan(0);
-    for (const pl of pipelineLayouts) expect([...pl.bindGroupLayouts]).toHaveLength(3);
-    // Group 0 has 6 entries, group 1 has 10: group 2 is the one with 3.
+    for (const pl of pipelineLayouts) expect([...pl.bindGroupLayouts]).toHaveLength(4);
+    // Group 0 has 6 entries, group 1 has 10+, group 3 has 4: group 2 is the one with 3.
     const group2 = layouts.find((l) => [...l.entries].length === 3)!;
     const entries = [...group2.entries].sort((a, b) => a.binding - b.binding);
     expect(entries.map((e) => e.binding)).toEqual([0, 1, 2]);
@@ -651,11 +652,19 @@ describe('lit primitives: group 2 is reached from fs_main of the lit types only'
 // a violation only at pipeline creation, on a GPU: headless this is the check.
 type Layouts = Record<number, GPUBindGroupLayoutEntry[]>;
 
-/** The layouts the primitive pipelines are built with: the shared ones, and ForwardPass's group 2. */
+/** The layouts the primitive pipelines are built with: the shared ones, and ForwardPass's groups 2 and 3. */
 function primitiveLayouts(): Layouts {
-  const group2 = setUpForward().layouts.find((l) => [...l.entries].length === 3);
+  const { layouts } = setUpForward();
+  const group2 = layouts.find((l) => [...l.entries].length === 3);
   if (!group2) throw new Error('ForwardPass built no three-entry layout (group 2)');
-  return { 0: primitiveGroup0LayoutEntries(), 1: textureTierLayoutEntries(), 2: [...group2.entries] };
+  const group3 = layouts.find((l) => [...l.entries].length === 4);
+  if (!group3) throw new Error('ForwardPass built no four-entry layout (group 3)');
+  return {
+    0: primitiveGroup0LayoutEntries(),
+    1: textureTierLayoutEntries(),
+    2: [...group2.entries],
+    3: [...group3.entries],
+  };
 }
 
 const DECL = /@group\((\d+)\)\s*@binding\((\d+)\)\s*var(?:<([^>]+)>)?\s+(\w+)\s*:\s*([^;]+);/g;
@@ -683,12 +692,12 @@ function checkReach(src: string, entry: string, stage: number, groups: number[],
 }
 
 describe('every binding an entry point reaches is in its pipeline layout, for its stage', () => {
-  it('the layouts: camera, transforms and visibleIndices vertex-only; groups 1 and 2 fragment-only', () => {
+  it('the layouts: camera, transforms and visibleIndices vertex-only; groups 1, 2 and 3 fragment-only', () => {
     const layouts = primitiveLayouts();
     for (const binding of [0, 1, 2]) {
       expect(layouts[0].find((e) => e.binding === binding)?.visibility).toBe(GPUShaderStage.VERTEX);
     }
-    for (const e of [...layouts[1], ...layouts[2]]) expect(e.visibility).toBe(GPUShaderStage.FRAGMENT);
+    for (const e of [...layouts[1], ...layouts[2], ...layouts[3]]) expect(e.visibility).toBe(GPUShaderStage.FRAGMENT);
   });
 
   it('every prelude binding has a layout entry of its kind, and every layout entry a binding', () => {
@@ -715,17 +724,17 @@ describe('every binding an entry point reaches is in its pipeline layout, for it
       const src = stripComments(typeModules[l.type]);
       // vs_main runs in the ForwardPass pipelines AND the occluder ones: two groups.
       expect(checkReach(src, 'vs_main', GPUShaderStage.VERTEX, [0, 1], layouts)).toContain('visibleIndices');
-      checkReach(src, 'fs_main', GPUShaderStage.FRAGMENT, [0, 1, 2], layouts);
+      checkReach(src, 'fs_main', GPUShaderStage.FRAGMENT, [0, 1, 2, 3], layouts);
       checkReach(src, 'fs_occluder', GPUShaderStage.FRAGMENT, [0, 1], layouts);
     },
   );
 
   it('the uber: vs_main and fs_main stay inside the ForwardPass layout', () => {
     const layouts = primitiveLayouts();
-    const vs = checkReach(uber, 'vs_main', GPUShaderStage.VERTEX, [0, 1, 2], layouts);
-    const fs = checkReach(uber, 'fs_main', GPUShaderStage.FRAGMENT, [0, 1, 2], layouts);
+    const vs = checkReach(uber, 'vs_main', GPUShaderStage.VERTEX, [0, 1, 2, 3], layouts);
+    const fs = checkReach(uber, 'fs_main', GPUShaderStage.FRAGMENT, [0, 1, 2, 3], layouts);
     expect(vs).toEqual(expect.arrayContaining(['camera', 'transforms', 'visibleIndices', 'renderMeta']));
-    expect(fs).toEqual(expect.arrayContaining(['tier0Tex', 'lightBuffer', 'primParams']));
+    expect(fs).toEqual(expect.arrayContaining(['tier0Tex', 'lightBuffer', 'primParams', 'entityExt']));
   });
 });
 
@@ -801,15 +810,15 @@ describe('ForwardPass: the uber draw of the sorted transparents', () => {
       color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
       alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
     });
-    expect(d.depthStencil).toEqual({ format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' });
+    expect(d.depthStencil).toEqual({ format: 'depth24plus-stencil8', depthWriteEnabled: false, depthCompare: 'less' });
     expect(d.primitive).toEqual({ topology: 'triangle-list', cullMode: 'none' });
     expect([...d.vertex.buffers!][0]).toEqual({ arrayStride: 12, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }] });
-    // The same three-group layout and double-sided primitive state on every pipeline.
+    // The same four-group layout and double-sided primitive state on every pipeline.
     for (const p of pipelines) {
       expect(p.desc.layout).toBe(d.layout);
       expect(p.desc.primitive).toEqual({ topology: 'triangle-list', cullMode: 'none' });
     }
-    expect((d.layout as unknown as { groups: unknown[] }).groups).toHaveLength(3);
+    expect((d.layout as unknown as { groups: unknown[] }).groups).toHaveLength(4);
   });
 
   it('builds a second group 0: bindGroup0 with binding 2 = transparent-order', () => {
@@ -913,5 +922,351 @@ describe('ForwardPass: the uber draw of the sorted transparents', () => {
     const thirdCalls = draw();
     const thirdSortedGroup = thirdCalls.filter((c) => c.op === 'group' && c.index === 0)[3].group!;
     expect(thirdSortedGroup).toBe(secondSortedGroup);
+  });
+});
+
+describe('ForwardPass C4.1: blend modes, depth-stencil, scissor, alphaMask & entityExt', () => {
+  it('draws via ordered DrawRuns with blend, stencil, clamped scissor, entityExt and zero indirect draws', () => {
+    const pipelines: Array<{ desc: GPURenderPipelineDescriptor }> = [];
+    const scissors: Array<[number, number, number, number]> = [];
+    const stencilRefs: number[] = [];
+    const directDraws: Array<[number, number, number]> = [];
+    let indirectCalls = 0;
+    const writes: Array<{ data: ArrayBuffer }> = [];
+
+    const device = {
+      createBuffer: () => ({ destroy() {} }),
+      createShaderModule: (d: GPUShaderModuleDescriptor) => ({ code: d.code }),
+      createSampler: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: (d: GPUPipelineLayoutDescriptor) => ({ groups: [...d.bindGroupLayouts] }),
+      createRenderPipeline: (desc: GPURenderPipelineDescriptor) => { const p = { desc }; pipelines.push(p); return p; },
+      createBindGroup: (d: GPUBindGroupDescriptor) => ({ layout: d.layout, entries: [...d.entries] }),
+      createTexture: () => ({ createView: () => ({}), destroy() {} }),
+      queue: {
+        writeBuffer: (_b: unknown, _o: number, data: ArrayBuffer | ArrayBufferView, dataOffset = 0, size?: number) => {
+          const bytes = data instanceof ArrayBuffer
+            ? new Uint8Array(data)
+            : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+          const unit = data instanceof ArrayBuffer ? 1 : ((data as { BYTES_PER_ELEMENT?: number }).BYTES_PER_ELEMENT ?? 1);
+          const start = dataOffset * unit;
+          writes.push({ data: bytes.slice(start, size === undefined ? bytes.length : start + size * unit).buffer });
+        },
+        writeTexture() {},
+      },
+    } as unknown as GPUDevice;
+
+    const { pass, pool } = setUpOnPool({}, device, { 0: 'quad' }, 'uber');
+    const ers = new EntityRenderState();
+    ers.setStencil(10, { mode: 'write', ref: 7, writeColor: false });
+    ers.setStencil(11, { mode: 'equal', ref: 7 });
+    ers.setBlendMode(11, 'additive');
+    ers.setClipRect(11, { x: -10, y: 20, width: 150, height: 100 });
+    ers.setAlphaTest(11, 0.4);
+    ers.setAlphaMask(11, 0x4004_0001);
+
+    const frame: FrameState = {
+      entityCount: 2,
+      transforms: new Float32Array(32),
+      bounds: new Float32Array(8),
+      renderMeta: new Uint32Array([0, 0, 0, 0]),
+      texIndices: new Uint32Array([0, 0]),
+      primParams: new Float32Array(16),
+      entityIds: new Uint32Array([10, 11]),
+      cameraViewProjection: new Float32Array(16),
+      canvasWidth: 100,
+      canvasHeight: 80,
+      deltaTime: 0.016,
+      transparentCount: 1,
+      frameStamp: 1,
+      entityRenderState: ers,
+    };
+
+    const encoder = {
+      beginRenderPass: () => ({
+        setPipeline() {},
+        setVertexBuffer() {},
+        setIndexBuffer() {},
+        setBindGroup() {},
+        setScissorRect: (x: number, y: number, w: number, h: number) => scissors.push([x, y, w, h]),
+        setStencilReference: (ref: number) => stencilRefs.push(ref),
+        drawIndexed: (_idx: number, count: number, _fi: number, _bv: number, firstInst: number) => directDraws.push([count, _fi, firstInst]),
+        drawIndexedIndirect: () => { indirectCalls++; },
+        end() {},
+      }),
+    } as unknown as GPUCommandEncoder;
+
+    pass.execute(encoder, frame, pool);
+    expect(indirectCalls).toBe(0);
+    expect(directDraws).toEqual([
+      [1, 0, 0],
+      [1, 0, 1],
+    ]);
+    expect(stencilRefs).toEqual([7, 7]);
+    expect(scissors).toEqual([
+      [0, 0, 100, 80],
+      [0, 20, 100, 60],
+    ]);
+    const stencilWritePipe = pipelines.find((p) => p.desc.depthStencil?.stencilFront?.passOp === 'replace');
+    expect(stencilWritePipe).toBeDefined();
+    expect([...stencilWritePipe!.desc.fragment!.targets][0]!.writeMask).toBe(0);
+    const additivePipe = pipelines.find((p) => p.desc.depthStencil?.stencilFront?.compare === 'equal');
+    expect(additivePipe).toBeDefined();
+    expect([...additivePipe!.desc.fragment!.targets][0]!.blend?.color.dstFactor).toBe('one');
+    expect(writes.some((w) => w.data.byteLength === 32 && Math.abs(new Float32Array(w.data)[4] - 0.4) < 1e-5)).toBe(true);
+  });
+
+  it('supports clearColor, multi-camera viewports with 256B camera slices, and executeOffscreen with excludeTexHandle (C4.2)', () => {
+    const viewportsSet: Array<[number, number, number, number]> = [];
+    const scissorsSet: Array<[number, number, number, number]> = [];
+    const clearColors: Array<GPUColor | undefined> = [];
+    const camWrites: Array<{ offset: number; vp0: number; vw: number }> = [];
+    const directDraws: number[] = [];
+
+    const cameraBuffers = new Set<unknown>();
+    const device = {
+      createBuffer: (d: GPUBufferDescriptor) => {
+        const b = { size: d.size, usage: d.usage, destroy() {} };
+        if (d.size === 80 || (d.size % 256 === 0 && (d.usage & GPUBufferUsage.UNIFORM) !== 0)) {
+          cameraBuffers.add(b);
+        }
+        return b;
+      },
+      createShaderModule: (d: GPUShaderModuleDescriptor) => ({ code: d.code }),
+      createSampler: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: (d: GPUPipelineLayoutDescriptor) => ({ groups: [...d.bindGroupLayouts] }),
+      createRenderPipeline: (desc: GPURenderPipelineDescriptor) => ({ desc }),
+      createBindGroup: (d: GPUBindGroupDescriptor) => ({ layout: d.layout, entries: [...d.entries] }),
+      createTexture: () => ({ createView: () => ({}), destroy() {} }),
+      queue: {
+        writeBuffer: (buf: unknown, offset: number, data: ArrayBuffer | ArrayBufferView) => {
+          if (cameraBuffers.has(buf)) {
+            const ab = data instanceof ArrayBuffer
+              ? data
+              : (data.buffer as ArrayBuffer).slice(data.byteOffset, data.byteOffset + data.byteLength);
+            const f32 = new Float32Array(ab);
+            if (f32.length >= 18) camWrites.push({ offset, vp0: f32[0], vw: f32[17] });
+          }
+        },
+        writeTexture() {},
+      },
+    } as unknown as GPUDevice;
+
+    const { pass, pool } = setUpOnPool({}, device, { 0: 'quad' }, 'uber');
+    const vp1Mat = new Float32Array(16); vp1Mat[0] = 2;
+    const vp2Mat = new Float32Array(16); vp2Mat[0] = 3;
+
+    const frame: FrameState = {
+      entityCount: 2,
+      transforms: new Float32Array(32),
+      bounds: new Float32Array(8),
+      renderMeta: new Uint32Array([0, 0, 0, 0]),
+      texIndices: new Uint32Array([0x4004_0001, 0]),
+      primParams: new Float32Array(16),
+      entityIds: new Uint32Array([10, 11]),
+      cameraViewProjection: new Float32Array(16),
+      canvasWidth: 800,
+      canvasHeight: 600,
+      deltaTime: 0.016,
+      transparentCount: 0,
+      frameStamp: 1,
+      clearColor: [0.25, 0.5, 0.75, 0.5],
+      viewports: [
+        { x: 0, y: 0, width: 400, height: 600, viewProjection: vp1Mat },
+        { x: 400, y: 0, width: 400, height: 600, viewProjection: vp2Mat },
+      ],
+    };
+
+    const encoder = {
+      beginRenderPass: (desc: GPURenderPassDescriptor) => {
+        clearColors.push([...desc.colorAttachments][0]?.clearValue);
+        return {
+          setPipeline() {},
+          setVertexBuffer() {},
+          setIndexBuffer() {},
+          setBindGroup() {},
+          setViewport: (x: number, y: number, w: number, h: number) => viewportsSet.push([x, y, w, h]),
+          setScissorRect: (x: number, y: number, w: number, h: number) => scissorsSet.push([x, y, w, h]),
+          setStencilReference() {},
+          drawIndexed: (_idx: number, count: number) => directDraws.push(count),
+          drawIndexedIndirect() {},
+          end() {},
+        };
+      },
+    } as unknown as GPUCommandEncoder;
+
+    pass.prepare(device, frame);
+    expect(camWrites).toEqual([
+      { offset: 0, vp0: 2, vw: 400 },
+      { offset: 256, vp0: 3, vw: 400 },
+    ]);
+
+    pass.execute(encoder, frame, pool);
+    expect(clearColors[0]).toEqual({ r: 0.25, g: 0.5, b: 0.75, a: 0.5 });
+    expect(viewportsSet).toEqual([
+      [0, 0, 400, 600],
+      [400, 0, 400, 600],
+    ]);
+    expect(scissorsSet).toEqual([
+      [0, 0, 400, 600],
+      [400, 0, 400, 600],
+    ]);
+
+    // executeOffscreen excludes entity 10 referencing RTT texture 0x4004_0001
+    pass.executeOffscreen(
+      encoder,
+      frame,
+      pool,
+      {} as GPUTextureView,
+      { createView: () => ({}) } as GPUTexture,
+      128,
+      128,
+      vp1Mat,
+      [0.1, 0.1, 0.1, 1],
+      0x4004_0001,
+    );
+    expect(directDraws).toEqual([1]); // only entity 11 drawn, entity 10 skipped!
+  });
+
+  it('supports optional 4x MSAA with resolveTarget to scene-hdr while forcing offscreen RTT to 1x (C4.3)', () => {
+    const pipelines: GPURenderPipelineDescriptor[] = [];
+    const createdTextures: Array<{ sampleCount?: number; format: GPUTextureFormat; view: { label: string } }> = [];
+    const colorAttachments: GPURenderPassColorAttachment[] = [];
+
+    const device = {
+      createBuffer: (d: GPUBufferDescriptor) => ({ size: d.size, usage: d.usage, destroy() {} }),
+      createShaderModule: (d: GPUShaderModuleDescriptor) => ({ code: d.code }),
+      createSampler: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: (d: GPUPipelineLayoutDescriptor) => ({ groups: [...d.bindGroupLayouts] }),
+      createRenderPipeline: (desc: GPURenderPipelineDescriptor) => {
+        pipelines.push(desc);
+        return { desc };
+      },
+      createBindGroup: (d: GPUBindGroupDescriptor) => ({ layout: d.layout, entries: [...d.entries] }),
+      createTexture: (d: GPUTextureDescriptor) => {
+        const view = { label: `${d.format}@${d.sampleCount ?? 1}x` };
+        createdTextures.push({ sampleCount: d.sampleCount, format: d.format, view });
+        return { createView: () => view, destroy() {} };
+      },
+      queue: { writeBuffer() {}, writeTexture() {} },
+    } as unknown as GPUDevice;
+
+    const sceneHdrView = { label: 'scene-hdr' } as unknown as GPUTextureView;
+    const { pass, pool } = setUpOnPool({ sampleCount: 4 }, device, { 0: 'quad' }, 'uber');
+    pool.setTextureView('scene-hdr', sceneHdrView);
+
+    expect(pass.msaa).toBe(4);
+    expect(pipelines.every((p) => p.multisample?.count === 4)).toBe(true);
+
+    const frame: FrameState = {
+      entityCount: 1,
+      transforms: new Float32Array(16),
+      bounds: new Float32Array(4),
+      renderMeta: new Uint32Array([0, 0]),
+      texIndices: new Uint32Array([0]),
+      primParams: new Float32Array(8),
+      entityIds: new Uint32Array([1]),
+      cameraViewProjection: new Float32Array(16),
+      canvasWidth: 200,
+      canvasHeight: 100,
+      deltaTime: 0.016,
+      transparentCount: 0,
+      frameStamp: 1,
+    };
+
+    const encoder = {
+      beginRenderPass: (desc: GPURenderPassDescriptor) => {
+        colorAttachments.push([...desc.colorAttachments][0]!);
+        return {
+          setPipeline() {}, setVertexBuffer() {}, setIndexBuffer() {}, setBindGroup() {},
+          setViewport() {}, setScissorRect() {}, setStencilReference() {},
+          drawIndexed() {}, drawIndexedIndirect() {}, end() {},
+        };
+      },
+    } as unknown as GPUCommandEncoder;
+
+    pass.prepare(device, frame);
+    pass.execute(encoder, frame, pool);
+
+    expect(colorAttachments[0]!.resolveTarget).toBe(sceneHdrView);
+    expect(colorAttachments[0]!.storeOp).toBe('discard');
+    expect(createdTextures.some((t) => t.format === 'rgba16float' && t.sampleCount === 4)).toBe(true);
+    expect(createdTextures.some((t) => t.format === 'depth24plus-stencil8' && t.sampleCount === 4)).toBe(true);
+
+    // Offscreen RTT always runs 1x (never 4x MSAA)
+    const rttView = { label: 'rtt-hdr' } as unknown as GPUTextureView;
+    const rttDepth = { createView: () => ({ label: 'rtt-depth' }) } as unknown as GPUTexture;
+    pass.executeOffscreen(encoder, frame, pool, rttView, rttDepth, 64, 64, new Float32Array(16), [0, 0, 0, 1]);
+    expect(colorAttachments[1]!.view).toBe(rttView);
+    expect(colorAttachments[1]!.resolveTarget).toBeUndefined();
+    expect(pipelines.some((p) => !p.multisample)).toBe(true);
+
+    // Toggling back to 1x rebuilds 1x pipelines
+    pass.setSampleCount(1);
+    expect(pass.msaa).toBe(1);
+  });
+
+  it('excludes custom primitive types 64..127 from indirect opaquePipelines while drawing them via specialRuns (C4.5/C4.6)', () => {
+    const indirectOffsets: number[] = [];
+    const directDraws: number[] = [];
+    const device = {
+      createBuffer: (d: GPUBufferDescriptor) => ({ size: d.size, usage: d.usage, destroy() {} }),
+      createShaderModule: (d: GPUShaderModuleDescriptor) => ({ label: d.label, code: d.code }),
+      createSampler: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: (d: GPUPipelineLayoutDescriptor) => ({ groups: [...d.bindGroupLayouts] }),
+      createRenderPipeline: (desc: GPURenderPipelineDescriptor) => ({ desc }),
+      createBindGroup: (d: GPUBindGroupDescriptor) => ({ layout: d.layout, entries: [...d.entries] }),
+      createTexture: (d: GPUTextureDescriptor) => ({ createView: () => ({ label: d.format }), destroy() {} }),
+      queue: { writeBuffer() {}, writeTexture() {} },
+    } as unknown as GPUDevice;
+
+    const sceneHdrView = { label: 'scene-hdr' } as unknown as GPUTextureView;
+    const { pass, pool } = setUpOnPool({}, device, { 0: 'quad' }, 'uber');
+    pool.setTextureView('scene-hdr', sceneHdrView);
+    pass.registerPrimitiveType(64, 'fn custom_fs(in: VertexOutput) -> vec4f { return vec4f(1.0); }');
+
+    const encoder = {
+      beginRenderPass: () => ({
+        setPipeline() {}, setVertexBuffer() {}, setIndexBuffer() {}, setBindGroup() {},
+        setViewport() {}, setScissorRect() {}, setStencilReference() {},
+        drawIndexed(_idx: number, instCount: number) { directDraws.push(instCount); },
+        drawIndexedIndirect(_buf: GPUBuffer, offset: number) { indirectOffsets.push(offset); },
+        end() {},
+      }),
+    } as unknown as GPUCommandEncoder;
+
+    // 1. Standard indirect frame: custom primitive 64 must never touch drawIndexedIndirect (>= 480)
+    const fastFrame: FrameState = {
+      entityCount: 1,
+      transforms: new Float32Array(16),
+      bounds: new Float32Array(4),
+      renderMeta: new Uint32Array([0, 0]),
+      texIndices: new Uint32Array([0]),
+      primParams: new Float32Array(8),
+      entityIds: new Uint32Array([1]),
+      cameraViewProjection: new Float32Array(16),
+      canvasWidth: 200,
+      canvasHeight: 100,
+      deltaTime: 0.016,
+      transparentCount: 0,
+      frameStamp: 1,
+    };
+    pass.prepare(device, fastFrame);
+    pass.execute(encoder, fastFrame, pool);
+    expect(indirectOffsets.length).toBeGreaterThan(0);
+    expect(indirectOffsets.every((off) => off < 480)).toBe(true);
+
+    // 2. Special frame using EntityRenderState custom primitive 64 draws via drawIndexed
+    indirectOffsets.length = 0;
+    const ers = new EntityRenderState();
+    ers.setCustomPrimType(1, 64);
+    const customFrame: FrameState = { ...fastFrame, entityRenderState: ers, frameStamp: 2 };
+    pass.prepare(device, customFrame);
+    pass.execute(encoder, customFrame, pool);
+    expect(indirectOffsets).toHaveLength(0);
+    expect(directDraws).toEqual([1]);
   });
 });

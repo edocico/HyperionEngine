@@ -497,7 +497,7 @@ export async function checkPhysics(
       ctx.events.on('entity:released', onRelease);
 
       const passName = 'physics-tab-debug-probe';
-      if (ctx.rendering) {
+      if (ctx.rendering && ctx.gpu) {
         hasMainRenderer = true;
         const probePass: RenderPass = {
           name: passName,
@@ -517,7 +517,7 @@ export async function checkPhysics(
 
       return () => {
         ctx.events.off('entity:released', onRelease);
-        ctx.rendering?.removePass(passName);
+        if (ctx.gpu) ctx.rendering?.removePass(passName);
       };
     },
   });

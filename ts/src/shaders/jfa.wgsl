@@ -52,7 +52,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
                 if (dist < bestDist) {
                     bestDist = dist;
                     bestDelta = candDelta;
-                    bestValid = 1.0;
+                    bestValid = s.b;
                 }
             }
         }

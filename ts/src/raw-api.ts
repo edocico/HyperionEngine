@@ -7,7 +7,15 @@ import {
   type ColliderOptions,
   type LightOptions,
 } from './entity-handle';
-import { spawnIs2D, type SpawnOptions } from './types';
+import {
+  BLEND_MODE_IDS,
+  spawnIs2D,
+  type BlendModeName,
+  type ClipRect,
+  type SpawnOptions,
+  type StencilConfig,
+  type TextureHandle,
+} from './types';
 
 /**
  * How RawAPI allocates and frees ids. `Hyperion` passes its id allocator, which
@@ -26,6 +34,13 @@ export interface RawIdHooks {
   releaseRecursive?: (id: number) => boolean;
   /** Notifies scene-graph parent/child maps when raw hierarchy links change. */
   onSetParent?: (id: number, parentId: number) => void;
+  onSetBlendMode?: (id: number, mode: BlendModeName | number) => void;
+  onSetAlphaTest?: (id: number, threshold: number) => void;
+  onSetClipRect?: (id: number, rect: ClipRect | null) => void;
+  onSetStencil?: (id: number, config: StencilConfig | null) => void;
+  onSetAlphaMask?: (id: number, texHandle: number) => void;
+  onSetMaterial?: (id: number, materialId: number) => void;
+  onSetCustomPrimType?: (id: number, primType: number) => void;
   /** Optional ImmediateState shadow store for `*Immediate` / `clearImmediate` methods. */
   readonly immediateState?: ImmediateState;
   /** Whether commands may still address `id`. */
@@ -200,7 +215,55 @@ export class RawAPI {
   }
 
   setPrimitive(id: number, primitive: number): void {
-    if (this.live(id)) this.producer.setRenderPrimitive(id, primitive);
+    if (this.live(id)) {
+      this.producer.setRenderPrimitive(id, primitive);
+      this.ids.onSetCustomPrimType?.(id, primitive);
+    }
+  }
+
+  setBlendMode(id: number, mode: BlendModeName): void {
+    if (!this.live(id)) return;
+    const modeId = BLEND_MODE_IDS[mode] ?? 0;
+    this.producer.setBlendMode(id, modeId);
+    this.ids.onSetBlendMode?.(id, modeId);
+  }
+
+  setAlphaTest(id: number, threshold: number): void {
+    if (!this.live(id)) return;
+    this.producer.setAlphaTest(id, threshold);
+    this.ids.onSetAlphaTest?.(id, threshold);
+  }
+
+  setClipRect(id: number, rect: ClipRect): void {
+    if (this.live(id)) this.ids.onSetClipRect?.(id, rect);
+  }
+
+  clearClipRect(id: number): void {
+    if (this.live(id)) this.ids.onSetClipRect?.(id, null);
+  }
+
+  setStencilMask(id: number, ref: number, opts?: { writeColor?: boolean }): void {
+    if (this.live(id)) {
+      this.ids.onSetStencil?.(id, { mode: 'write', ref, writeColor: opts?.writeColor ?? false });
+    }
+  }
+
+  setStencilTest(id: number, mode: 'equal' | 'not-equal', ref: number): void {
+    if (this.live(id)) {
+      this.ids.onSetStencil?.(id, { mode, ref, writeColor: true });
+    }
+  }
+
+  clearStencil(id: number): void {
+    if (this.live(id)) this.ids.onSetStencil?.(id, null);
+  }
+
+  setAlphaMask(id: number, texHandle: TextureHandle | 0): void {
+    if (this.live(id)) this.ids.onSetAlphaMask?.(id, texHandle);
+  }
+
+  setMaterial(id: number, materialId: number): void {
+    if (this.live(id)) this.ids.onSetMaterial?.(id, materialId);
   }
 
   setPrimParams0(id: number, p0: number, p1: number, p2: number, p3: number): void {

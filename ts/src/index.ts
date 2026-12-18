@@ -20,6 +20,7 @@ export type {
   KTX2Variants,
   TonemapMode,
   PostProcessingOptions,
+  OutlineStyleOptions,
   SpawnOptions,
   PhysicsConfigOptions,
   ResolvedPhysicsConfig,
@@ -62,6 +63,7 @@ export { subRectUv, gridFrameUv, packShelfRects, tileGridLayout } from './sprite
 export type { UvRect, PixelRegion, AtlasItemInput, AtlasPlacement, AtlasPackResult, TileGridCell, TileGridLayout } from './sprite-atlas';
 export { RawAPI } from './raw-api';
 export { CameraAPI } from './camera-api';
+export { perspective, type ProjectionMode } from './camera';
 export { SelectionManager } from './selection';
 export type { OutlineOptions } from './renderer';
 export { RenderPrimitiveType } from './entity-handle';
@@ -81,11 +83,32 @@ export type { AudioState, AudioManagerOptions } from './audio-manager';
 export type { SoundHandle, PlaybackId, PlaybackOptions, SpatialConfig } from './audio-types';
 export { DEFAULT_PLAYBACK_OPTIONS, DEFAULT_SPATIAL_CONFIG } from './audio-types';
 
-// Plugin system v2
-export type { PluginCleanup } from './plugin';
+// Plugin system v3 (C4.5)
+export type { PluginCleanup, PluginUninstallOptions } from './plugin';
 export { PluginContext } from './plugin-context';
-export type { PluginSystemsAPI, PluginRenderingAPI, PluginGpuAPI, PluginStorageAPI, PluginEventAPI } from './plugin-context';
-export { EventBus } from './event-bus';
+export type {
+  PluginSystemsAPI,
+  PluginRenderingAPI,
+  PluginGpuAPI,
+  PluginStorageAPI,
+  PluginEventAPI,
+  PluginInputAPI,
+  WorkerRenderingBridge,
+} from './plugin-context';
+export { EventBus, type HyperionEventMap } from './event-bus';
+export { MaterialRegistry, composeMaterialShader, composeCustomPrimitiveShader } from './render/material-registry';
+export type { MaterialDescriptor } from './render/material-registry';
+export { CustomPostProcessPass, composeCustomPostShader } from './render/passes/custom-post-pass';
+export type {
+  BlendModeName,
+  CanvasAlphaMode,
+  ClipRect,
+  StencilConfig,
+  StencilMode,
+  CameraViewport,
+  RenderTargetHandle,
+  RenderTargetOptions,
+} from './types';
 
 // Profiler
 export { ProfilerOverlay } from './profiler';

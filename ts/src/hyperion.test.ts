@@ -34,7 +34,8 @@ import { ExecutionMode } from './capabilities';
 import { SelectionManager } from './selection';
 import { AudioManager } from './audio-manager';
 import { LeakDetector } from './leak-detector';
-import { MAX_EXTERNAL_ID, FIXED_TIMESTEP } from './types';
+import { MAX_EXTERNAL_ID, FIXED_TIMESTEP, validateConfig } from './types';
+import type { HyperionPlugin } from './plugin';
 import { MAX_EXTERNAL_ID as PROTOCOL_MAX_EXTERNAL_ID } from './protocol.generated';
 import { EntityIdAllocator } from './entity-id-allocator';
 import { BackpressuredProducer } from './backpressure';
@@ -3682,5 +3683,77 @@ describe('Hyperion.compact() WASM + shadow wiring (Task 18)', () => {
     engB.updateTexture(handleB, px);
     expect(updateTexB).toHaveBeenCalledWith(handleB, px, undefined);
     engB.destroy();
+  });
+
+  it('C4.4: Camera 2.0 resize updates perspective aspect and autoResize ResizeObserver disconnects on destroy', () => {
+    let observedCallback: ResizeObserverCallback | null = null;
+    const observe = vi.fn();
+    const disconnect = vi.fn();
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(cb: ResizeObserverCallback) { observedCallback = cb; }
+      observe = observe;
+      disconnect = disconnect;
+      unobserve = vi.fn();
+    });
+
+    try {
+      const bridge = mockBridge();
+      const canvas = { width: 400, height: 300, clientWidth: 400, clientHeight: 300 } as unknown as HTMLCanvasElement;
+      const engine = Hyperion.fromParts({ ...defaultConfig(), canvas, autoResize: true }, bridge, null);
+      expect(observe).toHaveBeenCalledWith(canvas);
+
+      engine.cam.setPerspective(Math.PI / 3, 4 / 3, 0.1, 100);
+      observedCallback!([{ contentRect: { width: 800, height: 400 } } as ResizeObserverEntry], {} as ResizeObserver);
+
+      expect(engine.viewportSize).toEqual([800, 400]);
+      expect(engine.cam.aspect).toBeCloseTo(2, 5);
+      expect(canvas.width).toBe(800);
+      expect(canvas.height).toBe(400);
+
+      engine.destroy();
+      expect(disconnect).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('C4.5: unifies EntityHandle.data() with ctx.storage, emits lifecycle events, evicts storage on release, and installs HyperionConfig.plugins', async () => {
+    const installed: string[] = [];
+    const autoPlugin: HyperionPlugin = {
+      name: 'auto-test',
+      version: '1.0.0',
+      install(ctx) {
+        installed.push(ctx.engine ? 'engine-ok' : 'no-engine');
+      },
+    };
+    expect(validateConfig({ ...defaultConfig(), headless: true, plugins: [autoPlugin] }).plugins).toHaveLength(1);
+
+    const bridge = mockBridge();
+    const engine = Hyperion.fromParts(defaultConfig(), bridge, null);
+    engine.use(autoPlugin);
+    expect(installed).toEqual(['engine-ok']);
+
+    const events: Array<{ type: string; id: number }> = [];
+    let sharedMap: Map<number, { hp: number }> | undefined;
+    engine.use({
+      name: 'storage-plugin',
+      version: '1.0.0',
+      install(ctx) {
+        sharedMap = ctx.storage.createMap<{ hp: number }>('stats');
+        ctx.events.on('entity:spawned', (entityId) => events.push({ type: 'spawned', id: entityId }));
+      },
+    });
+
+    const e = engine.spawn();
+    e.data('stats', { hp: 42 });
+    expect(sharedMap!.get(e.id)).toEqual({ hp: 42 });
+    expect(e.data('stats')).toEqual({ hp: 42 });
+    expect(events).toEqual([{ type: 'spawned', id: e.id }]);
+
+    const id = e.id;
+    e.destroy();
+    expect(sharedMap!.has(id)).toBe(false);
+
+    engine.destroy();
   });
 });

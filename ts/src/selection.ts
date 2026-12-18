@@ -1,33 +1,42 @@
 /**
- * Manages the set of selected entity IDs.
+ * Manages the map of selected entity IDs to outline style indices (1..15).
  *
- * Maintains a CPU-side `Set<number>` of selected external entity ids, and
- * uploads the selection mask the `SelectionSeedPass` reads: one u32 per GPU
- * SLOT (0 = unselected, 1 = selected), since selection-seed.wgsl indexes it
- * with `visibleIndices`, which are slots.
+ * Maintains a CPU-side `Map<number, number>` of selected external entity ids,
+ * and uploads the selection mask the `OutlinePass` seed stage reads: one u32
+ * per GPU SLOT (0 = unselected, 1..15 = outline style index), since
+ * selection-seed.wgsl indexes it with `visibleIndices`, which are slots.
  */
 export class SelectionManager {
-  private selected = new Set<number>();
+  private selected = new Map<number, number>();
   private dirty = false;
+  private lastUploadedGen = -1;
+  private lastUploadedCount = -1;
   private readonly maxEntities: number;
-  private readonly onChange?: (op: 'select' | 'deselect' | 'clear', entityId?: number) => void;
+  private readonly onChange?: (op: 'select' | 'deselect' | 'clear', entityId?: number, styleIndex?: number) => void;
   /** Scratch mask by slot, reused across frames. */
   private slotMask = new Uint32Array(0);
 
   constructor(
     maxEntities: number,
-    onChange?: (op: 'select' | 'deselect' | 'clear', entityId?: number) => void,
+    onChange?: (op: 'select' | 'deselect' | 'clear', entityId?: number, styleIndex?: number) => void,
   ) {
     this.maxEntities = maxEntities;
     this.onChange = onChange;
   }
 
-  /** Mark an entity as selected. */
-  select(entityId: number): void {
-    const added = !this.selected.has(entityId);
-    this.selected.add(entityId);
+  private static normalizeStyle(styleIndex: number): number {
+    if (!Number.isFinite(styleIndex)) return 1;
+    return Math.max(1, Math.min(15, Math.floor(styleIndex)));
+  }
+
+  /** Mark an entity as selected with an optional style index (1..15, default 1). */
+  select(entityId: number, styleIndex = 1): void {
+    const s = SelectionManager.normalizeStyle(styleIndex);
+    const prev = this.selected.get(entityId);
+    if (prev === s) return;
+    this.selected.set(entityId, s);
     this.dirty = true;
-    if (added) this.onChange?.('select', entityId);
+    this.onChange?.('select', entityId, s);
   }
 
   /** Remove an entity from the selection set. */
@@ -41,18 +50,24 @@ export class SelectionManager {
   }
 
   /** Toggle an entity's selection state. Returns the new state. */
-  toggle(entityId: number): boolean {
+  toggle(entityId: number, styleIndex = 1): boolean {
     if (this.selected.has(entityId)) {
       this.selected.delete(entityId);
       this.dirty = true;
       this.onChange?.('deselect', entityId);
       return false;
     } else {
-      this.selected.add(entityId);
+      const s = SelectionManager.normalizeStyle(styleIndex);
+      this.selected.set(entityId, s);
       this.dirty = true;
-      this.onChange?.('select', entityId);
+      this.onChange?.('select', entityId, s);
       return true;
     }
+  }
+
+  /** Return the style index (`1..15`) for a selected entity, or `0` if unselected. */
+  getStyle(entityId: number): number {
+    return this.selected.get(entityId) ?? 0;
   }
 
   /** Clear all selections. */
@@ -80,44 +95,60 @@ export class SelectionManager {
 
   /** Iterator over all currently selected entity IDs. */
   get selectedIds(): IterableIterator<number> {
-    return this.selected.values();
+    return this.selected.keys();
   }
 
   /** Mark the mask dirty so the next upload refreshes GPU state (e.g. after lazy mask creation). */
   markDirty(): void {
     this.dirty = true;
+    this.lastUploadedGen = -1;
+    this.lastUploadedCount = -1;
   }
 
   /**
-   * Upload the selection mask: `mask[slot] = 1` where the frame's
-   * `entityIds[slot]` is selected. It used to be indexed by entity id, which
-   * outlined whatever entity happened to sit in that slot.
-   *
-   * While something is selected it is rebuilt every frame — O(entityCount),
-   * only with outlines on — because slots move (a despawn swap-removes, a
-   * reused id lands elsewhere) without the selection changing. With nothing
-   * selected it is cleared once, then nothing is uploaded.
+   * Upload the selection mask: `mask[slot] = styleIndex (1..15)` where the
+   * frame's `entityIds[slot]` is selected. Skips both the CPU scan and
+   * `writeBuffer` when neither the selection nor `idsGeneration` / `entityCount`
+   * changed since the last upload. With nothing selected it clears once, then
+   * uploads nothing.
    */
-  uploadMask(device: GPUDevice, buffer: GPUBuffer, entityIds?: Uint32Array, entityCount = 0): void {
+  uploadMask(
+    device: GPUDevice,
+    buffer: GPUBuffer,
+    entityIds?: Uint32Array,
+    entityCount = 0,
+    idsGeneration = NaN,
+  ): void {
     if (this.selected.size === 0) {
       if (!this.dirty) return;
       if (this.slotMask.length < this.maxEntities) this.slotMask = new Uint32Array(this.maxEntities);
       else this.slotMask.fill(0, 0, this.maxEntities);
       device.queue.writeBuffer(buffer, 0, this.slotMask, 0, this.maxEntities);
       this.dirty = false;
+      this.lastUploadedGen = idsGeneration;
+      this.lastUploadedCount = 0;
       return;
     }
     const count = Math.min(entityCount, this.maxEntities, entityIds?.length ?? 0);
+    if (!this.dirty && !Number.isNaN(idsGeneration) && idsGeneration === this.lastUploadedGen && count === this.lastUploadedCount) {
+      return;
+    }
     if (this.slotMask.length < count) this.slotMask = new Uint32Array(count);
     const mask = this.slotMask;
-    for (let slot = 0; slot < count; slot++) mask[slot] = this.selected.has(entityIds![slot]) ? 1 : 0;
+    for (let slot = 0; slot < count; slot++) {
+      mask[slot] = this.selected.get(entityIds![slot]) ?? 0;
+    }
     if (count > 0) device.queue.writeBuffer(buffer, 0, mask, 0, count);
     this.dirty = false;
+    this.lastUploadedGen = idsGeneration;
+    this.lastUploadedCount = count;
   }
 
   /** Release all internal state. */
   destroy(): void {
     this.selected.clear();
     this.dirty = false;
+    this.lastUploadedGen = -1;
+    this.lastUploadedCount = -1;
   }
 }

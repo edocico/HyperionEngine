@@ -1,12 +1,16 @@
 import type { RenderPass, FrameState } from '../render-pass';
 import type { ResourcePool } from '../resource-pool';
+import { TextureTierBinding, textureTierLayoutEntries } from '../primitive-bindings';
 import { JFA_FORMAT, SCENE_HDR_FORMAT } from '../formats';
 import { srgbToLinear } from '../../color';
+import type { OutlineStyleOptions } from '../../types';
 
 const SEED_CAMERA_SIZE = 80;
 const JFA_PARAMS_SIZE = 16;
 const JFA_PARAMS_STRIDE = 256;
-const COMPOSITE_PARAMS_SIZE = 32;
+/** OutlineParams: texelSizeX/Y + pad (16 B) + 16 × OutlineStyle (32 B each) = 528 B. */
+const COMPOSITE_PARAMS_SIZE = 528;
+const MAX_OUTLINE_STYLES = 16;
 /** Opaque draw buckets: 6 primitive types (0..5) × 2 material buckets (tier0/other) = 12 entries. */
 const OPAQUE_BUCKET_COUNT = 12;
 const INDIRECT_STRIDE_BYTES = 20;
@@ -22,6 +26,17 @@ export function jfaIterationsForDimension(maxDim: number): number {
 /** Halving JFA step sizes `[2^(m-1) ... 1]` for target extent `maxDim`. */
 export function jfaStepsForDimension(maxDim: number): number[] {
   const m = jfaIterationsForDimension(maxDim);
+  return Array.from({ length: m }, (_, i) => 2 ** (m - 1 - i));
+}
+
+/**
+ * Halving JFA step sizes bounded by `maxRadiusPx` instead of full canvas extent.
+ * A radius of 4 px reaches 5 px (AA border), requiring `[4, 2, 1]` (3 passes)
+ * rather than 11 passes on a 1080p canvas.
+ */
+export function jfaStepsForRadius(maxRadiusPx: number): number[] {
+  const reach = Math.max(1, Math.ceil(Math.max(0, maxRadiusPx)) + 1);
+  const m = Math.max(1, Math.ceil(Math.log2(reach + 1)));
   return Array.from({ length: m }, (_, i) => 2 ** (m - 1 - i));
 }
 
@@ -56,12 +71,14 @@ export class OutlinePass implements RenderPass {
     'selection-mask',
     'render-meta',
     'prim-params',
+    'tex-indices',
   ];
   readonly writes = ['scene-hdr'];
   readonly optional = true;
 
   outlineColor: [number, number, number, number] = [1.0, 0.8, 0.0, 1.0];
   outlineWidth = 3.0;
+  styles?: Readonly<Record<number, OutlineStyleOptions>>;
 
   private device: GPUDevice | null = null;
   private vertexBuffer: GPUBuffer | null = null;
@@ -70,6 +87,8 @@ export class OutlinePass implements RenderPass {
   // Seed stage resources
   private seedPipeline: GPURenderPipeline | null = null;
   private seedBgl: GPUBindGroupLayout | null = null;
+  private tierBgl: GPUBindGroupLayout | null = null;
+  private tierBinding: TextureTierBinding | null = null;
   private seedCameraBuffer: GPUBuffer | null = null;
   private readonly seedCameraData = new ArrayBuffer(SEED_CAMERA_SIZE);
   private readonly seedCameraF32 = new Float32Array(this.seedCameraData);
@@ -157,12 +176,17 @@ export class OutlinePass implements RenderPass {
         { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
         { binding: 3, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
         { binding: 4, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
-        { binding: 5, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+        { binding: 5, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
+        { binding: 6, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
       ],
     });
+    this.tierBgl = device.createBindGroupLayout({
+      entries: textureTierLayoutEntries(),
+    });
+    this.tierBinding = new TextureTierBinding(this.tierBgl);
     const seedModule = device.createShaderModule({ code: this.seedShaderSource });
     this.seedPipeline = device.createRenderPipeline({
-      layout: device.createPipelineLayout({ bindGroupLayouts: [this.seedBgl] }),
+      layout: device.createPipelineLayout({ bindGroupLayouts: [this.seedBgl, this.tierBgl] }),
       vertex: {
         module: seedModule,
         entryPoint: 'vs_main',
@@ -241,7 +265,17 @@ export class OutlinePass implements RenderPass {
       device.queue.writeBuffer(this.seedCameraBuffer, 0, this.seedCameraData);
     }
 
-    const steps = jfaStepsForDimension(Math.max(w, h));
+    let maxWidth = Math.max(0, this.outlineWidth);
+    if (this.styles) {
+      for (const style of Object.values(this.styles)) {
+        if (style && Number.isFinite(style.width) && style.width > maxWidth) {
+          maxWidth = style.width;
+        }
+      }
+    }
+    const dimSteps = jfaStepsForDimension(Math.max(w, h));
+    const radiusSteps = jfaStepsForRadius(maxWidth);
+    const steps = radiusSteps.length <= dimSteps.length ? radiusSteps : dimSteps;
     if (!this.jfaParamBuffer || steps.length > this.jfaSlices) {
       this.jfaParamBuffer?.destroy();
       this.jfaParamBuffer = device.createBuffer({
@@ -272,14 +306,37 @@ export class OutlinePass implements RenderPass {
 
     if (this.compositeParamBuffer) {
       const cf32 = this.compositeParamF32;
-      cf32[0] = srgbToLinear(this.outlineColor[0]);
-      cf32[1] = srgbToLinear(this.outlineColor[1]);
-      cf32[2] = srgbToLinear(this.outlineColor[2]);
-      cf32[3] = this.outlineColor[3];
-      cf32[4] = this.outlineWidth;
-      cf32[5] = invW;
-      cf32[6] = invH;
-      cf32[7] = 0;
+      cf32[0] = invW;
+      cf32[1] = invH;
+      cf32[2] = 0;
+      cf32[3] = 0;
+      const defR = srgbToLinear(this.outlineColor[0]);
+      const defG = srgbToLinear(this.outlineColor[1]);
+      const defB = srgbToLinear(this.outlineColor[2]);
+      const defA = this.outlineColor[3];
+      for (let i = 0; i < MAX_OUTLINE_STYLES; i++) {
+        const base = 4 + i * 8;
+        cf32[base] = defR;
+        cf32[base + 1] = defG;
+        cf32[base + 2] = defB;
+        cf32[base + 3] = defA;
+        cf32[base + 4] = this.outlineWidth;
+        cf32[base + 5] = 0;
+        cf32[base + 6] = 0;
+        cf32[base + 7] = 0;
+      }
+      if (this.styles) {
+        for (const [idxStr, style] of Object.entries(this.styles)) {
+          const idx = Number(idxStr);
+          if (!Number.isInteger(idx) || idx < 0 || idx >= MAX_OUTLINE_STYLES || !style) continue;
+          const base = 4 + idx * 8;
+          cf32[base] = srgbToLinear(style.color[0]);
+          cf32[base + 1] = srgbToLinear(style.color[1]);
+          cf32[base + 2] = srgbToLinear(style.color[2]);
+          cf32[base + 3] = style.color[3];
+          cf32[base + 4] = style.width;
+        }
+      }
       device.queue.writeBuffer(this.compositeParamBuffer, 0, this.compositeParamData);
     }
   }
@@ -290,6 +347,7 @@ export class OutlinePass implements RenderPass {
     resources: ResourcePool,
     stage?: (name: string) => void,
   ): void {
+    if (frame.selectedCount === 0) return;
     if (
       !this.device || !this.seedPipeline || !this.jfaPipeline || !this.compositePipeline ||
       !this.vertexBuffer || !this.indexBuffer
@@ -306,7 +364,8 @@ export class OutlinePass implements RenderPass {
 
     // 1. Seed stage (all 12 opaque buckets + optional transparent sorted draw)
     const opaqueGroup = this.resolveSeedGroup(resources, 'visible-indices', false);
-    if (!opaqueGroup) return;
+    const tierGroup = this.tierBinding?.current(this.device, resources) ?? null;
+    if (!opaqueGroup || !tierGroup) return;
 
     stage?.('seed');
     const seedPass = encoder.beginRenderPass({
@@ -321,6 +380,7 @@ export class OutlinePass implements RenderPass {
     seedPass.setVertexBuffer(0, this.vertexBuffer);
     seedPass.setIndexBuffer(this.indexBuffer, 'uint16');
     seedPass.setBindGroup(0, opaqueGroup);
+    seedPass.setBindGroup(1, tierGroup);
     for (let bucket = 0; bucket < OPAQUE_BUCKET_COUNT; bucket++) {
       seedPass.drawIndexedIndirect(indirectArgs, bucket * INDIRECT_STRIDE_BYTES);
     }
@@ -414,7 +474,8 @@ export class OutlinePass implements RenderPass {
     const selectionMask = resources.getBuffer('selection-mask');
     const renderMeta = resources.getBuffer('render-meta');
     const primParams = resources.getBuffer('prim-params');
-    if (!indexBuf || !transforms || !selectionMask || !renderMeta || !primParams) return null;
+    const texIndices = resources.getBuffer('tex-indices');
+    if (!indexBuf || !transforms || !selectionMask || !renderMeta || !primParams || !texIndices) return null;
 
     if (isTransparent) {
       if (this.seedGroupTransparent && this.cachedSeedTranspIndex === indexBuf) {
@@ -429,6 +490,7 @@ export class OutlinePass implements RenderPass {
           { binding: 3, resource: { buffer: selectionMask } },
           { binding: 4, resource: { buffer: renderMeta } },
           { binding: 5, resource: { buffer: primParams } },
+          { binding: 6, resource: { buffer: texIndices } },
         ],
       });
       this.cachedSeedTranspIndex = indexBuf;
@@ -447,6 +509,7 @@ export class OutlinePass implements RenderPass {
         { binding: 3, resource: { buffer: selectionMask } },
         { binding: 4, resource: { buffer: renderMeta } },
         { binding: 5, resource: { buffer: primParams } },
+        { binding: 6, resource: { buffer: texIndices } },
       ],
     });
     this.cachedSeedOpaqueIndex = indexBuf;
@@ -525,6 +588,8 @@ export class OutlinePass implements RenderPass {
     this.jfaPipeline = null;
     this.compositePipeline = null;
     this.seedBgl = null;
+    this.tierBgl = null;
+    this.tierBinding = null;
     this.jfaBgl = null;
     this.compositeBgl = null;
     this.invalidateBindGroups();

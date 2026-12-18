@@ -278,7 +278,8 @@ function layoutOf(groups: Array<Array<{ binding: number; visibility: number }>>)
 // forward-pass.test.ts ('group 2 is texture, filtering sampler, uniform') pins
 // the pass side; this pins the shader side against the same visibility.
 const forwardGroup2 = [0, 1, 2].map((binding) => ({ binding, visibility: GPUShaderStage.FRAGMENT }));
-const FORWARD_LAYOUT = layoutOf([primitiveGroup0LayoutEntries(), textureTierLayoutEntries(), forwardGroup2]);
+const forwardGroup3 = [0, 1, 2, 3].map((binding) => ({ binding, visibility: GPUShaderStage.FRAGMENT }));
+const FORWARD_LAYOUT = layoutOf([primitiveGroup0LayoutEntries(), textureTierLayoutEntries(), forwardGroup2, forwardGroup3]);
 const OCCLUDER_LAYOUT = layoutOf([primitiveGroup0LayoutEntries(), textureTierLayoutEntries()]);
 
 function bindingViolations(module: string, entry: string, stage: number, layout: Layout): string[] {

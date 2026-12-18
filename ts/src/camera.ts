@@ -1,3 +1,27 @@
+export type ProjectionMode = 'orthographic' | 'perspective';
+
+/**
+ * Perspective projection matrix (column-major, WebGPU depth 0..1, looking down -Z).
+ */
+export function perspective(
+  fovYRad: number,
+  aspect: number,
+  near: number,
+  far: number,
+): Float32Array {
+  const safeAspect = Number.isFinite(aspect) && aspect > 0 ? aspect : 1;
+  const clampedFov = Math.max(1e-3, Math.min(Math.PI - 1e-3, fovYRad));
+  const f = 1 / Math.tan(clampedFov / 2);
+  const nf = 1 / (near - far);
+
+  return new Float32Array([
+    f / safeAspect, 0, 0, 0,
+    0, f, 0, 0,
+    0, 0, far * nf, -1,
+    0, 0, near * far * nf, 0,
+  ]);
+}
+
 /**
  * Orthographic projection matrix (column-major, WebGPU depth 0..1).
  *
@@ -219,7 +243,7 @@ export function isSphereInFrustum(
   return true;
 }
 
-/** Simple orthographic camera. */
+/** Orthographic or 2.5D perspective camera with translation and Z rotation. */
 export class Camera {
   private projection: Float32Array = new Float32Array(16);
   private view: Float32Array = new Float32Array([
@@ -228,11 +252,26 @@ export class Camera {
   private _viewProjection: Float32Array = new Float32Array(16);
   private dirty = true;
   private _version = 0;
+  private _x = 0;
+  private _y = 0;
+  private _z = 0;
+  private _rotation = 0;
+  private _projectionMode: ProjectionMode = 'orthographic';
+  private _fov = Math.PI / 4;
+  private _aspect = 1;
 
   /** Monotonic version incremented whenever camera projection or position changes. */
   get version(): number {
     return this._version;
   }
+
+  get x(): number { return this._x; }
+  get y(): number { return this._y; }
+  get z(): number { return this._z; }
+  get rotation(): number { return this._rotation; }
+  get projectionMode(): ProjectionMode { return this._projectionMode; }
+  get fov(): number { return this._fov; }
+  get aspect(): number { return this._aspect; }
 
   /** Set orthographic projection. width and height are world units visible. */
   setOrthographic(
@@ -244,15 +283,62 @@ export class Camera {
     const hw = width / 2;
     const hh = height / 2;
     this.projection = orthographic(-hw, hw, -hh, hh, near, far);
+    this._projectionMode = 'orthographic';
+    this._aspect = height !== 0 ? width / height : 1;
+    this.dirty = true;
+    this._version++;
+  }
+
+  /** Set perspective projection for 2.5D views (C4.4). */
+  setPerspective(
+    fovYRad: number,
+    aspect: number,
+    near = 0.1,
+    far = 1000,
+  ): void {
+    this._fov = Math.max(1e-3, Math.min(Math.PI - 1e-3, fovYRad));
+    this._aspect = Number.isFinite(aspect) && aspect > 0 ? aspect : 1;
+    this._projectionMode = 'perspective';
+    this.projection = perspective(this._fov, this._aspect, near, far);
     this.dirty = true;
     this._version++;
   }
 
   /** Set camera world position (view translates inversely). */
   setPosition(x: number, y: number, z: number): void {
-    this.view = new Float32Array([
-      1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -x, -y, -z, 1,
-    ]);
+    this._x = x;
+    this._y = y;
+    this._z = z;
+    this.rebuildView();
+  }
+
+  /** Set camera rotation around the Z axis in radians (C4.4). */
+  setRotation(radians: number): void {
+    this._rotation = Number.isFinite(radians) ? radians : 0;
+    this.rebuildView();
+  }
+
+  private rebuildView(): void {
+    if (this._rotation === 0) {
+      this.view = new Float32Array([
+        1, 0, 0, 0,
+        0, 1, 0, 0,
+        0, 0, 1, 0,
+        -this._x, -this._y, -this._z, 1,
+      ]);
+    } else {
+      const c = Math.cos(this._rotation);
+      const s = -Math.sin(this._rotation);
+      this.view = new Float32Array([
+        c, s, 0, 0,
+        -s, c, 0, 0,
+        0, 0, 1, 0,
+        -(c * this._x - s * this._y),
+        -(s * this._x + c * this._y),
+        -this._z,
+        1,
+      ]);
+    }
     this.dirty = true;
     this._version++;
   }
@@ -264,6 +350,50 @@ export class Camera {
       this.dirty = false;
     }
     return this._viewProjection;
+  }
+
+  /**
+   * Unproject a screen pixel onto the `z = targetZ` plane in world coordinates (C4.4).
+   */
+  screenToWorld(
+    pixelX: number,
+    pixelY: number,
+    canvasWidth: number,
+    canvasHeight: number,
+    targetZ = 0,
+  ): [number, number, number] {
+    const ray = this.screenToRay(pixelX, pixelY, canvasWidth, canvasHeight);
+    const dz = ray.direction[2];
+    if (Math.abs(dz) < 1e-8) {
+      return [ray.origin[0], ray.origin[1], targetZ];
+    }
+    const t = (targetZ - ray.origin[2]) / dz;
+    return [
+      ray.origin[0] + ray.direction[0] * t,
+      ray.origin[1] + ray.direction[1] * t,
+      targetZ,
+    ];
+  }
+
+  /**
+   * Project a 3D world point to 2D canvas pixel coordinates (top-left origin, C4.4).
+   */
+  worldToScreen(
+    wx: number,
+    wy: number,
+    wz: number,
+    canvasWidth: number,
+    canvasHeight: number,
+  ): [number, number] {
+    const m = this.viewProjection;
+    const cw = m[3] * wx + m[7] * wy + m[11] * wz + m[15];
+    const invW = Math.abs(cw) > 1e-8 ? 1 / cw : 1;
+    const ndcX = (m[0] * wx + m[4] * wy + m[8] * wz + m[12]) * invW;
+    const ndcY = (m[1] * wx + m[5] * wy + m[9] * wz + m[13]) * invW;
+    return [
+      (ndcX + 1) * 0.5 * canvasWidth,
+      (1 - ndcY) * 0.5 * canvasHeight,
+    ];
   }
 
   /**

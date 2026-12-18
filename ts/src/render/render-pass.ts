@@ -69,6 +69,18 @@ export interface FrameState {
    * the gather ran in this frame.
    */
   frameStamp: number;
+  /** C4.1: per-entity extended render state (blend, alphaTest, scissor, stencil, alphaMask, material, plugin prim). */
+  readonly entityRenderState?: import('./entity-render-state').EntityRenderState;
+  /** C4.2: linear RGBA scene clear color `[r, g, b, a]`. */
+  readonly clearColor?: readonly [number, number, number, number];
+  /** C4.2: multi-camera viewports evaluated in sequence on `scene-hdr`. */
+  readonly viewports?: readonly import('../types').CameraViewport[];
+  /** C4.3: number of currently selected entities (`0` lets OutlinePass skip all GPU work). */
+  readonly selectedCount?: number;
+  /** C4.5: optional material bind group resolver for Group 3. */
+  readonly resolveMaterialBindGroup?: (materialId: number, entityExtBuffer: GPUBuffer) => GPUBindGroup | null;
+  /** C4.5: optional custom shader module resolver for materials with `wgslFragment`. */
+  readonly resolveMaterialModule?: (materialId: number) => GPUShaderModule | null;
 }
 
 export interface RenderPass {

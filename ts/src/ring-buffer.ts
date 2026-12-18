@@ -340,6 +340,14 @@ export class RingBufferProducer {
   unparentKeepWorld(entityId: number): boolean {
     return this.writeCommand(CommandType.UnparentKeepWorld, entityId);
   }
+
+  setBlendMode(entityId: number, mode: number): boolean {
+    return this.writeCommand(CommandType.SetBlendMode, entityId, new Uint8Array([mode & 0xFF]));
+  }
+
+  setAlphaTest(entityId: number, threshold: number): boolean {
+    return this.writeCommand(CommandType.SetAlphaTest, entityId, new Float32Array([threshold]));
+  }
 }
 
 export function createRingBuffer(capacity: number): SharedArrayBuffer | ArrayBuffer {

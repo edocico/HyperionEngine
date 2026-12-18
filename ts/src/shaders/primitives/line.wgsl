@@ -150,7 +150,7 @@ fn line_fs(in: VertexOutput) -> vec4f {
     if (in.transparent == 0u && !line_insideStroke(in)) {
         discard;
     }
-    return color;
+    return applyEntityCutoutAndMask(in, color);
 }
 
 // A seed exactly where the opaque stroke is drawn (line_insideStroke;

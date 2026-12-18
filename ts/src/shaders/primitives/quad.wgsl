@@ -84,7 +84,7 @@ fn quad_shade(in: VertexOutput) -> vec4f {
 }
 
 fn quad_fs(in: VertexOutput) -> vec4f {
-    return applyLighting(in, quad_shade(in));
+    return applyLighting(in, applyEntityCutoutAndMask(in, quad_shade(in)));
 }
 
 // A seed wherever the quad is at least half covered.

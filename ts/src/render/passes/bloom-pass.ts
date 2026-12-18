@@ -2,27 +2,55 @@ import type { RenderPass, FrameState } from '../render-pass';
 import type { ResourcePool } from '../resource-pool';
 import { SCENE_HDR_FORMAT } from '../formats';
 
-/** extract, 2 downsamples, 2 upsamples, composite. */
-const SUB_PASSES = 6;
-/** BloomParams is 16 bytes; each sub-pass gets its own 256-byte aligned slice. */
-const PARAMS_SIZE = 16;
+const MIN_BLOOM_LEVELS = 1;
+const MAX_BLOOM_LEVELS = 6;
+const MAX_SUB_PASSES = MAX_BLOOM_LEVELS * 2;
+/** BloomParams is 32 bytes; each sub-pass gets its own 256-byte aligned slice. */
+const PARAMS_SIZE = 32;
 const PARAMS_STRIDE = 256;
+
+const MIP_LABELS = [
+  'bloom-half',
+  'bloom-quarter',
+  'bloom-eighth',
+  'bloom-16th',
+  'bloom-32nd',
+  'bloom-64th',
+] as const;
 
 export interface BloomConfig {
   threshold?: number;
   intensity?: number;
-  /** Number of blur levels (currently fixed at 3; reserved for future use). */
+  /** Number of blur mip levels (`1..6`, default `3`). */
   levels?: number;
+  /** Quadratic soft-knee blend factor in `[0, 1]` (default `0.5`). */
+  softKnee?: number;
   /** @deprecated Display-space tonemapping is now controlled by `engine.enablePostProcessing`. */
   tonemapMode?: number;
 }
 
+function clampLevels(levels?: number): number {
+  if (levels === undefined || !Number.isFinite(levels)) return 3;
+  return Math.max(MIN_BLOOM_LEVELS, Math.min(MAX_BLOOM_LEVELS, Math.floor(levels)));
+}
+
+function computeMipDims(w: number, h: number, levels: number): Array<readonly [number, number]> {
+  const dims: Array<readonly [number, number]> = [];
+  let mw = Math.max(1, Math.floor(w / 2));
+  let mh = Math.max(1, Math.floor(h / 2));
+  for (let i = 0; i < levels; i++) {
+    dims.push([mw, mh]);
+    mw = Math.max(1, Math.floor(mw / 2));
+    mh = Math.max(1, Math.floor(mh / 2));
+  }
+  return dims;
+}
+
 /**
- * Dual Kawase Bloom post-process pass (linear HDR read-modify-write).
+ * Dual Kawase Bloom 2.0 post-process pass (linear HDR read-modify-write, C4.3).
  *
- * Pipeline: extract bright pixels -> downsample chain -> upsample chain -> additive blend into scene-hdr.
- * Owns its private mip textures (`half`, `quarter`, `eighth`) and caches GPUBindGroups per sub-pass,
- * rebuilding only when input views or buffer sizes change.
+ * Features Karis 4-tap firefly suppression + quadratic soft-knee extraction,
+ * dynamic `1..6` mip pyramid levels, and exact integer mip `texelSize` uniforms.
  */
 export class BloomPass implements RenderPass {
   private readonly shaderSource: string;
@@ -35,6 +63,7 @@ export class BloomPass implements RenderPass {
   threshold: number;
   intensity: number;
   levels: number;
+  softKnee: number;
   /** @deprecated Retained for API backwards compatibility only. */
   tonemapMode: number;
 
@@ -44,18 +73,15 @@ export class BloomPass implements RenderPass {
   private compositePipeline: GPURenderPipeline | null = null;
   private bgl: GPUBindGroupLayout | null = null;
   private paramBuffer: GPUBuffer | null = null;
-  private readonly paramData = new ArrayBuffer(SUB_PASSES * PARAMS_STRIDE);
+  private readonly paramData = new ArrayBuffer(MAX_SUB_PASSES * PARAMS_STRIDE);
   private sampler: GPUSampler | null = null;
   private device: GPUDevice | null = null;
 
-  private halfTex: GPUTexture | null = null;
-  private quarterTex: GPUTexture | null = null;
-  private eighthTex: GPUTexture | null = null;
-  private halfView: GPUTextureView | null = null;
-  private quarterView: GPUTextureView | null = null;
-  private eighthView: GPUTextureView | null = null;
+  private mipTextures: GPUTexture[] = [];
+  private mipViews: GPUTextureView[] = [];
   private texWidth = 0;
   private texHeight = 0;
+  private texLevels = 0;
 
   private readonly bindGroups = new Map<number, { group: GPUBindGroup; input: GPUTextureView }>();
 
@@ -64,6 +90,7 @@ export class BloomPass implements RenderPass {
     this.threshold = 0.7;
     this.intensity = 1.0;
     this.levels = 3;
+    this.softKnee = 0.5;
     this.tonemapMode = 0;
     this.configure(config);
   }
@@ -71,7 +98,9 @@ export class BloomPass implements RenderPass {
   configure(config?: BloomConfig): void {
     this.threshold = config?.threshold ?? 0.7;
     this.intensity = config?.intensity ?? 1.0;
-    this.levels = config?.levels ?? 3;
+    this.levels = clampLevels(config?.levels);
+    const knee = config?.softKnee ?? 0.5;
+    this.softKnee = Number.isFinite(knee) ? Math.max(0, Math.min(1, knee)) : 0.5;
     if (config?.tonemapMode !== undefined) {
       this.tonemapMode = config.tonemapMode;
     }
@@ -119,7 +148,6 @@ export class BloomPass implements RenderPass {
       primitive: { topology: 'triangle-list' },
     });
 
-    // Additive blend directly onto linear `scene-hdr` so downstream Outline/FinalComposite compose cleanly.
     this.compositePipeline = device.createRenderPipeline({
       layout,
       vertex,
@@ -138,7 +166,7 @@ export class BloomPass implements RenderPass {
     });
 
     this.paramBuffer = device.createBuffer({
-      size: SUB_PASSES * PARAMS_STRIDE,
+      size: MAX_SUB_PASSES * PARAMS_STRIDE,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
 
@@ -152,14 +180,35 @@ export class BloomPass implements RenderPass {
     if (!this.paramBuffer) return;
     const w = Math.max(1, Math.floor(frame.canvasWidth));
     const h = Math.max(1, Math.floor(frame.canvasHeight));
-    const divisors = [2, 4, 8, 4, 2, 1];
-    for (let i = 0; i < SUB_PASSES; i++) {
-      const f32 = new Float32Array(this.paramData, i * PARAMS_STRIDE, 4);
-      f32[0] = 1.0 / (w / divisors[i]);
-      f32[1] = 1.0 / (h / divisors[i]);
+    const levels = this.levels;
+    const dims = computeMipDims(w, h, levels);
+
+    const writeSlice = (index: number, refW: number, refH: number): void => {
+      const f32 = new Float32Array(this.paramData, index * PARAMS_STRIDE, 8);
+      f32[0] = 1.0 / refW;
+      f32[1] = 1.0 / refH;
       f32[2] = this.threshold;
       f32[3] = this.intensity;
+      f32[4] = this.softKnee;
+      f32[5] = 0;
+      f32[6] = 0;
+      f32[7] = 0;
+    };
+
+    // Sub-pass 0: extract -> mip[0]
+    writeSlice(0, dims[0][0], dims[0][1]);
+    // Downsamples: 1 .. levels - 1
+    for (let l = 1; l < levels; l++) {
+      writeSlice(l, dims[l][0], dims[l][1]);
     }
+    // Upsamples: levels .. 2 * levels - 2
+    for (let i = 0; i < levels - 1; i++) {
+      const dstIdx = levels - 2 - i;
+      writeSlice(levels + i, dims[dstIdx][0], dims[dstIdx][1]);
+    }
+    // Final composite: 2 * levels - 1 -> scene-hdr (w, h)
+    writeSlice(levels * 2 - 1, w, h);
+
     device.queue.writeBuffer(this.paramBuffer, 0, this.paramData);
   }
 
@@ -180,8 +229,9 @@ export class BloomPass implements RenderPass {
     const sceneView = resources.getTextureView('scene-hdr');
     if (!sceneView) return;
 
-    this.ensureTargets(frame.canvasWidth, frame.canvasHeight);
-    if (!this.halfView || !this.quarterView || !this.eighthView) return;
+    const levels = this.levels;
+    this.ensureTargets(frame.canvasWidth, frame.canvasHeight, levels);
+    if (this.mipViews.length < levels) return;
 
     const runSubPass = (
       index: number,
@@ -212,48 +262,53 @@ export class BloomPass implements RenderPass {
     };
 
     stage?.('extract');
-    runSubPass(0, this.extractPipeline, sceneView, this.halfView, 'clear');
+    runSubPass(0, this.extractPipeline, sceneView, this.mipViews[0], 'clear');
 
-    stage?.('downsample');
-    runSubPass(1, this.downsamplePipeline, this.halfView, this.quarterView, 'clear');
-    runSubPass(2, this.downsamplePipeline, this.quarterView, this.eighthView, 'clear');
+    if (levels > 1) {
+      stage?.('downsample');
+      for (let l = 1; l < levels; l++) {
+        runSubPass(l, this.downsamplePipeline, this.mipViews[l - 1], this.mipViews[l], 'clear');
+      }
 
-    stage?.('upsample');
-    runSubPass(3, this.upsamplePipeline, this.eighthView, this.quarterView, 'clear');
-    runSubPass(4, this.upsamplePipeline, this.quarterView, this.halfView, 'clear');
+      stage?.('upsample');
+      for (let i = 0; i < levels - 1; i++) {
+        const srcIdx = levels - 1 - i;
+        const dstIdx = srcIdx - 1;
+        runSubPass(levels + i, this.upsamplePipeline, this.mipViews[srcIdx], this.mipViews[dstIdx], 'clear');
+      }
+    }
 
     stage?.('composite');
-    runSubPass(5, this.compositePipeline, this.halfView, sceneView, 'load');
+    runSubPass(levels * 2 - 1, this.compositePipeline, this.mipViews[0], sceneView, 'load');
   }
 
-  private ensureTargets(requestedW: number, requestedH: number): void {
+  private ensureTargets(requestedW: number, requestedH: number, levels: number): void {
     if (!this.device) return;
     const w = Math.max(1, Math.floor(requestedW));
     const h = Math.max(1, Math.floor(requestedH));
-    if (this.halfTex && this.texWidth === w && this.texHeight === h) return;
+    if (this.mipTextures.length === levels && this.texWidth === w && this.texHeight === h && this.texLevels === levels) {
+      return;
+    }
 
-    this.halfTex?.destroy();
-    this.quarterTex?.destroy();
-    this.eighthTex?.destroy();
+    for (const tex of this.mipTextures) tex.destroy();
+    this.mipTextures = [];
+    this.mipViews = [];
 
-    const make = (label: string, div: number) => this.device!.createTexture({
-      size: {
-        width: Math.max(1, Math.floor(w / div)),
-        height: Math.max(1, Math.floor(h / div)),
-      },
-      format: SCENE_HDR_FORMAT,
-      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
-      label,
-    });
-
-    this.halfTex = make('bloom-half', 2);
-    this.quarterTex = make('bloom-quarter', 4);
-    this.eighthTex = make('bloom-eighth', 8);
-    this.halfView = this.halfTex.createView();
-    this.quarterView = this.quarterTex.createView();
-    this.eighthView = this.eighthTex.createView();
+    const dims = computeMipDims(w, h, levels);
+    for (let i = 0; i < levels; i++) {
+      const [mw, mh] = dims[i];
+      const tex = this.device.createTexture({
+        size: { width: mw, height: mh },
+        format: SCENE_HDR_FORMAT,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+        label: MIP_LABELS[i] ?? `bloom-mip-${i}`,
+      });
+      this.mipTextures.push(tex);
+      this.mipViews.push(tex.createView());
+    }
     this.texWidth = w;
     this.texHeight = h;
+    this.texLevels = levels;
     this.bindGroups.clear();
   }
 
@@ -279,17 +334,12 @@ export class BloomPass implements RenderPass {
 
   destroy(): void {
     this.paramBuffer?.destroy();
-    this.halfTex?.destroy();
-    this.quarterTex?.destroy();
-    this.eighthTex?.destroy();
-    this.halfTex = null;
-    this.quarterTex = null;
-    this.eighthTex = null;
-    this.halfView = null;
-    this.quarterView = null;
-    this.eighthView = null;
+    for (const tex of this.mipTextures) tex.destroy();
+    this.mipTextures = [];
+    this.mipViews = [];
     this.texWidth = 0;
     this.texHeight = 0;
+    this.texLevels = 0;
     this.bindGroups.clear();
     this.extractPipeline = null;
     this.downsamplePipeline = null;

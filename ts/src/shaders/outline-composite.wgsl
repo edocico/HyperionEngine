@@ -5,12 +5,20 @@
 @group(0) @binding(0) var jfaTex: texture_2d<f32>;
 @group(0) @binding(1) var<uniform> params: OutlineParams;
 
+struct OutlineStyle {
+    color: vec4f,
+    width: f32,
+    _pad0: f32,
+    _pad1: f32,
+    _pad2: f32,
+};
+
 struct OutlineParams {
-    outlineColor: vec4f,
-    outlineWidth: f32,
     texelSizeX: f32,
     texelSizeY: f32,
-    _pad: f32,
+    _pad0: f32,
+    _pad1: f32,
+    styles: array<OutlineStyle, 16>,
 };
 
 struct VertexOutput {
@@ -39,13 +47,15 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
         discard;
     }
 
-    let edge0 = max(params.outlineWidth - 1.0, 0.0);
-    let edge1 = params.outlineWidth + 1.0;
+    let styleIdx = min(u32(round(jfa.b)), 15u);
+    let style = params.styles[styleIdx];
+    let edge0 = max(style.width - 1.0, 0.0);
+    let edge1 = style.width + 1.0;
     let outlineAlpha = 1.0 - smoothstep(edge0, edge1, dist);
     if (outlineAlpha <= 0.0) {
         discard;
     }
 
-    let outAlpha = outlineAlpha * params.outlineColor.a;
-    return vec4f(params.outlineColor.rgb * outAlpha, outAlpha);
+    let outAlpha = outlineAlpha * style.color.a;
+    return vec4f(style.color.rgb * outAlpha, outAlpha);
 }

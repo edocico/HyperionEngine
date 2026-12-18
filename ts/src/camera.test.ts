@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { orthographic, Camera, extractFrustumPlanes, isPointInFrustum, isSphereInFrustum, mat4Inverse, mat4Multiply } from "./camera";
+import { orthographic, perspective, Camera, extractFrustumPlanes, isPointInFrustum, isSphereInFrustum, mat4Inverse, mat4Multiply } from "./camera";
 
 // Helper: multiply a 4x4 column-major matrix by a point (x, y, z, 1)
 function transformPoint(
@@ -202,5 +202,62 @@ describe('screenToRay', () => {
       expect(ray.direction[1]).toBeCloseTo(0, 2);
       expect(ray.direction[2]).toBeCloseTo(-1, 2);
     }
+  });
+});
+
+describe('Camera 2.0 (C4.4)', () => {
+  it('perspective() produces WebGPU [0,1] Z projection matrix', () => {
+    const m = perspective(Math.PI / 2, 16 / 9, 0.1, 100);
+    // Point on near plane at z=-0.1 maps to z=0; far plane z=-100 maps to z=1
+    const [, , zNear] = transformPoint(m, 0, 0, -0.1);
+    const [, , zFar] = transformPoint(m, 0, 0, -100);
+    expect(zNear).toBeCloseTo(0, 5);
+    expect(zFar).toBeCloseTo(1, 4);
+    expect(m[0]).toBeCloseTo(9 / 16, 5);
+    expect(m[5]).toBeCloseTo(1, 5);
+    expect(m[11]).toBe(-1);
+  });
+
+  it('supports rotation about Z and exposes x/y/z/rotation/projectionMode/fov/aspect getters', () => {
+    const cam = new Camera();
+    cam.setOrthographic(20, 20, -1, 100);
+    cam.setPosition(10, 0, 5);
+    cam.setRotation(Math.PI / 2);
+    expect(cam.x).toBe(10);
+    expect(cam.y).toBe(0);
+    expect(cam.z).toBe(5);
+    expect(cam.rotation).toBeCloseTo(Math.PI / 2, 6);
+    expect(cam.projectionMode).toBe('orthographic');
+
+    // Camera rotated +90° CW in world? Rotation matrix Rz(-pi/2) rotates world point (10, 5) relative to camera (10, 0) -> (0, 5) rotated -90° = (5, 0) -> NDC x = +0.5
+    const [ndcX, ndcY] = transformPoint(cam.viewProjection, 10, 5, 0);
+    expect(ndcX).toBeCloseTo(0.5, 4);
+    expect(ndcY).toBeCloseTo(0, 4);
+  });
+
+  it('roundtrips worldToScreen <-> screenToWorld across ortho + rotated and perspective 2.5D', () => {
+    const ortho = new Camera();
+    ortho.setOrthographic(800, 600, -10, 100);
+    ortho.setPosition(120, -40, 0);
+    ortho.setRotation(0.35);
+    const s = ortho.worldToScreen(210, 15, 0, 800, 600);
+    const w = ortho.screenToWorld(s[0], s[1], 800, 600, 0);
+    expect(w[0]).toBeCloseTo(210, 3);
+    expect(w[1]).toBeCloseTo(15, 3);
+    expect(w[2]).toBeCloseTo(0, 4);
+
+    const persp = new Camera();
+    persp.setPerspective(Math.PI / 3, 800 / 600, 0.1, 1000);
+    persp.setPosition(4, -3, 10);
+    persp.setRotation(-0.2);
+    expect(persp.projectionMode).toBe('perspective');
+    expect(persp.fov).toBeCloseTo(Math.PI / 3, 6);
+    expect(persp.aspect).toBeCloseTo(800 / 600, 6);
+
+    const sp = persp.worldToScreen(7, 2, 0, 800, 600);
+    const wp = persp.screenToWorld(sp[0], sp[1], 800, 600, 0);
+    expect(wp[0]).toBeCloseTo(7, 3);
+    expect(wp[1]).toBeCloseTo(2, 3);
+    expect(wp[2]).toBeCloseTo(0, 4);
   });
 });

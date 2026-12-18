@@ -139,4 +139,22 @@ describe('FinalCompositePass (FXAATonemapPass)', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('sets preserve-alpha flag bit (bit 1) in FxaaParams when setPreserveAlpha(true) is active (C4.2)', () => {
+    const { device, writes } = makeCompositeDevice();
+    try {
+      const pass = new FinalCompositePass('stub');
+      const pool = { getTextureView: () => ({}) } as unknown as ResourcePool;
+      pass.setup(device, pool);
+      pass.setPreserveAlpha(true);
+      pass.prepare(device, { canvasWidth: 100, canvasHeight: 100 } as FrameState);
+      const u32 = new Uint32Array(writes.at(-1)!.data);
+      expect(u32[3]).toBe(3); // bit 0 (fxaa=1) | bit 1 (preserveAlpha=1)
+      pass.setFxaaEnabled(false);
+      pass.prepare(device, { canvasWidth: 100, canvasHeight: 100 } as FrameState);
+      expect(new Uint32Array(writes.at(-1)!.data)[3]).toBe(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

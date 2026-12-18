@@ -7,10 +7,14 @@ import type { PixelProbeRequest, PixelProbeResult, TransformsProbeResult } from 
 import type { GpuFrameTiming, PassTiming } from './render/gpu-profiler';
 import type { BloomConfig } from './render/passes/bloom-pass';
 import type { TransparentSortReadback } from './render/transparent-sort-probe';
+import type { SyncedEntityRenderStateSnapshot } from './render/entity-render-state';
 import type {
+  CanvasAlphaMode,
   LoadTextureOptions,
+  OutlineStyleOptions,
   PostProcessingOptions,
   RenderMode,
+  TextureColorSpace,
   TextureHandle,
   TextureInfo,
   TextureRegion,
@@ -42,6 +46,7 @@ export interface TiledTextureBitmapData {
 export interface RenderOutlineOptions {
   color: [number, number, number, number];
   width: number;
+  styles?: Readonly<Record<number, OutlineStyleOptions>>;
 }
 
 /** Per-tier texture layer counts reported by `engine.debug.textureTiers()`. */
@@ -69,7 +74,29 @@ export interface RemoteTextureStateSnapshot {
 }
 
 export type RemoteSelectionOp = 'select' | 'deselect' | 'clear';
-export type RemoteDebugOverlayKind = 'physics-debug' | 'bounds-visualizer';
+
+export interface SerializedMaterialDescriptor {
+  readonly uniforms?: readonly number[];
+  readonly texture?: TextureHandle | null;
+  readonly wgslFragment?: string;
+}
+
+export interface SerializedViewport {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly viewProjection?: Float32Array;
+}
+
+export interface SerializedRenderTargetOptions {
+  readonly filter?: 'linear' | 'nearest';
+  readonly colorSpace?: TextureColorSpace;
+  readonly clearColor?: readonly [number, number, number, number];
+  readonly cameraVP?: Float32Array;
+  readonly enabled?: boolean;
+  readonly excludeSelf?: boolean;
+}
 
 /** Inbound command channel messages (Main Thread -> Render Worker). */
 export type RenderWorkerInMessage =
@@ -84,14 +111,18 @@ export type RenderWorkerInMessage =
       readonly cameraSyncSab?: SharedArrayBuffer | ArrayBuffer;
       readonly scatterThreshold?: number;
       readonly maxEntities?: number;
+      readonly alphaMode?: CanvasAlphaMode;
+      readonly clearColor?: readonly [number, number, number, number];
+      readonly msaa?: 1 | 4;
     }
   | { readonly type: 'resize'; readonly width: number; readonly height: number }
   | { readonly type: 'camera-update'; readonly viewProjection: Float32Array }
   | { readonly type: 'lighting-quality'; readonly quality: LightingQuality }
   | { readonly type: 'post-processing'; readonly options: PostProcessingOptions }
+  | { readonly type: 'set-msaa'; readonly samples: 1 | 4 }
   | { readonly type: 'set-bloom'; readonly enabled: boolean; readonly config?: BloomConfig }
   | { readonly type: 'set-outlines'; readonly enabled: boolean; readonly options?: RenderOutlineOptions }
-  | { readonly type: 'set-selection'; readonly op: RemoteSelectionOp; readonly entityId?: number }
+  | { readonly type: 'set-selection'; readonly op: RemoteSelectionOp; readonly entityId?: number; readonly styleIndex?: number }
   | {
       readonly type: 'load-texture';
       readonly requestId: number;
@@ -128,6 +159,25 @@ export type RenderWorkerInMessage =
     }
   | { readonly type: 'compact-textures'; readonly clientSeq?: number }
   | {
+      readonly type: 'create-render-target';
+      readonly requestId: number;
+      readonly width: number;
+      readonly height: number;
+      readonly opts?: SerializedRenderTargetOptions;
+    }
+  | {
+      readonly type: 'update-render-target';
+      readonly id: number;
+      readonly clearColor?: readonly [number, number, number, number];
+      readonly cameraVP?: Float32Array;
+      readonly enabled?: boolean;
+      readonly excludeSelf?: boolean;
+    }
+  | { readonly type: 'resize-render-target'; readonly id: number; readonly width: number; readonly height: number }
+  | { readonly type: 'destroy-render-target'; readonly id: number }
+  | { readonly type: 'set-viewports'; readonly viewports: readonly SerializedViewport[] | null }
+  | { readonly type: 'set-clear-color'; readonly r: number; readonly g: number; readonly b: number; readonly a: number }
+  | {
       readonly type: 'particle-create';
       readonly remoteHandle: number;
       readonly config: ParticleEmitterConfig;
@@ -139,17 +189,22 @@ export type RenderWorkerInMessage =
       readonly type: 'immediate-patch';
       readonly entries: ReadonlyArray<ImmediateOverrideRecord | readonly [number, number, number, number | null]>;
     }
+  | { readonly type: 'sync-entity-render-state'; readonly snapshot: SyncedEntityRenderStateSnapshot }
   | { readonly type: 'recompile-shader'; readonly passName: string; readonly shaderCode: string }
   | { readonly type: 'gpu-profiling'; readonly enabled: boolean }
   | { readonly type: 'debug-probe-pixels'; readonly requestId: number; readonly request: PixelProbeRequest }
   | { readonly type: 'debug-probe-transforms'; readonly requestId: number }
   | { readonly type: 'debug-probe-sort'; readonly requestId: number }
-  | {
-      readonly type: 'set-debug-overlay';
-      readonly overlay: RemoteDebugOverlayKind;
-      readonly enabled: boolean;
-      readonly maxItems?: number;
-    }
+  | { readonly type: 'register-material'; readonly id: number; readonly descriptor: SerializedMaterialDescriptor }
+  | { readonly type: 'update-material-uniforms'; readonly id: number; readonly uniforms: readonly number[] }
+  | { readonly type: 'unregister-material'; readonly id: number }
+  | { readonly type: 'register-primitive-type'; readonly typeId: number; readonly wgslSource: string }
+  | { readonly type: 'add-post-process'; readonly name: string; readonly wgslSource: string; readonly uniforms?: readonly number[] }
+  | { readonly type: 'update-post-process'; readonly name: string; readonly uniforms: readonly number[] }
+  | { readonly type: 'remove-post-process'; readonly name: string }
+  | { readonly type: 'register-worker-pass'; readonly name: string; readonly moduleUrl: string; readonly params?: Record<string, unknown> }
+  | { readonly type: 'update-worker-pass'; readonly name: string; readonly params: Record<string, unknown> }
+  | { readonly type: 'unregister-worker-pass'; readonly name: string }
   | { readonly type: 'set-paused'; readonly paused: boolean }
   | { readonly type: 'set-render-mode'; readonly mode: RenderMode }
   | { readonly type: 'request-render' }
@@ -225,6 +280,21 @@ export type RenderWorkerOutMessage =
       readonly error: string;
       readonly retryWithMainThreadBitmap?: boolean;
       readonly bytes?: ArrayBuffer;
+    }
+  | {
+      readonly type: 'render-target-result';
+      readonly requestId: number;
+      readonly ok: true;
+      readonly id: number;
+      readonly texture: TextureHandle;
+      readonly width: number;
+      readonly height: number;
+    }
+  | {
+      readonly type: 'render-target-result';
+      readonly requestId: number;
+      readonly ok: false;
+      readonly error: string;
     }
   | {
       readonly type: 'gpu-timings';

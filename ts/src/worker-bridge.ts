@@ -5,12 +5,16 @@ import type { ParticleEmitterConfig, ParticleHandle } from "./particle-types";
 import { tileGridLayout } from "./sprite-atlas";
 import { computeBitmapTargetSpec, NUM_TIERS, TIER_SIZES } from "./texture-manager";
 import type {
+  CameraViewport,
+  CanvasAlphaMode,
   DynamicTextureSource,
   KTX2Variants,
   LoadTextureOptions,
   LoopConfigUpdate,
   PostProcessingOptions,
   RenderMode,
+  RenderTargetHandle,
+  RenderTargetOptions,
   ResolvedPhysicsConfig,
   TextureHandle,
   TextureInfo,
@@ -19,17 +23,19 @@ import type {
 } from "./types";
 import { FIXED_TIMESTEP, MAX_GPU_ENTITIES, RING_DEFAULT_CAPACITY, STAGING_STRIDE, type DirectWasmEngine } from "./protocol.generated";
 import { RenderStateShadow } from "./render-state-shadow";
+import type { SyncedEntityRenderStateSnapshot } from "./render/entity-render-state";
 import { RemoteTextureMirror } from "./remote-texture-mirror";
 import {
   resolveWorkerAssetUrl,
-  type RemoteDebugOverlayKind,
   type RemoteSelectionOp,
   type RenderOutlineOptions,
   type RenderWorkerOutMessage,
+  type SerializedMaterialDescriptor,
   type TextureTiersState,
   type TiledTextureBitmapData,
   type TiledTextureBitmapTile,
 } from "./render-worker-protocol";
+import type { MaterialDescriptor } from "./render/material-registry";
 import type { PixelProbeRequest, PixelProbeResult, TransformsProbeResult } from "./render/debug-probe";
 import type { GpuFrameTiming, PassTiming } from "./render/gpu-profiler";
 import type { BloomConfig } from "./render/passes/bloom-pass";
@@ -102,6 +108,9 @@ export interface BridgeOptions {
   readonly loopConfig?: LoopConfigUpdate;
   /** Render worker scheduling mode for Mode A (`'continuous'` or `'on-demand'`). */
   readonly renderMode?: RenderMode;
+  readonly alphaMode?: CanvasAlphaMode;
+  readonly clearColor?: readonly [number, number, number, number];
+  readonly msaa?: 1 | 4;
 }
 
 export interface GpuUploadPlan {
@@ -210,10 +219,15 @@ export interface EngineBridge {
   setCameraViewProjection?(vp: Float32Array): void;
   setBloom?(enabled: boolean, config?: BloomConfig): void;
   setOutlines?(enabled: boolean, options?: RenderOutlineOptions): void;
-  setSelection?(op: RemoteSelectionOp, entityId?: number): void;
+  setSelection?(op: RemoteSelectionOp, entityId?: number, styleIndex?: number): void;
+  setMsaa?(samples: 1 | 4): void;
   setImmediateOverrides?(
     entries: ReadonlyArray<ImmediateOverrideRecord | readonly [number, number, number, number | null]>,
   ): void;
+  syncEntityRenderState?(snapshot: SyncedEntityRenderStateSnapshot): void;
+  setClearColor?(r: number, g: number, b: number, a?: number): void;
+  setViewports?(viewports: readonly CameraViewport[] | null): void;
+  createRenderTarget?(width: number, height: number, opts?: RenderTargetOptions): Promise<RenderTargetHandle>;
   loadTexture?(url: string, tierOrOpts?: number | LoadTextureOptions): Promise<TextureHandle>;
   unloadTexture?(handle: TextureHandle): boolean;
   getTextureInfo?(handle: TextureHandle): TextureInfo | null;
@@ -241,7 +255,16 @@ export interface EngineBridge {
   debugProbeTransforms?(): Promise<TransformsProbeResult>;
   debugProbeSort?(): Promise<TransparentSortReadback>;
   onGpuUncapturedError?(cb: (message: string) => void): () => void;
-  setDebugOverlay?(overlay: RemoteDebugOverlayKind, enabled: boolean, maxItems?: number): void;
+  registerMaterial?(id: number, descriptor: MaterialDescriptor): void;
+  updateMaterialUniforms?(id: number, uniforms: Float32Array | readonly number[]): void;
+  unregisterMaterial?(id: number): void;
+  registerPrimitiveType?(typeId: number, wgslSource: string): void;
+  addPostProcessPass?(name: string, wgslSource: string, uniforms?: Float32Array | readonly number[]): void;
+  updatePostProcessUniforms?(name: string, uniforms: Float32Array | readonly number[]): void;
+  removePostProcessPass?(name: string): void;
+  registerWorkerPass?(name: string, moduleUrl: string, params?: Record<string, unknown>): void;
+  updateWorkerPass?(name: string, params: Record<string, unknown>): void;
+  unregisterWorkerPass?(name: string): void;
   /**
    * Determinism harness (Phase 16): canonical FNV-1a 64 state hash.
    * Resolves null on non-dev-tools WASM builds. Optional: present on all
@@ -946,6 +969,9 @@ export function createFullIsolationBridge(
           cameraSyncSab: cameraSyncRing.buffer,
           ...(options.scatterThreshold !== undefined ? { scatterThreshold: options.scatterThreshold } : {}),
           ...(options.maxEntities !== undefined ? { maxEntities: options.maxEntities } : {}),
+          ...(options.alphaMode !== undefined ? { alphaMode: options.alphaMode } : {}),
+          ...(options.clearColor !== undefined ? { clearColor: options.clearColor } : {}),
+          ...(options.msaa !== undefined ? { msaa: options.msaa } : {}),
         },
         [offscreen, channel.port2],
       );
@@ -1253,6 +1279,10 @@ export function createFullIsolationBridge(
         }
         break;
       }
+      case "render-target-result":
+        if (msg.ok) resolveRpc(msg.requestId, msg);
+        else rejectRpc(msg.requestId, msg.error);
+        break;
       case "gpu-timings":
         if (gpuProfilingActiveA) {
           latestTimingsA = msg.timings;
@@ -1528,8 +1558,16 @@ export function createFullIsolationBridge(
     setOutlines(enabled: boolean, opts?: RenderOutlineOptions) {
       renderWorker.postMessage({ type: "set-outlines", enabled, ...(opts !== undefined ? { options: opts } : {}) });
     },
-    setSelection(op: RemoteSelectionOp, entityId?: number) {
-      renderWorker.postMessage({ type: "set-selection", op, ...(entityId !== undefined ? { entityId } : {}) });
+    setSelection(op: RemoteSelectionOp, entityId?: number, styleIndex?: number) {
+      renderWorker.postMessage({
+        type: "set-selection",
+        op,
+        ...(entityId !== undefined ? { entityId } : {}),
+        ...(styleIndex !== undefined ? { styleIndex } : {}),
+      });
+    },
+    setMsaa(samples: 1 | 4) {
+      if (!destroyedA) renderWorker.postMessage({ type: "set-msaa", samples: samples === 4 ? 4 : 1 });
     },
     setImmediateOverrides(
       entries: ReadonlyArray<ImmediateOverrideRecord | readonly [number, number, number, number | null]>,
@@ -1751,13 +1789,134 @@ export function createFullIsolationBridge(
       gpuErrorListeners.add(cb);
       return () => { gpuErrorListeners.delete(cb); };
     },
-    setDebugOverlay(overlay: RemoteDebugOverlayKind, enabled: boolean, maxItems?: number) {
+    registerMaterial(id: number, descriptor: MaterialDescriptor) {
+      const serialized: SerializedMaterialDescriptor = {
+        ...(descriptor.uniforms !== undefined ? { uniforms: Array.from(descriptor.uniforms) } : {}),
+        ...(descriptor.texture !== undefined ? { texture: descriptor.texture } : {}),
+        ...(descriptor.wgslFragment !== undefined ? { wgslFragment: descriptor.wgslFragment } : {}),
+      };
+      renderWorker.postMessage({ type: "register-material", id, descriptor: serialized });
+    },
+    updateMaterialUniforms(id: number, uniforms: Float32Array | readonly number[]) {
+      renderWorker.postMessage({ type: "update-material-uniforms", id, uniforms: Array.from(uniforms) });
+    },
+    unregisterMaterial(id: number) {
+      renderWorker.postMessage({ type: "unregister-material", id });
+    },
+    registerPrimitiveType(typeId: number, wgslSource: string) {
+      renderWorker.postMessage({ type: "register-primitive-type", typeId, wgslSource });
+    },
+    addPostProcessPass(name: string, wgslSource: string, uniforms?: Float32Array | readonly number[]) {
       renderWorker.postMessage({
-        type: "set-debug-overlay",
-        overlay,
-        enabled,
-        ...(maxItems !== undefined ? { maxItems } : {}),
+        type: "add-post-process",
+        name,
+        wgslSource,
+        ...(uniforms !== undefined ? { uniforms: Array.from(uniforms) } : {}),
       });
+    },
+    updatePostProcessUniforms(name: string, uniforms: Float32Array | readonly number[]) {
+      renderWorker.postMessage({ type: "update-post-process", name, uniforms: Array.from(uniforms) });
+    },
+    removePostProcessPass(name: string) {
+      renderWorker.postMessage({ type: "remove-post-process", name });
+    },
+    registerWorkerPass(name: string, moduleUrl: string, params?: Record<string, unknown>) {
+      renderWorker.postMessage({
+        type: "register-worker-pass",
+        name,
+        moduleUrl,
+        ...(params !== undefined ? { params } : {}),
+      });
+    },
+    updateWorkerPass(name: string, params: Record<string, unknown>) {
+      renderWorker.postMessage({ type: "update-worker-pass", name, params });
+    },
+    unregisterWorkerPass(name: string) {
+      renderWorker.postMessage({ type: "unregister-worker-pass", name });
+    },
+    syncEntityRenderState(snapshot: SyncedEntityRenderStateSnapshot) {
+      renderWorker.postMessage({ type: "sync-entity-render-state", snapshot });
+    },
+    setClearColor(r: number, g: number, b: number, a = 1) {
+      if (!destroyedA) renderWorker.postMessage({ type: "set-clear-color", r, g, b, a });
+    },
+    setViewports(viewports: readonly CameraViewport[] | null) {
+      if (destroyedA) return;
+      renderWorker.postMessage({
+        type: "set-viewports",
+        viewports: viewports
+          ? viewports.map((vp) => ({
+              x: vp.x,
+              y: vp.y,
+              width: vp.width,
+              height: vp.height,
+              ...((vp.camera?.viewProjection ?? vp.viewProjection)
+                ? { viewProjection: new Float32Array(vp.camera?.viewProjection ?? vp.viewProjection!) }
+                : {}),
+            }))
+          : null,
+      });
+    },
+    async createRenderTarget(width: number, height: number, opts?: RenderTargetOptions): Promise<RenderTargetHandle> {
+      const camVP = opts?.camera
+        ? new Float32Array(opts.camera instanceof Float32Array ? opts.camera : opts.camera.viewProjection)
+        : undefined;
+      const res = await startRpc<Extract<RenderWorkerOutMessage, { type: "render-target-result"; ok: true }>>(
+        "createRenderTarget",
+        (requestId) => {
+          renderWorker.postMessage({
+            type: "create-render-target",
+            requestId,
+            width,
+            height,
+            opts: {
+              ...(opts?.filter !== undefined ? { filter: opts.filter } : {}),
+              ...(opts?.colorSpace !== undefined ? { colorSpace: opts.colorSpace } : {}),
+              ...(opts?.clearColor !== undefined ? { clearColor: opts.clearColor } : {}),
+              ...(camVP !== undefined ? { cameraVP: camVP } : {}),
+              ...(opts?.enabled !== undefined ? { enabled: opts.enabled } : {}),
+              ...(opts?.excludeSelf !== undefined ? { excludeSelf: opts.excludeSelf } : {}),
+            },
+          });
+        },
+      );
+      let curW = res.width;
+      let curH = res.height;
+      let alive = true;
+      const assertAlive = () => {
+        if (!alive || destroyedA) throw new Error(`RenderTarget ${res.id} has been destroyed`);
+      };
+      return {
+        get id() { return res.id; },
+        get texture() { return res.texture; },
+        get width() { return curW; },
+        get height() { return curH; },
+        get alive() { return alive && !destroyedA; },
+        resize(nw: number, nh: number) {
+          assertAlive();
+          curW = Math.max(1, Math.floor(nw));
+          curH = Math.max(1, Math.floor(nh));
+          renderWorker.postMessage({ type: "resize-render-target", id: res.id, width: curW, height: curH });
+        },
+        setCamera(camera: { readonly viewProjection: Float32Array } | Float32Array) {
+          assertAlive();
+          const vp = new Float32Array(camera instanceof Float32Array ? camera : camera.viewProjection);
+          renderWorker.postMessage({ type: "update-render-target", id: res.id, cameraVP: vp });
+        },
+        setClearColor(r: number, g: number, b: number, a = 1) {
+          assertAlive();
+          renderWorker.postMessage({ type: "update-render-target", id: res.id, clearColor: [r, g, b, a] });
+        },
+        setEnabled(enabled: boolean) {
+          assertAlive();
+          renderWorker.postMessage({ type: "update-render-target", id: res.id, enabled });
+        },
+        destroy() {
+          if (!alive) return;
+          alive = false;
+          if (!destroyedA) renderWorker.postMessage({ type: "destroy-render-target", id: res.id });
+        },
+      };
     },
   };
 

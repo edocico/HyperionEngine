@@ -93,10 +93,12 @@ pub enum CommandType {
     SetAlpha = 129,
     DespawnRecursive = 130,
     UnparentKeepWorld = 131,
+    SetBlendMode = 132,
+    SetAlphaTest = 133,
 }
 
 /// One past the highest `CommandType` discriminant.
-pub const MAX_COMMAND_TYPE: u8 = 132;
+pub const MAX_COMMAND_TYPE: u8 = 134;
 
 impl CommandType {
     /// Try to convert a raw byte into a `CommandType`.
@@ -170,6 +172,8 @@ impl CommandType {
             129 => Some(Self::SetAlpha),
             130 => Some(Self::DespawnRecursive),
             131 => Some(Self::UnparentKeepWorld),
+            132 => Some(Self::SetBlendMode),
+            133 => Some(Self::SetAlphaTest),
             _ => None,
         }
     }
@@ -245,6 +249,8 @@ impl CommandType {
             Self::SetAlpha => 4,
             Self::DespawnRecursive => 0,
             Self::UnparentKeepWorld => 0,
+            Self::SetBlendMode => 1,
+            Self::SetAlphaTest => 4,
         }
     }
 
@@ -308,6 +314,8 @@ impl CommandType {
 
 pub const NUM_PRIM_TYPES: u8 = 7;
 pub const DRAWABLE_PRIM_TYPES: u8 = 6;
+pub const PLUGIN_PRIM_TYPE_MIN: u8 = 64;
+pub const PLUGIN_PRIM_TYPE_MAX: u8 = 127;
 pub const PRIM_TYPE_QUAD: u8 = 0;
 pub const PRIM_TYPE_LINE: u8 = 1;
 pub const PRIM_TYPE_SDF_GLYPH: u8 = 2;
@@ -324,6 +332,9 @@ pub const RENDER_META_HIDDEN_BIT: u32 = 1 << 7;
 pub const RENDER_META_TRANSPARENT_BIT: u32 = 1 << 8;
 pub const RENDER_META_CASTS_SHADOW_BIT: u32 = 1 << 9;
 pub const RENDER_META_RECEIVES_LIGHT_BIT: u32 = 1 << 10;
+pub const RENDER_META_ENTITY_BLEND_SHIFT: u32 = 11;
+pub const RENDER_META_ENTITY_BLEND_MASK: u32 = 0b111;
+pub const RENDER_META_ALPHA_CUTOUT_BIT: u32 = 1 << 14;
 pub const RENDER_META_LIGHT_TYPE_SHIFT: u32 = 11;
 pub const RENDER_META_LIGHT_TYPE_MASK: u32 = 0b111;
 pub const RENDER_META_LIGHT_BLEND_SHIFT: u32 = 14;
@@ -371,6 +382,30 @@ impl LightBlendMode {
             0 => Some(Self::Add),
             1 => Some(Self::Sub),
             2 => Some(Self::Mix),
+            _ => None,
+        }
+    }
+}
+
+/// Per-entity blend mode stored in `renderMeta` bits 11-13 on non-Light2D entities.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum EntityBlendMode {
+    Normal = 0,
+    Additive = 1,
+    Multiply = 2,
+    Screen = 3,
+    Erase = 4,
+}
+
+impl EntityBlendMode {
+    pub const fn from_u8(v: u8) -> Option<Self> {
+        match v {
+            0 => Some(Self::Normal),
+            1 => Some(Self::Additive),
+            2 => Some(Self::Multiply),
+            3 => Some(Self::Screen),
+            4 => Some(Self::Erase),
             _ => None,
         }
     }

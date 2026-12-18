@@ -321,6 +321,16 @@ export interface HyperionConfig {
   headless?: boolean;
   /** Spatial audio configuration forwarded to `AudioManager`. */
   spatialConfig?: Partial<SpatialConfig>;
+  /** WebGPU swapchain canvas alpha compositing mode (`'opaque'` default or `'premultiplied'` for transparent overlays, C4.2). */
+  alphaMode?: CanvasAlphaMode;
+  /** Default linear clear color `[r, g, b, a]` used for `scene-hdr` (C4.2). */
+  clearColor?: readonly [number, number, number, number];
+  /** Optional scene MSAA sample count (`1` default or `4`, C4.3). */
+  msaa?: 1 | 4;
+  /** Automatically observe canvas element resizes with `ResizeObserver` and invoke `engine.resize()` (C4.4). */
+  autoResize?: boolean;
+  /** Plugins installed automatically at the end of `Hyperion.create()` (C4.5). */
+  plugins?: readonly import('./plugin').HyperionPlugin[];
 }
 
 /** The physics world's scale and gravity, both optional (`physicsConfig`). */
@@ -371,6 +381,11 @@ export interface ResolvedConfig {
   physics: false | '2d';
   headless: boolean;
   spatialConfig?: Partial<SpatialConfig>;
+  alphaMode?: CanvasAlphaMode;
+  clearColor?: readonly [number, number, number, number];
+  msaa?: 1 | 4;
+  autoResize?: boolean;
+  plugins?: readonly import('./plugin').HyperionPlugin[];
 }
 
 /** Live engine statistics. */
@@ -512,6 +527,22 @@ export function validateConfig(config: HyperionConfig): ResolvedConfig {
     throw new Error(`Invalid headless option '${String(headless)}': expected boolean`);
   }
   const spatialConfig = resolveSpatialConfig(config.spatialConfig);
+  const alphaMode: CanvasAlphaMode = config.alphaMode ?? 'opaque';
+  if (alphaMode !== 'opaque' && alphaMode !== 'premultiplied') {
+    throw new Error(`Invalid alphaMode '${String(alphaMode)}': expected 'opaque' or 'premultiplied'`);
+  }
+  const clearColor = config.clearColor
+    ? ([
+        Number(config.clearColor[0]),
+        Number(config.clearColor[1]),
+        Number(config.clearColor[2]),
+        Number(config.clearColor[3]),
+      ] as const)
+    : undefined;
+  const msaa: 1 | 4 = config.msaa ?? 1;
+  if (msaa !== 1 && msaa !== 4) {
+    throw new Error(`Invalid msaa '${String(msaa)}': expected 1 or 4`);
+  }
   return {
     canvas: config.canvas,
     maxEntities,
@@ -536,6 +567,11 @@ export function validateConfig(config: HyperionConfig): ResolvedConfig {
     physicsConfig: resolvePhysicsConfig(config.physicsConfig),
     physics,
     headless,
+    alphaMode,
+    msaa,
+    ...(config.autoResize ? { autoResize: true } : {}),
+    ...(config.plugins ? { plugins: [...config.plugins] } : {}),
+    ...(clearColor !== undefined ? { clearColor } : {}),
     ...(spatialConfig !== undefined ? { spatialConfig } : {}),
   };
 }
@@ -570,4 +606,88 @@ function resolvePhysicsConfig(options: PhysicsConfigOptions = {}): ResolvedPhysi
     throw new Error(`physicsConfig.gravity must have a finite x and y, got (${String(gravity.x)}, ${String(gravity.y)})`);
   }
   return { unitsPerMeter, gravity: { x: gravity.x, y: gravity.y } };
+}
+
+/** Per-entity blend mode names supported in premultiplied HDR color space (C4.1). */
+export type BlendModeName = 'normal' | 'additive' | 'multiply' | 'screen' | 'erase';
+
+/** Wire discriminant table matching `EntityBlendMode` in protocol SSOT. */
+export const BLEND_MODE_IDS: Record<BlendModeName, number> = {
+  normal: 0,
+  additive: 1,
+  multiply: 2,
+  screen: 3,
+  erase: 4,
+};
+
+/** Canvas-space scissor rectangle (`x`, `y` top-left origin in physical pixels). */
+export interface ClipRect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** Stencil test/write mode for depth-stencil masking (C4.1). */
+export type StencilMode = 'write' | 'equal' | 'not-equal';
+
+/** Per-entity depth-stencil configuration (C4.1). */
+export interface StencilConfig {
+  readonly mode: StencilMode;
+  readonly ref: number;
+  readonly writeColor?: boolean;
+}
+
+/** Serializable per-entity extended render state entry synced across main thread and RenderWorker (C4.1). */
+export interface EntityRenderStateEntry {
+  readonly blendMode: number;
+  readonly alphaTest: number;
+  readonly clipRect: ClipRect | null;
+  readonly stencil: StencilConfig | null;
+  readonly alphaMask: number;
+  readonly materialId: number;
+  readonly customPrimType: number;
+}
+
+/** Swapchain compositing mode (C4.2). */
+export type CanvasAlphaMode = 'opaque' | 'premultiplied';
+
+/** Sub-viewport entry for multi-camera split-screen / minimap rendering (C4.2). */
+export interface CameraViewport {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly viewProjection?: Float32Array;
+  readonly camera?: { readonly viewProjection: Float32Array };
+}
+
+/** Options for {@link Hyperion.createRenderTarget} (C4.2). */
+export interface RenderTargetOptions {
+  readonly filter?: 'linear' | 'nearest';
+  readonly colorSpace?: TextureColorSpace;
+  readonly clearColor?: readonly [number, number, number, number];
+  readonly camera?: { readonly viewProjection: Float32Array } | Float32Array;
+  readonly enabled?: boolean;
+  readonly excludeSelf?: boolean;
+}
+
+/** Offscreen Render-to-Texture (RTT) target handle usable directly in `entity.texture(rt.texture)` (C4.2). */
+export interface RenderTargetHandle {
+  readonly id: number;
+  readonly texture: TextureHandle;
+  readonly width: number;
+  readonly height: number;
+  readonly alive: boolean;
+  resize(width: number, height: number): void;
+  setCamera(camera: { readonly viewProjection: Float32Array } | Float32Array): void;
+  setClearColor(r: number, g: number, b: number, a?: number): void;
+  setEnabled(enabled: boolean): void;
+  destroy(): void;
+}
+
+/** Per-style color and width entry for multi-style selection outlines (C4.3). */
+export interface OutlineStyleOptions {
+  readonly color: readonly [number, number, number, number];
+  readonly width: number;
 }

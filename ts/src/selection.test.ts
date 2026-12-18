@@ -144,4 +144,43 @@ describe('SelectionManager mask by GPU slot', () => {
     sm.uploadMask(device, {} as GPUBuffer, new Uint32Array([7]), 1);
     expect(uploads.length).toBe(before);
   });
+
+  it('tracks per-entity styleIndex (clamped 1..15) and returns 0 when unselected (C4.3)', () => {
+    const { uploads, device } = recorder();
+    const sm = new SelectionManager(100);
+    sm.select(7, 3);
+    sm.select(9, 99);
+    sm.select(5, -4);
+    expect(sm.getStyle(7)).toBe(3);
+    expect(sm.getStyle(9)).toBe(15);
+    expect(sm.getStyle(5)).toBe(1);
+    expect(sm.getStyle(42)).toBe(0);
+
+    sm.uploadMask(device, {} as GPUBuffer, new Uint32Array([5, 7, 9, 42]), 4, 1);
+    expect(uploads.at(-1)).toEqual([1, 3, 15, 0]);
+  });
+
+  it('skips CPU scan and writeBuffer when !dirty and idsGeneration + entityCount match (C4.3)', () => {
+    const { uploads, device } = recorder();
+    const sm = new SelectionManager(100);
+    sm.select(7, 2);
+    const ids = new Uint32Array([7, 8]);
+    sm.uploadMask(device, {} as GPUBuffer, ids, 2, 10);
+    expect(uploads).toHaveLength(1);
+
+    // Same generation & count, not dirty -> skipped
+    sm.uploadMask(device, {} as GPUBuffer, ids, 2, 10);
+    expect(uploads).toHaveLength(1);
+
+    // Changing style marks dirty -> re-uploads
+    sm.select(7, 4);
+    sm.uploadMask(device, {} as GPUBuffer, ids, 2, 10);
+    expect(uploads).toHaveLength(2);
+    expect(uploads.at(-1)).toEqual([4, 0]);
+
+    // Generation bump without dirty -> re-uploads
+    sm.uploadMask(device, {} as GPUBuffer, new Uint32Array([8, 7]), 2, 11);
+    expect(uploads).toHaveLength(3);
+    expect(uploads.at(-1)).toEqual([0, 4]);
+  });
 });

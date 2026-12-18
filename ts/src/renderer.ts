@@ -39,7 +39,11 @@ import {
   normalizeTransparentCount, nextFrameStamp, uploadEntityIds, missingSortInputs, overCapacityWarning,
   persistentWarning, untexturedSpriteKeys, untexturedSpriteMessage, UNTEXTURED_SPRITE_MS, textureLayerCounts,
 } from './render/frame-inputs';
-import { MAX_GPU_ENTITIES, WebGpuUnavailableError, type PostProcessingOptions } from './types';
+import { MAX_GPU_ENTITIES, WebGpuUnavailableError, type CameraViewport, type CanvasAlphaMode, type OutlineStyleOptions, type PostProcessingOptions, type RenderTargetHandle, type RenderTargetOptions } from './types';
+import type { EntityRenderState } from './render/entity-render-state';
+import { RenderTargetManager } from './render/render-target';
+import { MaterialRegistry, type MaterialDescriptor } from './render/material-registry';
+import { CustomPostProcessPass } from './render/passes/custom-post-pass';
 import { STAGING_STRIDE } from './protocol.generated';
 import pixelProbeShaderCode from './shaders/pixel-probe.wgsl?raw';
 
@@ -263,6 +267,7 @@ function packSingleSlot(
 export interface OutlineOptions {
   color: [number, number, number, number];
   width: number;
+  styles?: Readonly<Record<number, OutlineStyleOptions>>;
 }
 
 export interface Renderer {
@@ -278,6 +283,18 @@ export interface Renderer {
   readonly particleSystem: ParticleSystem;
   readonly graph: RenderGraph;
   readonly device: GPUDevice;
+  setEntityRenderState?(state: EntityRenderState): void;
+  setClearColor?(r: number, g: number, b: number, a?: number): void;
+  setViewports?(viewports: readonly CameraViewport[]): void;
+  clearViewports?(): void;
+  createRenderTarget?(width: number, height: number, opts?: RenderTargetOptions): RenderTargetHandle;
+  registerMaterial?(id: number, desc: MaterialDescriptor): void;
+  updateMaterialUniforms?(id: number, uniforms: Float32Array | readonly number[]): boolean;
+  unregisterMaterial?(id: number): boolean;
+  registerPrimitiveType?(typeId: number, wgslSource: string): void;
+  addPostProcessPass?(name: string, wgslSource: string, uniforms?: Float32Array | readonly number[]): void;
+  updatePostProcessUniforms?(name: string, uniforms: Float32Array | readonly number[]): boolean;
+  removePostProcessPass?(name: string): boolean;
   /**
    * Add a pass the caller owns (a plugin overlay). The renderer runs its
    * `setup()` once, carries it over every graph rebuild (outline/bloom
@@ -315,6 +332,8 @@ export interface Renderer {
   readonly bloomEnabled: boolean;
   setPostProcessing(options: PostProcessingOptions): void;
   readonly postProcessing: Required<PostProcessingOptions>;
+  readonly msaa?: 1 | 4;
+  setMsaa?(samples: 1 | 4): void;
   /**
    * Whether the lit graph is requested. It follows the engine's lighting
    * backend (`LightingAPI.setBackend`, read back from `GPURenderState`) and,
@@ -500,6 +519,9 @@ export async function createRenderer(
   preAcquired?: AcquiredWebGpuDevice,
   maxEntities: number = MAX_GPU_ENTITIES,
   powerPreference?: GPUPowerPreference,
+  alphaMode: CanvasAlphaMode = 'opaque',
+  clearColor?: readonly [number, number, number, number],
+  msaa: 1 | 4 = 1,
 ): Promise<Renderer> {
   const gpuCap = normalizeMaxEntities(maxEntities);
   // --- 1. Initialize WebGPU ---
@@ -517,7 +539,8 @@ export async function createRenderer(
   const context = canvas.getContext("webgpu");
   if (!context) throw new Error('Failed to acquire WebGPU canvas context');
   const format = navigator.gpu.getPreferredCanvasFormat();
-  context.configure({ device, format, alphaMode: "opaque" });
+  const resolvedAlphaMode: CanvasAlphaMode = alphaMode === 'premultiplied' ? 'premultiplied' : 'opaque';
+  context.configure({ device, format, alphaMode: resolvedAlphaMode });
   const dev = typeof __DEV__ !== 'undefined' && __DEV__;
   // Dev builds: set once a probe asks for the swapchain, which is then
   // reconfigured with TEXTURE_BINDING. Never before, so GPU times measured in
@@ -727,6 +750,7 @@ export async function createRenderer(
   let warnedMissingSortInputs = false;
   let warnedOverCapacity = false;
   let warnedShortEntityIds = false;
+  let activeEntityRenderState: EntityRenderState | undefined;
 
   // --- 8c. RenderGraph ---
   // RenderGraphHost owns the graph: a new one goes live only once the GPU has
@@ -735,8 +759,19 @@ export async function createRenderer(
   // hot-reload (graph-requests.ts).
   const BASE_MODE: GraphMode = { outlines: false, bloom: false, lighting: false };
   const gpuValidation = createGpuValidation(device);
+  let forwardPass: ForwardPass | null = null;
   let bloomPass: BloomPass | null = null;
   let finalCompositePass: FXAATonemapPass | null = null;
+  let activeClearColor: readonly [number, number, number, number] | undefined = clearColor
+    ? [clearColor[0], clearColor[1], clearColor[2], clearColor[3]]
+    : (resolvedAlphaMode === 'premultiplied' ? [0, 0, 0, 0] : undefined);
+  let activeViewports: readonly CameraViewport[] | undefined;
+  let activeMsaa: 1 | 4 = msaa === 4 ? 4 : 1;
+  const renderTargetManager = new RenderTargetManager(device, textureManager);
+  const materialRegistry = new MaterialRegistry();
+  materialRegistry.configureSources(shaders.primitivePieces.prelude, shaders.primitivePieces.libraries[0] ?? '');
+  const customPrimitiveSources = new Map<number, string>();
+  const customPostPasses = new Map<string, CustomPostProcessPass>();
   const postProcessingConfig: Required<PostProcessingOptions> = {
     fxaa: true,
     tonemapping: 'none',
@@ -749,7 +784,7 @@ export async function createRenderer(
   const makeCullPass = () => new CullPass(gpuCap, { shaderSource: shaders.cull, subgroupConfig: shaders.cullSubgroupConfig });
   const makeTransparentSortPass = (probeArg: TransparentSortProbe | null) =>
     new TransparentSortPass(probeArg, gpuCap, { gatherSource: shaders.transparentGather, sortSource: shaders.transparentSort });
-  const makeForwardPass = (lit = false) => new ForwardPass({ lit, shaders });
+  const makeForwardPass = (lit = false) => new ForwardPass({ lit, shaders, sampleCount: activeMsaa });
   const makeOutlinePass = () =>
     new OutlinePass({ seedSource: shaders.outlineSeed, jfaSource: shaders.outlineJfa, compositeSource: shaders.outlineComposite });
   const makeBloomPass = (cfg?: BloomConfig) => new BloomPass(cfg, shaders.bloom);
@@ -769,6 +804,7 @@ export async function createRenderer(
       if (options) {
         pass.outlineColor = options.color;
         pass.outlineWidth = options.width;
+        pass.styles = options.styles;
       }
       return [pass];
     },
@@ -776,11 +812,31 @@ export async function createRenderer(
     fxaaTonemap: () => {
       const pass = makeFxaaPass();
       pass.configure(postProcessingConfig);
+      pass.setPreserveAlpha(resolvedAlphaMode === 'premultiplied');
       return pass;
     },
     // Seed, SDF and accumulation of every light group, in one node. The
     // primitives' own modules cast shadows, through fs_occluder.
     lighting: () => [makeLightGroupsPass()],
+  };
+
+  const syncForwardExtensions = (fwd: ForwardPass | null): void => {
+    if (!fwd) return;
+    fwd.configureCustomSources(shaders.primitivePieces.prelude, shaders.primitivePieces.libraries[0] ?? '');
+    const g3 = fwd.getGroup3Resources();
+    if (g3) {
+      materialRegistry.attachDevice(
+        device,
+        g3.bindGroupLayout3,
+        g3.defaultTextureView,
+        g3.materialSampler,
+        (handle) => textureManager.get2DView(handle),
+        (msg) => console.error(msg),
+      );
+    }
+    for (const [typeId, wgsl] of customPrimitiveSources) {
+      fwd.registerPrimitiveType(typeId, wgsl, (msg) => console.error(msg));
+    }
   };
 
   const host = new RenderGraphHost({
@@ -791,15 +847,21 @@ export async function createRenderer(
     onSwap(graph, owned) {
       scatterPass = owned.find((p): p is ScatterPass => p instanceof ScatterPass) ?? null;
       transparentSortPass = owned.find((p): p is TransparentSortPass => p instanceof TransparentSortPass) ?? null;
+      forwardPass = owned.find((p): p is ForwardPass => p instanceof ForwardPass) ?? null;
       outlinePass = owned.find((p): p is OutlinePass => p instanceof OutlinePass) ?? null;
       bloomPass = owned.find((p): p is BloomPass => p instanceof BloomPass) ?? null;
       finalCompositePass = owned.find((p): p is FXAATonemapPass => p instanceof FXAATonemapPass) ?? null;
-      if (finalCompositePass) finalCompositePass.configure(postProcessingConfig);
+      syncForwardExtensions(forwardPass);
+      if (finalCompositePass) {
+        finalCompositePass.configure(postProcessingConfig);
+        finalCompositePass.setPreserveAlpha(resolvedAlphaMode === 'premultiplied');
+      }
       // Options set while this graph was pending went to the old live pass.
       const wanted = graphRequests?.requested;
       if (wanted?.outlineOptions && outlinePass) {
         outlinePass.outlineColor = wanted.outlineOptions.color;
         outlinePass.outlineWidth = wanted.outlineOptions.width;
+        outlinePass.styles = wanted.outlineOptions.styles;
       }
       if (wanted && bloomPass) bloomPass.configure(wanted.bloomConfig);
       // The graph object is new; re-attach the profiler and drop the history,
@@ -932,6 +994,7 @@ export async function createRenderer(
       if (!outlinePass) return;
       outlinePass.outlineColor = options.color;
       outlinePass.outlineWidth = options.width;
+      outlinePass.styles = options.styles;
     },
     applyBloomConfig: (config) => bloomPass?.configure(config),
     log: console,
@@ -995,6 +1058,89 @@ export async function createRenderer(
 
     get graph() { return host.graph; },
     get device() { return device; },
+
+    setEntityRenderState(state: EntityRenderState): void {
+      activeEntityRenderState = state;
+    },
+
+    setClearColor(r: number, g: number, b: number, a = 1): void {
+      activeClearColor = [r, g, b, a];
+    },
+
+    setViewports(viewports: readonly CameraViewport[]): void {
+      activeViewports = viewports.map((vp) => ({
+        x: vp.x,
+        y: vp.y,
+        width: vp.width,
+        height: vp.height,
+        ...(vp.camera ? { camera: vp.camera } : {}),
+        ...(vp.viewProjection ? { viewProjection: new Float32Array(vp.viewProjection) } : {}),
+      }));
+    },
+
+    clearViewports(): void {
+      activeViewports = undefined;
+    },
+
+    createRenderTarget(width: number, height: number, opts?: RenderTargetOptions): RenderTargetHandle {
+      return renderTargetManager.create(width, height, opts);
+    },
+
+    registerMaterial(id: number, desc: MaterialDescriptor): void {
+      forwardPass?.invalidateMaterialPipelines(id);
+      materialRegistry.register(id, desc);
+    },
+
+    updateMaterialUniforms(id: number, uniforms: Float32Array | readonly number[]): boolean {
+      return materialRegistry.updateUniforms(id, uniforms);
+    },
+
+    unregisterMaterial(id: number): boolean {
+      forwardPass?.invalidateMaterialPipelines(id);
+      return materialRegistry.unregister(id);
+    },
+
+    registerPrimitiveType(typeId: number, wgslSource: string): void {
+      if (!Number.isInteger(typeId) || typeId < 64 || typeId > 127) {
+        throw new RangeError(`Plugin primitive type must be an integer in 64..127, got ${String(typeId)}`);
+      }
+      customPrimitiveSources.set(typeId, wgslSource);
+      forwardPass?.registerPrimitiveType(typeId, wgslSource, (msg) => console.error(msg));
+    },
+
+    addPostProcessPass(name: string, wgslSource: string, uniforms?: Float32Array | readonly number[]): void {
+      const existing = customPostPasses.get(name);
+      if (existing) {
+        try { host.removeExternal(name); } catch {}
+        existing.destroy();
+        customPostPasses.delete(name);
+      }
+      const pass = new CustomPostProcessPass(name, wgslSource, uniforms);
+      customPostPasses.set(name, pass);
+      try {
+        host.addExternal(pass);
+      } catch (err) {
+        customPostPasses.delete(name);
+        pass.destroy();
+        throw err;
+      }
+    },
+
+    updatePostProcessUniforms(name: string, uniforms: Float32Array | readonly number[]): boolean {
+      const pass = customPostPasses.get(name);
+      if (!pass) return false;
+      pass.updateUniforms(uniforms);
+      return true;
+    },
+
+    removePostProcessPass(name: string): boolean {
+      const pass = customPostPasses.get(name);
+      if (!pass) return false;
+      customPostPasses.delete(name);
+      host.removeExternal(name);
+      pass.destroy();
+      return true;
+    },
 
     addPass(pass: RenderPass): void {
       if (pass instanceof LineBatchPass) {
@@ -1060,6 +1206,17 @@ export async function createRenderer(
       if (options.fxaa !== undefined) postProcessingConfig.fxaa = options.fxaa;
       if (options.tonemapping !== undefined) postProcessingConfig.tonemapping = options.tonemapping;
       finalCompositePass?.configure(postProcessingConfig);
+    },
+
+    get msaa(): 1 | 4 {
+      return activeMsaa;
+    },
+
+    setMsaa(samples: 1 | 4): void {
+      const next: 1 | 4 = samples === 4 ? 4 : 1;
+      if (next === activeMsaa) return;
+      activeMsaa = next;
+      forwardPass?.setSampleCount(next);
     },
 
     recompileShader(passName: string, shaderCode: string): void {
@@ -1214,7 +1371,8 @@ export async function createRenderer(
 
       // Upload selection mask if dirty (buffer created lazily on enableOutlines)
       if (requests.requested.mode.outlines || host.mode.outlines) {
-        selectionManager.uploadMask(device, ensureSelectionMaskBuffer(), state.entityIds, safeCount);
+        const idsGen = Number.isFinite(idsUpload.generation) ? idsUpload.generation : NaN;
+        selectionManager.uploadMask(device, ensureSelectionMaskBuffer(), state.entityIds, safeCount, idsGen);
       }
 
       const normalizedTransparentCount = normalizeTransparentCount(state.transparentCount, safeCount);
@@ -1253,7 +1411,7 @@ export async function createRenderer(
 
       if (debugProbe?.wantsSwapchain && !swapchainSampled) {
         context.configure({
-          device, format, alphaMode: "opaque",
+          device, format, alphaMode: resolvedAlphaMode,
           usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
         });
         swapchainSampled = true;
@@ -1282,11 +1440,17 @@ export async function createRenderer(
         bufferScale: lightingQuality.bufferScale,
         maxTextureDimension2D: device.limits?.maxTextureDimension2D,
         transparentCount: normalizedTransparentCount,
+        selectedCount: selectionManager.count,
         frameStamp,
         textureLayersUsed: textureLayerCounts(textureManager, textureLayersUsed),
         lightSlots: state.lightSlots,
         occluderSlots: state.occluderSlots,
         receiverSlots: state.receiverSlots,
+        ...(activeEntityRenderState ? { entityRenderState: activeEntityRenderState } : {}),
+        ...(activeClearColor ? { clearColor: activeClearColor } : {}),
+        ...(activeViewports && activeViewports.length > 0 ? { viewports: activeViewports } : {}),
+        resolveMaterialBindGroup: (id, ext) => materialRegistry.getBindGroup(id, ext),
+        resolveMaterialModule: (id) => materialRegistry.getModule(id),
       };
       // Light layers: which layers share a light buffer and an SDF, this frame.
       if (host.mode.lighting) {
@@ -1326,6 +1490,25 @@ export async function createRenderer(
       // a frame that failed validation rejects the request instead of
       // answering zeros. A throw rejects the taken request and every queued
       // one, then goes on up as before.
+      if (renderTargetManager.hasActiveTargets && forwardPass) {
+        const rtEncoder = device.createCommandEncoder();
+        renderTargetManager.renderActiveTargets(rtEncoder, camera.viewProjection, (spec, hdrView, depthTex, vp) => {
+          forwardPass!.executeOffscreen(
+            rtEncoder,
+            frameState,
+            resources,
+            hdrView,
+            depthTex,
+            spec.width,
+            spec.height,
+            vp,
+            spec.clearColor,
+            spec.excludeSelf ? spec.texture : 0,
+          );
+        });
+        device.queue.submit([rtEncoder.finish()]);
+      }
+
       const sortReadback = sortProbe?.hasPending === true;
       let frameErrors: Promise<string[]> | null = null;
       try {
@@ -1435,6 +1618,13 @@ export async function createRenderer(
       debugProbe?.destroy();
       sortProbe?.destroy();
       gpuProfiler?.destroy();
+      for (const pass of customPostPasses.values()) {
+        try { host.removeExternal(pass.name); } catch {}
+        pass.destroy();
+      }
+      customPostPasses.clear();
+      materialRegistry.destroy();
+      renderTargetManager.destroy();
       particleSystem.destroy();
       sceneHdrTexture.destroy();
       selectionManager.destroy();
