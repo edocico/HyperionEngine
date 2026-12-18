@@ -94,21 +94,27 @@ export function boundsVisualizerPlugin(options?: BoundsVisualizerOptions): Hyper
 
     install(ctx: PluginContext): PluginCleanup | void {
       const engine = ctx.engine as { input?: { onKey(key: string, fn: (code: string) => void): () => void } };
+      const inputApi = ctx.input ?? engine.input;
+
+      // Headless build: no renderer available.
+      if (!ctx.rendering) return;
 
       // Mode A worker-side overlay path (Render Worker holds the GPUDevice).
-      if (!ctx.rendering || !ctx.gpu) {
-        if (!ctx.setDebugOverlay) return;
+      if (!ctx.gpu) {
         let enabled = true;
         let unsubKey: (() => void) | undefined;
-        if (engine.input?.onKey) {
-          unsubKey = engine.input.onKey(opts.toggleKey, () => {
+        if (inputApi?.onKey) {
+          unsubKey = inputApi.onKey(opts.toggleKey, () => {
             enabled = !enabled;
-            ctx.setDebugOverlay?.('bounds-visualizer', enabled, opts.maxEntities);
+            ctx.rendering?.updateWorkerPass('bounds-visualizer', { enabled, maxItems: opts.maxEntities });
           });
         }
-        ctx.setDebugOverlay('bounds-visualizer', true, opts.maxEntities);
+        ctx.rendering.registerWorkerPass('bounds-visualizer', 'hyperion:bounds-visualizer', {
+          enabled: true,
+          maxItems: opts.maxEntities,
+        });
         return () => {
-          ctx.setDebugOverlay?.('bounds-visualizer', false);
+          ctx.rendering?.unregisterWorkerPass('bounds-visualizer');
           unsubKey?.();
         };
       }
@@ -118,8 +124,8 @@ export function boundsVisualizerPlugin(options?: BoundsVisualizerOptions): Hyper
 
       // Toggle via keyboard
       let unsubKey: (() => void) | undefined;
-      if (engine.input?.onKey) {
-        unsubKey = engine.input.onKey(opts.toggleKey, () => {
+      if (inputApi?.onKey) {
+        unsubKey = inputApi.onKey(opts.toggleKey, () => {
           enabled = !enabled;
           pass.setEnabled(enabled);
         });

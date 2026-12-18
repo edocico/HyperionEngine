@@ -116,4 +116,33 @@ describe('physicsDebugPlugin', () => {
     const { ctx } = mockCtx({ debug: null });
     expect(() => physicsDebugPlugin().install(ctx)).not.toThrow();
   });
+
+  it('uses ctx.rendering.registerWorkerPass/updateWorkerPass/unregisterWorkerPass in Mode A (ctx.gpu === null)', () => {
+    const onKey = vi.fn((_code: string, _fn: () => void) => vi.fn());
+    const setPhysicsDebugRender = vi.fn();
+    const reg = vi.fn();
+    const upd = vi.fn();
+    const unreg = vi.fn();
+    const ctx = {
+      engine: { debug: { setPhysicsDebugRender } },
+      input: { onKey },
+      rendering: {
+        registerWorkerPass: reg,
+        updateWorkerPass: upd,
+        unregisterWorkerPass: unreg,
+      },
+      gpu: null,
+    } as unknown as PluginContext;
+
+    const cleanup = physicsDebugPlugin({ startEnabled: true, maxLines: 512 }).install(ctx) as () => void;
+    expect(reg).toHaveBeenCalledWith('physics-debug', 'hyperion:physics-debug', {
+      enabled: true,
+      maxItems: 512,
+    });
+    const toggleCb = onKey.mock.calls[0][1] as () => void;
+    toggleCb();
+    expect(upd).toHaveBeenCalledWith('physics-debug', { enabled: false, maxItems: 512 });
+    cleanup();
+    expect(unreg).toHaveBeenCalledWith('physics-debug');
+  });
 });

@@ -74,7 +74,12 @@ export interface RemoteTextureStateSnapshot {
 }
 
 export type RemoteSelectionOp = 'select' | 'deselect' | 'clear';
-export type RemoteDebugOverlayKind = 'physics-debug' | 'bounds-visualizer';
+
+export interface SerializedMaterialDescriptor {
+  readonly uniforms?: readonly number[];
+  readonly texture?: TextureHandle | null;
+  readonly wgslFragment?: string;
+}
 
 export interface SerializedViewport {
   readonly x: number;
@@ -190,12 +195,16 @@ export type RenderWorkerInMessage =
   | { readonly type: 'debug-probe-pixels'; readonly requestId: number; readonly request: PixelProbeRequest }
   | { readonly type: 'debug-probe-transforms'; readonly requestId: number }
   | { readonly type: 'debug-probe-sort'; readonly requestId: number }
-  | {
-      readonly type: 'set-debug-overlay';
-      readonly overlay: RemoteDebugOverlayKind;
-      readonly enabled: boolean;
-      readonly maxItems?: number;
-    }
+  | { readonly type: 'register-material'; readonly id: number; readonly descriptor: SerializedMaterialDescriptor }
+  | { readonly type: 'update-material-uniforms'; readonly id: number; readonly uniforms: readonly number[] }
+  | { readonly type: 'unregister-material'; readonly id: number }
+  | { readonly type: 'register-primitive-type'; readonly typeId: number; readonly wgslSource: string }
+  | { readonly type: 'add-post-process'; readonly name: string; readonly wgslSource: string; readonly uniforms?: readonly number[] }
+  | { readonly type: 'update-post-process'; readonly name: string; readonly uniforms: readonly number[] }
+  | { readonly type: 'remove-post-process'; readonly name: string }
+  | { readonly type: 'register-worker-pass'; readonly name: string; readonly moduleUrl: string; readonly params?: Record<string, unknown> }
+  | { readonly type: 'update-worker-pass'; readonly name: string; readonly params: Record<string, unknown> }
+  | { readonly type: 'unregister-worker-pass'; readonly name: string }
   | { readonly type: 'set-paused'; readonly paused: boolean }
   | { readonly type: 'set-render-mode'; readonly mode: RenderMode }
   | { readonly type: 'request-render' }

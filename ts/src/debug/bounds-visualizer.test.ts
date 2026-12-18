@@ -176,4 +176,35 @@ describe('BoundsVisualizerPass', () => {
     expect(pass.positions[0]).toBeCloseTo(1.5, 5);
     expect(pass.positions[1]).toBeCloseTo(2, 5);
   });
+
+  it('uses ctx.rendering.registerWorkerPass/updateWorkerPass/unregisterWorkerPass in Mode A (ctx.gpu === null)', () => {
+    const onKey = vi.fn((_code: string, _fn: () => void) => vi.fn());
+    const reg = vi.fn();
+    const upd = vi.fn();
+    const unreg = vi.fn();
+    const ctx = {
+      engine: {},
+      input: { onKey },
+      systems: {},
+      events: {},
+      rendering: {
+        registerWorkerPass: reg,
+        updateWorkerPass: upd,
+        unregisterWorkerPass: unreg,
+      },
+      gpu: null,
+      storage: {},
+    } as unknown as PluginContext;
+
+    const cleanup = boundsVisualizerPlugin({ maxEntities: 250, toggleKey: 'F4' }).install(ctx) as () => void;
+    expect(reg).toHaveBeenCalledWith('bounds-visualizer', 'hyperion:bounds-visualizer', {
+      enabled: true,
+      maxItems: 250,
+    });
+    const toggleCb = onKey.mock.calls[0][1] as () => void;
+    toggleCb();
+    expect(upd).toHaveBeenCalledWith('bounds-visualizer', { enabled: false, maxItems: 250 });
+    cleanup();
+    expect(unreg).toHaveBeenCalledWith('bounds-visualizer');
+  });
 });

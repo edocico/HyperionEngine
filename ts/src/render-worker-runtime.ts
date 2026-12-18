@@ -7,7 +7,9 @@ import { DEFAULT_PARTICLE_CONFIG, type ParticleHandle } from './particle-types';
 import { RenderStateShadow } from './render-state-shadow';
 import { EntityRenderState } from './render/entity-render-state';
 import { DebugLinePass } from './render/passes/debug-line-pass';
+import type { RenderPass } from './render/render-pass';
 import type { BloomConfig } from './render/passes/bloom-pass';
+import type { MaterialDescriptor } from './render/material-registry';
 import type { AcquiredWebGpuDevice, Renderer } from './renderer';
 import {
   collectDebugProbeTransferables,
@@ -15,6 +17,7 @@ import {
   type RenderOutlineOptions,
   type RenderWorkerInMessage,
   type RenderWorkerOutMessage,
+  type SerializedMaterialDescriptor,
   type TiledTextureBitmapData,
 } from './render-worker-protocol';
 import { HEARTBEAT_W2_OFFSET } from './ring-buffer';
@@ -115,13 +118,20 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
   let pendingClearColor: readonly [number, number, number, number] | null = null;
   let pendingViewports: ReadonlyArray<{ x: number; y: number; width: number; height: number; viewProjection?: Float32Array }> | null | undefined;
   const remoteRenderTargets = new Map<number, RenderTargetHandle>();
+  const pendingMaterials = new Map<number, SerializedMaterialDescriptor>();
+  const pendingPrimitiveTypes = new Map<number, string>();
+  const pendingPostProcesses = new Map<string, { wgslSource: string; uniforms?: readonly number[] }>();
 
-  let physicsDebugPass: DebugLinePass | null = null;
-  let boundsVisualizerPass: BoundsVisualizerPass | null = null;
-  let physicsDebugEnabled = false;
-  let boundsVisualizerEnabled = false;
-  let physicsDebugMaxLines = 8192;
-  let boundsVisualizerMaxEntities = 1000;
+  interface WorkerPassEntry {
+    readonly name: string;
+    readonly moduleUrl: string;
+    params: Record<string, unknown>;
+    pass: RenderPass | null;
+    update?: (params: Record<string, unknown>) => void;
+    onBeforeRender?: (state: ReturnType<RenderStateShadow['toGPURenderState']>) => void;
+    destroy?: () => void;
+  }
+  const workerPasses = new Map<string, WorkerPassEntry>();
 
   let gpuProfilingActive = false;
   let lastReportedSampleCount = -1;
@@ -210,61 +220,120 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
     }
   }
 
-  function retireOverlayPass<T extends DebugLinePass | BoundsVisualizerPass>(
-    pass: T | null,
-    passName: string,
-  ): null {
-    if (pass) {
+  function detachWorkerPass(entry: WorkerPassEntry): void {
+    if (entry.pass) {
       if (typeof renderer?.removePass === 'function') {
-        renderer.removePass(passName);
+        renderer.removePass(entry.name);
       }
-      pass.destroy();
+      try { entry.destroy?.(); } catch {}
+      try { entry.pass.destroy(); } catch {}
+      entry.pass = null;
+    }
+  }
+
+  function buildBuiltinWorkerPass(
+    moduleUrl: string,
+    params: Record<string, unknown>,
+  ): {
+    pass: RenderPass;
+    update: (next: Record<string, unknown>) => void;
+    onBeforeRender?: (state: ReturnType<RenderStateShadow['toGPURenderState']>) => void;
+  } | null {
+    if (moduleUrl === 'hyperion:bounds-visualizer') {
+      const maxItems = typeof params.maxItems === 'number' ? params.maxItems : 1000;
+      const enabled = params.enabled !== false;
+      const pass = new BoundsVisualizerPass(maxItems);
+      pass.setEnabled(enabled);
+      let curMax = maxItems;
+      let curEnabled = enabled;
+      return {
+        pass,
+        update(next) {
+          if (typeof next.maxItems === 'number' && next.maxItems !== curMax) {
+            curMax = next.maxItems;
+            // Signal recreate by caller via maxItems check if needed; update enabled cleanly:
+          }
+          if (typeof next.enabled === 'boolean') {
+            curEnabled = next.enabled;
+            pass.setEnabled(curEnabled);
+          }
+        },
+        onBeforeRender(state) {
+          if (curEnabled) {
+            pass.generateFromBounds(state.bounds, state.entityCount, state.renderMeta);
+          }
+        },
+      };
+    }
+    if (moduleUrl === 'hyperion:physics-debug') {
+      const maxItems = typeof params.maxItems === 'number' ? params.maxItems : 8192;
+      const enabled = Boolean(params.enabled);
+      const pass = new DebugLinePass(maxItems);
+      pass.setEnabled(enabled);
+      return {
+        pass,
+        update(next) {
+          if (typeof next.enabled === 'boolean') {
+            pass.setEnabled(next.enabled);
+          }
+        },
+      };
     }
     return null;
   }
 
-  function syncOverlayPass<T extends DebugLinePass | BoundsVisualizerPass>(
-    enabled: boolean,
-    current: T | null,
-    passName: string,
-    create: () => T,
-  ): T | null {
-    if (!renderer) return current;
-    if (enabled) {
-      let pass = current;
-      if (!pass && typeof renderer.addPass === 'function') {
-        pass = create();
-        pass.setEnabled(true);
-        renderer.addPass(pass);
-      }
-      pass?.setEnabled(true);
-      return pass;
+  async function mountWorkerPass(entry: WorkerPassEntry): Promise<void> {
+    if (!renderer || shutDown) return;
+    detachWorkerPass(entry);
+    const builtin = buildBuiltinWorkerPass(entry.moduleUrl, entry.params);
+    if (builtin) {
+      entry.pass = builtin.pass;
+      entry.update = builtin.update;
+      entry.onBeforeRender = builtin.onBeforeRender;
+      renderer.addPass?.(entry.pass);
+      return;
     }
-    return retireOverlayPass(current, passName);
-  }
-
-  function syncDebugOverlays(): void {
-    if (!renderer) return;
-    physicsDebugPass = syncOverlayPass(
-      physicsDebugEnabled,
-      physicsDebugPass,
-      'physics-debug',
-      () => new DebugLinePass(physicsDebugMaxLines),
-    );
-    boundsVisualizerPass = syncOverlayPass(
-      boundsVisualizerEnabled,
-      boundsVisualizerPass,
-      'bounds-visualizer',
-      () => new BoundsVisualizerPass(boundsVisualizerMaxEntities),
-    );
+    try {
+      const mod = await import(/* @vite-ignore */ entry.moduleUrl) as {
+        createPass?: (params?: Record<string, unknown>) =>
+          | RenderPass
+          | {
+              pass: RenderPass;
+              update?: (params: Record<string, unknown>) => void;
+              onBeforeRender?: (state: unknown) => void;
+              destroy?: () => void;
+            };
+      };
+      if (shutDown || !renderer || workerPasses.get(entry.name) !== entry) return;
+      if (typeof mod.createPass !== 'function') {
+        throw new Error(`WorkerRenderPass module '${entry.moduleUrl}' must export createPass(params)`);
+      }
+      const created = mod.createPass(entry.params);
+      if ('pass' in created) {
+        entry.pass = created.pass;
+        entry.update = created.update;
+        entry.onBeforeRender = created.onBeforeRender as WorkerPassEntry['onBeforeRender'];
+        entry.destroy = created.destroy;
+      } else {
+        entry.pass = created;
+      }
+      if (entry.pass) renderer.addPass?.(entry.pass);
+    } catch (err) {
+      deps.post({
+        type: 'gpu-uncaptured-error',
+        message: `[Hyperion] Worker pass '${entry.name}' failed to load: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    }
   }
 
   function drawFrame(dt: number): void {
     if (!renderer || !shadow.hasReceivedFrame) return;
     const state = shadow.toGPURenderState();
     immediateState.pruneExpired(state.tickCount);
-    if (boundsVisualizerEnabled && boundsVisualizerPass) {
-      boundsVisualizerPass.generateFromBounds(state.bounds, state.entityCount, state.renderMeta);
+    for (const entry of workerPasses.values()) {
+      if (entry.pass && entry.onBeforeRender) {
+        entry.onBeforeRender(state);
+      }
     }
     let patchedImmediate = false;
     if (state.entityIds && immediateState.count > 0) {
@@ -648,7 +717,22 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
               : (renderer.disableGpuProfiling?.(), false);
             pendingGpuProfiling = null;
           }
-          syncDebugOverlays();
+          for (const [id, desc] of pendingMaterials) {
+            renderer.registerMaterial?.(id, {
+              ...(desc.uniforms ? { uniforms: desc.uniforms } : {}),
+              ...(desc.texture !== undefined ? { texture: desc.texture } : {}),
+              ...(desc.wgslFragment !== undefined ? { wgslFragment: desc.wgslFragment } : {}),
+            });
+          }
+          for (const [typeId, wgslSource] of pendingPrimitiveTypes) {
+            renderer.registerPrimitiveType?.(typeId, wgslSource);
+          }
+          for (const [name, fx] of pendingPostProcesses) {
+            renderer.addPostProcessPass?.(name, fx.wgslSource, fx.uniforms);
+          }
+          for (const entry of workerPasses.values()) {
+            void mountWorkerPass(entry);
+          }
 
           const finalWidth = pendingResize?.width ?? width;
           const finalHeight = pendingResize?.height ?? height;
@@ -988,13 +1072,6 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
           }
           return Promise.resolve();
         }
-        case 'sync-entity-render-state': {
-          entityRenderState.applySnapshot(msg.snapshot);
-          if (renderMode === 'on-demand' && loopStarted) {
-            scheduleNextFrame();
-          }
-          return Promise.resolve();
-        }
         case 'recompile-shader': {
           renderer?.recompileShader?.(msg.passName, msg.shaderCode);
           return Promise.resolve();
@@ -1016,25 +1093,80 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
         case 'debug-probe-transforms':
         case 'debug-probe-sort':
           return handleProbe(msg);
-        case 'set-debug-overlay': {
-          if (msg.overlay === 'physics-debug') {
-            if (msg.enabled && msg.maxItems !== undefined && msg.maxItems !== physicsDebugMaxLines) {
-              for (const rt of remoteRenderTargets.values()) {
-            try { rt.destroy(); } catch {}
+        case 'register-material': {
+          pendingMaterials.set(msg.id, msg.descriptor);
+          renderer?.registerMaterial?.(msg.id, msg.descriptor as MaterialDescriptor);
+          return Promise.resolve();
+        }
+        case 'update-material-uniforms': {
+          const prev = pendingMaterials.get(msg.id);
+          if (prev) pendingMaterials.set(msg.id, { ...prev, uniforms: msg.uniforms });
+          renderer?.updateMaterialUniforms?.(msg.id, msg.uniforms);
+          return Promise.resolve();
+        }
+        case 'unregister-material': {
+          pendingMaterials.delete(msg.id);
+          renderer?.unregisterMaterial?.(msg.id);
+          return Promise.resolve();
+        }
+        case 'register-primitive-type': {
+          pendingPrimitiveTypes.set(msg.typeId, msg.wgslSource);
+          renderer?.registerPrimitiveType?.(msg.typeId, msg.wgslSource);
+          return Promise.resolve();
+        }
+        case 'add-post-process': {
+          pendingPostProcesses.set(msg.name, {
+            wgslSource: msg.wgslSource,
+            ...(msg.uniforms ? { uniforms: msg.uniforms } : {}),
+          });
+          renderer?.addPostProcessPass?.(msg.name, msg.wgslSource, msg.uniforms);
+          return Promise.resolve();
+        }
+        case 'update-post-process': {
+          const prev = pendingPostProcesses.get(msg.name);
+          if (prev) pendingPostProcesses.set(msg.name, { ...prev, uniforms: msg.uniforms });
+          renderer?.updatePostProcessUniforms?.(msg.name, msg.uniforms);
+          return Promise.resolve();
+        }
+        case 'remove-post-process': {
+          pendingPostProcesses.delete(msg.name);
+          renderer?.removePostProcessPass?.(msg.name);
+          return Promise.resolve();
+        }
+        case 'register-worker-pass': {
+          const prev = workerPasses.get(msg.name);
+          if (prev) {
+            detachWorkerPass(prev);
+            workerPasses.delete(msg.name);
           }
-          remoteRenderTargets.clear();
-          physicsDebugPass = retireOverlayPass(physicsDebugPass, 'physics-debug');
-            }
-            physicsDebugEnabled = msg.enabled;
-            if (msg.maxItems !== undefined) physicsDebugMaxLines = msg.maxItems;
+          const entry: WorkerPassEntry = {
+            name: msg.name,
+            moduleUrl: msg.moduleUrl,
+            params: { ...(msg.params ?? {}) },
+            pass: null,
+          };
+          workerPasses.set(msg.name, entry);
+          if (renderer) return mountWorkerPass(entry);
+          return Promise.resolve();
+        }
+        case 'update-worker-pass': {
+          const entry = workerPasses.get(msg.name);
+          if (!entry) return Promise.resolve();
+          const prevMax = entry.params.maxItems;
+          entry.params = { ...entry.params, ...msg.params };
+          if (msg.params.maxItems !== undefined && msg.params.maxItems !== prevMax) {
+            if (renderer) return mountWorkerPass(entry);
           } else {
-            if (msg.enabled && msg.maxItems !== undefined && msg.maxItems !== boundsVisualizerMaxEntities) {
-              boundsVisualizerPass = retireOverlayPass(boundsVisualizerPass, 'bounds-visualizer');
-            }
-            boundsVisualizerEnabled = msg.enabled;
-            if (msg.maxItems !== undefined) boundsVisualizerMaxEntities = msg.maxItems;
+            entry.update?.(msg.params);
           }
-          syncDebugOverlays();
+          return Promise.resolve();
+        }
+        case 'unregister-worker-pass': {
+          const entry = workerPasses.get(msg.name);
+          if (entry) {
+            detachWorkerPass(entry);
+            workerPasses.delete(msg.name);
+          }
           return Promise.resolve();
         }
         case 'set-paused': {
@@ -1082,8 +1214,13 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
             try { rt.destroy(); } catch {}
           }
           remoteRenderTargets.clear();
-          physicsDebugPass = retireOverlayPass(physicsDebugPass, 'physics-debug');
-          boundsVisualizerPass = retireOverlayPass(boundsVisualizerPass, 'bounds-visualizer');
+          for (const entry of workerPasses.values()) {
+            detachWorkerPass(entry);
+          }
+          workerPasses.clear();
+          pendingMaterials.clear();
+          pendingPrimitiveTypes.clear();
+          pendingPostProcesses.clear();
           pendingParticles.clear();
           remoteToLocalParticles.clear();
           pendingSelectionOps.length = 0;

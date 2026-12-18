@@ -5,6 +5,7 @@ import { H_DRAW } from './transparent-sort-constants';
 import { SCENE_HDR_FORMAT } from '../formats';
 import { SCENE_CLEAR_LINEAR } from '../../color';
 import { TextureTierBinding, primitiveGroup0LayoutEntries, textureTierLayoutEntries } from '../primitive-bindings';
+import { composeCustomPrimitiveShader } from '../material-registry';
 import { EntityRenderState, packEntityExtBuffer, type DrawRun } from '../entity-render-state';
 import type { StencilMode } from '../../types';
 
@@ -198,6 +199,9 @@ export class ForwardPass implements RenderPass {
   private msaaColorTexture: GPUTexture | null = null;
   private msaaWidth = 0;
   private msaaHeight = 0;
+  private customPreludeSource = '';
+  private customQuadSource = '';
+  private readonly customPrimitiveSources = new Map<number, string>();
 
   constructor(
     options: {
@@ -235,6 +239,94 @@ export class ForwardPass implements RenderPass {
     if (this.device && this.pipelineLayout) {
       this.rebuildBasePipelines(this.device, this.pipelineLayout);
     }
+  }
+
+  /** Set composed prelude + quad WGSL sources used to wrap plugin primitive types (C4.5). */
+  configureCustomSources(preludeSource: string, quadLibrarySource: string): void {
+    this.customPreludeSource = preludeSource;
+    this.customQuadSource = quadLibrarySource;
+  }
+
+  /** Return Group 3 layout and fallback texture/sampler so MaterialRegistry binds custom materials cleanly (C4.5). */
+  getGroup3Resources(): {
+    bindGroupLayout3: GPUBindGroupLayout;
+    defaultTextureView: GPUTextureView;
+    materialSampler: GPUSampler;
+  } | null {
+    if (!this.bindGroupLayout3 || !this.defaultMaterialView || !this.materialSampler) return null;
+    return {
+      bindGroupLayout3: this.bindGroupLayout3,
+      defaultTextureView: this.defaultMaterialView,
+      materialSampler: this.materialSampler,
+    };
+  }
+
+  /** Register a plugin primitive shader for `RenderPrimitiveType` `64..127` (C4.5). */
+  registerPrimitiveType(
+    typeId: number,
+    wgslLibrarySource: string,
+    onValidationError?: (msg: string) => void,
+  ): void {
+    if (!Number.isInteger(typeId) || typeId < 64 || typeId > 127) {
+      throw new RangeError(`Plugin primitive type must be an integer in 64..127, got ${String(typeId)}`);
+    }
+    this.customPrimitiveSources.set(typeId, wgslLibrarySource);
+    for (const key of this.specialPipelines.keys()) {
+      if (key.startsWith(`${typeId}:`)) this.specialPipelines.delete(key);
+    }
+    if (this.device && this.pipelineLayout) {
+      this.compileCustomPrimitive(typeId, wgslLibrarySource, onValidationError);
+    }
+  }
+
+  /** Invalidate cached special pipelines bound to a re-registered/unregistered material shader (C4.5). */
+  invalidateMaterialPipelines(materialId: number): void {
+    const suffix = `:m${materialId}`;
+    for (const key of this.specialPipelines.keys()) {
+      if (key.endsWith(suffix)) this.specialPipelines.delete(key);
+    }
+  }
+
+  private compileCustomPrimitive(
+    typeId: number,
+    wgslLibrarySource: string,
+    onValidationError?: (msg: string) => void,
+  ): void {
+    if (!this.device || !this.pipelineLayout) return;
+    const code = this.customPreludeSource
+      ? composeCustomPrimitiveShader(this.customPreludeSource, this.customQuadSource, wgslLibrarySource)
+      : wgslLibrarySource;
+    const hasScopes = typeof this.device.pushErrorScope === 'function' && typeof this.device.popErrorScope === 'function';
+    if (hasScopes) this.device.pushErrorScope('validation');
+    let mod: GPUShaderModule | null = null;
+    try {
+      mod = this.device.createShaderModule({ code, label: `plugin-primitive-${typeId}` });
+    } finally {
+      if (hasScopes) {
+        void this.device.popErrorScope().then((err) => {
+          if (err) {
+            const msg = `[Hyperion] Plugin primitive ${typeId} WGSL error: ${err.message}`;
+            onValidationError?.(msg);
+            if (!onValidationError) console.error(msg);
+          }
+        }).catch(() => {});
+      }
+    }
+    if (!mod) return;
+    this.shaderModules.set(typeId, mod);
+    const vertexBufferLayout: GPUVertexBufferLayout = {
+      arrayStride: 12,
+      attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' as GPUVertexFormat }],
+    };
+    const multisampleOpt = this.sampleCount === 4 ? { multisample: { count: 4 } } : {};
+    this.opaquePipelines.set(typeId, this.device.createRenderPipeline({
+      layout: this.pipelineLayout,
+      vertex: { module: mod, entryPoint: 'vs_main', buffers: [vertexBufferLayout] },
+      fragment: { module: mod, entryPoint: 'fs_main', targets: [{ format: SCENE_HDR_FORMAT }] },
+      depthStencil: { format: 'depth24plus-stencil8', depthWriteEnabled: true, depthCompare: 'less' },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      ...multisampleOpt,
+    }));
   }
 
   setup(device: GPUDevice, resources: ResourcePool): void {
@@ -455,6 +547,10 @@ export class ForwardPass implements RenderPass {
     this.boundTransparentOrder = transparentOrderBuffer;
 
     this.bindGroup1 = this.tierBinding.current(device, resources);
+
+    for (const [typeId, src] of this.customPrimitiveSources) {
+      this.compileCustomPrimitive(typeId, src);
+    }
   }
 
   private createDefaultGroup3(device: GPUDevice): GPUBindGroup {
@@ -536,21 +632,23 @@ export class ForwardPass implements RenderPass {
     }
   }
 
-  private getOrBuildSpecialPipeline(run: DrawRun, samples: 1 | 4 = this.sampleCount): GPURenderPipeline | null {
-    if (samples === this.sampleCount && !run.isTransparent && run.blendMode === 0 && !run.stencilMode && run.writeColor) {
+  private getOrBuildSpecialPipeline(run: DrawRun, samples: 1 | 4 = this.sampleCount, frame?: FrameState): GPURenderPipeline | null {
+    const customMatMod = run.materialId > 0 ? (frame?.resolveMaterialModule?.(run.materialId) ?? null) : null;
+    if (!customMatMod && samples === this.sampleCount && !run.isTransparent && run.blendMode === 0 && !run.stencilMode && run.writeColor) {
       return this.opaquePipelines.get(run.primType) ?? null;
     }
-    if (samples === this.sampleCount && run.isTransparent && run.blendMode === 0 && !run.stencilMode && run.writeColor && run.primType < 64) {
+    if (!customMatMod && samples === this.sampleCount && run.isTransparent && run.blendMode === 0 && !run.stencilMode && run.writeColor && run.primType < 64) {
       return this.uberPipeline;
     }
     if (!this.device || !this.pipelineLayout) return null;
-    const module = run.primType >= 64
+    const module = customMatMod ?? (run.primType >= 64
       ? (this.shaderModules.get(run.primType) ?? this.shaderModules.get(0) ?? this.uberModule)
-      : (this.shaderModules.get(run.primType) ?? this.uberModule);
+      : (this.shaderModules.get(run.primType) ?? this.uberModule));
     if (!module) return null;
 
     const moduleKey = run.primType >= 64 && !this.shaderModules.has(run.primType) ? 0 : run.primType;
-    const key = `${moduleKey}:${run.isTransparent ? 1 : 0}:${run.blendMode}:${run.stencilMode ?? 'none'}:${run.writeColor ? 1 : 0}:${samples}`;
+    const matSuffix = customMatMod ? `:m${run.materialId}` : '';
+    const key = `${moduleKey}:${run.isTransparent ? 1 : 0}:${run.blendMode}:${run.stencilMode ?? 'none'}:${run.writeColor ? 1 : 0}:${samples}${matSuffix}`;
     const existing = this.specialPipelines.get(key);
     if (existing) return existing;
 
@@ -872,7 +970,7 @@ export class ForwardPass implements RenderPass {
       clipBoundsH: number,
     ): void => {
       for (const run of runs) {
-        const pipeline = this.getOrBuildSpecialPipeline(run);
+        const pipeline = this.getOrBuildSpecialPipeline(run, this.sampleCount, frame);
         if (!pipeline) continue;
         let sx = clipBoundsX;
         let sy = clipBoundsY;
@@ -1078,7 +1176,7 @@ export class ForwardPass implements RenderPass {
     });
 
     for (const run of runs) {
-      const pipeline = this.getOrBuildSpecialPipeline(run, 1);
+      const pipeline = this.getOrBuildSpecialPipeline(run, 1, frame);
       if (!pipeline) continue;
       let sx = 0;
       let sy = 0;

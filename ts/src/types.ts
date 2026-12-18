@@ -329,6 +329,8 @@ export interface HyperionConfig {
   msaa?: 1 | 4;
   /** Automatically observe canvas element resizes with `ResizeObserver` and invoke `engine.resize()` (C4.4). */
   autoResize?: boolean;
+  /** Plugins installed automatically at the end of `Hyperion.create()` (C4.5). */
+  plugins?: readonly import('./plugin').HyperionPlugin[];
 }
 
 /** The physics world's scale and gravity, both optional (`physicsConfig`). */
@@ -383,6 +385,7 @@ export interface ResolvedConfig {
   clearColor?: readonly [number, number, number, number];
   msaa?: 1 | 4;
   autoResize?: boolean;
+  plugins?: readonly import('./plugin').HyperionPlugin[];
 }
 
 /** Live engine statistics. */
@@ -567,6 +570,7 @@ export function validateConfig(config: HyperionConfig): ResolvedConfig {
     alphaMode,
     msaa,
     ...(config.autoResize ? { autoResize: true } : {}),
+    ...(config.plugins ? { plugins: [...config.plugins] } : {}),
     ...(clearColor !== undefined ? { clearColor } : {}),
     ...(spatialConfig !== undefined ? { spatialConfig } : {}),
   };

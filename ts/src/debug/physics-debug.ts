@@ -50,29 +50,33 @@ export function physicsDebugPlugin(options?: PhysicsDebugOptions): HyperionPlugi
 
     install(ctx: PluginContext): PluginCleanup | void {
       const engine = ctx.engine as EngineLike;
+      const inputApi = ctx.input ?? engine.input;
+
+      // Headless build: no renderer available.
+      if (!ctx.rendering) return;
 
       // Mode A worker-side overlay path (Render Worker holds the GPUDevice).
-      if (!ctx.rendering || !ctx.gpu) {
-        if (!ctx.setDebugOverlay) return;
+      if (!ctx.gpu) {
         let enabled = opts.startEnabled;
-        const apply = () => {
-          engine.debug?.setPhysicsDebugRender?.(enabled);
-          ctx.setDebugOverlay?.('physics-debug', enabled, opts.maxLines);
-        };
+        engine.debug?.setPhysicsDebugRender?.(enabled);
+        ctx.rendering.registerWorkerPass('physics-debug', 'hyperion:physics-debug', {
+          enabled,
+          maxItems: opts.maxLines,
+        });
         let unsubKey: (() => void) | undefined;
-        if (engine.input?.onKey) {
-          unsubKey = engine.input.onKey(opts.toggleKey, () => {
+        if (inputApi?.onKey) {
+          unsubKey = inputApi.onKey(opts.toggleKey, () => {
             enabled = !enabled;
-            apply();
+            engine.debug?.setPhysicsDebugRender?.(enabled);
+            ctx.rendering?.updateWorkerPass('physics-debug', { enabled, maxItems: opts.maxLines });
           });
         }
-        apply();
         return () => {
           if (enabled) {
             enabled = false;
             engine.debug?.setPhysicsDebugRender?.(false);
           }
-          ctx.setDebugOverlay?.('physics-debug', false);
+          ctx.rendering?.unregisterWorkerPass('physics-debug');
           unsubKey?.();
         };
       }
@@ -88,8 +92,8 @@ export function physicsDebugPlugin(options?: PhysicsDebugOptions): HyperionPlugi
 
       // Toggle via keyboard
       let unsubKey: (() => void) | undefined;
-      if (engine.input?.onKey) {
-        unsubKey = engine.input.onKey(opts.toggleKey, () => {
+      if (inputApi?.onKey) {
+        unsubKey = inputApi.onKey(opts.toggleKey, () => {
           enabled = !enabled;
           apply();
         });

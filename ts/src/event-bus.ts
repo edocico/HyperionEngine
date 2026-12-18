@@ -1,32 +1,42 @@
-// event-bus.ts — Simple typed pub/sub event bus for inter-plugin communication
+// event-bus.ts — Typed pub/sub event bus for engine & inter-plugin communication (C4.5)
 
-type Listener = (data: unknown) => void;
+export interface HyperionEventMap {
+  'entity:spawned': number;
+  'entity:released': number;
+  'resize': { readonly width: number; readonly height: number };
+  'plugin:installed': { readonly name: string };
+  'plugin:uninstalled': { readonly name: string };
+  [event: string]: unknown;
+}
 
-export class EventBus {
-  private listeners = new Map<string, Listener[]>();
+type Listener<T = unknown> = (data: T) => void;
 
-  on(event: string, fn: Listener): void {
+export class EventBus<TMap extends Record<string, unknown> = HyperionEventMap> {
+  private listeners = new Map<string, Array<Listener<unknown>>>();
+
+  on<K extends keyof TMap & string>(event: K, fn: (data: TMap[K]) => void): void {
     const list = this.listeners.get(event);
-    if (list) { list.push(fn); }
-    else { this.listeners.set(event, [fn]); }
+    const cb = fn as Listener<unknown>;
+    if (list) list.push(cb);
+    else this.listeners.set(event, [cb]);
   }
 
-  off(event: string, fn: Listener): void {
+  off<K extends keyof TMap & string>(event: K, fn: (data: TMap[K]) => void): void {
     const list = this.listeners.get(event);
     if (!list) return;
-    const idx = list.indexOf(fn);
+    const idx = list.indexOf(fn as Listener<unknown>);
     if (idx !== -1) list.splice(idx, 1);
   }
 
-  once(event: string, fn: Listener): void {
-    const wrapper: Listener = (data) => {
+  once<K extends keyof TMap & string>(event: K, fn: (data: TMap[K]) => void): void {
+    const wrapper = (data: TMap[K]) => {
       this.off(event, wrapper);
       fn(data);
     };
     this.on(event, wrapper);
   }
 
-  emit(event: string, data: unknown): void {
+  emit<K extends keyof TMap & string>(event: K, data: TMap[K]): void {
     const list = this.listeners.get(event);
     if (!list) return;
     for (const fn of [...list]) fn(data);

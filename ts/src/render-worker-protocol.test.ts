@@ -81,7 +81,12 @@ describe('render-worker-protocol (P8b)', () => {
     expect(RENDER_WORKER_COMMANDS).toContain('set-viewports');
     expect(RENDER_WORKER_COMMANDS).toContain('set-clear-color');
     expect(RENDER_WORKER_COMMANDS).toContain('set-msaa');
-    expect(RENDER_WORKER_COMMANDS).toHaveLength(38);
+    expect(RENDER_WORKER_COMMANDS).toContain('register-material');
+    expect(RENDER_WORKER_COMMANDS).toContain('register-primitive-type');
+    expect(RENDER_WORKER_COMMANDS).toContain('add-post-process');
+    expect(RENDER_WORKER_COMMANDS).toContain('register-worker-pass');
+    expect(RENDER_WORKER_COMMANDS).not.toContain('set-debug-overlay');
+    expect(RENDER_WORKER_COMMANDS).toHaveLength(47);
     expect(RENDER_WORKER_EVENTS).toContain('render-target-result');
     expect(RENDER_WORKER_EVENTS).toHaveLength(14);
   });

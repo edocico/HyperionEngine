@@ -2792,6 +2792,37 @@ export class TextureManager {
     return this.standaloneEntries[layer]?.view ?? null;
   }
 
+  private readonly layer2DViewCache = new WeakMap<GPUTexture, Map<number, GPUTextureView>>();
+
+  /**
+   * Return a single-layer 2D `GPUTextureView` for any live `TextureHandle`
+   * (standalone/RTT/dynamic or tier 0..3 array layer) for `@group(3) @binding(1)`.
+   */
+  get2DView(handle: TextureHandle): GPUTextureView | null {
+    const standalone = this.getRenderTargetView(handle);
+    if (standalone) return standalone;
+    const { tier, layer, overflow, generation } = unpackTextureIndex(handle);
+    if (tier < 0 || tier >= this.tiers.length || layer < 1 || layer >= MAX_LAYERS_PER_TIER) {
+      return null;
+    }
+    const state = this.tiers[tier];
+    const gens = overflow ? state.overflowGenerations : state.generations;
+    if (gens[layer] !== generation) return null;
+    const tex = overflow ? state.overflowTexture : state.texture;
+    if (!tex) return null;
+    let map = this.layer2DViewCache.get(tex);
+    if (!map) {
+      map = new Map<number, GPUTextureView>();
+      this.layer2DViewCache.set(tex, map);
+    }
+    let view = map.get(layer);
+    if (!view) {
+      view = tex.createView({ dimension: '2d', baseArrayLayer: layer, arrayLayerCount: 1 });
+      map.set(layer, view);
+    }
+    return view;
+  }
+
   /** Return render-target dimensions and format for a live RTT handle, or `null` if invalid/stale. */
   getRenderTargetInfo(handle: TextureHandle): {
     width: number;

@@ -25,12 +25,18 @@ export interface GameLoopOptions {
  * one waiting for something to load recovers, and one success resets its count.
  */
 export const MAX_CONSECUTIVE_HOOK_FAILURES = 60;
+const HOOK_BUDGET_MS = 2;
+const HOOK_BUDGET_WARN_THROTTLE_MS = 5000;
 
 /** One registration of a hook; registering the same function twice makes two. */
 interface HookEntry {
   readonly fn: HookFn;
+  readonly priority: number;
+  readonly seq: number;
   /** Throws in a row; a successful call resets it. */
   failures: number;
+  /** Last timestamp (ms) when a >2 ms budget warning was emitted for this hook. */
+  lastBudgetWarnMs: number;
 }
 
 export class GameLoop {
@@ -56,6 +62,12 @@ export class GameLoop {
     postTick: false,
     frameEnd: false,
   };
+  private readonly needsReorder: Record<HookPhase, boolean> = {
+    preTick: false,
+    postTick: false,
+    frameEnd: false,
+  };
+  private nextHookSeq = 0;
 
   private _running = false;
   private _paused = false;
@@ -246,9 +258,23 @@ export class GameLoop {
     this._systemViews = views;
   }
 
-  /** A hook added while its phase is running first runs on the next frame. */
-  addHook(phase: HookPhase, fn: HookFn): void {
-    this.hooks[phase].push({ fn, failures: 0 });
+  /** A hook added while its phase is running first runs on the next frame. Lower priority runs earlier. */
+  addHook(phase: HookPhase, fn: HookFn, priority = 0): void {
+    const safePriority = Number.isFinite(priority) ? priority : 0;
+    const entry: HookEntry = {
+      fn,
+      priority: safePriority,
+      seq: this.nextHookSeq++,
+      failures: 0,
+      lastBudgetWarnMs: -Infinity,
+    };
+    const arr = this.hooks[phase];
+    arr.push(entry);
+    if (this.runningPhase === phase) {
+      this.needsReorder[phase] = true;
+    } else if (arr.length > 1) {
+      arr.sort((a, b) => ((a!.priority - b!.priority) || (a!.seq - b!.seq)));
+    }
   }
 
   /** Removes the first registration of `fn`; safe from inside any hook. */
@@ -345,7 +371,17 @@ export class GameLoop {
         const entry = arr[i];
         if (entry === null) continue;
         try {
+          const t0 = typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : 0;
           entry.fn(dt, views);
+          if (t0 > 0) {
+            const now = performance.now();
+            const elapsed = now - t0;
+            if (elapsed > HOOK_BUDGET_MS && (now - entry.lastBudgetWarnMs) >= HOOK_BUDGET_WARN_THROTTLE_MS) {
+              entry.lastBudgetWarnMs = now;
+              const name = entry.fn.name ? `"${entry.fn.name}"` : '(anonymous)';
+              console.warn(`[Hyperion] ${phase} hook ${name} took ${elapsed.toFixed(2)}ms (>${HOOK_BUDGET_MS}ms budget)`);
+            }
+          }
           entry.failures = 0;
         } catch (err) {
           entry.failures++;
@@ -371,6 +407,10 @@ export class GameLoop {
         let kept = 0;
         for (const entry of arr) if (entry !== null) arr[kept++] = entry;
         arr.length = kept;
+      }
+      if (this.needsReorder[phase]) {
+        this.needsReorder[phase] = false;
+        arr.sort((a, b) => ((a!.priority - b!.priority) || (a!.seq - b!.seq)));
       }
     }
   }

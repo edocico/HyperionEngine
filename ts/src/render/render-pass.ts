@@ -79,6 +79,8 @@ export interface FrameState {
   readonly selectedCount?: number;
   /** C4.5: optional material bind group resolver for Group 3. */
   readonly resolveMaterialBindGroup?: (materialId: number, entityExtBuffer: GPUBuffer) => GPUBindGroup | null;
+  /** C4.5: optional custom shader module resolver for materials with `wgslFragment`. */
+  readonly resolveMaterialModule?: (materialId: number) => GPUShaderModule | null;
 }
 
 export interface RenderPass {

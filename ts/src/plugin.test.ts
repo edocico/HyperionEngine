@@ -143,4 +143,35 @@ describe('PluginRegistry', () => {
       expect(c2).toHaveBeenCalled();
     });
   });
+
+  describe('PluginSystem v3 lifecycle & topological teardown (C4.5)', () => {
+    it('rejects uninstall while active dependents exist unless { cascade: true }, and destroys in reverse topological order', () => {
+      const registry = new PluginRegistry();
+      const order: string[] = [];
+      const disposeCalls: string[] = [];
+
+      const mkCtx = (label: string) => ({
+        _dispose: () => { disposeCalls.push(label); },
+      }) as unknown as PluginContext;
+
+      registry.install({ name: 'core', version: '1.0.0', install: () => () => { order.push('core'); } }, mkCtx('core'));
+      registry.install({ name: 'mid', version: '1.0.0', dependencies: ['core'], install: () => () => { order.push('mid'); } }, mkCtx('mid'));
+      registry.install({ name: 'leaf', version: '1.0.0', dependencies: ['mid'], install: () => () => { order.push('leaf'); } }, mkCtx('leaf'));
+
+      expect(() => registry.uninstall('core')).toThrow(/mid/);
+      expect(() => registry.uninstall('mid')).toThrow(/leaf/);
+
+      registry.uninstall('core', { cascade: true });
+      expect(order).toEqual(['leaf', 'mid', 'core']);
+      expect(disposeCalls).toEqual(['leaf', 'mid', 'core']);
+      expect(registry.list()).toEqual([]);
+
+      // Also test destroyAll ordering
+      const order2: string[] = [];
+      registry.install({ name: 'a', version: '1.0.0', install: () => () => { order2.push('a'); } }, mkCtx('a'));
+      registry.install({ name: 'b', version: '1.0.0', dependencies: ['a'], install: () => () => { order2.push('b'); } }, mkCtx('b'));
+      registry.destroyAll();
+      expect(order2).toEqual(['b', 'a']);
+    });
+  });
 });

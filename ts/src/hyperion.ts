@@ -42,10 +42,10 @@ import { Camera } from './camera';
 import { CameraAPI } from './camera-api';
 import { LeakDetector } from './leak-detector';
 import { RawAPI } from './raw-api';
-import { PluginRegistry } from './plugin';
-import type { HyperionPlugin } from './plugin';
-import { PluginContext } from './plugin-context';
-import { EventBus } from './event-bus';
+import { PluginRegistry, type HyperionPlugin, type PluginUninstallOptions } from './plugin';
+import { PluginContext, type WorkerRenderingBridge } from './plugin-context';
+import { EventBus, type HyperionEventMap } from './event-bus';
+import type { MaterialDescriptor } from './render/material-registry';
 import type { HookPhase, HookFn } from './game-loop';
 import { InputManager } from './input-manager';
 import { ImmediateState } from './immediate-state';
@@ -122,7 +122,8 @@ export class Hyperion implements Disposable {
   private readonly immediateState: ImmediateState;
   private readonly entityRenderState: EntityRenderState;
   private readonly audioManager: AudioManager;
-  private readonly eventBus: EventBus;
+  private readonly eventBus: EventBus<HyperionEventMap>;
+  private readonly sharedStorageMaps = new Map<string, Map<number, unknown>>();
   private readonly physicsApi: PhysicsAPI;
   private readonly lightingApi: LightingAPI;
   private readonly prefabRegistry: PrefabRegistry;
@@ -503,6 +504,11 @@ export class Hyperion implements Disposable {
 
     const instance = new Hyperion(config, bridge, renderer);
     instance.inputManager.attach(config.canvas, { autoFocus: false });
+    if (config.plugins) {
+      for (const plugin of config.plugins) {
+        instance.use(plugin);
+      }
+    }
     return instance;
   }
 
@@ -764,34 +770,67 @@ export class Hyperion implements Disposable {
   /**
    * Install a plugin. The plugin's `install()` callback is invoked
    * immediately with a PluginContext providing sub-APIs for systems,
-   * events, rendering, GPU resources, and storage.
+   * events, input, rendering (A/B/C parity), GPU resources, and storage.
    */
   use(plugin: HyperionPlugin): void {
     this.checkDestroyed();
+    const hasWorkerRendering = Boolean(
+      !this.renderer && (
+        this.bridge.hasRemoteRenderer
+        || this.bridge.registerWorkerPass
+        || this.bridge.registerMaterial
+        || this.bridge.registerPrimitiveType
+        || this.bridge.addPostProcessPass
+      ),
+    );
+    const workerRendering: WorkerRenderingBridge | undefined = hasWorkerRendering
+      ? {
+          registerWorkerPass: (name, moduleUrl, params) => this.bridge.registerWorkerPass?.(name, moduleUrl, params),
+          updateWorkerPass: (name, params) => this.bridge.updateWorkerPass?.(name, params),
+          unregisterWorkerPass: (name) => this.bridge.unregisterWorkerPass?.(name),
+          registerMaterial: (id, desc) => this.bridge.registerMaterial?.(id, desc),
+          updateMaterialUniforms: (id, uniforms) => this.bridge.updateMaterialUniforms?.(id, uniforms),
+          unregisterMaterial: (id) => this.bridge.unregisterMaterial?.(id),
+          registerPrimitiveType: (typeId, wgslSource) => this.bridge.registerPrimitiveType?.(typeId, wgslSource),
+          addPostProcessPass: (name, wgslSource, uniforms) => this.bridge.addPostProcessPass?.(name, wgslSource, uniforms),
+          updatePostProcessUniforms: (name, uniforms) => this.bridge.updatePostProcessUniforms?.(name, uniforms),
+          removePostProcessPass: (name) => this.bridge.removePostProcessPass?.(name),
+        }
+      : undefined;
     const ctx = new PluginContext({
       engine: this,
       loop: this.loop,
       eventBus: this.eventBus,
       renderer: this.renderer,
-      ...(this.bridge.setDebugOverlay
-        ? { setDebugOverlay: (overlay, enabled, maxItems) => this.bridge.setDebugOverlay!(overlay, enabled, maxItems) }
-        : {}),
+      input: this.inputManager,
+      storageMaps: this.sharedStorageMaps,
+      ...(workerRendering ? { workerRendering } : {}),
     });
     this.pluginRegistry.install(plugin, ctx);
+    this.eventBus.emit('plugin:installed', { name: plugin.name });
   }
 
   /**
-   * Uninstall a plugin by name. If the plugin defines a `cleanup()`
-   * callback, it is invoked.
+   * Uninstall a plugin by name, invoking its cleanup and automatically
+   * disposing all context-tracked hooks, listeners, passes, GPU objects, and maps.
    */
-  unuse(name: string): void {
+  unuse(name: string, options?: PluginUninstallOptions): void {
     this.checkDestroyed();
-    this.pluginRegistry.uninstall(name);
+    const existed = this.pluginRegistry.has(name);
+    this.pluginRegistry.uninstall(name, options);
+    if (existed) {
+      this.eventBus.emit('plugin:uninstalled', { name });
+    }
   }
 
-  /** Register a hook to run during a specific game loop phase. */
-  addHook(phase: HookPhase, fn: HookFn): void {
-    this.loop.addHook(phase, fn);
+  /** Access the typed engine event bus (`entity:spawned`, `entity:released`, `resize`, etc., C4.5). */
+  get events(): EventBus<HyperionEventMap> {
+    return this.eventBus;
+  }
+
+  /** Register a hook to run during a specific game loop phase (lower priority runs earlier). */
+  addHook(phase: HookPhase, fn: HookFn, priority = 0): void {
+    this.loop.addHook(phase, fn, priority);
   }
 
   /** Remove a previously registered game loop hook. */
@@ -857,6 +896,7 @@ export class Hyperion implements Disposable {
     );
     this.handlesById.set(id, handle);
     this.leakDetector.register(handle, id);
+    this.eventBus.emit('entity:spawned', id);
     return handle;
   }
 
@@ -928,6 +968,15 @@ export class Hyperion implements Disposable {
       onSetAlphaMask: (id, tex) => this.entityRenderState.setAlphaMask(id, tex),
       onSetMaterial: (id, matId) => this.entityRenderState.setMaterial(id, matId),
       onSetCustomPrimType: (id, pt) => this.entityRenderState.setCustomPrimType(id, pt),
+      onDataGet: (id, key) => this.sharedStorageMaps.get(key)?.get(id),
+      onDataSet: (id, key, val) => {
+        let map = this.sharedStorageMaps.get(key);
+        if (!map) {
+          map = new Map();
+          this.sharedStorageMaps.set(key, map);
+        }
+        map.set(id, val);
+      },
     };
   }
 
@@ -1024,6 +1073,9 @@ export class Hyperion implements Disposable {
   }
 
   private clearHierarchyAndHandles(): void {
+    for (const map of this.sharedStorageMaps.values()) {
+      map.clear();
+    }
     for (const handle of this.handlesById.values()) {
       this.leakDetector.unregister(handle);
       handle._markCascadeDestroyed();
@@ -1064,6 +1116,7 @@ export class Hyperion implements Disposable {
     }
     const id = this.allocateId('raw');
     this.entityCount++;
+    this.eventBus.emit('entity:spawned', id);
     return id;
   }
 
@@ -1129,14 +1182,12 @@ export class Hyperion implements Disposable {
     }
   }
 
-  /**
-   * Main-thread state keyed by a freed id, dropped as soon as it is freed:
-   * the entity that reuses the id must inherit none of it. State an event of
-   * the old entity may still need is dropped at release instead (`tick`).
-   */
   private forgetId(id: number): void {
     this.immediateState.forgetEntity(id);
     this.entityRenderState.deleteEntity(id);
+    for (const map of this.sharedStorageMaps.values()) {
+      map.delete(id);
+    }
     this.selection?.deselect(id);
     this.renderer?.particleSystem.forgetEntity(id);
     this.bridge.forgetParticleEntity?.(id);
@@ -1296,6 +1347,58 @@ export class Hyperion implements Disposable {
     this.checkDestroyed();
     if (this.renderer) this.renderer.clearViewports?.();
     else this.bridge.setViewports?.(null);
+  }
+
+  /** Register a declarative or custom Bind Group 3 material across Modes A/B/C (C4.5). */
+  registerMaterial(id: number, descriptor: MaterialDescriptor): void {
+    this.checkDestroyed();
+    if (this.renderer) this.renderer.registerMaterial?.(id, descriptor);
+    else if (this.bridge.registerMaterial) this.bridge.registerMaterial(id, descriptor);
+    else throw new Error('Cannot registerMaterial: no renderer available');
+  }
+
+  /** Update a registered material's uniform vec4 block (`@group(3) @binding(0)`) without pipeline rebuilds (C4.5). */
+  updateMaterialUniforms(id: number, uniforms: Float32Array | readonly number[]): void {
+    this.checkDestroyed();
+    if (this.renderer) this.renderer.updateMaterialUniforms?.(id, uniforms);
+    else this.bridge.updateMaterialUniforms?.(id, uniforms);
+  }
+
+  /** Unregister and destroy a previously registered material (C4.5). */
+  unregisterMaterial(id: number): void {
+    this.checkDestroyed();
+    if (this.renderer) this.renderer.unregisterMaterial?.(id);
+    else this.bridge.unregisterMaterial?.(id);
+  }
+
+  /** Register a custom plugin primitive type shader (`64..127`) across Modes A/B/C (C4.5). */
+  registerPrimitiveType(typeId: number, wgslSource: string): void {
+    this.checkDestroyed();
+    if (this.renderer) this.renderer.registerPrimitiveType?.(typeId, wgslSource);
+    else if (this.bridge.registerPrimitiveType) this.bridge.registerPrimitiveType(typeId, wgslSource);
+    else throw new Error('Cannot registerPrimitiveType: no renderer available');
+  }
+
+  /** Add a custom full-screen WGSL post-process pass over `scene-hdr` across Modes A/B/C (C4.5). */
+  addPostProcessPass(name: string, wgslSource: string, uniforms?: Float32Array | readonly number[]): void {
+    this.checkDestroyed();
+    if (this.renderer) this.renderer.addPostProcessPass?.(name, wgslSource, uniforms);
+    else if (this.bridge.addPostProcessPass) this.bridge.addPostProcessPass(name, wgslSource, uniforms);
+    else throw new Error('Cannot addPostProcessPass: no renderer available');
+  }
+
+  /** Update uniforms of a registered custom post-process pass (C4.5). */
+  updatePostProcessUniforms(name: string, uniforms: Float32Array | readonly number[]): void {
+    this.checkDestroyed();
+    if (this.renderer) this.renderer.updatePostProcessUniforms?.(name, uniforms);
+    else this.bridge.updatePostProcessUniforms?.(name, uniforms);
+  }
+
+  /** Remove and destroy a registered custom post-process pass (C4.5). */
+  removePostProcessPass(name: string): void {
+    this.checkDestroyed();
+    if (this.renderer) this.renderer.removePostProcessPass?.(name);
+    else this.bridge.removePostProcessPass?.(name);
   }
 
   /** Create an offscreen RenderTarget usable directly as a sprite/quad `.texture(rt.texture)` across Modes A/B/C (C4.2). */
@@ -1729,6 +1832,7 @@ export class Hyperion implements Disposable {
     } else if (this.renderer && this.loop.running && !this.loop.paused && this.loop.renderMode === 'on-demand') {
       this.loop.requestFrame();
     }
+    this.eventBus.emit('resize', { width, height });
   }
 
   /**
@@ -2047,6 +2151,9 @@ export class Hyperion implements Disposable {
     if (processed) {
       for (const id of this.ids.advance(processed.seq, processed.tickCount)) {
         this.physicsApi._forgetEntity(id);
+        for (const map of this.sharedStorageMaps.values()) {
+          map.delete(id);
+        }
         this.eventBus.emit('entity:released', id);
         if (this.destroyed) return;
       }

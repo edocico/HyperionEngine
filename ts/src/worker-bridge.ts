@@ -27,14 +27,15 @@ import type { SyncedEntityRenderStateSnapshot } from "./render/entity-render-sta
 import { RemoteTextureMirror } from "./remote-texture-mirror";
 import {
   resolveWorkerAssetUrl,
-  type RemoteDebugOverlayKind,
   type RemoteSelectionOp,
   type RenderOutlineOptions,
   type RenderWorkerOutMessage,
+  type SerializedMaterialDescriptor,
   type TextureTiersState,
   type TiledTextureBitmapData,
   type TiledTextureBitmapTile,
 } from "./render-worker-protocol";
+import type { MaterialDescriptor } from "./render/material-registry";
 import type { PixelProbeRequest, PixelProbeResult, TransformsProbeResult } from "./render/debug-probe";
 import type { GpuFrameTiming, PassTiming } from "./render/gpu-profiler";
 import type { BloomConfig } from "./render/passes/bloom-pass";
@@ -254,7 +255,16 @@ export interface EngineBridge {
   debugProbeTransforms?(): Promise<TransformsProbeResult>;
   debugProbeSort?(): Promise<TransparentSortReadback>;
   onGpuUncapturedError?(cb: (message: string) => void): () => void;
-  setDebugOverlay?(overlay: RemoteDebugOverlayKind, enabled: boolean, maxItems?: number): void;
+  registerMaterial?(id: number, descriptor: MaterialDescriptor): void;
+  updateMaterialUniforms?(id: number, uniforms: Float32Array | readonly number[]): void;
+  unregisterMaterial?(id: number): void;
+  registerPrimitiveType?(typeId: number, wgslSource: string): void;
+  addPostProcessPass?(name: string, wgslSource: string, uniforms?: Float32Array | readonly number[]): void;
+  updatePostProcessUniforms?(name: string, uniforms: Float32Array | readonly number[]): void;
+  removePostProcessPass?(name: string): void;
+  registerWorkerPass?(name: string, moduleUrl: string, params?: Record<string, unknown>): void;
+  updateWorkerPass?(name: string, params: Record<string, unknown>): void;
+  unregisterWorkerPass?(name: string): void;
   /**
    * Determinism harness (Phase 16): canonical FNV-1a 64 state hash.
    * Resolves null on non-dev-tools WASM builds. Optional: present on all
@@ -1779,13 +1789,50 @@ export function createFullIsolationBridge(
       gpuErrorListeners.add(cb);
       return () => { gpuErrorListeners.delete(cb); };
     },
-    setDebugOverlay(overlay: RemoteDebugOverlayKind, enabled: boolean, maxItems?: number) {
+    registerMaterial(id: number, descriptor: MaterialDescriptor) {
+      const serialized: SerializedMaterialDescriptor = {
+        ...(descriptor.uniforms !== undefined ? { uniforms: Array.from(descriptor.uniforms) } : {}),
+        ...(descriptor.texture !== undefined ? { texture: descriptor.texture } : {}),
+        ...(descriptor.wgslFragment !== undefined ? { wgslFragment: descriptor.wgslFragment } : {}),
+      };
+      renderWorker.postMessage({ type: "register-material", id, descriptor: serialized });
+    },
+    updateMaterialUniforms(id: number, uniforms: Float32Array | readonly number[]) {
+      renderWorker.postMessage({ type: "update-material-uniforms", id, uniforms: Array.from(uniforms) });
+    },
+    unregisterMaterial(id: number) {
+      renderWorker.postMessage({ type: "unregister-material", id });
+    },
+    registerPrimitiveType(typeId: number, wgslSource: string) {
+      renderWorker.postMessage({ type: "register-primitive-type", typeId, wgslSource });
+    },
+    addPostProcessPass(name: string, wgslSource: string, uniforms?: Float32Array | readonly number[]) {
       renderWorker.postMessage({
-        type: "set-debug-overlay",
-        overlay,
-        enabled,
-        ...(maxItems !== undefined ? { maxItems } : {}),
+        type: "add-post-process",
+        name,
+        wgslSource,
+        ...(uniforms !== undefined ? { uniforms: Array.from(uniforms) } : {}),
       });
+    },
+    updatePostProcessUniforms(name: string, uniforms: Float32Array | readonly number[]) {
+      renderWorker.postMessage({ type: "update-post-process", name, uniforms: Array.from(uniforms) });
+    },
+    removePostProcessPass(name: string) {
+      renderWorker.postMessage({ type: "remove-post-process", name });
+    },
+    registerWorkerPass(name: string, moduleUrl: string, params?: Record<string, unknown>) {
+      renderWorker.postMessage({
+        type: "register-worker-pass",
+        name,
+        moduleUrl,
+        ...(params !== undefined ? { params } : {}),
+      });
+    },
+    updateWorkerPass(name: string, params: Record<string, unknown>) {
+      renderWorker.postMessage({ type: "update-worker-pass", name, params });
+    },
+    unregisterWorkerPass(name: string) {
+      renderWorker.postMessage({ type: "unregister-worker-pass", name });
     },
     syncEntityRenderState(snapshot: SyncedEntityRenderStateSnapshot) {
       renderWorker.postMessage({ type: "sync-entity-render-state", snapshot });

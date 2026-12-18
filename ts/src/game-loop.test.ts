@@ -591,5 +591,42 @@ describe('GameLoop', () => {
       expect(tickFn).toHaveBeenLastCalledWith(1 / 120);
       expect(rafCallbacks.length).toBe(2);
     });
+
+    it('runs hooks in ascending priority order (stable tie-break) and logs throttled >2ms budget warning (C4.5)', () => {
+      const order: string[] = [];
+      const loop = new GameLoop(vi.fn());
+      loop.addHook('postTick', () => order.push('p10'), 10);
+      loop.addHook('postTick', () => order.push('p-5'), -5);
+      loop.addHook('postTick', () => order.push('p0-a'), 0);
+      loop.addHook('postTick', () => order.push('p0-b'), 0);
+      loop.stepOnce(1 / 60);
+      expect(order).toEqual(['p-5', 'p0-a', 'p0-b', 'p10']);
+
+      let now = 1000;
+      const nowSpy = vi.spyOn(performance, 'now').mockImplementation(() => now);
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const loop2 = new GameLoop(vi.fn());
+        loop2.addHook('preTick', function slowHook() {
+          now += 5; // 5 ms > 2 ms budget
+        });
+        loop2.stepOnce(1 / 60);
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+        expect(warnSpy.mock.calls[0][0]).toMatch(/slowHook.*budget/);
+
+        // Within 5s throttle window -> suppressed
+        now += 100;
+        loop2.stepOnce(1 / 60);
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+
+        // Past 5s throttle window -> emits again
+        now += 5000;
+        loop2.stepOnce(1 / 60);
+        expect(warnSpy).toHaveBeenCalledTimes(2);
+      } finally {
+        nowSpy.mockRestore();
+        warnSpy.mockRestore();
+      }
+    });
   });
 });

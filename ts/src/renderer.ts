@@ -42,6 +42,8 @@ import {
 import { MAX_GPU_ENTITIES, WebGpuUnavailableError, type CameraViewport, type CanvasAlphaMode, type OutlineStyleOptions, type PostProcessingOptions, type RenderTargetHandle, type RenderTargetOptions } from './types';
 import type { EntityRenderState } from './render/entity-render-state';
 import { RenderTargetManager } from './render/render-target';
+import { MaterialRegistry, type MaterialDescriptor } from './render/material-registry';
+import { CustomPostProcessPass } from './render/passes/custom-post-pass';
 import { STAGING_STRIDE } from './protocol.generated';
 import pixelProbeShaderCode from './shaders/pixel-probe.wgsl?raw';
 
@@ -286,6 +288,13 @@ export interface Renderer {
   setViewports?(viewports: readonly CameraViewport[]): void;
   clearViewports?(): void;
   createRenderTarget?(width: number, height: number, opts?: RenderTargetOptions): RenderTargetHandle;
+  registerMaterial?(id: number, desc: MaterialDescriptor): void;
+  updateMaterialUniforms?(id: number, uniforms: Float32Array | readonly number[]): boolean;
+  unregisterMaterial?(id: number): boolean;
+  registerPrimitiveType?(typeId: number, wgslSource: string): void;
+  addPostProcessPass?(name: string, wgslSource: string, uniforms?: Float32Array | readonly number[]): void;
+  updatePostProcessUniforms?(name: string, uniforms: Float32Array | readonly number[]): boolean;
+  removePostProcessPass?(name: string): boolean;
   /**
    * Add a pass the caller owns (a plugin overlay). The renderer runs its
    * `setup()` once, carries it over every graph rebuild (outline/bloom
@@ -759,6 +768,10 @@ export async function createRenderer(
   let activeViewports: readonly CameraViewport[] | undefined;
   let activeMsaa: 1 | 4 = msaa === 4 ? 4 : 1;
   const renderTargetManager = new RenderTargetManager(device, textureManager);
+  const materialRegistry = new MaterialRegistry();
+  materialRegistry.configureSources(shaders.primitivePieces.prelude, shaders.primitivePieces.libraries[0] ?? '');
+  const customPrimitiveSources = new Map<number, string>();
+  const customPostPasses = new Map<string, CustomPostProcessPass>();
   const postProcessingConfig: Required<PostProcessingOptions> = {
     fxaa: true,
     tonemapping: 'none',
@@ -807,6 +820,25 @@ export async function createRenderer(
     lighting: () => [makeLightGroupsPass()],
   };
 
+  const syncForwardExtensions = (fwd: ForwardPass | null): void => {
+    if (!fwd) return;
+    fwd.configureCustomSources(shaders.primitivePieces.prelude, shaders.primitivePieces.libraries[0] ?? '');
+    const g3 = fwd.getGroup3Resources();
+    if (g3) {
+      materialRegistry.attachDevice(
+        device,
+        g3.bindGroupLayout3,
+        g3.defaultTextureView,
+        g3.materialSampler,
+        (handle) => textureManager.get2DView(handle),
+        (msg) => console.error(msg),
+      );
+    }
+    for (const [typeId, wgsl] of customPrimitiveSources) {
+      fwd.registerPrimitiveType(typeId, wgsl, (msg) => console.error(msg));
+    }
+  };
+
   const host = new RenderGraphHost({
     factories: graphFactories,
     setup: (pass) => pass.setup(device, resources),
@@ -819,6 +851,7 @@ export async function createRenderer(
       outlinePass = owned.find((p): p is OutlinePass => p instanceof OutlinePass) ?? null;
       bloomPass = owned.find((p): p is BloomPass => p instanceof BloomPass) ?? null;
       finalCompositePass = owned.find((p): p is FXAATonemapPass => p instanceof FXAATonemapPass) ?? null;
+      syncForwardExtensions(forwardPass);
       if (finalCompositePass) {
         finalCompositePass.configure(postProcessingConfig);
         finalCompositePass.setPreserveAlpha(resolvedAlphaMode === 'premultiplied');
@@ -828,6 +861,7 @@ export async function createRenderer(
       if (wanted?.outlineOptions && outlinePass) {
         outlinePass.outlineColor = wanted.outlineOptions.color;
         outlinePass.outlineWidth = wanted.outlineOptions.width;
+        outlinePass.styles = wanted.outlineOptions.styles;
       }
       if (wanted && bloomPass) bloomPass.configure(wanted.bloomConfig);
       // The graph object is new; re-attach the profiler and drop the history,
@@ -1050,6 +1084,62 @@ export async function createRenderer(
 
     createRenderTarget(width: number, height: number, opts?: RenderTargetOptions): RenderTargetHandle {
       return renderTargetManager.create(width, height, opts);
+    },
+
+    registerMaterial(id: number, desc: MaterialDescriptor): void {
+      forwardPass?.invalidateMaterialPipelines(id);
+      materialRegistry.register(id, desc);
+    },
+
+    updateMaterialUniforms(id: number, uniforms: Float32Array | readonly number[]): boolean {
+      return materialRegistry.updateUniforms(id, uniforms);
+    },
+
+    unregisterMaterial(id: number): boolean {
+      forwardPass?.invalidateMaterialPipelines(id);
+      return materialRegistry.unregister(id);
+    },
+
+    registerPrimitiveType(typeId: number, wgslSource: string): void {
+      if (!Number.isInteger(typeId) || typeId < 64 || typeId > 127) {
+        throw new RangeError(`Plugin primitive type must be an integer in 64..127, got ${String(typeId)}`);
+      }
+      customPrimitiveSources.set(typeId, wgslSource);
+      forwardPass?.registerPrimitiveType(typeId, wgslSource, (msg) => console.error(msg));
+    },
+
+    addPostProcessPass(name: string, wgslSource: string, uniforms?: Float32Array | readonly number[]): void {
+      const existing = customPostPasses.get(name);
+      if (existing) {
+        try { host.removeExternal(name); } catch {}
+        existing.destroy();
+        customPostPasses.delete(name);
+      }
+      const pass = new CustomPostProcessPass(name, wgslSource, uniforms);
+      customPostPasses.set(name, pass);
+      try {
+        host.addExternal(pass);
+      } catch (err) {
+        customPostPasses.delete(name);
+        pass.destroy();
+        throw err;
+      }
+    },
+
+    updatePostProcessUniforms(name: string, uniforms: Float32Array | readonly number[]): boolean {
+      const pass = customPostPasses.get(name);
+      if (!pass) return false;
+      pass.updateUniforms(uniforms);
+      return true;
+    },
+
+    removePostProcessPass(name: string): boolean {
+      const pass = customPostPasses.get(name);
+      if (!pass) return false;
+      customPostPasses.delete(name);
+      host.removeExternal(name);
+      pass.destroy();
+      return true;
     },
 
     addPass(pass: RenderPass): void {
@@ -1359,6 +1449,8 @@ export async function createRenderer(
         ...(activeEntityRenderState ? { entityRenderState: activeEntityRenderState } : {}),
         ...(activeClearColor ? { clearColor: activeClearColor } : {}),
         ...(activeViewports && activeViewports.length > 0 ? { viewports: activeViewports } : {}),
+        resolveMaterialBindGroup: (id, ext) => materialRegistry.getBindGroup(id, ext),
+        resolveMaterialModule: (id) => materialRegistry.getModule(id),
       };
       // Light layers: which layers share a light buffer and an SDF, this frame.
       if (host.mode.lighting) {
@@ -1526,6 +1618,12 @@ export async function createRenderer(
       debugProbe?.destroy();
       sortProbe?.destroy();
       gpuProfiler?.destroy();
+      for (const pass of customPostPasses.values()) {
+        try { host.removeExternal(pass.name); } catch {}
+        pass.destroy();
+      }
+      customPostPasses.clear();
+      materialRegistry.destroy();
       renderTargetManager.destroy();
       particleSystem.destroy();
       sceneHdrTexture.destroy();

@@ -39,10 +39,10 @@
 - [x] `scripts/preflight.sh` verde e commit `feat(c4): Camera 2.0 con rotazione, screenToWorld/worldToScreen, zoomAtPoint, prospettiva 2.5D e ResizeObserver`.
 
 ### `C4.5` — Estensibilità & Plugin System v3 (Mode A Parity — Decisione 4)
-- [ ] `MaterialRegistry`, `registerMaterial` / `updateMaterialUniforms` / `unregisterMaterial`, `registerPrimitiveType(64..127, wgsl)` e `addPostProcessPass` / `removePostProcessPass` con parità A/B/C.
-- [ ] Worker ESM `RenderPass`: aggiornamento `renderWorkerProtocol` (rimozione definitiva di `"set-debug-overlay"`), `ctx.rendering.registerWorkerPass` / `updateWorkerPass`, migrazione `bounds-visualizer.ts` e `physics-debug.ts`.
-- [ ] `PluginSystem v3`: `ctx.engine: Hyperion`, `EventBus<EventMap>` tipizzato, `PluginInputAPI`, priorità hook + warning budget 2 ms, auto-cleanup completo su `unuse()` + eviction storage su `'entity:released'`, teardown topologico inverso + `{ cascade: true }`, `HyperionConfig.plugins`, unificazione `EntityHandle.data()` con storage engine.
-- [ ] `scripts/preflight.sh` verde e commit `feat(c4): Plugin System v3 (Mode A parity), Bind Group 3, Material API e primitive 64..127`.
+- [x] `MaterialRegistry`, `registerMaterial` / `updateMaterialUniforms` / `unregisterMaterial`, `registerPrimitiveType(64..127, wgsl)` e `addPostProcessPass` / `removePostProcessPass` con parità A/B/C.
+- [x] Worker ESM `RenderPass`: aggiornamento `renderWorkerProtocol` (rimozione definitiva di `"set-debug-overlay"`), `ctx.rendering.registerWorkerPass` / `updateWorkerPass`, migrazione `bounds-visualizer.ts` e `physics-debug.ts`.
+- [x] `PluginSystem v3`: `ctx.engine: Hyperion`, `EventBus<EventMap>` tipizzato, `PluginInputAPI`, priorità hook + warning budget 2 ms, auto-cleanup completo su `unuse()` + eviction storage su `'entity:released'`, teardown topologico inverso + `{ cascade: true }`, `HyperionConfig.plugins`, unificazione `EntityHandle.data()` con storage engine.
+- [x] `scripts/preflight.sh` verde e commit `feat(c4): Plugin System v3 (Mode A parity), Bind Group 3, Material API e primitive 64..127`.
 
 ### `C4.6` — Suite Integrazione, Check GPU Live (`Apple Metal-3`), Docs, Merge & Push
 - [ ] `ts/src/c4-render-camera-plugins.test.ts` + 8 check GPU live in `ts/src/demo/c4-checks.ts` (integrati in `ts/src/demo/rendering-fx.ts`).

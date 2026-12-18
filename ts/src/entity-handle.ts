@@ -284,6 +284,8 @@ export interface EntityHierarchyHooks {
   readonly onSetAlphaMask?: (id: number, texHandle: number) => void;
   readonly onSetMaterial?: (id: number, materialId: number) => void;
   readonly onSetCustomPrimType?: (id: number, primType: number) => void;
+  readonly onDataGet?: (id: number, key: string) => unknown;
+  readonly onDataSet?: (id: number, key: string, value: unknown) => void;
 }
 
 /** Readback context wired by {@link Hyperion} so handles can inspect O(1) slots, scene graph links, and live GPU render state. */
@@ -1652,10 +1654,17 @@ export class EntityHandle implements Disposable {
   data(key: string, value?: unknown): unknown | this {
     this.check();
     if (arguments.length === 1) {
+      if (this._hierarchyHooks?.onDataGet) {
+        return this._hierarchyHooks.onDataGet(this._id, key);
+      }
       return this._data?.get(key);
     }
-    if (!this._data) this._data = new Map();
-    this._data.set(key, value);
+    if (this._hierarchyHooks?.onDataSet) {
+      this._hierarchyHooks.onDataSet(this._id, key, value);
+    } else {
+      if (!this._data) this._data = new Map();
+      this._data.set(key, value);
+    }
     return this;
   }
 
