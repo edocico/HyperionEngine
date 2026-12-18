@@ -61,6 +61,7 @@ import { PhysicsAPI } from './physics-api';
 import { LightingAPI } from './lighting-api';
 import { TIER_SIZES } from './texture-manager';
 import { textureLayerCounts } from './render/frame-inputs';
+import { EntityRenderState } from './render/entity-render-state';
 
 const NO_DEBUG_PROBE = 'The debug probe needs the main-thread renderer of a dev build (not headless)';
 const PROBE_PAUSED = 'The engine is paused: the debug probe reads the next rendered frame';
@@ -118,6 +119,7 @@ export class Hyperion implements Disposable {
   private readonly pluginRegistry: PluginRegistry;
   private readonly inputManager: InputManager;
   private readonly immediateState: ImmediateState;
+  private readonly entityRenderState: EntityRenderState;
   private readonly audioManager: AudioManager;
   private readonly eventBus: EventBus;
   private readonly physicsApi: PhysicsAPI;
@@ -148,6 +150,7 @@ export class Hyperion implements Disposable {
   private viewportHeight = 0;
   private lastCameraVersion = -1;
   private lastImmediateVersion = -1;
+  private lastEntityRenderStateVersion = -1;
   private lastRejectedCommands = 0;
   private lastDroppedCommandBytes = 0;
   private _timeScale: number;
@@ -183,11 +186,26 @@ export class Hyperion implements Disposable {
     this.cameraApi = new CameraAPI(this.camera);
     this.leakDetector = new LeakDetector();
     this.immediateState = new ImmediateState();
+    this.entityRenderState = new EntityRenderState();
+    renderer?.setEntityRenderState?.(this.entityRenderState);
     this.rawApi = new RawAPI(bridge.commandBuffer, {
       allocate: () => this.allocateRawId(),
       release: (id) => this.releaseRawId(id),
       releaseRecursive: (id) => this.releaseRawSubtree(id),
       onSetParent: (id, parentId) => this.recordParentLink(id, parentId),
+      onSetBlendMode: (id, mode) => this.entityRenderState.setBlendMode(id, mode),
+      onSetAlphaTest: (id, threshold) => this.entityRenderState.setAlphaTest(id, threshold),
+      onSetClipRect: (id, rect) => {
+        if (rect === null) this.entityRenderState.clearClipRect(id);
+        else this.entityRenderState.setClipRect(id, rect);
+      },
+      onSetStencil: (id, cfg) => {
+        if (cfg === null) this.entityRenderState.clearStencil(id);
+        else this.entityRenderState.setStencil(id, cfg);
+      },
+      onSetAlphaMask: (id, tex) => this.entityRenderState.setAlphaMask(id, tex),
+      onSetMaterial: (id, matId) => this.entityRenderState.setMaterial(id, matId),
+      onSetCustomPrimType: (id, pt) => this.entityRenderState.setCustomPrimType(id, pt),
       immediateState: this.immediateState,
       isLive: (id) => this.ids.isLive(id),
     });
@@ -790,10 +808,7 @@ export class Hyperion implements Disposable {
     this.bridge.commandBuffer.spawnEntity(id, is2D);
     this.entityCount++;
 
-    const hierarchyHooks: EntityHierarchyHooks = {
-      onSetParent: (cid, pid) => this.recordParentLink(cid, pid),
-      onDestroyRecursive: (h) => this.releaseSubtree(h),
-    };
+    const hierarchyHooks = this.entityHooks();
     const handle = new EntityHandle(
       id,
       this.bridge.commandBuffer,
@@ -844,10 +859,7 @@ export class Hyperion implements Disposable {
     if (this.ids.ownerOf(id) !== 'handle') return null;
     const existing = this.handlesById.get(id);
     if (existing && existing.alive) return existing;
-    const hierarchyHooks: EntityHierarchyHooks = {
-      onSetParent: (cid, pid) => this.recordParentLink(cid, pid),
-      onDestroyRecursive: (h) => this.releaseSubtree(h),
-    };
+    const hierarchyHooks = this.entityHooks();
     const handle = new EntityHandle(
       id,
       this.bridge.commandBuffer,
@@ -860,6 +872,26 @@ export class Hyperion implements Disposable {
     this.handlesById.set(id, handle);
     this.leakDetector.register(handle, id);
     return handle;
+  }
+
+  private entityHooks(): EntityHierarchyHooks {
+    return {
+      onSetParent: (cid, pid) => this.recordParentLink(cid, pid),
+      onDestroyRecursive: (h) => this.releaseSubtree(h),
+      onSetBlendMode: (id, mode) => this.entityRenderState.setBlendMode(id, mode),
+      onSetAlphaTest: (id, threshold) => this.entityRenderState.setAlphaTest(id, threshold),
+      onSetClipRect: (id, rect) => {
+        if (rect === null) this.entityRenderState.clearClipRect(id);
+        else this.entityRenderState.setClipRect(id, rect);
+      },
+      onSetStencil: (id, cfg) => {
+        if (cfg === null) this.entityRenderState.clearStencil(id);
+        else this.entityRenderState.setStencil(id, cfg);
+      },
+      onSetAlphaMask: (id, tex) => this.entityRenderState.setAlphaMask(id, tex),
+      onSetMaterial: (id, matId) => this.entityRenderState.setMaterial(id, matId),
+      onSetCustomPrimType: (id, pt) => this.entityRenderState.setCustomPrimType(id, pt),
+    };
   }
 
   private createReadbackContext(): EntityReadbackContext {
@@ -897,7 +929,10 @@ export class Hyperion implements Disposable {
       if (siblings && siblings.size === 0) this.childrenOf.delete(prev);
       this.parentOf.delete(childId);
     }
-    if (parentId === 0xFFFFFFFF || parentId === childId) return;
+    if (parentId === 0xFFFFFFFF || parentId === childId) {
+      this.entityRenderState.setParent(childId, 0xFFFFFFFF);
+      return;
+    }
     // Reject cycles on TS side so subtree traversal never loops.
     let cur: number | undefined = parentId;
     while (cur !== undefined) {
@@ -905,6 +940,7 @@ export class Hyperion implements Disposable {
       cur = this.parentOf.get(cur);
     }
     this.parentOf.set(childId, parentId);
+    this.entityRenderState.setParent(childId, parentId);
     let children = this.childrenOf.get(parentId);
     if (!children) {
       children = new Set();
@@ -918,7 +954,10 @@ export class Hyperion implements Disposable {
     const children = this.childrenOf.get(id);
     if (children) {
       for (const cid of children) {
-        if (this.parentOf.get(cid) === id) this.parentOf.delete(cid);
+        if (this.parentOf.get(cid) === id) {
+          this.parentOf.delete(cid);
+          this.entityRenderState.setParent(cid, 0xFFFFFFFF);
+        }
       }
       this.childrenOf.delete(id);
     }
@@ -956,6 +995,7 @@ export class Hyperion implements Disposable {
     this.parentOf.clear();
     this.childrenOf.clear();
     this.pendingRecursiveDespawns.clear();
+    this.entityRenderState.clear();
     this.slotCache.clear();
     this.slotCacheGen = -1;
     this.slotCacheIdsRef = null;
@@ -1059,6 +1099,7 @@ export class Hyperion implements Disposable {
    */
   private forgetId(id: number): void {
     this.immediateState.forgetEntity(id);
+    this.entityRenderState.deleteEntity(id);
     this.selection?.deselect(id);
     this.renderer?.particleSystem.forgetEntity(id);
     this.bridge.forgetParticleEntity?.(id);
@@ -1873,6 +1914,10 @@ export class Hyperion implements Disposable {
     if (this.bridge.setImmediateOverrides && this.immediateState.version !== this.lastImmediateVersion) {
       this.lastImmediateVersion = this.immediateState.version;
       this.bridge.setImmediateOverrides(this.immediateState.entries());
+    }
+    if (this.bridge.syncEntityRenderState && this.entityRenderState.version !== this.lastEntityRenderStateVersion) {
+      this.lastEntityRenderStateVersion = this.entityRenderState.version;
+      this.bridge.syncEntityRenderState(this.entityRenderState.exportSnapshot());
     }
     if (this.lightingApi._needsRebuild) {
       const quality = this.lightingApi.quality;

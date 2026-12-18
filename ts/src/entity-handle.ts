@@ -1,7 +1,8 @@
 import type { BackpressuredProducer } from './backpressure';
 import type { ImmediateState } from './immediate-state';
 import type { GPURenderState } from './worker-bridge';
-import type { TextureHandle } from './types';
+import type { TextureHandle, BlendModeName, ClipRect, StencilConfig } from './types';
+import { BLEND_MODE_IDS } from './types';
 import type { JointHandle, CharacterControllerConfig } from './physics-api';
 import { packRgb24 } from './prim-params-schema';
 import { gridFrameUv, type UvRect } from './sprite-atlas';
@@ -276,6 +277,13 @@ const DEFAULT_LIGHT_CONE: readonly [number, number, number] = [-1, -1, 1];
 export interface EntityHierarchyHooks {
   readonly onSetParent?: (id: number, parentId: number) => void;
   readonly onDestroyRecursive?: (rootHandle: EntityHandle) => void;
+  readonly onSetBlendMode?: (id: number, mode: BlendModeName | number) => void;
+  readonly onSetAlphaTest?: (id: number, threshold: number) => void;
+  readonly onSetClipRect?: (id: number, rect: ClipRect | null) => void;
+  readonly onSetStencil?: (id: number, config: StencilConfig | null) => void;
+  readonly onSetAlphaMask?: (id: number, texHandle: number) => void;
+  readonly onSetMaterial?: (id: number, materialId: number) => void;
+  readonly onSetCustomPrimType?: (id: number, primType: number) => void;
 }
 
 /** Readback context wired by {@link Hyperion} so handles can inspect O(1) slots, scene graph links, and live GPU render state. */
@@ -882,6 +890,85 @@ export class EntityHandle implements Disposable {
     this._primType = value;
     this._primWriteTick = this.writeTick();
     this._producer!.setRenderPrimitive(this._id, value);
+    this._hierarchyHooks?.onSetCustomPrimType?.(this._id, value);
+    return this;
+  }
+
+  /** Set per-entity blend mode in linear premultiplied HDR space (C4.1). Returns `this`. */
+  blendMode(mode: BlendModeName): this {
+    this.check();
+    const modeId = BLEND_MODE_IDS[mode] ?? 0;
+    if (modeId !== 0) {
+      this._transparentVal = true;
+      this._transWriteTick = this.writeTick();
+    }
+    this._producer!.setBlendMode(this._id, modeId);
+    this._hierarchyHooks?.onSetBlendMode?.(this._id, modeId);
+    return this;
+  }
+
+  /** Set opaque alpha-cutout threshold in `(0, 1]` (or `0` to disable, C4.1). Returns `this`. */
+  alphaTest(threshold: number): this {
+    this.check();
+    this._producer!.setAlphaTest(this._id, threshold);
+    this._hierarchyHooks?.onSetAlphaTest?.(this._id, threshold);
+    return this;
+  }
+
+  /** Set hierarchical canvas-space scissor rectangle in pixels (C4.1). Returns `this`. */
+  clipRect(rect: ClipRect): this {
+    this.check();
+    this._hierarchyHooks?.onSetClipRect?.(this._id, rect);
+    return this;
+  }
+
+  /** Remove per-entity scissor rectangle (C4.1). Returns `this`. */
+  clearClipRect(): this {
+    this.check();
+    this._hierarchyHooks?.onSetClipRect?.(this._id, null);
+    return this;
+  }
+
+  /** Configure entity as a depth-stencil mask writer with reference value `ref` (C4.1). Returns `this`. */
+  stencilMask(ref: number, opts?: { writeColor?: boolean }): this {
+    this.check();
+    this._hierarchyHooks?.onSetStencil?.(this._id, {
+      mode: 'write',
+      ref,
+      writeColor: opts?.writeColor ?? false,
+    });
+    return this;
+  }
+
+  /** Configure entity to draw only where stencil passes `'equal'` or `'not-equal'` against `ref` (C4.1). Returns `this`. */
+  stencilTest(mode: 'equal' | 'not-equal', ref: number): this {
+    this.check();
+    this._hierarchyHooks?.onSetStencil?.(this._id, {
+      mode,
+      ref,
+      writeColor: true,
+    });
+    return this;
+  }
+
+  /** Clear depth-stencil override on this entity (C4.1). Returns `this`. */
+  clearStencil(): this {
+    this.check();
+    this._hierarchyHooks?.onSetStencil?.(this._id, null);
+    return this;
+  }
+
+  /** Sample a second texture's alpha channel as an opacity mask (`0` to clear, C4.1). Returns `this`. */
+  alphaMask(texHandle: TextureHandle | 0): this {
+    this.check();
+    this._hierarchyHooks?.onSetAlphaMask?.(this._id, texHandle);
+    return this;
+  }
+
+  /** Bind a registered declarative material ID (`0` for default material, C4.1/C4.5). Returns `this`. */
+  material(materialId: number): this {
+    this.check();
+    this._hierarchyHooks?.onSetMaterial?.(this._id, materialId);
     return this;
   }
 

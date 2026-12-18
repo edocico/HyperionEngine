@@ -611,7 +611,7 @@ mod tests {
 
     #[test]
     fn reset_forces_and_add_torque_protocol_entries_match_wire_contract() {
-        assert_eq!(MAX_COMMAND_TYPE, 132);
+        assert_eq!(MAX_COMMAND_TYPE, 134);
         assert_eq!(CommandType::from_u8(60), Some(CommandType::ResetForces));
         assert_eq!(CommandType::ResetForces.payload_size(), 0);
         assert_eq!(CommandType::ResetForces.message_size(), 8);
@@ -647,6 +647,14 @@ mod tests {
         assert_eq!(CommandType::from_u8(131), Some(CommandType::UnparentKeepWorld));
         assert_eq!(CommandType::UnparentKeepWorld.payload_size(), 0);
         assert_eq!(CommandType::UnparentKeepWorld.message_size(), 8);
+
+        assert_eq!(CommandType::from_u8(132), Some(CommandType::SetBlendMode));
+        assert_eq!(CommandType::SetBlendMode.payload_size(), 1);
+        assert_eq!(CommandType::SetBlendMode.message_size(), 12);
+
+        assert_eq!(CommandType::from_u8(133), Some(CommandType::SetAlphaTest));
+        assert_eq!(CommandType::SetAlphaTest.payload_size(), 4);
+        assert_eq!(CommandType::SetAlphaTest.message_size(), 12);
         assert!(!CommandType::SetActive.is_physics_only());
         assert!(!CommandType::SetActive.is_engine_level());
     }

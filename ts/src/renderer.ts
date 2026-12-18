@@ -40,6 +40,7 @@ import {
   persistentWarning, untexturedSpriteKeys, untexturedSpriteMessage, UNTEXTURED_SPRITE_MS, textureLayerCounts,
 } from './render/frame-inputs';
 import { MAX_GPU_ENTITIES, WebGpuUnavailableError, type PostProcessingOptions } from './types';
+import type { EntityRenderState } from './render/entity-render-state';
 import { STAGING_STRIDE } from './protocol.generated';
 import pixelProbeShaderCode from './shaders/pixel-probe.wgsl?raw';
 
@@ -278,6 +279,7 @@ export interface Renderer {
   readonly particleSystem: ParticleSystem;
   readonly graph: RenderGraph;
   readonly device: GPUDevice;
+  setEntityRenderState?(state: EntityRenderState): void;
   /**
    * Add a pass the caller owns (a plugin overlay). The renderer runs its
    * `setup()` once, carries it over every graph rebuild (outline/bloom
@@ -727,6 +729,7 @@ export async function createRenderer(
   let warnedMissingSortInputs = false;
   let warnedOverCapacity = false;
   let warnedShortEntityIds = false;
+  let activeEntityRenderState: EntityRenderState | undefined;
 
   // --- 8c. RenderGraph ---
   // RenderGraphHost owns the graph: a new one goes live only once the GPU has
@@ -995,6 +998,10 @@ export async function createRenderer(
 
     get graph() { return host.graph; },
     get device() { return device; },
+
+    setEntityRenderState(state: EntityRenderState): void {
+      activeEntityRenderState = state;
+    },
 
     addPass(pass: RenderPass): void {
       if (pass instanceof LineBatchPass) {
@@ -1287,6 +1294,7 @@ export async function createRenderer(
         lightSlots: state.lightSlots,
         occluderSlots: state.occluderSlots,
         receiverSlots: state.receiverSlots,
+        ...(activeEntityRenderState ? { entityRenderState: activeEntityRenderState } : {}),
       };
       // Light layers: which layers share a light buffer and an SDF, this frame.
       if (host.mode.lighting) {

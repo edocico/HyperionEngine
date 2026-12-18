@@ -63,7 +63,7 @@ ONDATA 5 (Ecosistema & Kit)      C12 Prefab/Scene/Assets ──▶ C13 Game Kit 
 | **C1** | 1 | Multi-Instance Pulito, Protocollo v2 & Trasporto Zero-Alloc | Rimozione statici pass, C-ABI handle, Ring v2 8 B + 2 MB, zero-alloc producer/parser, `ImmediateState` 2.0 | `[x]` Completato (`master @ ffd75ac`) | `C0` |
 | **C2** | 1 | Loop, Interpolazione >60 Hz, ECS Readback & Lifecycle Produzione | Interpolazione, `timeScale`, on-demand render, `spawn` `'2d'` default, `clear()`, cascade despawn, `RawAPI` parità | `[x]` Completato (`feat/c2-loop-interpolation-ecs-readback`) | `C1` |
 | **C3** | 2 | Texture Model 3.0, Color Pipeline sRGB/Lineare & KTX2/Basis | Pipeline sRGB↔lineare, premultiplied alpha, Binding Arrays + Standalone, wrap/aniso, texture dinamiche, KTX2 worker pool | `[x]` Completato (`feat/c3-texture-model-3-color-ktx2`) | `C1` |
-| **C4** | 2 | Blend Modes, Clipping/Masking, RTT, Camera 2.0 & Plugin Mode A | Blend modes, alpha cutout, scissor/stencil, RTT, transparent canvas, MSAA, Bind Group 3, plugin grafici Mode A | `[ ]` Da iniziare | `C2`, `C3` |
+| **C4** | 2 | Blend Modes, Clipping/Masking, RTT, Camera 2.0 & Plugin Mode A | Blend modes, alpha cutout, scissor/stencil, RTT, transparent canvas, MSAA, Bind Group 3, plugin grafici Mode A | `[/]` In corso (`feat/c4-blend-clip-rtt-camera-plugins`) | `C2`, `C3` |
 | **C5** | 2 | Primitive Vettoriali 2D, Testo MSDF 2.0, Lighting 2.0 & Particelle 2.0 | RoundedRect/9-slice/SVG/Line2/Gradient2/BoxShadow2/Mesh, MSDF completo+runtime glyphs, Normal+GI, Particelle RenderGraph | `[ ]` Da iniziare | `C3`, `C4` |
 | **C6** | 3 | Fisica 2D 2.0 (Rapier2D Completo, Performance & `physics-lite`) | Fix O(N²)/O(D×J), LockedAxes/SetVel/Multi-collider/Convex/Polyline/One-Way/CastShape/Dettagli eventi, `physics: 'lite'` | `[ ]` Da iniziare | `C1`, `C2` |
 | **C7** | 3 | Input 2.0 & Picking/Interaction 2.0 | Edge triggers, multi-touch, Gamepad, IME, Action Mapping, `SpatialGrid` cablato, picking analitico + Color-ID, `queryRect` | `[ ]` Da iniziare | `C0`, `C4` |
@@ -129,7 +129,7 @@ ONDATA 5 (Ecosistema & Kit)      C12 Prefab/Scene/Assets ──▶ C13 Game Kit 
 ---
 
 ### `C4` — Blend Modes, Clipping/Masking, RTT, Camera 2.0, Post-FX & Plugin Mode A *(Ondata 2)*
-- [ ] **Stato:** Da iniziare
+- [/] **Stato:** In corso (`feat/c4-blend-clip-rtt-camera-plugins`) — piano esecutivo in [`docs/plans/2026-12-18-c4-blend-clip-rtt-camera-plugins-plan.md`](2026-12-18-c4-blend-clip-rtt-camera-plugins-plan.md)
 - **Prerequisiti:** `C2`, `C3`.
 - **Ambito (include Decisione 4):**
   - *Blend, Cutout & Clipping:* **blend modes per entità** (`normal`, `additive`, `multiply`, `screen`, `erase`), **alpha cutout (`alphaTest`)** sul ramo opaco (evita i 22 compute pass del radix sort), **scissor rect gerarchici + depth-stencil (`depth24plus-stencil8`) + alpha mask**.

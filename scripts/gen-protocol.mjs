@@ -179,6 +179,14 @@ export function validateSchema(schema) {
   bitRangeSet(renderMeta.lightBlendShift, renderMeta.lightBlendBits, 'renderMeta.lightBlend', metaBits);
   bitRangeSet(renderMeta.lightMaskShift, renderMeta.lightMaskBits, 'renderMeta.lightMask', metaBits);
 
+  // Non-Light2D entity blend/cutout bits share bits 11..14 cleanly with Light2D fields.
+  const entityMetaBits = new Map();
+  bitRangeSet(0, renderMeta.primTypeBits, 'renderMeta.primType', entityMetaBits);
+  bitRangeSet(renderMeta.hiddenBit, 1, 'renderMeta.hidden', entityMetaBits);
+  bitRangeSet(renderMeta.transparentBit, 1, 'renderMeta.transparent', entityMetaBits);
+  bitRangeSet(renderMeta.entityBlendShift, renderMeta.entityBlendBits, 'renderMeta.entityBlend', entityMetaBits);
+  bitRangeSet(renderMeta.alphaCutoutBit, 1, 'renderMeta.alphaCutout', entityMetaBits);
+
   // textureHandle bit layout disjointness check
   const texBits = new Map();
   bitRangeSet(textureHandle.layerShift, textureHandle.layerBits, 'textureHandle.layer', texBits);
@@ -332,6 +340,8 @@ export function renderRustProtocol(schema) {
     '',
     `pub const NUM_PRIM_TYPES: u8 = ${primitives.types.length};`,
     `pub const DRAWABLE_PRIM_TYPES: u8 = ${primitives.drawablePrimTypes ?? primitives.types.length};`,
+    `pub const PLUGIN_PRIM_TYPE_MIN: u8 = ${primitives.pluginPrimTypeMin ?? 64};`,
+    `pub const PLUGIN_PRIM_TYPE_MAX: u8 = ${primitives.pluginPrimTypeMax ?? 127};`,
     ...primitives.types.map((p) => `pub const PRIM_TYPE_${p.constName}: u8 = ${p.id};`),
     '',
     `pub const RENDER_META_PRIM_TYPE_MASK: u32 = ${rustHex32(primTypeMask)};`,
@@ -342,6 +352,9 @@ export function renderRustProtocol(schema) {
     `pub const RENDER_META_TRANSPARENT_BIT: u32 = 1 << ${renderMeta.transparentBit};`,
     `pub const RENDER_META_CASTS_SHADOW_BIT: u32 = 1 << ${renderMeta.castsShadowBit};`,
     `pub const RENDER_META_RECEIVES_LIGHT_BIT: u32 = 1 << ${renderMeta.receivesLightBit};`,
+    `pub const RENDER_META_ENTITY_BLEND_SHIFT: u32 = ${renderMeta.entityBlendShift};`,
+    `pub const RENDER_META_ENTITY_BLEND_MASK: u32 = 0b${maskOf(renderMeta.entityBlendBits).toString(2)};`,
+    `pub const RENDER_META_ALPHA_CUTOUT_BIT: u32 = 1 << ${renderMeta.alphaCutoutBit};`,
     `pub const RENDER_META_LIGHT_TYPE_SHIFT: u32 = ${renderMeta.lightTypeShift};`,
     `pub const RENDER_META_LIGHT_TYPE_MASK: u32 = 0b${lightTypeMask.toString(2)};`,
     `pub const RENDER_META_LIGHT_BLEND_SHIFT: u32 = ${renderMeta.lightBlendShift};`,
@@ -377,6 +390,22 @@ export function renderRustProtocol(schema) {
     '    pub const fn from_u8(v: u8) -> Option<Self> {',
     '        match v {',
     ...renderMeta.lightBlendModes.map((bm) => `            ${bm.id} => Some(Self::${bm.name}),`),
+    '            _ => None,',
+    '        }',
+    '    }',
+    '}',
+    '',
+    '/// Per-entity blend mode stored in `renderMeta` bits 11-13 on non-Light2D entities.',
+    '#[derive(Debug, Clone, Copy, PartialEq, Eq)]',
+    '#[repr(u8)]',
+    'pub enum EntityBlendMode {',
+    ...(renderMeta.entityBlendModes ?? []).map((bm) => `    ${bm.name} = ${bm.id},`),
+    '}',
+    '',
+    'impl EntityBlendMode {',
+    '    pub const fn from_u8(v: u8) -> Option<Self> {',
+    '        match v {',
+    ...(renderMeta.entityBlendModes ?? []).map((bm) => `            ${bm.id} => Some(Self::${bm.name}),`),
     '            _ => None,',
     '        }',
     '    }',
@@ -503,6 +532,8 @@ export function renderTsProtocol(schema) {
     '',
     `export const NUM_PRIM_TYPES = ${numPrimTypes};`,
     `export const DRAWABLE_PRIM_TYPES = ${drawablePrimTypes};`,
+    `export const PLUGIN_PRIM_TYPE_MIN = ${primitives.pluginPrimTypeMin ?? 64};`,
+    `export const PLUGIN_PRIM_TYPE_MAX = ${primitives.pluginPrimTypeMax ?? 127};`,
     `export const BUCKETS_PER_TYPE = ${bucketsPerType};`,
     `export const OPAQUE_DRAW_BUCKETS = ${opaqueBuckets};`,
     `export const TOTAL_DRAW_BUCKETS = ${totalBuckets};`,
@@ -519,6 +550,9 @@ export function renderTsProtocol(schema) {
     `export const RENDER_META_TRANSPARENT_BIT = 1 << ${renderMeta.transparentBit};`,
     `export const RENDER_META_CASTS_SHADOW_BIT = 1 << ${renderMeta.castsShadowBit};`,
     `export const RENDER_META_RECEIVES_LIGHT_BIT = 1 << ${renderMeta.receivesLightBit};`,
+    `export const RENDER_META_ENTITY_BLEND_SHIFT = ${renderMeta.entityBlendShift};`,
+    `export const RENDER_META_ENTITY_BLEND_MASK = ${maskOf(renderMeta.entityBlendBits)};`,
+    `export const RENDER_META_ALPHA_CUTOUT_BIT = 1 << ${renderMeta.alphaCutoutBit};`,
     `export const RENDER_META_LIGHT_TYPE_SHIFT = ${renderMeta.lightTypeShift};`,
     `export const RENDER_META_LIGHT_TYPE_MASK = ${lightTypeMask};`,
     `export const RENDER_META_LIGHT_BLEND_SHIFT = ${renderMeta.lightBlendShift};`,
@@ -527,6 +561,10 @@ export function renderTsProtocol(schema) {
     `export const RENDER_META_LIGHT_MASK_MASK = 0x${lightMaskMask.toString(16).toUpperCase()};`,
     `export const LIGHT_FLAGS_MASK = ${hex32(lightFlagsMask)};`,
     '',
+    `export type EntityBlendMode = ${(renderMeta.entityBlendModes ?? []).map((bm) => `'${bm.key}'`).join(' | ')};`,
+    'export const ENTITY_BLEND_IDS: Record<EntityBlendMode, number> = {',
+    ...(renderMeta.entityBlendModes ?? []).map((bm) => `  ${bm.key}: ${bm.id},`),
+    '};',
     `export type LightType = ${renderMeta.lightTypes.map((lt) => `'${lt.key}'`).join(' | ')};`,
     `export type LightBlendMode = ${renderMeta.lightBlendModes.map((bm) => `'${bm.key}'`).join(' | ')};`,
     '',
@@ -727,6 +765,7 @@ export function renderWgslSection(section, schema) {
         `const TRANSPARENT_BIT: u32 = 1u << ${renderMeta.transparentBit}u;`,
         `const CASTS_SHADOW_BIT: u32 = 1u << ${renderMeta.castsShadowBit}u;`,
         `const RECEIVES_LIGHT_BIT: u32 = 1u << ${renderMeta.receivesLightBit}u;`,
+        `const ALPHA_CUTOUT_BIT: u32 = 1u << ${renderMeta.alphaCutoutBit}u;`,
         `const LIGHT_MASK_SHIFT: u32 = ${renderMeta.lightMaskShift}u;`,
         `const LIGHT_MASK_MASK: u32 = ${lightMaskMask};`,
         `const TEX_OVERFLOW_SHIFT: u32 = ${textureHandle.overflowBit}u;`,

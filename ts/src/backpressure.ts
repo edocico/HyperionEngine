@@ -1121,6 +1121,16 @@ export class BackpressuredProducer {
     return this.writeCommand(CommandType.UnparentKeepWorld, entityId);
   }
 
+  setBlendMode(entityId: number, mode: number): boolean {
+    this._u8_1[0] = mode & 0xFF;
+    return this.writeCommand(CommandType.SetBlendMode, entityId, this._u8_1);
+  }
+
+  setAlphaTest(entityId: number, threshold: number): boolean {
+    this._f32_1[0] = threshold;
+    return this.writeCommand(CommandType.SetAlphaTest, entityId, this._f32_1);
+  }
+
   // ── Physics: body ──
 
   createRigidBody(entityId: number, bodyType: number): boolean {

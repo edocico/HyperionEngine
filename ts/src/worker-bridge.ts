@@ -19,6 +19,7 @@ import type {
 } from "./types";
 import { FIXED_TIMESTEP, MAX_GPU_ENTITIES, RING_DEFAULT_CAPACITY, STAGING_STRIDE, type DirectWasmEngine } from "./protocol.generated";
 import { RenderStateShadow } from "./render-state-shadow";
+import type { SyncedEntityRenderStateSnapshot } from "./render/entity-render-state";
 import { RemoteTextureMirror } from "./remote-texture-mirror";
 import {
   resolveWorkerAssetUrl,
@@ -214,6 +215,7 @@ export interface EngineBridge {
   setImmediateOverrides?(
     entries: ReadonlyArray<ImmediateOverrideRecord | readonly [number, number, number, number | null]>,
   ): void;
+  syncEntityRenderState?(snapshot: SyncedEntityRenderStateSnapshot): void;
   loadTexture?(url: string, tierOrOpts?: number | LoadTextureOptions): Promise<TextureHandle>;
   unloadTexture?(handle: TextureHandle): boolean;
   getTextureInfo?(handle: TextureHandle): TextureInfo | null;
@@ -1758,6 +1760,9 @@ export function createFullIsolationBridge(
         enabled,
         ...(maxItems !== undefined ? { maxItems } : {}),
       });
+    },
+    syncEntityRenderState(snapshot: SyncedEntityRenderStateSnapshot) {
+      renderWorker.postMessage({ type: "sync-entity-render-state", snapshot });
     },
   };
 

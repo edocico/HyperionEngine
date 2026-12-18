@@ -61,7 +61,7 @@ fn msdf_shade(in: VertexOutput) -> vec4f {
 }
 
 fn msdf_fs(in: VertexOutput) -> vec4f {
-    return msdf_shade(in);
+    return applyEntityCutoutAndMask(in, msdf_shade(in));
 }
 
 // A seed wherever the glyph is at least half covered.

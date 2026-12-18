@@ -5,6 +5,8 @@ import { H_DRAW } from './transparent-sort-constants';
 import { SCENE_HDR_FORMAT } from '../formats';
 import { SCENE_CLEAR_LINEAR } from '../../color';
 import { TextureTierBinding, primitiveGroup0LayoutEntries, textureTierLayoutEntries } from '../primitive-bindings';
+import { packEntityExtBuffer, type DrawRun } from '../entity-render-state';
+import type { StencilMode } from '../../types';
 
 /**
  * Size of `LightingUniform` (prelude.wgsl): enabled, the layer→group table
@@ -13,6 +15,50 @@ import { TextureTierBinding, primitiveGroup0LayoutEntries, textureTierLayoutEntr
  * creation, inside the probe's error scope, not at draw time.
  */
 const LIGHTING_UNIFORM_BYTES = 16;
+const MATERIAL_UNIFORM_BYTES = 64;
+const INITIAL_EXT_ENTITIES = 64;
+
+function blendStateForMode(blendMode: number): GPUBlendState {
+  switch (blendMode) {
+    case 1: // additive
+      return {
+        color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+        alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+      };
+    case 2: // multiply (premultiplied backdrop multiply)
+      return {
+        color: { srcFactor: 'dst', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+        alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+      };
+    case 3: // screen
+      return {
+        color: { srcFactor: 'one', dstFactor: 'one-minus-src', operation: 'add' },
+        alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+      };
+    case 4: // erase
+      return {
+        color: { srcFactor: 'zero', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+        alpha: { srcFactor: 'zero', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+      };
+    default: // normal (source-over premultiplied)
+      return {
+        color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+        alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+      };
+  }
+}
+
+function stencilFaceState(mode: StencilMode): GPUStencilFaceState {
+  if (mode === 'write') {
+    return { compare: 'always', failOp: 'keep', depthFailOp: 'keep', passOp: 'replace' };
+  }
+  return {
+    compare: mode === 'equal' ? 'equal' : 'not-equal',
+    failOp: 'keep',
+    depthFailOp: 'keep',
+    passOp: 'keep',
+  };
+}
 
 /**
  * Forward rendering pass to the scene-hdr intermediate texture. Opaque entities
@@ -79,11 +125,16 @@ export class ForwardPass implements RenderPass {
   readonly lit: boolean;
 
   private opaquePipelines = new Map<number, GPURenderPipeline>();
+  private shaderModules = new Map<number, GPUShaderModule>();
+  private uberModule: GPUShaderModule | null = null;
+  private specialPipelines = new Map<string, GPURenderPipeline>();
+  private pipelineLayout: GPUPipelineLayout | null = null;
   /** ONE pipeline for every transparent primitive (UBER_SOURCE), transparent descriptor: the uber draw. */
   private uberPipeline: GPURenderPipeline | null = null;
   private bindGroup0: GPUBindGroup | null = null;
   /** `bindGroup0` with binding 2 = `transparent-order`: the uber draw's instance i is the i-th slot back to front. */
   private bindGroup0Sorted: GPUBindGroup | null = null;
+  private bindGroup0Special: GPUBindGroup | null = null;
   private bindGroupLayout0: GPUBindGroupLayout | null = null;
   private transformBuffer: GPUBuffer | null = null;
   private texIndexBuffer: GPUBuffer | null = null;
@@ -113,6 +164,20 @@ export class ForwardPass implements RenderPass {
   private readonly lightingData = new Uint32Array(4);
   private placeholderTexture: GPUTexture | null = null;
   private placeholderView: GPUTextureView | null = null;
+  private bindGroupLayout3: GPUBindGroupLayout | null = null;
+  private defaultBindGroup3: GPUBindGroup | null = null;
+  private defaultMaterialBuffer: GPUBuffer | null = null;
+  private defaultMaterialTexture: GPUTexture | null = null;
+  private defaultMaterialView: GPUTextureView | null = null;
+  private materialSampler: GPUSampler | null = null;
+  private entityExtBuffer: GPUBuffer | null = null;
+  private entityExtCapacity = 0;
+  private extScratchF32 = new Float32Array(INITIAL_EXT_ENTITIES * 4);
+  private extScratchU32 = new Uint32Array(this.extScratchF32.buffer);
+  private extWasNonZero = false;
+  private specialIndicesBuffer: GPUBuffer | null = null;
+  private specialIndicesCapacity = 0;
+  private specialOrderScratch = new Uint32Array(INITIAL_EXT_ENTITIES);
   private readonly shaders: { readonly primitiveSources: Record<number, string>; readonly uberSource: string } | null;
   private readonly directShaderSources: Record<number, string> | null;
   private readonly directUberSource: string;
@@ -238,14 +303,53 @@ export class ForwardPass implements RenderPass {
     );
     this.placeholderView = this.placeholderTexture.createView({ dimension: '2d-array' });
 
+    // --- Group 3: Declarative/custom MaterialUniform + texture + per-entity extended C4.1 state ---
+    this.bindGroupLayout3 = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', minBindingSize: MATERIAL_UNIFORM_BYTES } },
+        { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float', viewDimension: '2d' } },
+        { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+        { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
+      ],
+    });
+    this.defaultMaterialBuffer = device.createBuffer({
+      size: MATERIAL_UNIFORM_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this.defaultMaterialTexture = device.createTexture({
+      size: { width: 1, height: 1, depthOrArrayLayers: 1 },
+      format: 'rgba8unorm',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    device.queue.writeTexture(
+      { texture: this.defaultMaterialTexture },
+      new Uint8Array([255, 255, 255, 255]),
+      { bytesPerRow: 4 },
+      { width: 1, height: 1 },
+    );
+    this.defaultMaterialView = this.defaultMaterialTexture.createView({ dimension: '2d' });
+    this.materialSampler = device.createSampler({
+      magFilter: 'linear',
+      minFilter: 'linear',
+      addressModeU: 'clamp-to-edge',
+      addressModeV: 'clamp-to-edge',
+    });
+    this.entityExtCapacity = INITIAL_EXT_ENTITIES;
+    this.entityExtBuffer = device.createBuffer({
+      size: this.entityExtCapacity * 16,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    this.defaultBindGroup3 = this.createDefaultGroup3(device);
+
     // ForwardPass writes `scene-hdr`, never the swapchain. Before this was
     // pinned to SCENE_HDR_FORMAT it queried getPreferredCanvasFormat(), which
     // silently clamped the whole scene to [0,1] and left bloom + tonemapping
     // with nothing to work on. See render/formats.ts.
     const format = SCENE_HDR_FORMAT;
     const pipelineLayout = device.createPipelineLayout({
-      bindGroupLayouts: [bindGroupLayout0, bindGroupLayout1, this.bindGroupLayout2],
+      bindGroupLayouts: [bindGroupLayout0, bindGroupLayout1, this.bindGroupLayout2, this.bindGroupLayout3],
     });
+    this.pipelineLayout = pipelineLayout;
     const vertexBufferLayout: GPUVertexBufferLayout = {
       arrayStride: 12,
       attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' as GPUVertexFormat }],
@@ -256,30 +360,30 @@ export class ForwardPass implements RenderPass {
     // transparent pipelines any more.
     const blendedTarget: GPUColorTargetState = {
       format,
-      blend: {
-        color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
-        alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
-      },
+      blend: blendStateForMode(0),
     };
     const transparentPipeline = (module: GPUShaderModule): GPURenderPipeline => device.createRenderPipeline({
       layout: pipelineLayout,
       vertex: { module, entryPoint: 'vs_main', buffers: [vertexBufferLayout] },
       fragment: { module, entryPoint: 'fs_main', targets: [blendedTarget] },
-      depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
+      depthStencil: { format: 'depth24plus-stencil8', depthWriteEnabled: false, depthCompare: 'less' },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
     });
 
     // --- Opaque: one pipeline per primitive type (depth write, no blend) ---
+    this.shaderModules.clear();
+    this.specialPipelines.clear();
     for (const [typeStr, source] of Object.entries(sources)) {
       const type = Number(typeStr);
       const module = device.createShaderModule({ code: source });
+      this.shaderModules.set(type, module);
 
       // Opaque pipeline: depth write enabled, no blend
       const opaquePipeline = device.createRenderPipeline({
         layout: pipelineLayout,
         vertex: { module, entryPoint: 'vs_main', buffers: [vertexBufferLayout] },
         fragment: { module, entryPoint: 'fs_main', targets: [{ format }] },
-        depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+        depthStencil: { format: 'depth24plus-stencil8', depthWriteEnabled: true, depthCompare: 'less' },
         primitive: { topology: 'triangle-list', cullMode: 'none' },
       });
       this.opaquePipelines.set(type, opaquePipeline);
@@ -288,7 +392,9 @@ export class ForwardPass implements RenderPass {
     // --- Transparent: ONE uber pipeline for every primitive type (design 5b §6.2) ---
     // It draws every visible transparent of types 0-5, back to front, in the
     // one draw of execute().
-    this.uberPipeline = transparentPipeline(device.createShaderModule({ code: uberSource }));
+    const uberModule = device.createShaderModule({ code: uberSource });
+    this.uberModule = uberModule;
+    this.uberPipeline = transparentPipeline(uberModule);
 
     // Two group 0s, identical but for binding 2: the cull's visible indices
     // for the opaque draws, the sorted order for the uber draw. The shaders
@@ -299,6 +405,96 @@ export class ForwardPass implements RenderPass {
     this.boundTransparentOrder = transparentOrderBuffer;
 
     this.bindGroup1 = this.tierBinding.current(device, resources);
+  }
+
+  private createDefaultGroup3(device: GPUDevice): GPUBindGroup {
+    return device.createBindGroup({
+      layout: this.bindGroupLayout3!,
+      entries: [
+        { binding: 0, resource: { buffer: this.defaultMaterialBuffer! } },
+        { binding: 1, resource: this.defaultMaterialView! },
+        { binding: 2, resource: this.materialSampler! },
+        { binding: 3, resource: { buffer: this.entityExtBuffer! } },
+      ],
+    });
+  }
+
+  private ensureEntityExtCapacity(device: GPUDevice, entityCount: number): void {
+    const needed = Math.max(INITIAL_EXT_ENTITIES, entityCount);
+    if (needed <= this.entityExtCapacity) return;
+    let nextCap = Math.max(INITIAL_EXT_ENTITIES, this.entityExtCapacity);
+    while (nextCap < needed) nextCap *= 2;
+    this.entityExtBuffer?.destroy();
+    this.entityExtCapacity = nextCap;
+    this.entityExtBuffer = device.createBuffer({
+      size: nextCap * 16,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    this.extScratchF32 = new Float32Array(nextCap * 4);
+    this.extScratchU32 = new Uint32Array(this.extScratchF32.buffer);
+    this.defaultBindGroup3 = this.createDefaultGroup3(device);
+  }
+
+  private ensureSpecialIndicesBuffer(device: GPUDevice, entityCount: number): void {
+    const needed = Math.max(INITIAL_EXT_ENTITIES, entityCount);
+    if (!this.specialIndicesBuffer || needed > this.specialIndicesCapacity) {
+      let nextCap = Math.max(INITIAL_EXT_ENTITIES, this.specialIndicesCapacity);
+      while (nextCap < needed) nextCap *= 2;
+      this.specialIndicesBuffer?.destroy();
+      this.specialIndicesCapacity = nextCap;
+      this.specialIndicesBuffer = device.createBuffer({
+        size: nextCap * 4,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      });
+      this.specialOrderScratch = new Uint32Array(nextCap);
+      this.bindGroup0Special = this.createGroup0(device, this.specialIndicesBuffer);
+    } else if (!this.bindGroup0Special) {
+      this.bindGroup0Special = this.createGroup0(device, this.specialIndicesBuffer);
+    }
+  }
+
+  private getOrBuildSpecialPipeline(run: DrawRun): GPURenderPipeline | null {
+    if (!run.isTransparent && run.blendMode === 0 && !run.stencilMode && run.writeColor) {
+      return this.opaquePipelines.get(run.primType) ?? null;
+    }
+    if (run.isTransparent && run.blendMode === 0 && !run.stencilMode && run.writeColor && run.primType < 64) {
+      return this.uberPipeline;
+    }
+    if (!this.device || !this.pipelineLayout) return null;
+    const module = run.primType >= 64
+      ? (this.shaderModules.get(run.primType) ?? this.shaderModules.get(0) ?? this.uberModule)
+      : (this.shaderModules.get(run.primType) ?? this.uberModule);
+    if (!module) return null;
+
+    const moduleKey = run.primType >= 64 && !this.shaderModules.has(run.primType) ? 0 : run.primType;
+    const key = `${moduleKey}:${run.isTransparent ? 1 : 0}:${run.blendMode}:${run.stencilMode ?? 'none'}:${run.writeColor ? 1 : 0}`;
+    const existing = this.specialPipelines.get(key);
+    if (existing) return existing;
+
+    const target: GPUColorTargetState = {
+      format: SCENE_HDR_FORMAT,
+      ...(run.isTransparent || run.blendMode !== 0 ? { blend: blendStateForMode(run.blendMode) } : {}),
+      ...(run.writeColor ? {} : { writeMask: 0 }),
+    };
+    const stencilState = run.stencilMode ? stencilFaceState(run.stencilMode) : undefined;
+    const pipeline = this.device.createRenderPipeline({
+      layout: this.pipelineLayout,
+      vertex: {
+        module,
+        entryPoint: 'vs_main',
+        buffers: [{ arrayStride: 12, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' as GPUVertexFormat }] }],
+      },
+      fragment: { module, entryPoint: 'fs_main', targets: [target] },
+      depthStencil: {
+        format: 'depth24plus-stencil8',
+        depthWriteEnabled: !run.isTransparent && run.writeColor,
+        depthCompare: 'less',
+        ...(stencilState ? { stencilFront: stencilState, stencilBack: stencilState } : {}),
+      },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+    });
+    this.specialPipelines.set(key, pipeline);
+    return pipeline;
   }
 
   private createGroup0(device: GPUDevice, visible: GPUBuffer): GPUBindGroup {
@@ -344,7 +540,7 @@ export class ForwardPass implements RenderPass {
     }
     if (this.opaquePipelines.size === 0 || !this.uberPipeline || !this.vertexBuffer || !this.indexBuffer
       || !this.bindGroup0 || !this.bindGroup0Sorted || !this.bindGroup1 || !bindGroup2
-      || !this.indirectBuffer || !this.transparentArgsBuffer) return;
+      || !this.defaultBindGroup3 || !this.indirectBuffer || !this.transparentArgsBuffer) return;
 
     // Get render target view (scene-hdr intermediate for post-processing)
     const targetView = resources.getTextureView('scene-hdr');
@@ -353,6 +549,44 @@ export class ForwardPass implements RenderPass {
     // Ensure depth texture exists and matches canvas size
     this.ensureDepthTexture(frame.canvasWidth, frame.canvasHeight);
     if (!this.depthTexture) return;
+
+    const cw = Math.max(1, Math.floor(frame.canvasWidth));
+    const ch = Math.max(1, Math.floor(frame.canvasHeight));
+
+    // Sync entityExt & ordered draw runs BEFORE opening the render pass so writeBuffer lands first.
+    const ers = frame.entityRenderState;
+    if (this.device && frame.entityCount > 0 && ((ers && ers.hasExtData) || this.extWasNonZero)) {
+      this.ensureEntityExtCapacity(this.device, frame.entityCount);
+      if (this.entityExtBuffer) {
+        if (ers && ers.hasExtData) {
+          packEntityExtBuffer(ers, frame.entityIds, frame.entityCount, this.extScratchF32, this.extScratchU32);
+          this.extWasNonZero = true;
+        } else {
+          this.extScratchF32.fill(0, 0, frame.entityCount * 4);
+          this.extWasNonZero = false;
+        }
+        this.device.queue.writeBuffer(this.entityExtBuffer, 0, this.extScratchF32, 0, frame.entityCount * 4);
+      }
+    }
+
+    let specialRuns: DrawRun[] | null = null;
+    if (this.device && ers?.hasSpecialState && frame.entityCount > 0) {
+      this.ensureSpecialIndicesBuffer(this.device, frame.entityCount);
+      specialRuns = ers.buildOrderedDrawRuns(
+        frame.entityIds,
+        frame.renderMeta,
+        frame.entityCount,
+        cw,
+        ch,
+        this.specialOrderScratch,
+        frame.transforms,
+      );
+      let drawnInstances = 0;
+      for (const r of specialRuns) drawnInstances += r.count;
+      if (drawnInstances > 0 && this.specialIndicesBuffer) {
+        this.device.queue.writeBuffer(this.specialIndicesBuffer, 0, this.specialOrderScratch, 0, drawnInstances);
+      }
+    }
 
     const renderPass = encoder.beginRenderPass({
       colorAttachments: [{
@@ -366,8 +600,50 @@ export class ForwardPass implements RenderPass {
         depthLoadOp: 'clear' as GPULoadOp,
         depthStoreOp: 'store' as GPUStoreOp,
         depthClearValue: 1.0,
+        stencilLoadOp: 'clear' as GPULoadOp,
+        stencilStoreOp: 'store' as GPUStoreOp,
+        stencilClearValue: 0,
       },
     });
+
+    if (specialRuns !== null && this.bindGroup0Special) {
+      for (const run of specialRuns) {
+        const pipeline = this.getOrBuildSpecialPipeline(run);
+        if (!pipeline) continue;
+        let sx = 0;
+        let sy = 0;
+        let sw = cw;
+        let sh = ch;
+        if (run.clipRect) {
+          sx = Math.max(0, Math.min(cw, run.clipRect.x));
+          sy = Math.max(0, Math.min(ch, run.clipRect.y));
+          sw = Math.max(0, Math.min(cw - sx, run.clipRect.width));
+          sh = Math.max(0, Math.min(ch - sy, run.clipRect.height));
+          if (sw === 0 || sh === 0) continue;
+        }
+        const bg3 = (run.materialId > 0 && this.entityExtBuffer
+          ? frame.resolveMaterialBindGroup?.(run.materialId, this.entityExtBuffer)
+          : null) ?? this.defaultBindGroup3;
+        renderPass.setPipeline(pipeline);
+        renderPass.setVertexBuffer(0, this.vertexBuffer);
+        renderPass.setIndexBuffer(this.indexBuffer, 'uint16');
+        renderPass.setBindGroup(0, this.bindGroup0Special);
+        renderPass.setBindGroup(1, this.bindGroup1);
+        renderPass.setBindGroup(2, bindGroup2);
+        renderPass.setBindGroup(3, bg3);
+        if (typeof renderPass.setScissorRect === 'function') {
+          renderPass.setScissorRect(sx, sy, sw, sh);
+        }
+        if (typeof renderPass.setStencilReference === 'function') {
+          renderPass.setStencilReference(run.stencilMode ? run.stencilRef : 0);
+        }
+        if (typeof renderPass.drawIndexed === 'function') {
+          renderPass.drawIndexed(6, run.count, 0, 0, run.firstInstance);
+        }
+      }
+      renderPass.end();
+      return;
+    }
 
     // --- Sub-pass 1: Opaque entities (buckets 0-11, types 0-5) ---
     // Depth write enabled, no alpha blend.
@@ -378,6 +654,7 @@ export class ForwardPass implements RenderPass {
       renderPass.setBindGroup(0, this.bindGroup0);
       renderPass.setBindGroup(1, this.bindGroup1);
       renderPass.setBindGroup(2, bindGroup2);
+      renderPass.setBindGroup(3, this.defaultBindGroup3);
       for (let bucket = 0; bucket < BUCKETS_PER_TYPE; bucket++) {
         const argSlot = primType * BUCKETS_PER_TYPE + bucket;
         renderPass.drawIndexedIndirect(this.indirectBuffer, argSlot * 20);
@@ -396,6 +673,7 @@ export class ForwardPass implements RenderPass {
       renderPass.setBindGroup(0, this.bindGroup0Sorted);
       renderPass.setBindGroup(1, this.bindGroup1);
       renderPass.setBindGroup(2, bindGroup2);
+      renderPass.setBindGroup(3, this.defaultBindGroup3);
       renderPass.drawIndexedIndirect(this.transparentArgsBuffer, H_DRAW * 4);
     }
 
@@ -442,7 +720,7 @@ export class ForwardPass implements RenderPass {
     if (!this.device) return;
     this.depthTexture = this.device.createTexture({
       size: { width: w, height: h },
-      format: 'depth24plus',
+      format: 'depth24plus-stencil8',
       usage: GPUTextureUsage.RENDER_ATTACHMENT,
     });
     this.depthWidth = w;
@@ -467,6 +745,26 @@ export class ForwardPass implements RenderPass {
     this.indexBuffer = null;
     this.cameraBuffer = null;
     this.depthTexture = null;
+    this.bindGroupLayout3 = null;
+    this.defaultBindGroup3 = null;
+    this.defaultMaterialBuffer?.destroy();
+    this.defaultMaterialBuffer = null;
+    this.defaultMaterialTexture?.destroy();
+    this.defaultMaterialTexture = null;
+    this.defaultMaterialView = null;
+    this.materialSampler = null;
+    this.entityExtBuffer?.destroy();
+    this.entityExtBuffer = null;
+    this.entityExtCapacity = 0;
+    this.extWasNonZero = false;
+    this.specialIndicesBuffer?.destroy();
+    this.specialIndicesBuffer = null;
+    this.specialIndicesCapacity = 0;
+    this.bindGroup0Special = null;
+    this.shaderModules.clear();
+    this.uberModule = null;
+    this.specialPipelines.clear();
+    this.pipelineLayout = null;
     this.opaquePipelines.clear();
     this.uberPipeline = null;
     this.bindGroup0 = null;

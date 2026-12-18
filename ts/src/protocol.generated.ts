@@ -100,10 +100,12 @@ export const CommandType = {
   SetAlpha: 129,
   DespawnRecursive: 130,
   UnparentKeepWorld: 131,
+  SetBlendMode: 132,
+  SetAlphaTest: 133,
 } as const;
 export type CommandType = (typeof CommandType)[keyof typeof CommandType];
 
-export const MAX_COMMAND_TYPE = 132;
+export const MAX_COMMAND_TYPE = 134;
 
 export const CORE_COMMAND_IDS: readonly number[] = [
   CommandType.Noop,
@@ -174,6 +176,8 @@ export const CORE_COMMAND_IDS: readonly number[] = [
   CommandType.SetAlpha,
   CommandType.DespawnRecursive,
   CommandType.UnparentKeepWorld,
+  CommandType.SetBlendMode,
+  CommandType.SetAlphaTest,
 ];
 
 export const PAYLOAD_SIZES: Record<CommandType, number> = {
@@ -245,6 +249,8 @@ export const PAYLOAD_SIZES: Record<CommandType, number> = {
   [CommandType.SetAlpha]: 4,
   [CommandType.DespawnRecursive]: 0,
   [CommandType.UnparentKeepWorld]: 0,
+  [CommandType.SetBlendMode]: 1,
+  [CommandType.SetAlphaTest]: 4,
 };
 
 export const ENGINE_LEVEL_COMMANDS: ReadonlySet<number> = new Set<number>([
@@ -349,6 +355,8 @@ export type RenderPrimitiveType = (typeof RenderPrimitiveType)[keyof typeof Rend
 
 export const NUM_PRIM_TYPES = 7;
 export const DRAWABLE_PRIM_TYPES = 6;
+export const PLUGIN_PRIM_TYPE_MIN = 64;
+export const PLUGIN_PRIM_TYPE_MAX = 127;
 export const BUCKETS_PER_TYPE = 2;
 export const OPAQUE_DRAW_BUCKETS = 12;
 export const TOTAL_DRAW_BUCKETS = 24;
@@ -365,6 +373,9 @@ export const RENDER_META_HIDDEN_BIT = 1 << 7;
 export const RENDER_META_TRANSPARENT_BIT = 1 << 8;
 export const RENDER_META_CASTS_SHADOW_BIT = 1 << 9;
 export const RENDER_META_RECEIVES_LIGHT_BIT = 1 << 10;
+export const RENDER_META_ENTITY_BLEND_SHIFT = 11;
+export const RENDER_META_ENTITY_BLEND_MASK = 7;
+export const RENDER_META_ALPHA_CUTOUT_BIT = 1 << 14;
 export const RENDER_META_LIGHT_TYPE_SHIFT = 11;
 export const RENDER_META_LIGHT_TYPE_MASK = 7;
 export const RENDER_META_LIGHT_BLEND_SHIFT = 14;
@@ -373,6 +384,14 @@ export const RENDER_META_LIGHT_MASK_SHIFT = 16;
 export const RENDER_META_LIGHT_MASK_MASK = 0xFFFF;
 export const LIGHT_FLAGS_MASK = 0xFFFFFE00;
 
+export type EntityBlendMode = 'normal' | 'additive' | 'multiply' | 'screen' | 'erase';
+export const ENTITY_BLEND_IDS: Record<EntityBlendMode, number> = {
+  normal: 0,
+  additive: 1,
+  multiply: 2,
+  screen: 3,
+  erase: 4,
+};
 export type LightType = 'point' | 'spot' | 'directional' | 'global' | 'sprite';
 export type LightBlendMode = 'add' | 'sub' | 'mix';
 
@@ -574,6 +593,7 @@ export const RENDER_WORKER_COMMANDS = [
   'particle-destroy',
   'particle-forget-entity',
   'immediate-patch',
+  'sync-entity-render-state',
   'recompile-shader',
   'gpu-profiling',
   'debug-probe-pixels',

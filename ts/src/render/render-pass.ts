@@ -69,6 +69,10 @@ export interface FrameState {
    * the gather ran in this frame.
    */
   frameStamp: number;
+  /** C4.1: per-entity extended render state (blend, alphaTest, scissor, stencil, alphaMask, material, plugin prim). */
+  readonly entityRenderState?: import('./entity-render-state').EntityRenderState;
+  /** C4.5: optional material bind group resolver for Group 3. */
+  readonly resolveMaterialBindGroup?: (materialId: number, entityExtBuffer: GPUBuffer) => GPUBindGroup | null;
 }
 
 export interface RenderPass {

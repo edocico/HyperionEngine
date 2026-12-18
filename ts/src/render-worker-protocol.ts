@@ -7,6 +7,7 @@ import type { PixelProbeRequest, PixelProbeResult, TransformsProbeResult } from 
 import type { GpuFrameTiming, PassTiming } from './render/gpu-profiler';
 import type { BloomConfig } from './render/passes/bloom-pass';
 import type { TransparentSortReadback } from './render/transparent-sort-probe';
+import type { SyncedEntityRenderStateSnapshot } from './render/entity-render-state';
 import type {
   LoadTextureOptions,
   PostProcessingOptions,
@@ -139,6 +140,7 @@ export type RenderWorkerInMessage =
       readonly type: 'immediate-patch';
       readonly entries: ReadonlyArray<ImmediateOverrideRecord | readonly [number, number, number, number | null]>;
     }
+  | { readonly type: 'sync-entity-render-state'; readonly snapshot: SyncedEntityRenderStateSnapshot }
   | { readonly type: 'recompile-shader'; readonly passName: string; readonly shaderCode: string }
   | { readonly type: 'gpu-profiling'; readonly enabled: boolean }
   | { readonly type: 'debug-probe-pixels'; readonly requestId: number; readonly request: PixelProbeRequest }

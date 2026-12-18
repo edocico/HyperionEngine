@@ -85,7 +85,7 @@ fn boxshadow_shade(in: VertexOutput) -> vec4f {
 }
 
 fn boxshadow_fs(in: VertexOutput) -> vec4f {
-    return boxshadow_shade(in);
+    return applyEntityCutoutAndMask(in, boxshadow_shade(in));
 }
 
 // A seed wherever the box shadow is at least half covered.

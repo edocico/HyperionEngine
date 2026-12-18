@@ -5,8 +5,8 @@
 use glam::Quat;
 
 use crate::components::{
-    LIGHT_FLAGS_MASK, RENDER_META_LIGHT_TYPE_MASK, RENDER_META_LIGHT_TYPE_SHIFT,
-    RENDER_META_PRIM_TYPE_MASK, Rotation,
+    EntityBlendMode, LIGHT_FLAGS_MASK, PLUGIN_PRIM_TYPE_MAX, PLUGIN_PRIM_TYPE_MIN,
+    RENDER_META_LIGHT_TYPE_MASK, RENDER_META_LIGHT_TYPE_SHIFT, RENDER_META_PRIM_TYPE_MASK, Rotation,
 };
 use crate::ring_buffer::{Command, CommandType};
 use crate::store::{
@@ -208,7 +208,8 @@ pub fn apply_core_command(cmd: &Command, store: &mut HyperionStore) {
                 return;
             };
             let prim = cmd.payload[0];
-            if prim >= NUM_PRIM_TYPES {
+            let valid_prim = prim < NUM_PRIM_TYPES || (PLUGIN_PRIM_TYPE_MIN..=PLUGIN_PRIM_TYPE_MAX).contains(&prim);
+            if !valid_prim {
                 store.entity_map.note_rejected_id();
                 return;
             }
@@ -216,6 +217,32 @@ pub fn apply_core_command(cmd: &Command, store: &mut HyperionStore) {
             let new_w = (old & !RENDER_META_PRIM_TYPE_MASK) | u32::from(prim);
             store.set_render_meta_word1(s, new_w);
             store.dirty_tracker.mark_bounds_dirty(s);
+        }
+        CommandType::SetBlendMode => {
+            let Some(mode) = cmd.payload.first().copied().and_then(EntityBlendMode::from_u8) else {
+                store.entity_map.note_rejected_id();
+                return;
+            };
+            let Some(s) = store.slot_of(cmd.entity_id) else {
+                store.entity_map.note_rejected_id();
+                return;
+            };
+            store.set_entity_blend_mode(s, mode as u8);
+        }
+        CommandType::SetAlphaTest => {
+            let Some(threshold) = read_f32(&cmd.payload) else {
+                store.entity_map.note_rejected_id();
+                return;
+            };
+            if threshold < 0.0 {
+                store.entity_map.note_rejected_id();
+                return;
+            }
+            let Some(s) = store.slot_of(cmd.entity_id) else {
+                store.entity_map.note_rejected_id();
+                return;
+            };
+            store.set_alpha_test_enabled(s, threshold > 0.0);
         }
         CommandType::SetTransparent => {
             let on = cmd.payload[0] == 1;
@@ -430,8 +457,9 @@ mod tests {
     use super::*;
     use crate::components::{
         LIGHT_FLAGS_MASK, LightBlendMode, LightFlags, LightType, PRIM_TYPE_LIGHT2D,
-        RENDER_META_CASTS_SHADOW_BIT, RENDER_META_HIDDEN_BIT, RENDER_META_PRIM_TYPE_MASK,
-        RENDER_META_RECEIVES_LIGHT_BIT, RENDER_META_TRANSPARENT_BIT,
+        RENDER_META_ALPHA_CUTOUT_BIT, RENDER_META_CASTS_SHADOW_BIT,
+        RENDER_META_ENTITY_BLEND_MASK, RENDER_META_ENTITY_BLEND_SHIFT, RENDER_META_HIDDEN_BIT,
+        RENDER_META_PRIM_TYPE_MASK, RENDER_META_RECEIVES_LIGHT_BIT, RENDER_META_TRANSPARENT_BIT,
     };
 
     fn cmd(cmd_type: CommandType, entity_id: u32, payload: [u8; 16]) -> Command {
@@ -689,5 +717,93 @@ mod tests {
 
         process_commands(&[cmd(CommandType::SetActive, 999, off)], &mut s);
         assert_eq!(s.entity_map.rejected_ids(), 1);
+    }
+
+    #[test]
+    fn c41_custom_primitive_ids_64_to_127_accepted_and_7_to_63_rejected() {
+        let mut s = HyperionStore::new();
+        process_commands(&[spawn(1, true)], &mut s);
+        let slot = s.slot_of(1).unwrap();
+
+        let mut p64 = [0u8; 16];
+        p64[0] = 64;
+        process_commands(&[cmd(CommandType::SetRenderPrimitive, 1, p64)], &mut s);
+        assert_eq!(s.render_primitive(slot), 64);
+
+        let mut p127 = [0u8; 16];
+        p127[0] = 127;
+        process_commands(&[cmd(CommandType::SetRenderPrimitive, 1, p127)], &mut s);
+        assert_eq!(s.render_primitive(slot), 127);
+
+        let mut p7 = [0u8; 16];
+        p7[0] = 7;
+        let mut p128 = [0u8; 16];
+        p128[0] = 128;
+        process_commands(
+            &[
+                cmd(CommandType::SetRenderPrimitive, 1, p7),
+                cmd(CommandType::SetRenderPrimitive, 1, p128),
+            ],
+            &mut s,
+        );
+        assert_eq!(s.render_primitive(slot), 127);
+        assert_eq!(s.entity_map.rejected_ids(), 2);
+    }
+
+    #[test]
+    fn c41_set_blend_mode_sets_bits_and_transparent_without_corrupting_light2d() {
+        let mut s = HyperionStore::new();
+        process_commands(&[spawn(2, true)], &mut s);
+        let slot = s.slot_of(2).unwrap();
+
+        let mut add = [0u8; 16];
+        add[0] = EntityBlendMode::Additive as u8;
+        process_commands(&[cmd(CommandType::SetBlendMode, 2, add)], &mut s);
+        assert_eq!(s.transparent_count(), 1);
+        let w1 = s.gpu_render_meta()[slot * 2 + 1];
+        assert_eq!((w1 >> RENDER_META_ENTITY_BLEND_SHIFT) & RENDER_META_ENTITY_BLEND_MASK, 1);
+        assert_ne!(w1 & RENDER_META_TRANSPARENT_BIT, 0);
+
+        // Alpha=1.0 hierarchy sync preserves TRANSPARENT_BIT when blendMode != Normal
+        let mut alpha_one = [0u8; 16];
+        alpha_one[0..4].copy_from_slice(&1.0f32.to_le_bytes());
+        process_commands(&[cmd(CommandType::SetAlpha, 2, alpha_one)], &mut s);
+        assert_eq!(s.transparent_count(), 1);
+
+        // Setting invalid blend mode >= 5 rejects cleanly
+        let mut bad = [0u8; 16];
+        bad[0] = 5;
+        process_commands(&[cmd(CommandType::SetBlendMode, 2, bad)], &mut s);
+        assert_eq!(s.entity_map.rejected_ids(), 1);
+
+        // Back to Normal (0) clears TRANSPARENT_BIT unless explicitly transparent
+        let normal = [0u8; 16];
+        process_commands(&[cmd(CommandType::SetBlendMode, 2, normal)], &mut s);
+        assert_eq!(s.transparent_count(), 0);
+        assert_eq!(
+            (s.gpu_render_meta()[slot * 2 + 1] >> RENDER_META_ENTITY_BLEND_SHIFT) & RENDER_META_ENTITY_BLEND_MASK,
+            0
+        );
+    }
+
+    #[test]
+    fn c41_set_alpha_test_sets_cutout_bit_on_opaque_branch() {
+        let mut s = HyperionStore::new();
+        process_commands(&[spawn(3, true)], &mut s);
+        let slot = s.slot_of(3).unwrap();
+
+        let mut cutoff = [0u8; 16];
+        cutoff[0..4].copy_from_slice(&0.5f32.to_le_bytes());
+        process_commands(&[cmd(CommandType::SetAlphaTest, 3, cutoff)], &mut s);
+
+        let w1 = s.gpu_render_meta()[slot * 2 + 1];
+        assert_ne!(w1 & RENDER_META_ALPHA_CUTOUT_BIT, 0);
+        assert_eq!(w1 & RENDER_META_TRANSPARENT_BIT, 0);
+        assert_eq!(s.transparent_count(), 0);
+
+        let mut off = [0u8; 16];
+        off[0..4].copy_from_slice(&0.0f32.to_le_bytes());
+        process_commands(&[cmd(CommandType::SetAlphaTest, 3, off)], &mut s);
+        assert_eq!(s.gpu_render_meta()[slot * 2 + 1] & RENDER_META_ALPHA_CUTOUT_BIT, 0);
     }
 }

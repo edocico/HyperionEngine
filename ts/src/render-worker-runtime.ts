@@ -5,6 +5,7 @@ import { ImmediateState } from './immediate-state';
 import type { LightingQuality } from './lighting-api';
 import { DEFAULT_PARTICLE_CONFIG, type ParticleHandle } from './particle-types';
 import { RenderStateShadow } from './render-state-shadow';
+import { EntityRenderState } from './render/entity-render-state';
 import { DebugLinePass } from './render/passes/debug-line-pass';
 import type { BloomConfig } from './render/passes/bloom-pass';
 import type { AcquiredWebGpuDevice, Renderer } from './renderer';
@@ -87,6 +88,7 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
   let heartbeatHeader: Int32Array | null = null;
   const shadow = new RenderStateShadow();
   const immediateState = new ImmediateState();
+  const entityRenderState = new EntityRenderState();
 
   // Pending state arriving before `attach-canvas` finishes.
   let pendingQuality: LightingQuality | null = null;
@@ -552,6 +554,7 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
             break;
           }
           renderer = createdRenderer;
+          renderer.setEntityRenderState?.(entityRenderState);
 
           if (renderer.device && typeof renderer.device.addEventListener === 'function') {
             uncapturedHandler = (event: Event) => {
@@ -684,6 +687,13 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
         case 'camera-update': {
           remoteCamera.viewProjection.set(msg.viewProjection);
           hasRemoteCamera = true;
+          if (renderMode === 'on-demand' && loopStarted) {
+            scheduleNextFrame();
+          }
+          return Promise.resolve();
+        }
+        case 'sync-entity-render-state': {
+          entityRenderState.applySnapshot(msg.snapshot);
           if (renderMode === 'on-demand' && loopStarted) {
             scheduleNextFrame();
           }
@@ -838,6 +848,13 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
               });
             }
           }
+          if (renderMode === 'on-demand' && loopStarted) {
+            scheduleNextFrame();
+          }
+          return Promise.resolve();
+        }
+        case 'sync-entity-render-state': {
+          entityRenderState.applySnapshot(msg.snapshot);
           if (renderMode === 'on-demand' && loopStarted) {
             scheduleNextFrame();
           }

@@ -571,3 +571,44 @@ function resolvePhysicsConfig(options: PhysicsConfigOptions = {}): ResolvedPhysi
   }
   return { unitsPerMeter, gravity: { x: gravity.x, y: gravity.y } };
 }
+
+/** Per-entity blend mode names supported in premultiplied HDR color space (C4.1). */
+export type BlendModeName = 'normal' | 'additive' | 'multiply' | 'screen' | 'erase';
+
+/** Wire discriminant table matching `EntityBlendMode` in protocol SSOT. */
+export const BLEND_MODE_IDS: Record<BlendModeName, number> = {
+  normal: 0,
+  additive: 1,
+  multiply: 2,
+  screen: 3,
+  erase: 4,
+};
+
+/** Canvas-space scissor rectangle (`x`, `y` top-left origin in physical pixels). */
+export interface ClipRect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** Stencil test/write mode for depth-stencil masking (C4.1). */
+export type StencilMode = 'write' | 'equal' | 'not-equal';
+
+/** Per-entity depth-stencil configuration (C4.1). */
+export interface StencilConfig {
+  readonly mode: StencilMode;
+  readonly ref: number;
+  readonly writeColor?: boolean;
+}
+
+/** Serializable per-entity extended render state entry synced across main thread and RenderWorker (C4.1). */
+export interface EntityRenderStateEntry {
+  readonly blendMode: number;
+  readonly alphaTest: number;
+  readonly clipRect: ClipRect | null;
+  readonly stencil: StencilConfig | null;
+  readonly alphaMask: number;
+  readonly materialId: number;
+  readonly customPrimType: number;
+}

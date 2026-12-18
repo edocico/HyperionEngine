@@ -70,6 +70,7 @@ const HIDDEN_BIT: u32 = 1u << 7u;
 const TRANSPARENT_BIT: u32 = 1u << 8u;
 const CASTS_SHADOW_BIT: u32 = 1u << 9u;
 const RECEIVES_LIGHT_BIT: u32 = 1u << 10u;
+const ALPHA_CUTOUT_BIT: u32 = 1u << 14u;
 const LIGHT_MASK_SHIFT: u32 = 16u;
 const LIGHT_MASK_MASK: u32 = 0xFFFFu;
 const TEX_OVERFLOW_SHIFT: u32 = 31u;
@@ -107,6 +108,20 @@ struct LightingUniform {
 @group(2) @binding(0) var lightBuffer: texture_2d_array<f32>;
 @group(2) @binding(1) var lightSampler: sampler;
 @group(2) @binding(2) var<uniform> lighting: LightingUniform;
+
+struct MaterialUniform {
+    p0: vec4f,
+    p1: vec4f,
+    p2: vec4f,
+    p3: vec4f,
+};
+
+// Group 3: Declarative/custom material data + per-entity extended C4.1 state.
+// Reached ONLY by *_fs entry points (never vs_main or fs_occluder).
+@group(3) @binding(0) var<uniform> material: MaterialUniform;
+@group(3) @binding(1) var materialTex: texture_2d<f32>;
+@group(3) @binding(2) var materialSampler: sampler;
+@group(3) @binding(3) var<storage, read> entityExt: array<vec4f>;
 
 // A receiver belongs to ONE layer, the lowest bit of its mask (renderMeta bits
 // 16-31; 0 = layer 0), and samples the light-buffer layer of that layer's group.
@@ -740,4 +755,32 @@ fn srgbToLinear(c: vec3f) -> vec3f {
         srgbToLinearChannel(c.g),
         srgbToLinearChannel(c.b),
     );
+}
+
+// Per-entity alpha-mask multiply and opaque alpha-cutout discard (C4.1).
+// Invoked only from *_fs fragment wrappers, never *_shade or *_occluder.
+fn applyEntityCutoutAndMask(in: VertexOutput, color: vec4f) -> vec4f {
+    var out = color;
+    let ext = entityExt[in.entityIdx];
+    let threshold = ext.x;
+    let maskHandle = bitcast<u32>(ext.y);
+    if (maskHandle != 0u) {
+        var maskIn = in;
+        maskIn.texPacked = maskHandle;
+        maskIn.isOverflow = (maskHandle >> TEX_OVERFLOW_SHIFT) & 1u;
+        maskIn.isNearest = (maskHandle >> TEX_NEAREST_SHIFT) & 1u;
+        maskIn.texTier = (maskHandle >> TEX_TIER_SHIFT) & TEX_TIER_MASK;
+        maskIn.texLayer = maskHandle & TEX_LAYER_MASK;
+        let maskAlpha = sampleTierOrWhiteLod(maskIn, 0.0).a;
+        if (in.transparent != 0u || threshold <= 0.0) {
+            out = vec4f(out.rgb * maskAlpha, out.a * maskAlpha);
+        } else {
+            out.a *= maskAlpha;
+        }
+    }
+    let meta1 = renderMeta[in.entityIdx * 2u + 1u];
+    if ((meta1 & ALPHA_CUTOUT_BIT) != 0u && threshold > 0.0 && out.a < threshold) {
+        discard;
+    }
+    return out;
 }

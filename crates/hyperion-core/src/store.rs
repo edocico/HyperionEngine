@@ -7,7 +7,8 @@
 use glam::Mat4;
 
 use crate::components::{
-    PRIM_TYPE_LIGHT2D, RENDER_META_CASTS_SHADOW_BIT, RENDER_META_HIDDEN_BIT,
+    PRIM_TYPE_LIGHT2D, RENDER_META_ALPHA_CUTOUT_BIT, RENDER_META_CASTS_SHADOW_BIT,
+    RENDER_META_ENTITY_BLEND_MASK, RENDER_META_ENTITY_BLEND_SHIFT, RENDER_META_HIDDEN_BIT,
     RENDER_META_LIGHT_MASK_MASK, RENDER_META_LIGHT_MASK_SHIFT, RENDER_META_PRIM_TYPE_MASK,
     RENDER_META_RECEIVES_LIGHT_BIT, RENDER_META_TRANSPARENT_BIT,
 };
@@ -794,8 +795,10 @@ impl HyperionStore {
             self.dirty_tracker.mark_meta_dirty(slot);
         }
 
-        let eff_transparent = (self.flags[slot] & FLAG_EXPLICIT_TRANSPARENT != 0) || eff_alpha < 1.0;
         let old_w1 = self.gpu_render_meta[slot * 2 + 1];
+        let has_blend = (old_w1 & RENDER_META_PRIM_TYPE_MASK) != u32::from(PRIM_TYPE_LIGHT2D)
+            && ((old_w1 >> RENDER_META_ENTITY_BLEND_SHIFT) & RENDER_META_ENTITY_BLEND_MASK) != 0;
+        let eff_transparent = (self.flags[slot] & FLAG_EXPLICIT_TRANSPARENT != 0) || eff_alpha < 1.0 || has_blend;
         let mut new_w1 = old_w1;
         if eff_hidden {
             new_w1 |= RENDER_META_HIDDEN_BIT;
@@ -850,6 +853,34 @@ impl HyperionStore {
         let eff_hidden = self.is_hidden(slot);
         let eff_alpha = self.effective_alpha[slot];
         self.sync_effective_visibility_and_alpha(slot, eff_hidden, eff_alpha);
+    }
+
+    pub fn set_entity_blend_mode(&mut self, slot: usize, mode: u8) {
+        let old_w1 = self.gpu_render_meta[slot * 2 + 1];
+        if (old_w1 & RENDER_META_PRIM_TYPE_MASK) == u32::from(PRIM_TYPE_LIGHT2D) {
+            return;
+        }
+        let mask = RENDER_META_ENTITY_BLEND_MASK << RENDER_META_ENTITY_BLEND_SHIFT;
+        let next_w1 = (old_w1 & !mask) | ((u32::from(mode) & RENDER_META_ENTITY_BLEND_MASK) << RENDER_META_ENTITY_BLEND_SHIFT);
+        self.flags[slot] |= FLAG_HAS_LIGHT_FLAGS;
+        self.set_render_meta_word1(slot, next_w1);
+        let eff_hidden = self.is_hidden(slot);
+        let eff_alpha = self.effective_alpha[slot];
+        self.sync_effective_visibility_and_alpha(slot, eff_hidden, eff_alpha);
+    }
+
+    pub fn set_alpha_test_enabled(&mut self, slot: usize, enabled: bool) {
+        let old_w1 = self.gpu_render_meta[slot * 2 + 1];
+        if (old_w1 & RENDER_META_PRIM_TYPE_MASK) == u32::from(PRIM_TYPE_LIGHT2D) {
+            return;
+        }
+        let next_w1 = if enabled {
+            old_w1 | RENDER_META_ALPHA_CUTOUT_BIT
+        } else {
+            old_w1 & !RENDER_META_ALPHA_CUTOUT_BIT
+        };
+        self.flags[slot] |= FLAG_HAS_LIGHT_FLAGS;
+        self.set_render_meta_word1(slot, next_w1);
     }
 
     /// Collect `root_ext` and all descendants in pre-order (bounded by MAX_HIERARCHY_DEPTH).

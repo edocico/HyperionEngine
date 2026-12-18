@@ -46,7 +46,7 @@ describe('uniform structs have no implicit padding between members', () => {
     expect(Object.keys(composed)).toHaveLength(7);
     for (const label of Object.keys(composed)) {
       expect(composedUniforms.filter((u) => u.file === label).map((u) => u.struct).sort(), label)
-        .toEqual(['CameraUniform', 'LightingUniform']);
+        .toEqual(['CameraUniform', 'LightingUniform', 'MaterialUniform']);
     }
   });
 
