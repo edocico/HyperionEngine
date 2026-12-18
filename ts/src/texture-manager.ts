@@ -2704,6 +2704,173 @@ export class TextureManager {
   }
 
   /**
+   * Allocate an offscreen render-target 2D texture on the standalone lane (`TIER = 4`),
+   * returning a `TextureHandle` usable directly by sprites/quads (`entity.texture(handle)`).
+   */
+  createRenderTargetTexture(
+    width: number,
+    height: number,
+    opts?: {
+      filter?: 'linear' | 'nearest';
+      colorSpace?: TextureColorSpace;
+    },
+  ): TextureHandle {
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+      throw new Error(`Invalid render target dimensions (${width}x${height}), must be > 0`);
+    }
+    const w = Math.max(1, Math.floor(width));
+    const h = Math.max(1, Math.floor(height));
+    const colorSpace: TextureColorSpace = opts?.colorSpace ?? 'srgb';
+    const isLinear = colorSpace === 'linear';
+    const format: GPUTextureFormat = isLinear ? 'rgba8unorm' : OVERFLOW_TIER_FORMAT;
+    const samplerMode = resolveSamplerMode(opts);
+    const { slot, extSlot, generation } = this.allocateStandaloneSlot();
+
+    const texture = this.device.createTexture({
+      label: `render-target-${slot}`,
+      size: { width: w, height: h, depthOrArrayLayers: 1 },
+      format,
+      mipLevelCount: 1,
+      usage:
+        GPUTextureUsage.TEXTURE_BINDING |
+        GPUTextureUsage.RENDER_ATTACHMENT |
+        GPUTextureUsage.COPY_SRC |
+        GPUTextureUsage.COPY_DST,
+    });
+    const view = texture.createView({ dimension: '2d' });
+    const entry: StandaloneEntry = {
+      slot,
+      extSlot,
+      texture,
+      view,
+      width: w,
+      height: h,
+      mipCount: 1,
+      format,
+      colorSpace,
+      samplerMode,
+      premultiplied: true,
+      refCount: 1,
+      generation,
+      cacheKey: null,
+      dynamic: true,
+    };
+    this.standaloneEntries[slot] = entry;
+    this.extBindings[extSlot] = entry;
+
+    this.writeTexTableEntry(this.texTableBucket(TEX_HANDLE_STANDALONE_TIER, false), slot, {
+      physLayer: 0,
+      physTier: TEX_HANDLE_STANDALONE_TIER,
+      overflow: false,
+      samplerMode,
+      linear: isLinear,
+      premultiplied: true,
+      generation,
+      standaloneSlot: extSlot,
+      width: w,
+      height: h,
+      tracked: true,
+    });
+    this._stateSeq++;
+    this.onViewsChanged?.();
+    return packTextureIndex(
+      TEX_HANDLE_STANDALONE_TIER,
+      slot,
+      false,
+      opts?.filter === 'nearest',
+      generation,
+    );
+  }
+
+  /** Return the current 2D `GPUTextureView` for a live render-target texture, or `null` if invalid/stale. */
+  getRenderTargetView(handle: TextureHandle): GPUTextureView | null {
+    const { tier, layer, overflow, generation } = unpackTextureIndex(handle);
+    if (tier !== TEX_HANDLE_STANDALONE_TIER || overflow || layer < 1 || layer >= MAX_LAYERS_PER_TIER) {
+      return null;
+    }
+    if (this.standaloneGenerations[layer] !== generation) return null;
+    return this.standaloneEntries[layer]?.view ?? null;
+  }
+
+  /** Return render-target dimensions and format for a live RTT handle, or `null` if invalid/stale. */
+  getRenderTargetInfo(handle: TextureHandle): {
+    width: number;
+    height: number;
+    format: GPUTextureFormat;
+    colorSpace: TextureColorSpace;
+  } | null {
+    const { tier, layer, overflow, generation } = unpackTextureIndex(handle);
+    if (tier !== TEX_HANDLE_STANDALONE_TIER || overflow || layer < 1 || layer >= MAX_LAYERS_PER_TIER) {
+      return null;
+    }
+    if (this.standaloneGenerations[layer] !== generation) return null;
+    const entry = this.standaloneEntries[layer];
+    if (!entry) return null;
+    return { width: entry.width, height: entry.height, format: entry.format, colorSpace: entry.colorSpace };
+  }
+
+  /**
+   * Resize a render-target texture in-place on the SAME standalone slot/generation
+   * so existing entity `.texture(handle)` references stay valid across resizes.
+   */
+  resizeRenderTargetTexture(handle: TextureHandle, width: number, height: number): boolean {
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+      throw new Error(`Invalid render target dimensions (${width}x${height}), must be > 0`);
+    }
+    const { tier, layer, overflow, generation } = unpackTextureIndex(handle);
+    if (tier !== TEX_HANDLE_STANDALONE_TIER || overflow || layer < 1 || layer >= MAX_LAYERS_PER_TIER) {
+      return false;
+    }
+    if (this.standaloneGenerations[layer] !== generation) return false;
+    const entry = this.standaloneEntries[layer];
+    if (!entry) return false;
+
+    const w = Math.max(1, Math.floor(width));
+    const h = Math.max(1, Math.floor(height));
+    if (entry.width === w && entry.height === h) return true;
+
+    const oldTexture = entry.texture;
+    const texture = this.device.createTexture({
+      label: `render-target-${layer}`,
+      size: { width: w, height: h, depthOrArrayLayers: 1 },
+      format: entry.format,
+      mipLevelCount: 1,
+      usage:
+        GPUTextureUsage.TEXTURE_BINDING |
+        GPUTextureUsage.RENDER_ATTACHMENT |
+        GPUTextureUsage.COPY_SRC |
+        GPUTextureUsage.COPY_DST,
+    });
+    entry.texture = texture;
+    entry.view = texture.createView({ dimension: '2d' });
+    entry.width = w;
+    entry.height = h;
+    oldTexture.destroy();
+
+    this.writeTexTableEntry(this.texTableBucket(TEX_HANDLE_STANDALONE_TIER, false), layer, {
+      physLayer: 0,
+      physTier: TEX_HANDLE_STANDALONE_TIER,
+      overflow: false,
+      samplerMode: entry.samplerMode,
+      linear: entry.colorSpace === 'linear',
+      premultiplied: true,
+      generation: entry.generation,
+      standaloneSlot: entry.extSlot,
+      width: w,
+      height: h,
+      tracked: true,
+    });
+    this._stateSeq++;
+    this.onViewsChanged?.();
+    return true;
+  }
+
+  /** Destroy a render-target texture allocated via {@link createRenderTargetTexture}. */
+  destroyRenderTargetTexture(handle: TextureHandle): boolean {
+    return this.unloadTexture(handle);
+  }
+
+  /**
    * Update all or a sub-region of a standalone/dynamic texture created via
    * {@link createDynamicTexture}. Straight sRGB CPU byte uploads are premultiplied
    * through IEC 61966-2-1 linear light before `queue.writeTexture`; linear textures

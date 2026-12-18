@@ -25,6 +25,7 @@ export class FinalCompositePass implements RenderPass {
   private device: GPUDevice | null = null;
   private tonemapMode = 0; // 0=none, 1=PBR-neutral, 2=ACES
   private fxaaEnabled = true;
+  private preserveAlpha = false;
   private readonly shaderSource: string;
 
   constructor(shaderSource: string = '') {
@@ -46,6 +47,10 @@ export class FinalCompositePass implements RenderPass {
 
   setFxaaEnabled(enabled: boolean): void {
     this.fxaaEnabled = enabled;
+  }
+
+  setPreserveAlpha(preserve: boolean): void {
+    this.preserveAlpha = preserve;
   }
 
   setup(device: GPUDevice, _resources: ResourcePool): void {
@@ -100,7 +105,7 @@ export class FinalCompositePass implements RenderPass {
     this.paramF32[0] = 1.0 / w;
     this.paramF32[1] = 1.0 / h;
     this.paramU32[2] = this.tonemapMode;
-    this.paramU32[3] = this.fxaaEnabled ? 1 : 0;
+    this.paramU32[3] = (this.fxaaEnabled ? 1 : 0) | (this.preserveAlpha ? 2 : 0);
     device.queue.writeBuffer(this.paramBuffer, 0, this.paramData);
   }
 

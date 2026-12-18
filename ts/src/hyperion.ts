@@ -32,6 +32,7 @@ import type {
   TiledTexture, StandaloneTexture, KTX2Variants, PostProcessingOptions,
   RenderMode, HyperionSnapshot, SnapshotTextureRecord, LoopConfigUpdate,
   DynamicTextureSource, TextureRegion, TextureAddressMode, TextureColorSpace,
+  CameraViewport, RenderTargetHandle, RenderTargetOptions,
 } from './types';
 import { WebGpuUnavailableError, validateConfig, spawnIs2D, FIXED_TIMESTEP, MAX_EXTERNAL_ID } from './types';
 import { EntityIdAllocator, type IdOwner } from './entity-id-allocator';
@@ -377,6 +378,8 @@ export class Hyperion implements Disposable {
             ...bridgeOptions,
             onDeviceLost: config.onDeviceLost,
             scatterThreshold: config.scatterThreshold,
+            alphaMode: config.alphaMode,
+            ...(config.clearColor !== undefined ? { clearColor: config.clearColor } : {}),
           });
           rendererOnMain = false;
         } else if (mode === ExecutionMode.PartialIsolation) {
@@ -449,6 +452,8 @@ export class Hyperion implements Disposable {
           undefined,
           config.maxEntities,
           config.powerPreference,
+          config.alphaMode,
+          config.clearColor,
         );
       } catch (err) {
         bridge.destroy();
@@ -1224,6 +1229,39 @@ export class Hyperion implements Disposable {
     this.checkDestroyed();
     if (!this.renderer) return false;
     return this.renderer.textureManager.unloadStandaloneTexture(tex);
+  }
+
+  /** Configure the linear RGBA scene clear color `[r, g, b, a]` (C4.2). */
+  setClearColor(r: number, g: number, b: number, a = 1): void {
+    this.checkDestroyed();
+    if (this.renderer) this.renderer.setClearColor?.(r, g, b, a);
+    else this.bridge.setClearColor?.(r, g, b, a);
+  }
+
+  /** Configure multi-camera viewports (`CameraViewport[]`) for split-screen / minimap rendering (C4.2). */
+  setViewports(viewports: readonly CameraViewport[]): void {
+    this.checkDestroyed();
+    if (this.renderer) this.renderer.setViewports?.(viewports);
+    else this.bridge.setViewports?.(viewports);
+  }
+
+  /** Clear multi-camera viewports and restore full-canvas rendering (C4.2). */
+  clearViewports(): void {
+    this.checkDestroyed();
+    if (this.renderer) this.renderer.clearViewports?.();
+    else this.bridge.setViewports?.(null);
+  }
+
+  /** Create an offscreen RenderTarget usable directly as a sprite/quad `.texture(rt.texture)` across Modes A/B/C (C4.2). */
+  async createRenderTarget(width: number, height: number, opts?: RenderTargetOptions): Promise<RenderTargetHandle> {
+    this.checkDestroyed();
+    if (this.renderer?.createRenderTarget) {
+      return this.renderer.createRenderTarget(width, height, opts);
+    }
+    if (this.bridge.createRenderTarget) {
+      return this.bridge.createRenderTarget(width, height, opts);
+    }
+    throw new Error('Cannot create RenderTarget: no renderer available');
   }
 
   /**

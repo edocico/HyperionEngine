@@ -1015,4 +1015,117 @@ describe('ForwardPass C4.1: blend modes, depth-stencil, scissor, alphaMask & ent
     expect([...additivePipe!.desc.fragment!.targets][0]!.blend?.color.dstFactor).toBe('one');
     expect(writes.some((w) => w.data.byteLength === 32 && Math.abs(new Float32Array(w.data)[4] - 0.4) < 1e-5)).toBe(true);
   });
+
+  it('supports clearColor, multi-camera viewports with 256B camera slices, and executeOffscreen with excludeTexHandle (C4.2)', () => {
+    const viewportsSet: Array<[number, number, number, number]> = [];
+    const scissorsSet: Array<[number, number, number, number]> = [];
+    const clearColors: Array<GPUColor | undefined> = [];
+    const camWrites: Array<{ offset: number; vp0: number; vw: number }> = [];
+    const directDraws: number[] = [];
+
+    const cameraBuffers = new Set<unknown>();
+    const device = {
+      createBuffer: (d: GPUBufferDescriptor) => {
+        const b = { size: d.size, usage: d.usage, destroy() {} };
+        if (d.size === 80 || (d.size % 256 === 0 && (d.usage & GPUBufferUsage.UNIFORM) !== 0)) {
+          cameraBuffers.add(b);
+        }
+        return b;
+      },
+      createShaderModule: (d: GPUShaderModuleDescriptor) => ({ code: d.code }),
+      createSampler: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: (d: GPUPipelineLayoutDescriptor) => ({ groups: [...d.bindGroupLayouts] }),
+      createRenderPipeline: (desc: GPURenderPipelineDescriptor) => ({ desc }),
+      createBindGroup: (d: GPUBindGroupDescriptor) => ({ layout: d.layout, entries: [...d.entries] }),
+      createTexture: () => ({ createView: () => ({}), destroy() {} }),
+      queue: {
+        writeBuffer: (buf: unknown, offset: number, data: ArrayBuffer | ArrayBufferView) => {
+          if (cameraBuffers.has(buf)) {
+            const ab = data instanceof ArrayBuffer
+              ? data
+              : (data.buffer as ArrayBuffer).slice(data.byteOffset, data.byteOffset + data.byteLength);
+            const f32 = new Float32Array(ab);
+            if (f32.length >= 18) camWrites.push({ offset, vp0: f32[0], vw: f32[17] });
+          }
+        },
+        writeTexture() {},
+      },
+    } as unknown as GPUDevice;
+
+    const { pass, pool } = setUpOnPool({}, device, { 0: 'quad' }, 'uber');
+    const vp1Mat = new Float32Array(16); vp1Mat[0] = 2;
+    const vp2Mat = new Float32Array(16); vp2Mat[0] = 3;
+
+    const frame: FrameState = {
+      entityCount: 2,
+      transforms: new Float32Array(32),
+      bounds: new Float32Array(8),
+      renderMeta: new Uint32Array([0, 0, 0, 0]),
+      texIndices: new Uint32Array([0x4004_0001, 0]),
+      primParams: new Float32Array(16),
+      entityIds: new Uint32Array([10, 11]),
+      cameraViewProjection: new Float32Array(16),
+      canvasWidth: 800,
+      canvasHeight: 600,
+      deltaTime: 0.016,
+      transparentCount: 0,
+      frameStamp: 1,
+      clearColor: [0.25, 0.5, 0.75, 0.5],
+      viewports: [
+        { x: 0, y: 0, width: 400, height: 600, viewProjection: vp1Mat },
+        { x: 400, y: 0, width: 400, height: 600, viewProjection: vp2Mat },
+      ],
+    };
+
+    const encoder = {
+      beginRenderPass: (desc: GPURenderPassDescriptor) => {
+        clearColors.push([...desc.colorAttachments][0]?.clearValue);
+        return {
+          setPipeline() {},
+          setVertexBuffer() {},
+          setIndexBuffer() {},
+          setBindGroup() {},
+          setViewport: (x: number, y: number, w: number, h: number) => viewportsSet.push([x, y, w, h]),
+          setScissorRect: (x: number, y: number, w: number, h: number) => scissorsSet.push([x, y, w, h]),
+          setStencilReference() {},
+          drawIndexed: (_idx: number, count: number) => directDraws.push(count),
+          drawIndexedIndirect() {},
+          end() {},
+        };
+      },
+    } as unknown as GPUCommandEncoder;
+
+    pass.prepare(device, frame);
+    expect(camWrites).toEqual([
+      { offset: 0, vp0: 2, vw: 400 },
+      { offset: 256, vp0: 3, vw: 400 },
+    ]);
+
+    pass.execute(encoder, frame, pool);
+    expect(clearColors[0]).toEqual({ r: 0.25, g: 0.5, b: 0.75, a: 0.5 });
+    expect(viewportsSet).toEqual([
+      [0, 0, 400, 600],
+      [400, 0, 400, 600],
+    ]);
+    expect(scissorsSet).toEqual([
+      [0, 0, 400, 600],
+      [400, 0, 400, 600],
+    ]);
+
+    // executeOffscreen excludes entity 10 referencing RTT texture 0x4004_0001
+    pass.executeOffscreen(
+      encoder,
+      frame,
+      pool,
+      {} as GPUTextureView,
+      { createView: () => ({}) } as GPUTexture,
+      128,
+      128,
+      vp1Mat,
+      [0.1, 0.1, 0.1, 1],
+      0x4004_0001,
+    );
+    expect(directDraws).toEqual([1]); // only entity 11 drawn, entity 10 skipped!
+  });
 });

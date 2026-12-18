@@ -5,7 +5,7 @@ import { H_DRAW } from './transparent-sort-constants';
 import { SCENE_HDR_FORMAT } from '../formats';
 import { SCENE_CLEAR_LINEAR } from '../../color';
 import { TextureTierBinding, primitiveGroup0LayoutEntries, textureTierLayoutEntries } from '../primitive-bindings';
-import { packEntityExtBuffer, type DrawRun } from '../entity-render-state';
+import { EntityRenderState, packEntityExtBuffer, type DrawRun } from '../entity-render-state';
 import type { StencilMode } from '../../types';
 
 /**
@@ -17,6 +17,8 @@ import type { StencilMode } from '../../types';
 const LIGHTING_UNIFORM_BYTES = 16;
 const MATERIAL_UNIFORM_BYTES = 64;
 const INITIAL_EXT_ENTITIES = 64;
+const CAMERA_UNIFORM_BYTES = 80;
+const CAMERA_SLICE_STRIDE = 256;
 
 function blendStateForMode(blendMode: number): GPUBlendState {
   switch (blendMode) {
@@ -146,8 +148,19 @@ export class ForwardPass implements RenderPass {
   private vertexBuffer: GPUBuffer | null = null;
   private indexBuffer: GPUBuffer | null = null;
   private cameraBuffer: GPUBuffer | null = null;
+  private cameraSliceCap = 1;
+  private vpBindGroup0: GPUBindGroup[] = [];
+  private vpBindGroup0Sorted: GPUBindGroup[] = [];
+  private vpBindGroup0Special: GPUBindGroup[] = [];
   /** CameraUniform staging, reused every frame. */
-  private readonly cameraData = new ArrayBuffer(80);
+  private readonly cameraData = new ArrayBuffer(CAMERA_UNIFORM_BYTES);
+  private visibleIndicesBuffer: GPUBuffer | null = null;
+  private rtCameraBuffer: GPUBuffer | null = null;
+  private rtIndicesBuffer: GPUBuffer | null = null;
+  private rtIndicesCapacity = 0;
+  private rtOrderScratch = new Uint32Array(INITIAL_EXT_ENTITIES);
+  private rtBindGroup0: GPUBindGroup | null = null;
+  private readonly fallbackErs = new EntityRenderState();
   private depthTexture: GPUTexture | null = null;
   private indirectBuffer: GPUBuffer | null = null;
   /** The sort's header (renderer-owned): DrawIndexedIndirect {6, n, 0, 0, 0} at word H_DRAW. */
@@ -259,10 +272,15 @@ export class ForwardPass implements RenderPass {
     // --- Group 0: vertex-stage data + storage buffers ---
     const bindGroupLayout0 = device.createBindGroupLayout({ entries: primitiveGroup0LayoutEntries() });
     this.bindGroupLayout0 = bindGroupLayout0;
+    this.visibleIndicesBuffer = visibleIndicesBuffer;
     this.transformBuffer = transformBuffer;
     this.texIndexBuffer = texIndexBuffer;
     this.renderMetaBuffer = renderMetaBuffer;
     this.primParamsBuffer = primParamsBuffer;
+    this.cameraSliceCap = 1;
+    this.vpBindGroup0 = [];
+    this.vpBindGroup0Sorted = [];
+    this.vpBindGroup0Special = [];
 
     // --- Group 1: fragment-stage textures ---
     const bindGroupLayout1 = device.createBindGroupLayout({ entries: textureTierLayoutEntries() });
@@ -497,11 +515,20 @@ export class ForwardPass implements RenderPass {
     return pipeline;
   }
 
-  private createGroup0(device: GPUDevice, visible: GPUBuffer): GPUBindGroup {
+  private createGroup0(
+    device: GPUDevice,
+    visible: GPUBuffer,
+    camBuffer: GPUBuffer = this.cameraBuffer!,
+    camOffset = 0,
+    sliced = this.cameraSliceCap > 1,
+  ): GPUBindGroup {
+    const camResource: GPUBufferBinding = (sliced || camOffset > 0)
+      ? { buffer: camBuffer, offset: camOffset, size: CAMERA_UNIFORM_BYTES }
+      : { buffer: camBuffer };
     return device.createBindGroup({
       layout: this.bindGroupLayout0!,
       entries: [
-        { binding: 0, resource: { buffer: this.cameraBuffer! } },
+        { binding: 0, resource: camResource },
         { binding: 1, resource: { buffer: this.transformBuffer! } },
         { binding: 2, resource: { buffer: visible } },
         { binding: 3, resource: { buffer: this.texIndexBuffer! } },
@@ -511,13 +538,156 @@ export class ForwardPass implements RenderPass {
     });
   }
 
+  private ensureCameraSliceCapacity(device: GPUDevice, resources: ResourcePool, needed: number): void {
+    const target = Math.max(1, needed);
+    if (target <= this.cameraSliceCap) return;
+    let nextCap = Math.max(1, this.cameraSliceCap);
+    while (nextCap < target) nextCap *= 2;
+    this.cameraBuffer?.destroy();
+    this.cameraSliceCap = nextCap;
+    this.cameraBuffer = device.createBuffer({
+      size: nextCap * CAMERA_SLICE_STRIDE,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this.vpBindGroup0 = [];
+    this.vpBindGroup0Sorted = [];
+    this.vpBindGroup0Special = [];
+    const vis = this.visibleIndicesBuffer ?? resources.getBuffer('visible-indices');
+    if (vis && this.bindGroupLayout0) {
+      this.bindGroup0 = this.createGroup0(device, vis, this.cameraBuffer, 0, true);
+    }
+    const tOrder = this.boundTransparentOrder ?? resources.getBuffer('transparent-order');
+    if (tOrder && this.bindGroupLayout0) {
+      this.bindGroup0Sorted = this.createGroup0(device, tOrder, this.cameraBuffer, 0, true);
+      this.boundTransparentOrder = tOrder;
+    }
+    if (this.specialIndicesBuffer && this.bindGroupLayout0) {
+      this.bindGroup0Special = this.createGroup0(device, this.specialIndicesBuffer, this.cameraBuffer, 0, true);
+    }
+  }
+
+  private getViewportGroup0(
+    device: GPUDevice,
+    resources: ResourcePool,
+    index: number,
+    variant: 'opaque' | 'sorted' | 'special',
+  ): GPUBindGroup | null {
+    if (index === 0) {
+      if (variant === 'special') return this.bindGroup0Special;
+      return variant === 'sorted' ? this.bindGroup0Sorted : this.bindGroup0;
+    }
+    if (!this.cameraBuffer || !this.bindGroupLayout0) return null;
+    if (variant === 'opaque') {
+      let bg = this.vpBindGroup0[index];
+      if (!bg) {
+        const vis = this.visibleIndicesBuffer ?? resources.getBuffer('visible-indices');
+        if (!vis) return null;
+        bg = this.createGroup0(device, vis, this.cameraBuffer, index * CAMERA_SLICE_STRIDE, true);
+        this.vpBindGroup0[index] = bg;
+      }
+      return bg;
+    }
+    if (variant === 'sorted') {
+      let bg = this.vpBindGroup0Sorted[index];
+      if (!bg) {
+        const tOrder = this.boundTransparentOrder ?? resources.getBuffer('transparent-order');
+        if (!tOrder) return null;
+        bg = this.createGroup0(device, tOrder, this.cameraBuffer, index * CAMERA_SLICE_STRIDE, true);
+        this.vpBindGroup0Sorted[index] = bg;
+      }
+      return bg;
+    }
+    let bg = this.vpBindGroup0Special[index];
+    if (!bg && this.specialIndicesBuffer) {
+      bg = this.createGroup0(device, this.specialIndicesBuffer, this.cameraBuffer, index * CAMERA_SLICE_STRIDE, true);
+      this.vpBindGroup0Special[index] = bg;
+    }
+    return bg ?? null;
+  }
+
+  private syncEntityExt(device: GPUDevice, frame: FrameState): void {
+    const ers = frame.entityRenderState;
+    if (frame.entityCount > 0 && ((ers && ers.hasExtData) || this.extWasNonZero)) {
+      this.ensureEntityExtCapacity(device, frame.entityCount);
+      if (this.entityExtBuffer) {
+        if (ers && ers.hasExtData) {
+          packEntityExtBuffer(ers, frame.entityIds, frame.entityCount, this.extScratchF32, this.extScratchU32);
+          this.extWasNonZero = true;
+        } else {
+          this.extScratchF32.fill(0, 0, frame.entityCount * 4);
+          this.extWasNonZero = false;
+        }
+        device.queue.writeBuffer(this.entityExtBuffer, 0, this.extScratchF32, 0, frame.entityCount * 4);
+      }
+    }
+  }
+
+  private ensureRtIndicesBuffer(device: GPUDevice, entityCount: number): void {
+    const needed = Math.max(INITIAL_EXT_ENTITIES, entityCount);
+    if (!this.rtIndicesBuffer || needed > this.rtIndicesCapacity) {
+      let nextCap = Math.max(INITIAL_EXT_ENTITIES, this.rtIndicesCapacity);
+      while (nextCap < needed) nextCap *= 2;
+      this.rtIndicesBuffer?.destroy();
+      this.rtIndicesCapacity = nextCap;
+      this.rtIndicesBuffer = device.createBuffer({
+        size: nextCap * 4,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      });
+      this.rtOrderScratch = new Uint32Array(nextCap);
+      this.rtBindGroup0 = null;
+    }
+    if (!this.rtCameraBuffer) {
+      this.rtCameraBuffer = device.createBuffer({
+        size: CAMERA_UNIFORM_BYTES,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      this.rtBindGroup0 = null;
+    }
+    if (!this.rtBindGroup0 && this.bindGroupLayout0 && this.rtIndicesBuffer && this.rtCameraBuffer) {
+      this.rtBindGroup0 = this.createGroup0(device, this.rtIndicesBuffer, this.rtCameraBuffer, 0, false);
+    }
+  }
+
   prepare(device: GPUDevice, frame: FrameState): void {
     if (!this.cameraBuffer) return;
     // The matrix and the canvas size (line_vs turns pixel widths into NDC
     // with it); occluderLayers stays 0.
-    new Float32Array(this.cameraData, 0, 16).set(frame.cameraViewProjection);
-    new Float32Array(this.cameraData, 68, 2).set([frame.canvasWidth, frame.canvasHeight]);
-    device.queue.writeBuffer(this.cameraBuffer, 0, this.cameraData);
+    const viewports = frame.viewports;
+    if (viewports && viewports.length > 0) {
+      if (viewports.length > this.cameraSliceCap) {
+        this.cameraBuffer.destroy();
+        let nextCap = Math.max(1, this.cameraSliceCap);
+        while (nextCap < viewports.length) nextCap *= 2;
+        this.cameraSliceCap = nextCap;
+        this.cameraBuffer = device.createBuffer({
+          size: nextCap * CAMERA_SLICE_STRIDE,
+          usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        });
+        this.vpBindGroup0 = [];
+        this.vpBindGroup0Sorted = [];
+        this.vpBindGroup0Special = [];
+        if (this.visibleIndicesBuffer && this.bindGroupLayout0) {
+          this.bindGroup0 = this.createGroup0(device, this.visibleIndicesBuffer, this.cameraBuffer, 0, true);
+        }
+        if (this.boundTransparentOrder && this.bindGroupLayout0) {
+          this.bindGroup0Sorted = this.createGroup0(device, this.boundTransparentOrder, this.cameraBuffer, 0, true);
+        }
+        if (this.specialIndicesBuffer && this.bindGroupLayout0) {
+          this.bindGroup0Special = this.createGroup0(device, this.specialIndicesBuffer, this.cameraBuffer, 0, true);
+        }
+      }
+      for (let i = 0; i < viewports.length; i++) {
+        const vp = viewports[i];
+        const mat = vp.camera?.viewProjection ?? vp.viewProjection ?? frame.cameraViewProjection;
+        new Float32Array(this.cameraData, 0, 16).set(mat);
+        new Float32Array(this.cameraData, 68, 2).set([Math.max(1, vp.width), Math.max(1, vp.height)]);
+        device.queue.writeBuffer(this.cameraBuffer, i * CAMERA_SLICE_STRIDE, this.cameraData);
+      }
+    } else {
+      new Float32Array(this.cameraData, 0, 16).set(frame.cameraViewProjection);
+      new Float32Array(this.cameraData, 68, 2).set([frame.canvasWidth, frame.canvasHeight]);
+      device.queue.writeBuffer(this.cameraBuffer, 0, this.cameraData);
+    }
     if (this.lightingBuffer) {
       const [lo, hi] = frame.lightGroups?.layerToGroup ?? [0, 0];
       this.lightingData[0] = this.lit ? 1 : 0;
@@ -555,17 +725,22 @@ export class ForwardPass implements RenderPass {
 
     // Sync entityExt & ordered draw runs BEFORE opening the render pass so writeBuffer lands first.
     const ers = frame.entityRenderState;
-    if (this.device && frame.entityCount > 0 && ((ers && ers.hasExtData) || this.extWasNonZero)) {
-      this.ensureEntityExtCapacity(this.device, frame.entityCount);
-      if (this.entityExtBuffer) {
-        if (ers && ers.hasExtData) {
-          packEntityExtBuffer(ers, frame.entityIds, frame.entityCount, this.extScratchF32, this.extScratchU32);
-          this.extWasNonZero = true;
-        } else {
-          this.extScratchF32.fill(0, 0, frame.entityCount * 4);
-          this.extWasNonZero = false;
+    if (this.device) {
+      this.syncEntityExt(this.device, frame);
+    }
+
+    const viewports = frame.viewports;
+    if (this.device && viewports && viewports.length > 0) {
+      const prevCap = this.cameraSliceCap;
+      this.ensureCameraSliceCapacity(this.device, resources, viewports.length);
+      if (this.cameraBuffer && (prevCap !== this.cameraSliceCap || this.vpBindGroup0.length === 0)) {
+        for (let i = 0; i < viewports.length; i++) {
+          const vp = viewports[i];
+          const mat = vp.camera?.viewProjection ?? vp.viewProjection ?? frame.cameraViewProjection;
+          new Float32Array(this.cameraData, 0, 16).set(mat);
+          new Float32Array(this.cameraData, 68, 2).set([Math.max(1, vp.width), Math.max(1, vp.height)]);
+          this.device.queue.writeBuffer(this.cameraBuffer, i * CAMERA_SLICE_STRIDE, this.cameraData);
         }
-        this.device.queue.writeBuffer(this.entityExtBuffer, 0, this.extScratchF32, 0, frame.entityCount * 4);
       }
     }
 
@@ -588,12 +763,13 @@ export class ForwardPass implements RenderPass {
       }
     }
 
+    const clear = frame.clearColor ?? [SCENE_CLEAR_LINEAR, SCENE_CLEAR_LINEAR, SCENE_CLEAR_LINEAR, 1];
     const renderPass = encoder.beginRenderPass({
       colorAttachments: [{
         view: targetView,
         loadOp: 'clear' as GPULoadOp,
         storeOp: 'store' as GPUStoreOp,
-        clearValue: { r: SCENE_CLEAR_LINEAR, g: SCENE_CLEAR_LINEAR, b: SCENE_CLEAR_LINEAR, a: 1 },
+        clearValue: { r: clear[0], g: clear[1], b: clear[2], a: clear[3] },
       }],
       depthStencilAttachment: {
         view: this.depthTexture.createView(),
@@ -606,29 +782,40 @@ export class ForwardPass implements RenderPass {
       },
     });
 
-    if (specialRuns !== null && this.bindGroup0Special) {
-      for (const run of specialRuns) {
+    const emitRuns = (
+      runs: readonly DrawRun[],
+      bg0: GPUBindGroup,
+      clipBoundsX: number,
+      clipBoundsY: number,
+      clipBoundsW: number,
+      clipBoundsH: number,
+    ): void => {
+      for (const run of runs) {
         const pipeline = this.getOrBuildSpecialPipeline(run);
         if (!pipeline) continue;
-        let sx = 0;
-        let sy = 0;
-        let sw = cw;
-        let sh = ch;
+        let sx = clipBoundsX;
+        let sy = clipBoundsY;
+        let sw = clipBoundsW;
+        let sh = clipBoundsH;
         if (run.clipRect) {
-          sx = Math.max(0, Math.min(cw, run.clipRect.x));
-          sy = Math.max(0, Math.min(ch, run.clipRect.y));
-          sw = Math.max(0, Math.min(cw - sx, run.clipRect.width));
-          sh = Math.max(0, Math.min(ch - sy, run.clipRect.height));
+          const rx0 = Math.max(clipBoundsX, run.clipRect.x);
+          const ry0 = Math.max(clipBoundsY, run.clipRect.y);
+          const rx1 = Math.min(clipBoundsX + clipBoundsW, run.clipRect.x + run.clipRect.width);
+          const ry1 = Math.min(clipBoundsY + clipBoundsH, run.clipRect.y + run.clipRect.height);
+          sx = Math.max(0, Math.min(cw, rx0));
+          sy = Math.max(0, Math.min(ch, ry0));
+          sw = Math.max(0, Math.min(cw - sx, rx1 - rx0));
+          sh = Math.max(0, Math.min(ch - sy, ry1 - ry0));
           if (sw === 0 || sh === 0) continue;
         }
         const bg3 = (run.materialId > 0 && this.entityExtBuffer
           ? frame.resolveMaterialBindGroup?.(run.materialId, this.entityExtBuffer)
-          : null) ?? this.defaultBindGroup3;
+          : null) ?? this.defaultBindGroup3!;
         renderPass.setPipeline(pipeline);
-        renderPass.setVertexBuffer(0, this.vertexBuffer);
-        renderPass.setIndexBuffer(this.indexBuffer, 'uint16');
-        renderPass.setBindGroup(0, this.bindGroup0Special);
-        renderPass.setBindGroup(1, this.bindGroup1);
+        renderPass.setVertexBuffer(0, this.vertexBuffer!);
+        renderPass.setIndexBuffer(this.indexBuffer!, 'uint16');
+        renderPass.setBindGroup(0, bg0);
+        renderPass.setBindGroup(1, this.bindGroup1!);
         renderPass.setBindGroup(2, bindGroup2);
         renderPass.setBindGroup(3, bg3);
         if (typeof renderPass.setScissorRect === 'function') {
@@ -641,6 +828,66 @@ export class ForwardPass implements RenderPass {
           renderPass.drawIndexed(6, run.count, 0, 0, run.firstInstance);
         }
       }
+    };
+
+    if (viewports && viewports.length > 0 && this.device) {
+      for (let vi = 0; vi < viewports.length; vi++) {
+        const vp = viewports[vi];
+        const vx = Math.max(0, Math.min(cw, Math.floor(vp.x)));
+        const vy = Math.max(0, Math.min(ch, Math.floor(vp.y)));
+        const vw = Math.max(0, Math.min(cw - vx, Math.floor(vp.width)));
+        const vh = Math.max(0, Math.min(ch - vy, Math.floor(vp.height)));
+        if (vw === 0 || vh === 0) continue;
+
+        if (typeof renderPass.setViewport === 'function') {
+          renderPass.setViewport(vx, vy, vw, vh, 0, 1);
+        }
+
+        if (specialRuns !== null) {
+          const bg0Sp = this.getViewportGroup0(this.device, resources, vi, 'special');
+          if (bg0Sp) emitRuns(specialRuns, bg0Sp, vx, vy, vw, vh);
+          continue;
+        }
+
+        if (typeof renderPass.setScissorRect === 'function') {
+          renderPass.setScissorRect(vx, vy, vw, vh);
+        }
+        const bg0Op = this.getViewportGroup0(this.device, resources, vi, 'opaque');
+        if (bg0Op) {
+          for (const [primType, pipeline] of this.opaquePipelines) {
+            renderPass.setPipeline(pipeline);
+            renderPass.setVertexBuffer(0, this.vertexBuffer);
+            renderPass.setIndexBuffer(this.indexBuffer, 'uint16');
+            renderPass.setBindGroup(0, bg0Op);
+            renderPass.setBindGroup(1, this.bindGroup1);
+            renderPass.setBindGroup(2, bindGroup2);
+            renderPass.setBindGroup(3, this.defaultBindGroup3);
+            for (let bucket = 0; bucket < BUCKETS_PER_TYPE; bucket++) {
+              const argSlot = primType * BUCKETS_PER_TYPE + bucket;
+              renderPass.drawIndexedIndirect(this.indirectBuffer, argSlot * 20);
+            }
+          }
+        }
+        if (frame.transparentCount !== 0) {
+          const bg0Tr = this.getViewportGroup0(this.device, resources, vi, 'sorted');
+          if (bg0Tr) {
+            renderPass.setPipeline(this.uberPipeline);
+            renderPass.setVertexBuffer(0, this.vertexBuffer);
+            renderPass.setIndexBuffer(this.indexBuffer, 'uint16');
+            renderPass.setBindGroup(0, bg0Tr);
+            renderPass.setBindGroup(1, this.bindGroup1);
+            renderPass.setBindGroup(2, bindGroup2);
+            renderPass.setBindGroup(3, this.defaultBindGroup3);
+            renderPass.drawIndexedIndirect(this.transparentArgsBuffer, H_DRAW * 4);
+          }
+        }
+      }
+      renderPass.end();
+      return;
+    }
+
+    if (specialRuns !== null && this.bindGroup0Special) {
+      emitRuns(specialRuns, this.bindGroup0Special, 0, 0, cw, ch);
       renderPass.end();
       return;
     }
@@ -677,6 +924,112 @@ export class ForwardPass implements RenderPass {
       renderPass.drawIndexedIndirect(this.transparentArgsBuffer, H_DRAW * 4);
     }
 
+    renderPass.end();
+  }
+
+  /**
+   * Render scene entities into an offscreen `rgba16float` RenderTarget color attachment (C4.2).
+   * Automatically skips entities referencing `excludeTexHandle` to avoid self-feedback.
+   */
+  executeOffscreen(
+    encoder: GPUCommandEncoder,
+    frame: FrameState,
+    resources: ResourcePool,
+    targetView: GPUTextureView,
+    depthTexture: GPUTexture,
+    width: number,
+    height: number,
+    cameraVP: Float32Array,
+    clearColor: readonly [number, number, number, number],
+    excludeTexHandle = 0,
+  ): void {
+    if (!this.device || !this.vertexBuffer || !this.indexBuffer || !this.defaultBindGroup3) return;
+    if (this.tierBinding) this.bindGroup1 = this.tierBinding.current(this.device, resources);
+    const bindGroup2 = this.lightBindGroup(resources);
+    if (!this.bindGroup1 || !bindGroup2) return;
+
+    const rw = Math.max(1, Math.floor(width));
+    const rh = Math.max(1, Math.floor(height));
+    this.syncEntityExt(this.device, frame);
+    this.ensureRtIndicesBuffer(this.device, Math.max(1, frame.entityCount));
+    if (!this.rtCameraBuffer || !this.rtIndicesBuffer || !this.rtBindGroup0) return;
+
+    new Float32Array(this.cameraData, 0, 16).set(cameraVP);
+    new Float32Array(this.cameraData, 68, 2).set([rw, rh]);
+    this.device.queue.writeBuffer(this.rtCameraBuffer, 0, this.cameraData);
+
+    const ers = frame.entityRenderState ?? this.fallbackErs;
+    const runs = frame.entityCount > 0
+      ? ers.buildOrderedDrawRuns(
+          frame.entityIds,
+          frame.renderMeta,
+          frame.entityCount,
+          rw,
+          rh,
+          this.rtOrderScratch,
+          frame.transforms,
+          frame.texIndices,
+          excludeTexHandle,
+        )
+      : [];
+    let totalInstances = 0;
+    for (const r of runs) totalInstances += r.count;
+    if (totalInstances > 0) {
+      this.device.queue.writeBuffer(this.rtIndicesBuffer, 0, this.rtOrderScratch, 0, totalInstances);
+    }
+
+    const renderPass = encoder.beginRenderPass({
+      colorAttachments: [{
+        view: targetView,
+        loadOp: 'clear' as GPULoadOp,
+        storeOp: 'store' as GPUStoreOp,
+        clearValue: { r: clearColor[0], g: clearColor[1], b: clearColor[2], a: clearColor[3] },
+      }],
+      depthStencilAttachment: {
+        view: depthTexture.createView(),
+        depthLoadOp: 'clear' as GPULoadOp,
+        depthStoreOp: 'store' as GPUStoreOp,
+        depthClearValue: 1.0,
+        stencilLoadOp: 'clear' as GPULoadOp,
+        stencilStoreOp: 'store' as GPUStoreOp,
+        stencilClearValue: 0,
+      },
+    });
+
+    for (const run of runs) {
+      const pipeline = this.getOrBuildSpecialPipeline(run);
+      if (!pipeline) continue;
+      let sx = 0;
+      let sy = 0;
+      let sw = rw;
+      let sh = rh;
+      if (run.clipRect) {
+        sx = Math.max(0, Math.min(rw, run.clipRect.x));
+        sy = Math.max(0, Math.min(rh, run.clipRect.y));
+        sw = Math.max(0, Math.min(rw - sx, run.clipRect.width));
+        sh = Math.max(0, Math.min(rh - sy, run.clipRect.height));
+        if (sw === 0 || sh === 0) continue;
+      }
+      const bg3 = (run.materialId > 0 && this.entityExtBuffer
+        ? frame.resolveMaterialBindGroup?.(run.materialId, this.entityExtBuffer)
+        : null) ?? this.defaultBindGroup3;
+      renderPass.setPipeline(pipeline);
+      renderPass.setVertexBuffer(0, this.vertexBuffer);
+      renderPass.setIndexBuffer(this.indexBuffer, 'uint16');
+      renderPass.setBindGroup(0, this.rtBindGroup0);
+      renderPass.setBindGroup(1, this.bindGroup1);
+      renderPass.setBindGroup(2, bindGroup2);
+      renderPass.setBindGroup(3, bg3);
+      if (typeof renderPass.setScissorRect === 'function') {
+        renderPass.setScissorRect(sx, sy, sw, sh);
+      }
+      if (typeof renderPass.setStencilReference === 'function') {
+        renderPass.setStencilReference(run.stencilMode ? run.stencilRef : 0);
+      }
+      if (typeof renderPass.drawIndexed === 'function') {
+        renderPass.drawIndexed(6, run.count, 0, 0, run.firstInstance);
+      }
+    }
     renderPass.end();
   }
 
@@ -761,6 +1114,17 @@ export class ForwardPass implements RenderPass {
     this.specialIndicesBuffer = null;
     this.specialIndicesCapacity = 0;
     this.bindGroup0Special = null;
+    this.rtCameraBuffer?.destroy();
+    this.rtCameraBuffer = null;
+    this.rtIndicesBuffer?.destroy();
+    this.rtIndicesBuffer = null;
+    this.rtIndicesCapacity = 0;
+    this.rtBindGroup0 = null;
+    this.vpBindGroup0 = [];
+    this.vpBindGroup0Sorted = [];
+    this.vpBindGroup0Special = [];
+    this.cameraSliceCap = 1;
+    this.visibleIndicesBuffer = null;
     this.shaderModules.clear();
     this.uberModule = null;
     this.specialPipelines.clear();

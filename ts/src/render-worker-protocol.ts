@@ -9,9 +9,11 @@ import type { BloomConfig } from './render/passes/bloom-pass';
 import type { TransparentSortReadback } from './render/transparent-sort-probe';
 import type { SyncedEntityRenderStateSnapshot } from './render/entity-render-state';
 import type {
+  CanvasAlphaMode,
   LoadTextureOptions,
   PostProcessingOptions,
   RenderMode,
+  TextureColorSpace,
   TextureHandle,
   TextureInfo,
   TextureRegion,
@@ -72,6 +74,23 @@ export interface RemoteTextureStateSnapshot {
 export type RemoteSelectionOp = 'select' | 'deselect' | 'clear';
 export type RemoteDebugOverlayKind = 'physics-debug' | 'bounds-visualizer';
 
+export interface SerializedViewport {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly viewProjection?: Float32Array;
+}
+
+export interface SerializedRenderTargetOptions {
+  readonly filter?: 'linear' | 'nearest';
+  readonly colorSpace?: TextureColorSpace;
+  readonly clearColor?: readonly [number, number, number, number];
+  readonly cameraVP?: Float32Array;
+  readonly enabled?: boolean;
+  readonly excludeSelf?: boolean;
+}
+
 /** Inbound command channel messages (Main Thread -> Render Worker). */
 export type RenderWorkerInMessage =
   | { readonly type: 'prepare'; readonly powerPreference?: GPUPowerPreference }
@@ -85,6 +104,8 @@ export type RenderWorkerInMessage =
       readonly cameraSyncSab?: SharedArrayBuffer | ArrayBuffer;
       readonly scatterThreshold?: number;
       readonly maxEntities?: number;
+      readonly alphaMode?: CanvasAlphaMode;
+      readonly clearColor?: readonly [number, number, number, number];
     }
   | { readonly type: 'resize'; readonly width: number; readonly height: number }
   | { readonly type: 'camera-update'; readonly viewProjection: Float32Array }
@@ -128,6 +149,25 @@ export type RenderWorkerInMessage =
       readonly region?: TextureRegion;
     }
   | { readonly type: 'compact-textures'; readonly clientSeq?: number }
+  | {
+      readonly type: 'create-render-target';
+      readonly requestId: number;
+      readonly width: number;
+      readonly height: number;
+      readonly opts?: SerializedRenderTargetOptions;
+    }
+  | {
+      readonly type: 'update-render-target';
+      readonly id: number;
+      readonly clearColor?: readonly [number, number, number, number];
+      readonly cameraVP?: Float32Array;
+      readonly enabled?: boolean;
+      readonly excludeSelf?: boolean;
+    }
+  | { readonly type: 'resize-render-target'; readonly id: number; readonly width: number; readonly height: number }
+  | { readonly type: 'destroy-render-target'; readonly id: number }
+  | { readonly type: 'set-viewports'; readonly viewports: readonly SerializedViewport[] | null }
+  | { readonly type: 'set-clear-color'; readonly r: number; readonly g: number; readonly b: number; readonly a: number }
   | {
       readonly type: 'particle-create';
       readonly remoteHandle: number;
@@ -227,6 +267,21 @@ export type RenderWorkerOutMessage =
       readonly error: string;
       readonly retryWithMainThreadBitmap?: boolean;
       readonly bytes?: ArrayBuffer;
+    }
+  | {
+      readonly type: 'render-target-result';
+      readonly requestId: number;
+      readonly ok: true;
+      readonly id: number;
+      readonly texture: TextureHandle;
+      readonly width: number;
+      readonly height: number;
+    }
+  | {
+      readonly type: 'render-target-result';
+      readonly requestId: number;
+      readonly ok: false;
+      readonly error: string;
     }
   | {
       readonly type: 'gpu-timings';

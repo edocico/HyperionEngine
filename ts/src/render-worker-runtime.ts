@@ -19,7 +19,14 @@ import {
 } from './render-worker-protocol';
 import { HEARTBEAT_W2_OFFSET } from './ring-buffer';
 import { snapshotTextureState, takeFetchedErrorBytes } from './texture-manager';
-import type { PostProcessingOptions, RenderMode, TextureHandle, TextureInfo } from './types';
+import type {
+  CanvasAlphaMode,
+  PostProcessingOptions,
+  RenderMode,
+  RenderTargetHandle,
+  TextureHandle,
+  TextureInfo,
+} from './types';
 import { collectRecyclableWorkerBuffers, type WorkerRenderState } from './worker-render-state';
 
 export type { RenderWorkerInMessage, RenderWorkerOutMessage };
@@ -33,6 +40,9 @@ export interface RenderWorkerRuntimeDeps {
     scatterThreshold?: number,
     preAcquired?: AcquiredWebGpuDevice,
     maxEntities?: number,
+    powerPreference?: GPUPowerPreference,
+    alphaMode?: CanvasAlphaMode,
+    clearColor?: readonly [number, number, number, number],
   ) => Promise<Renderer>;
   readonly requestFrame?: (cb: FrameRequestCallback) => number;
   readonly cancelFrame?: (id: number) => void;
@@ -100,6 +110,9 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
   const pendingParticles = new Map<number, { config: typeof DEFAULT_PARTICLE_CONFIG & Record<string, any>; entityId?: number }>();
   const remoteToLocalParticles = new Map<number, ParticleHandle>();
   let pendingGpuProfiling: boolean | null = null;
+  let pendingClearColor: readonly [number, number, number, number] | null = null;
+  let pendingViewports: ReadonlyArray<{ x: number; y: number; width: number; height: number; viewProjection?: Float32Array }> | null | undefined;
+  const remoteRenderTargets = new Map<number, RenderTargetHandle>();
 
   let physicsDebugPass: DebugLinePass | null = null;
   let boundsVisualizerPass: BoundsVisualizerPass | null = null;
@@ -546,15 +559,33 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
             }
             deps.post({ type: 'device-lost', reason });
           };
-          const createdRenderer = msg.maxEntities !== undefined
-            ? await deps.createRenderer(offscreenCanvas, onLost, msg.scatterThreshold, acquired, msg.maxEntities)
-            : await deps.createRenderer(offscreenCanvas, onLost, msg.scatterThreshold, acquired);
+          const createdRenderer = (msg.alphaMode !== undefined || msg.clearColor !== undefined)
+            ? await deps.createRenderer(
+                offscreenCanvas,
+                onLost,
+                msg.scatterThreshold,
+                acquired,
+                msg.maxEntities,
+                undefined,
+                msg.alphaMode,
+                msg.clearColor,
+              )
+            : (msg.maxEntities !== undefined
+                ? await deps.createRenderer(offscreenCanvas, onLost, msg.scatterThreshold, acquired, msg.maxEntities)
+                : await deps.createRenderer(offscreenCanvas, onLost, msg.scatterThreshold, acquired));
           if (shutDown) {
             try { createdRenderer.destroy(); } catch {}
             break;
           }
           renderer = createdRenderer;
           renderer.setEntityRenderState?.(entityRenderState);
+          if (pendingClearColor) {
+            renderer.setClearColor?.(pendingClearColor[0], pendingClearColor[1], pendingClearColor[2], pendingClearColor[3]);
+          }
+          if (pendingViewports !== undefined) {
+            if (pendingViewports && pendingViewports.length > 0) renderer.setViewports?.(pendingViewports);
+            else renderer.clearViewports?.();
+          }
 
           if (renderer.device && typeof renderer.device.addEventListener === 'function') {
             uncapturedHandler = (event: Event) => {
@@ -806,6 +837,87 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
           }
           return Promise.resolve();
         }
+        case 'create-render-target': {
+          return (async () => {
+            if (!renderer && !shutDown) await queue.catch(() => {});
+            if (shutDown || deviceLost || !renderer?.createRenderTarget) {
+              deps.post({
+                type: 'render-target-result',
+                requestId: msg.requestId,
+                ok: false,
+                error: shutDown ? 'Renderer shut down' : (deviceLost ? 'Device lost' : 'RenderTarget unsupported'),
+              });
+              return;
+            }
+            try {
+              const handle = renderer.createRenderTarget(msg.width, msg.height, {
+                ...(msg.opts?.filter !== undefined ? { filter: msg.opts.filter } : {}),
+                ...(msg.opts?.colorSpace !== undefined ? { colorSpace: msg.opts.colorSpace } : {}),
+                ...(msg.opts?.clearColor !== undefined ? { clearColor: msg.opts.clearColor } : {}),
+                ...(msg.opts?.cameraVP !== undefined ? { camera: msg.opts.cameraVP } : {}),
+                ...(msg.opts?.enabled !== undefined ? { enabled: msg.opts.enabled } : {}),
+                ...(msg.opts?.excludeSelf !== undefined ? { excludeSelf: msg.opts.excludeSelf } : {}),
+              });
+              remoteRenderTargets.set(msg.requestId, handle);
+              emitTextureState();
+              deps.post({
+                type: 'render-target-result',
+                requestId: msg.requestId,
+                ok: true,
+                id: msg.requestId,
+                texture: handle.texture,
+                width: handle.width,
+                height: handle.height,
+              });
+            } catch (err) {
+              deps.post({
+                type: 'render-target-result',
+                requestId: msg.requestId,
+                ok: false,
+                error: err instanceof Error ? err.message : String(err),
+              });
+            }
+          })();
+        }
+        case 'update-render-target': {
+          const rt = remoteRenderTargets.get(msg.id);
+          if (rt) {
+            if (msg.clearColor) rt.setClearColor(msg.clearColor[0], msg.clearColor[1], msg.clearColor[2], msg.clearColor[3]);
+            if (msg.cameraVP) rt.setCamera(msg.cameraVP);
+            if (msg.enabled !== undefined) rt.setEnabled(msg.enabled);
+          }
+          return Promise.resolve();
+        }
+        case 'resize-render-target': {
+          const rt = remoteRenderTargets.get(msg.id);
+          if (rt) {
+            rt.resize(msg.width, msg.height);
+            emitTextureState();
+          }
+          return Promise.resolve();
+        }
+        case 'destroy-render-target': {
+          const rt = remoteRenderTargets.get(msg.id);
+          if (rt) {
+            remoteRenderTargets.delete(msg.id);
+            rt.destroy();
+            emitTextureState();
+          }
+          return Promise.resolve();
+        }
+        case 'set-viewports': {
+          pendingViewports = msg.viewports;
+          if (renderer) {
+            if (msg.viewports && msg.viewports.length > 0) renderer.setViewports?.(msg.viewports);
+            else renderer.clearViewports?.();
+          }
+          return Promise.resolve();
+        }
+        case 'set-clear-color': {
+          pendingClearColor = [msg.r, msg.g, msg.b, msg.a];
+          renderer?.setClearColor?.(msg.r, msg.g, msg.b, msg.a);
+          return Promise.resolve();
+        }
         case 'particle-create': {
           if (renderer?.particleSystem) {
             const localHandle = renderer.particleSystem.createEmitter(msg.config, msg.entityId);
@@ -884,7 +996,11 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
         case 'set-debug-overlay': {
           if (msg.overlay === 'physics-debug') {
             if (msg.enabled && msg.maxItems !== undefined && msg.maxItems !== physicsDebugMaxLines) {
-              physicsDebugPass = retireOverlayPass(physicsDebugPass, 'physics-debug');
+              for (const rt of remoteRenderTargets.values()) {
+            try { rt.destroy(); } catch {}
+          }
+          remoteRenderTargets.clear();
+          physicsDebugPass = retireOverlayPass(physicsDebugPass, 'physics-debug');
             }
             physicsDebugEnabled = msg.enabled;
             if (msg.maxItems !== undefined) physicsDebugMaxLines = msg.maxItems;
@@ -939,6 +1055,10 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
             inFlightProbes.delete(k);
             rejectProbe('Renderer shut down');
           }
+          for (const rt of remoteRenderTargets.values()) {
+            try { rt.destroy(); } catch {}
+          }
+          remoteRenderTargets.clear();
           physicsDebugPass = retireOverlayPass(physicsDebugPass, 'physics-debug');
           boundsVisualizerPass = retireOverlayPass(boundsVisualizerPass, 'bounds-visualizer');
           pendingParticles.clear();

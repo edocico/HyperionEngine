@@ -21,11 +21,11 @@
 - [x] `scripts/preflight.sh` verde e commit `feat(c4): blend modes, alphaTest opaco, scissor gerarchici, depth-stencil e alpha mask`.
 
 ### `C4.2` — Render-to-Texture (`RenderTarget`), Multi-Camera / Viewport Rect, `setClearColor` & Canvas Trasparente
-- [ ] `TextureManager`: `createRenderTargetTexture`, `resizeRenderTargetTexture`, `getRenderTargetView`, `destroyRenderTargetTexture` su lane standalone (`TEX_HANDLE_STANDALONE_TIER = 4`, `TEX_FLAG_PREMULTIPLIED`, tracciamento `gpuTextureBytes`).
-- [ ] `RenderTargetHandle` & `engine.createRenderTarget(width, height, opts?)` funzionante in Mode A/B/C: offscreen render in `Renderer.render()` prima del `RenderGraph` principale.
-- [ ] `CameraViewport` + `engine.setViewports()` / `clearViewports()`: `cameraBuffer` a slice 256-byte, `setViewport()` + `setScissorRect()` per viewport in A/B/C.
-- [ ] `setClearColor(r, g, b, a)` + `alphaMode: 'opaque' | 'premultiplied'` (`HyperionConfig`) + `fxaa-tonemap.wgsl` alpha-preserving.
-- [ ] `scripts/preflight.sh` verde e commit `feat(c4): RenderTarget (RTT), multi-camera viewport, setClearColor e canvas trasparente`.
+- [x] `TextureManager`: `createRenderTargetTexture`, `resizeRenderTargetTexture`, `getRenderTargetView`, `destroyRenderTargetTexture` su lane standalone (`TEX_HANDLE_STANDALONE_TIER = 4`, `TEX_FLAG_PREMULTIPLIED`, tracciamento `gpuTextureBytes`).
+- [x] `RenderTargetHandle` & `engine.createRenderTarget(width, height, opts?)` funzionante in Mode A/B/C: offscreen render in `Renderer.render()` prima del `RenderGraph` principale.
+- [x] `CameraViewport` + `engine.setViewports()` / `clearViewports()`: `cameraBuffer` a slice 256-byte, `setViewport()` + `setScissorRect()` per viewport in A/B/C.
+- [x] `setClearColor(r, g, b, a)` + `alphaMode: 'opaque' | 'premultiplied'` (`HyperionConfig`) + `fxaa-tonemap.wgsl` alpha-preserving.
+- [x] `scripts/preflight.sh` verde e commit `feat(c4): RenderTarget (RTT), multi-camera viewport, setClearColor e canvas trasparente`.
 
 ### `C4.3` — MSAA Opzionale (`1×`/`4×`), Bloom 2.0 & Outline 2.0
 - [ ] `HyperionConfig.msaa?: 1 | 4` & `engine.setMsaa(1 | 4)`: pipeline `multisample: { count: 4 }` in `ForwardPass` + `msaaColorTex`/`depthTexture` 4x + resolve su `scene-hdr`.

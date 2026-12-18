@@ -296,14 +296,18 @@ export class EntityRenderState {
     canvasH: number,
     outOrder: Uint32Array,
     transforms?: Float32Array,
+    texIndices?: Uint32Array,
+    excludeTexHandle = 0,
   ): DrawRun[] {
     const items: DrawItem[] = [];
     const n = Math.min(entityCount, entityIds.length, outOrder.length);
+    const exHandleU32 = excludeTexHandle >>> 0;
 
     for (let slot = 0; slot < n; slot++) {
       const m0 = renderMeta[slot * 2];
       const m1 = renderMeta[slot * 2 + 1];
       if ((m1 & RENDER_META_HIDDEN_BIT) !== 0) continue;
+      if (exHandleU32 !== 0 && texIndices && (texIndices[slot] >>> 0) === exHandleU32) continue;
 
       const entityId = entityIds[slot];
       const entry = this.entries.get(entityId);

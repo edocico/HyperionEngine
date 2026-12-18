@@ -125,9 +125,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
 
     // Sample center texel in display space first so toggling FXAA off avoids the
     // four diagonal neighborhood fetches while still applying tonemapping.
-    let rgbM  = resolveTexel(uv);
-    if (params.fxaaEnabled == 0u) {
-        return vec4f(rgbM, 1.0);
+    let centerSample = textureSampleLevel(inputTex, inputSampler, uv, 0.0);
+    let rgbM  = linearToSrgb(tonemap(centerSample.rgb));
+    let outAlpha = select(1.0, clamp(centerSample.a, 0.0, 1.0), (params.fxaaEnabled & 2u) != 0u);
+    if ((params.fxaaEnabled & 1u) == 0u) {
+        return vec4f(rgbM, outAlpha);
     }
 
     // --- FXAA (Lottes, simplified) ---
@@ -148,7 +150,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
 
     // Early exit for low contrast regions
     if (lumaRange < max(0.0312, lumaMax * 0.125)) {
-        return vec4f(rgbM, 1.0);
+        return vec4f(rgbM, outAlpha);
     }
 
     // Edge direction
@@ -170,7 +172,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
 
     let lumaB = fxaaLuma(rgbB);
     if (lumaB < lumaMin || lumaB > lumaMax) {
-        return vec4f(rgbA, 1.0);
+        return vec4f(rgbA, outAlpha);
     }
-    return vec4f(rgbB, 1.0);
+    return vec4f(rgbB, outAlpha);
 }

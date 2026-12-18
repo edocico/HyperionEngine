@@ -39,8 +39,9 @@ import {
   normalizeTransparentCount, nextFrameStamp, uploadEntityIds, missingSortInputs, overCapacityWarning,
   persistentWarning, untexturedSpriteKeys, untexturedSpriteMessage, UNTEXTURED_SPRITE_MS, textureLayerCounts,
 } from './render/frame-inputs';
-import { MAX_GPU_ENTITIES, WebGpuUnavailableError, type PostProcessingOptions } from './types';
+import { MAX_GPU_ENTITIES, WebGpuUnavailableError, type CameraViewport, type CanvasAlphaMode, type PostProcessingOptions, type RenderTargetHandle, type RenderTargetOptions } from './types';
 import type { EntityRenderState } from './render/entity-render-state';
+import { RenderTargetManager } from './render/render-target';
 import { STAGING_STRIDE } from './protocol.generated';
 import pixelProbeShaderCode from './shaders/pixel-probe.wgsl?raw';
 
@@ -280,6 +281,10 @@ export interface Renderer {
   readonly graph: RenderGraph;
   readonly device: GPUDevice;
   setEntityRenderState?(state: EntityRenderState): void;
+  setClearColor?(r: number, g: number, b: number, a?: number): void;
+  setViewports?(viewports: readonly CameraViewport[]): void;
+  clearViewports?(): void;
+  createRenderTarget?(width: number, height: number, opts?: RenderTargetOptions): RenderTargetHandle;
   /**
    * Add a pass the caller owns (a plugin overlay). The renderer runs its
    * `setup()` once, carries it over every graph rebuild (outline/bloom
@@ -502,6 +507,8 @@ export async function createRenderer(
   preAcquired?: AcquiredWebGpuDevice,
   maxEntities: number = MAX_GPU_ENTITIES,
   powerPreference?: GPUPowerPreference,
+  alphaMode: CanvasAlphaMode = 'opaque',
+  clearColor?: readonly [number, number, number, number],
 ): Promise<Renderer> {
   const gpuCap = normalizeMaxEntities(maxEntities);
   // --- 1. Initialize WebGPU ---
@@ -519,7 +526,8 @@ export async function createRenderer(
   const context = canvas.getContext("webgpu");
   if (!context) throw new Error('Failed to acquire WebGPU canvas context');
   const format = navigator.gpu.getPreferredCanvasFormat();
-  context.configure({ device, format, alphaMode: "opaque" });
+  const resolvedAlphaMode: CanvasAlphaMode = alphaMode === 'premultiplied' ? 'premultiplied' : 'opaque';
+  context.configure({ device, format, alphaMode: resolvedAlphaMode });
   const dev = typeof __DEV__ !== 'undefined' && __DEV__;
   // Dev builds: set once a probe asks for the swapchain, which is then
   // reconfigured with TEXTURE_BINDING. Never before, so GPU times measured in
@@ -738,8 +746,14 @@ export async function createRenderer(
   // hot-reload (graph-requests.ts).
   const BASE_MODE: GraphMode = { outlines: false, bloom: false, lighting: false };
   const gpuValidation = createGpuValidation(device);
+  let forwardPass: ForwardPass | null = null;
   let bloomPass: BloomPass | null = null;
   let finalCompositePass: FXAATonemapPass | null = null;
+  let activeClearColor: readonly [number, number, number, number] | undefined = clearColor
+    ? [clearColor[0], clearColor[1], clearColor[2], clearColor[3]]
+    : (resolvedAlphaMode === 'premultiplied' ? [0, 0, 0, 0] : undefined);
+  let activeViewports: readonly CameraViewport[] | undefined;
+  const renderTargetManager = new RenderTargetManager(device, textureManager);
   const postProcessingConfig: Required<PostProcessingOptions> = {
     fxaa: true,
     tonemapping: 'none',
@@ -779,6 +793,7 @@ export async function createRenderer(
     fxaaTonemap: () => {
       const pass = makeFxaaPass();
       pass.configure(postProcessingConfig);
+      pass.setPreserveAlpha(resolvedAlphaMode === 'premultiplied');
       return pass;
     },
     // Seed, SDF and accumulation of every light group, in one node. The
@@ -794,10 +809,14 @@ export async function createRenderer(
     onSwap(graph, owned) {
       scatterPass = owned.find((p): p is ScatterPass => p instanceof ScatterPass) ?? null;
       transparentSortPass = owned.find((p): p is TransparentSortPass => p instanceof TransparentSortPass) ?? null;
+      forwardPass = owned.find((p): p is ForwardPass => p instanceof ForwardPass) ?? null;
       outlinePass = owned.find((p): p is OutlinePass => p instanceof OutlinePass) ?? null;
       bloomPass = owned.find((p): p is BloomPass => p instanceof BloomPass) ?? null;
       finalCompositePass = owned.find((p): p is FXAATonemapPass => p instanceof FXAATonemapPass) ?? null;
-      if (finalCompositePass) finalCompositePass.configure(postProcessingConfig);
+      if (finalCompositePass) {
+        finalCompositePass.configure(postProcessingConfig);
+        finalCompositePass.setPreserveAlpha(resolvedAlphaMode === 'premultiplied');
+      }
       // Options set while this graph was pending went to the old live pass.
       const wanted = graphRequests?.requested;
       if (wanted?.outlineOptions && outlinePass) {
@@ -1001,6 +1020,29 @@ export async function createRenderer(
 
     setEntityRenderState(state: EntityRenderState): void {
       activeEntityRenderState = state;
+    },
+
+    setClearColor(r: number, g: number, b: number, a = 1): void {
+      activeClearColor = [r, g, b, a];
+    },
+
+    setViewports(viewports: readonly CameraViewport[]): void {
+      activeViewports = viewports.map((vp) => ({
+        x: vp.x,
+        y: vp.y,
+        width: vp.width,
+        height: vp.height,
+        ...(vp.camera ? { camera: vp.camera } : {}),
+        ...(vp.viewProjection ? { viewProjection: new Float32Array(vp.viewProjection) } : {}),
+      }));
+    },
+
+    clearViewports(): void {
+      activeViewports = undefined;
+    },
+
+    createRenderTarget(width: number, height: number, opts?: RenderTargetOptions): RenderTargetHandle {
+      return renderTargetManager.create(width, height, opts);
     },
 
     addPass(pass: RenderPass): void {
@@ -1260,7 +1302,7 @@ export async function createRenderer(
 
       if (debugProbe?.wantsSwapchain && !swapchainSampled) {
         context.configure({
-          device, format, alphaMode: "opaque",
+          device, format, alphaMode: resolvedAlphaMode,
           usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
         });
         swapchainSampled = true;
@@ -1295,6 +1337,8 @@ export async function createRenderer(
         occluderSlots: state.occluderSlots,
         receiverSlots: state.receiverSlots,
         ...(activeEntityRenderState ? { entityRenderState: activeEntityRenderState } : {}),
+        ...(activeClearColor ? { clearColor: activeClearColor } : {}),
+        ...(activeViewports && activeViewports.length > 0 ? { viewports: activeViewports } : {}),
       };
       // Light layers: which layers share a light buffer and an SDF, this frame.
       if (host.mode.lighting) {
@@ -1334,6 +1378,25 @@ export async function createRenderer(
       // a frame that failed validation rejects the request instead of
       // answering zeros. A throw rejects the taken request and every queued
       // one, then goes on up as before.
+      if (renderTargetManager.hasActiveTargets && forwardPass) {
+        const rtEncoder = device.createCommandEncoder();
+        renderTargetManager.renderActiveTargets(rtEncoder, camera.viewProjection, (spec, hdrView, depthTex, vp) => {
+          forwardPass!.executeOffscreen(
+            rtEncoder,
+            frameState,
+            resources,
+            hdrView,
+            depthTex,
+            spec.width,
+            spec.height,
+            vp,
+            spec.clearColor,
+            spec.excludeSelf ? spec.texture : 0,
+          );
+        });
+        device.queue.submit([rtEncoder.finish()]);
+      }
+
       const sortReadback = sortProbe?.hasPending === true;
       let frameErrors: Promise<string[]> | null = null;
       try {
@@ -1443,6 +1506,7 @@ export async function createRenderer(
       debugProbe?.destroy();
       sortProbe?.destroy();
       gpuProfiler?.destroy();
+      renderTargetManager.destroy();
       particleSystem.destroy();
       sceneHdrTexture.destroy();
       selectionManager.destroy();
