@@ -211,4 +211,35 @@ describe('PluginContext v3 (C4.5 Mode A parity, input tracking, _dispose)', () =
     expect(workerRendering.unregisterMaterial).toHaveBeenCalledWith(3);
     expect(workerRendering.removePostProcessPass).toHaveBeenCalledWith('vignette');
   });
+
+  it('tears down local builtin worker pass by pass.name when registered under an alias and updated with maxItems', () => {
+    const activePasses = new Map<string, { destroy: () => void }>();
+    const addPass = vi.fn((pass: { name: string; destroy: () => void }) => {
+      if (activePasses.has(pass.name)) {
+        throw new Error(`RenderPass '${pass.name}' already registered`);
+      }
+      activePasses.set(pass.name, pass);
+    });
+    const removePass = vi.fn((name: string) => activePasses.delete(name));
+
+    const ctx = new PluginContext({
+      engine: {} as any,
+      loop: new GameLoop(vi.fn()),
+      eventBus: new EventBus(),
+      renderer: { addPass, removePass } as any,
+    });
+
+    ctx.rendering!.registerWorkerPass('custom-alias', 'hyperion:bounds-visualizer', { enabled: false, maxItems: 64 });
+    expect(addPass).toHaveBeenCalledTimes(1);
+    expect(() =>
+      ctx.rendering!.updateWorkerPass('custom-alias', { enabled: false, maxItems: 32 }),
+    ).not.toThrow();
+    expect(removePass).toHaveBeenCalledWith('bounds-visualizer');
+    expect(addPass).toHaveBeenCalledTimes(2);
+
+    ctx.rendering!.unregisterWorkerPass('custom-alias');
+    expect(removePass).toHaveBeenCalledTimes(2);
+    expect(activePasses.size).toBe(0);
+    ctx._dispose();
+  });
 });

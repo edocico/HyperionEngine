@@ -1795,4 +1795,58 @@ describe('createRenderWorkerRuntime (Step 10)', () => {
     expect(updateTexture.mock.calls[0][1]).toBeInstanceOf(Uint8Array);
     expect(updateTexture.mock.calls[0][2]).toEqual({ x: 1, y: 2, width: 1, height: 1 });
   });
+
+  it('detaches builtin worker passes by pass.name rather than alias when remounting or unregistering', async () => {
+    const activePasses = new Map<string, { destroy: () => void }>();
+    const addPass = vi.fn((pass: { name: string; destroy: () => void }) => {
+      if (activePasses.has(pass.name)) {
+        throw new Error(`RenderPass '${pass.name}' already registered`);
+      }
+      activePasses.set(pass.name, pass);
+    });
+    const removePass = vi.fn((name: string) => activePasses.delete(name));
+
+    const runtime = createRenderWorkerRuntime({
+      createRenderer: vi.fn(async () => ({
+        device: { addEventListener: vi.fn(), removeEventListener: vi.fn() },
+        textureManager: { compressedFormat: null, getLayerCount: () => 0, getAllocatedLayers: () => 0, getOverflowLayerCount: () => 0, getOverflowAllocatedLayers: () => 0, getTierUtilization: () => [0, 0, 0, 0] },
+        addPass,
+        removePass,
+        render: vi.fn(),
+        destroy: vi.fn(),
+      }) as any),
+      acquireDevice: vi.fn(),
+      post: vi.fn(),
+      requestFrame: () => 1,
+      cancelFrame: () => {},
+    });
+
+    await runtime.onMessage({
+      type: 'attach-canvas',
+      canvas: { width: 100, height: 100 } as unknown as OffscreenCanvas,
+      width: 100,
+      height: 100,
+      ecsPort: { onmessage: null, postMessage: vi.fn() } as unknown as MessagePort,
+    });
+
+    await runtime.onMessage({
+      type: 'register-worker-pass',
+      name: 'custom-alias',
+      moduleUrl: 'hyperion:bounds-visualizer',
+      params: { enabled: false, maxItems: 64 },
+    });
+    expect(addPass).toHaveBeenCalledTimes(1);
+
+    await runtime.onMessage({
+      type: 'update-worker-pass',
+      name: 'custom-alias',
+      params: { enabled: false, maxItems: 32 },
+    });
+    expect(removePass).toHaveBeenCalledWith('bounds-visualizer');
+    expect(addPass).toHaveBeenCalledTimes(2);
+
+    await runtime.onMessage({ type: 'unregister-worker-pass', name: 'custom-alias' });
+    expect(removePass).toHaveBeenCalledTimes(2);
+    expect(activePasses.size).toBe(0);
+  });
 });

@@ -2,6 +2,7 @@
 import type { Hyperion } from '../hyperion';
 import type { EntityHandle } from '../entity-handle';
 import type { RenderTargetHandle, TextureHandle } from '../types';
+import { SCENE_CLEAR_LINEAR } from '../color';
 import type { TestReporter } from './types';
 import { pixelCheck, fmt, frames, canvasExtent, fitView } from './probe-checks';
 
@@ -195,7 +196,7 @@ export async function runC4Checks(
         };
       } finally {
         engine.clearViewports();
-        engine.setClearColor(0, 0, 0, 1);
+        engine.setClearColor(SCENE_CLEAR_LINEAR, SCENE_CLEAR_LINEAR, SCENE_CLEAR_LINEAR, 1);
         cleanupEntities(local);
         await frames(2);
       }

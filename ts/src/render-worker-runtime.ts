@@ -223,7 +223,7 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
   function detachWorkerPass(entry: WorkerPassEntry): void {
     if (entry.pass) {
       if (typeof renderer?.removePass === 'function') {
-        renderer.removePass(entry.name);
+        renderer.removePass(entry.pass.name);
       }
       try { entry.destroy?.(); } catch {}
       try { entry.pass.destroy(); } catch {}

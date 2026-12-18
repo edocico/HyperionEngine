@@ -314,7 +314,7 @@ export class PluginContext {
         rec.hook = undefined;
       }
       if (rec.pass && renderer) {
-        try { renderer.removePass(rec.name); } catch {}
+        try { renderer.removePass(rec.pass.name); } catch {}
         try { rec.destroy?.(); } catch {}
         try { rec.pass.destroy(); } catch {}
         rec.pass = null;
