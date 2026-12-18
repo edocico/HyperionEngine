@@ -3,6 +3,7 @@ import type { Hyperion } from '../hyperion';
 import type { DemoSection, TestReporter } from './types';
 import type { EntityHandle } from '../entity-handle';
 import { pixelCheck, near, fmt, frames, canvasExtent } from './probe-checks';
+import { runC4Checks } from './c4-checks';
 
 const entities: EntityHandle[] = [];
 
@@ -281,6 +282,9 @@ const section: DemoSection = {
       if (idx >= 0) entities.splice(idx, 1);
       await frames(3);
     }
+
+    // ── 8..15: Milestone C4 live GPU checks ─────────────────────────────────
+    await runC4Checks(engine, reporter, canvas);
 
     // Interactive preview: both Bloom and first-quad Outline left active cleanly for visual inspection.
     try {

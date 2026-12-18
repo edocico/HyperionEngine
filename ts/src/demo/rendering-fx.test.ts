@@ -14,10 +14,23 @@ function modeAEngine(): Hyperion {
     const handle = {
       id: nextId++,
       position: () => handle,
+      depth: () => handle,
       scale: () => handle,
       rotation: () => handle,
+      tint: () => handle,
       transparent: () => handle,
       gradient: () => handle,
+      texture: () => handle,
+      blendMode: () => handle,
+      alphaTest: () => handle,
+      clipRect: () => handle,
+      clearClipRect: () => handle,
+      stencilMask: () => handle,
+      stencilTest: () => handle,
+      clearStencil: () => handle,
+      alphaMask: () => handle,
+      material: () => handle,
+      primitive: () => handle,
       destroy: () => {},
     };
     return handle;
@@ -38,13 +51,34 @@ function modeAEngine(): Hyperion {
     disableOutlines() {},
     selection: { select() {}, clear() {} },
     resize() {},
+    setMsaa() {},
+    setClearColor() {},
+    setViewports() {},
+    clearViewports() {},
+    createDynamicTexture: async () => 1,
+    updateTexture() {},
+    unloadTexture: () => true,
+    createRenderTarget: async () => ({
+      texture: 2,
+      width: 128,
+      height: 128,
+      resize() {},
+      setCamera() {},
+      setClearColor() {},
+      destroy() {},
+    }),
+    registerMaterial() {},
+    unregisterMaterial() {},
+    registerPrimitiveType() {},
+    addPostProcessPass() {},
+    removePostProcessPass() {},
   } as unknown as Hyperion;
 }
 
 afterEach(() => vi.unstubAllGlobals());
 
 describe('Rendering FX section in Mode A', () => {
-  it('skips all seven checks and fails none: there is no main-thread renderer to check', async () => {
+  it('skips all 15 checks (7 Rendering FX + 8 C4) and fails none: there is no main-thread renderer to check', async () => {
     vi.stubGlobal('document', { getElementById: () => ({ width: 1280, height: 720 }) });
     vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => setTimeout(() => callback(0), 0));
     const engine = modeAEngine();
@@ -62,6 +96,14 @@ describe('Rendering FX section in Mode A', () => {
       ['FXAA toggle', 'skip'],
       ['Resize (with Outline + Bloom active)', 'skip'],
       ['Mirrored 2D entity (cullMode: none)', 'skip'],
+      ['C4: blend modes', 'skip'],
+      ['C4: alpha cutout (opaque)', 'skip'],
+      ['C4: clipRect + stencil + alphaMask', 'skip'],
+      ['C4: RenderTarget (RTT)', 'skip'],
+      ['C4: multi-viewport + clearColor', 'skip'],
+      ['C4: MSAA 4x + Bloom 2.0', 'skip'],
+      ['C4: Outline 2.0 alpha-aware + styles', 'skip'],
+      ['C4: Material/Post-FX + WorkerPass plugin', 'skip'],
     ]);
   });
 });
