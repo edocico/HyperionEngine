@@ -325,6 +325,8 @@ export interface HyperionConfig {
   alphaMode?: CanvasAlphaMode;
   /** Default linear clear color `[r, g, b, a]` used for `scene-hdr` (C4.2). */
   clearColor?: readonly [number, number, number, number];
+  /** Optional scene MSAA sample count (`1` default or `4`, C4.3). */
+  msaa?: 1 | 4;
 }
 
 /** The physics world's scale and gravity, both optional (`physicsConfig`). */
@@ -377,6 +379,7 @@ export interface ResolvedConfig {
   spatialConfig?: Partial<SpatialConfig>;
   alphaMode?: CanvasAlphaMode;
   clearColor?: readonly [number, number, number, number];
+  msaa?: 1 | 4;
 }
 
 /** Live engine statistics. */
@@ -530,6 +533,10 @@ export function validateConfig(config: HyperionConfig): ResolvedConfig {
         Number(config.clearColor[3]),
       ] as const)
     : undefined;
+  const msaa: 1 | 4 = config.msaa ?? 1;
+  if (msaa !== 1 && msaa !== 4) {
+    throw new Error(`Invalid msaa '${String(msaa)}': expected 1 or 4`);
+  }
   return {
     canvas: config.canvas,
     maxEntities,
@@ -555,6 +562,7 @@ export function validateConfig(config: HyperionConfig): ResolvedConfig {
     physics,
     headless,
     alphaMode,
+    msaa,
     ...(clearColor !== undefined ? { clearColor } : {}),
     ...(spatialConfig !== undefined ? { spatialConfig } : {}),
   };
@@ -668,4 +676,10 @@ export interface RenderTargetHandle {
   setClearColor(r: number, g: number, b: number, a?: number): void;
   setEnabled(enabled: boolean): void;
   destroy(): void;
+}
+
+/** Per-style color and width entry for multi-style selection outlines (C4.3). */
+export interface OutlineStyleOptions {
+  readonly color: readonly [number, number, number, number];
+  readonly width: number;
 }

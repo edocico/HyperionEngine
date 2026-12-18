@@ -43,6 +43,7 @@ export interface RenderWorkerRuntimeDeps {
     powerPreference?: GPUPowerPreference,
     alphaMode?: CanvasAlphaMode,
     clearColor?: readonly [number, number, number, number],
+    msaa?: 1 | 4,
   ) => Promise<Renderer>;
   readonly requestFrame?: (cb: FrameRequestCallback) => number;
   readonly cancelFrame?: (id: number) => void;
@@ -106,7 +107,8 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
   let pendingResize: { width: number; height: number } | null = null;
   let pendingBloom: { enabled: boolean; config?: BloomConfig } | null = null;
   let pendingOutlines: { enabled: boolean; options?: RenderOutlineOptions } | null = null;
-  const pendingSelectionOps: Array<{ op: 'select' | 'deselect' | 'clear'; entityId?: number }> = [];
+  const pendingSelectionOps: Array<{ op: 'select' | 'deselect' | 'clear'; entityId?: number; styleIndex?: number }> = [];
+  let pendingMsaa: (1 | 4) | null = null;
   const pendingParticles = new Map<number, { config: typeof DEFAULT_PARTICLE_CONFIG & Record<string, any>; entityId?: number }>();
   const remoteToLocalParticles = new Map<number, ParticleHandle>();
   let pendingGpuProfiling: boolean | null = null;
@@ -302,12 +304,15 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
     }
   }
 
-  function applySelectionOp(op: 'select' | 'deselect' | 'clear', entityId?: number): void {
+  function applySelectionOp(op: 'select' | 'deselect' | 'clear', entityId?: number, styleIndex?: number): void {
     if (!renderer?.selectionManager) {
-      pendingSelectionOps.push({ op, entityId });
+      pendingSelectionOps.push({ op, entityId, ...(styleIndex !== undefined ? { styleIndex } : {}) });
       return;
     }
-    if (op === 'select' && entityId !== undefined) renderer.selectionManager.select(entityId);
+    if (op === 'select' && entityId !== undefined) {
+      if (styleIndex !== undefined) renderer.selectionManager.select(entityId, styleIndex);
+      else renderer.selectionManager.select(entityId);
+    }
     else if (op === 'deselect' && entityId !== undefined) renderer.selectionManager.deselect(entityId);
     else if (op === 'clear') renderer.selectionManager.clear();
   }
@@ -559,7 +564,8 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
             }
             deps.post({ type: 'device-lost', reason });
           };
-          const createdRenderer = (msg.alphaMode !== undefined || msg.clearColor !== undefined)
+          const initialMsaa = pendingMsaa ?? msg.msaa;
+          const createdRenderer = initialMsaa !== undefined
             ? await deps.createRenderer(
                 offscreenCanvas,
                 onLost,
@@ -569,10 +575,22 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
                 undefined,
                 msg.alphaMode,
                 msg.clearColor,
+                initialMsaa,
               )
-            : (msg.maxEntities !== undefined
-                ? await deps.createRenderer(offscreenCanvas, onLost, msg.scatterThreshold, acquired, msg.maxEntities)
-                : await deps.createRenderer(offscreenCanvas, onLost, msg.scatterThreshold, acquired));
+            : (msg.alphaMode !== undefined || msg.clearColor !== undefined)
+              ? await deps.createRenderer(
+                  offscreenCanvas,
+                  onLost,
+                  msg.scatterThreshold,
+                  acquired,
+                  msg.maxEntities,
+                  undefined,
+                  msg.alphaMode,
+                  msg.clearColor,
+                )
+              : (msg.maxEntities !== undefined
+                  ? await deps.createRenderer(offscreenCanvas, onLost, msg.scatterThreshold, acquired, msg.maxEntities)
+                  : await deps.createRenderer(offscreenCanvas, onLost, msg.scatterThreshold, acquired));
           if (shutDown) {
             try { createdRenderer.destroy(); } catch {}
             break;
@@ -614,7 +632,7 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
           }
           if (pendingSelectionOps.length > 0 && renderer.selectionManager) {
             for (const item of pendingSelectionOps.splice(0)) {
-              applySelectionOp(item.op, item.entityId);
+              applySelectionOp(item.op, item.entityId, item.styleIndex);
             }
           }
           if (pendingParticles.size > 0 && renderer.particleSystem) {
@@ -740,6 +758,11 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
           renderer?.setPostProcessing(pendingPostProcessing);
           return Promise.resolve();
         }
+        case 'set-msaa': {
+          pendingMsaa = msg.samples === 4 ? 4 : 1;
+          renderer?.setMsaa?.(pendingMsaa);
+          return Promise.resolve();
+        }
         case 'set-bloom': {
           pendingBloom = { enabled: msg.enabled, config: msg.config };
           if (msg.enabled) renderer?.enableBloom?.(msg.config);
@@ -753,7 +776,7 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
           return Promise.resolve();
         }
         case 'set-selection': {
-          applySelectionOp(msg.op, msg.entityId);
+          applySelectionOp(msg.op, msg.entityId, msg.styleIndex);
           return Promise.resolve();
         }
         case 'load-texture':

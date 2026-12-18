@@ -109,6 +109,7 @@ export interface BridgeOptions {
   readonly renderMode?: RenderMode;
   readonly alphaMode?: CanvasAlphaMode;
   readonly clearColor?: readonly [number, number, number, number];
+  readonly msaa?: 1 | 4;
 }
 
 export interface GpuUploadPlan {
@@ -217,7 +218,8 @@ export interface EngineBridge {
   setCameraViewProjection?(vp: Float32Array): void;
   setBloom?(enabled: boolean, config?: BloomConfig): void;
   setOutlines?(enabled: boolean, options?: RenderOutlineOptions): void;
-  setSelection?(op: RemoteSelectionOp, entityId?: number): void;
+  setSelection?(op: RemoteSelectionOp, entityId?: number, styleIndex?: number): void;
+  setMsaa?(samples: 1 | 4): void;
   setImmediateOverrides?(
     entries: ReadonlyArray<ImmediateOverrideRecord | readonly [number, number, number, number | null]>,
   ): void;
@@ -959,6 +961,7 @@ export function createFullIsolationBridge(
           ...(options.maxEntities !== undefined ? { maxEntities: options.maxEntities } : {}),
           ...(options.alphaMode !== undefined ? { alphaMode: options.alphaMode } : {}),
           ...(options.clearColor !== undefined ? { clearColor: options.clearColor } : {}),
+          ...(options.msaa !== undefined ? { msaa: options.msaa } : {}),
         },
         [offscreen, channel.port2],
       );
@@ -1545,8 +1548,16 @@ export function createFullIsolationBridge(
     setOutlines(enabled: boolean, opts?: RenderOutlineOptions) {
       renderWorker.postMessage({ type: "set-outlines", enabled, ...(opts !== undefined ? { options: opts } : {}) });
     },
-    setSelection(op: RemoteSelectionOp, entityId?: number) {
-      renderWorker.postMessage({ type: "set-selection", op, ...(entityId !== undefined ? { entityId } : {}) });
+    setSelection(op: RemoteSelectionOp, entityId?: number, styleIndex?: number) {
+      renderWorker.postMessage({
+        type: "set-selection",
+        op,
+        ...(entityId !== undefined ? { entityId } : {}),
+        ...(styleIndex !== undefined ? { styleIndex } : {}),
+      });
+    },
+    setMsaa(samples: 1 | 4) {
+      if (!destroyedA) renderWorker.postMessage({ type: "set-msaa", samples: samples === 4 ? 4 : 1 });
     },
     setImmediateOverrides(
       entries: ReadonlyArray<ImmediateOverrideRecord | readonly [number, number, number, number | null]>,

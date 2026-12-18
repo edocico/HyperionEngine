@@ -20,6 +20,7 @@ export type {
   KTX2Variants,
   TonemapMode,
   PostProcessingOptions,
+  OutlineStyleOptions,
   SpawnOptions,
   PhysicsConfigOptions,
   ResolvedPhysicsConfig,

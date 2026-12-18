@@ -75,6 +75,8 @@ export interface FrameState {
   readonly clearColor?: readonly [number, number, number, number];
   /** C4.2: multi-camera viewports evaluated in sequence on `scene-hdr`. */
   readonly viewports?: readonly import('../types').CameraViewport[];
+  /** C4.3: number of currently selected entities (`0` lets OutlinePass skip all GPU work). */
+  readonly selectedCount?: number;
   /** C4.5: optional material bind group resolver for Group 3. */
   readonly resolveMaterialBindGroup?: (materialId: number, entityExtBuffer: GPUBuffer) => GPUBindGroup | null;
 }

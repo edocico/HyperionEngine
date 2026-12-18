@@ -36,7 +36,7 @@ const UBER_STUB = 'uber stub';
  * back, for identity checks); `omit` leaves the named ones out of the pool.
  */
 function setUpOnPool(
-  passOptions: { lit?: boolean }, device: GPUDevice, sources: Record<number, string>, uber = UBER_STUB,
+  passOptions: { lit?: boolean; sampleCount?: 1 | 4 }, device: GPUDevice, sources: Record<number, string>, uber = UBER_STUB,
   { omit = [] }: { omit?: string[] } = {},
 ): { pass: ForwardPass; pool: ResourcePool } {
   const pool = new ResourcePool();
@@ -1127,5 +1127,84 @@ describe('ForwardPass C4.1: blend modes, depth-stencil, scissor, alphaMask & ent
       0x4004_0001,
     );
     expect(directDraws).toEqual([1]); // only entity 11 drawn, entity 10 skipped!
+  });
+
+  it('supports optional 4x MSAA with resolveTarget to scene-hdr while forcing offscreen RTT to 1x (C4.3)', () => {
+    const pipelines: GPURenderPipelineDescriptor[] = [];
+    const createdTextures: Array<{ sampleCount?: number; format: GPUTextureFormat; view: { label: string } }> = [];
+    const colorAttachments: GPURenderPassColorAttachment[] = [];
+
+    const device = {
+      createBuffer: (d: GPUBufferDescriptor) => ({ size: d.size, usage: d.usage, destroy() {} }),
+      createShaderModule: (d: GPUShaderModuleDescriptor) => ({ code: d.code }),
+      createSampler: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: (d: GPUPipelineLayoutDescriptor) => ({ groups: [...d.bindGroupLayouts] }),
+      createRenderPipeline: (desc: GPURenderPipelineDescriptor) => {
+        pipelines.push(desc);
+        return { desc };
+      },
+      createBindGroup: (d: GPUBindGroupDescriptor) => ({ layout: d.layout, entries: [...d.entries] }),
+      createTexture: (d: GPUTextureDescriptor) => {
+        const view = { label: `${d.format}@${d.sampleCount ?? 1}x` };
+        createdTextures.push({ sampleCount: d.sampleCount, format: d.format, view });
+        return { createView: () => view, destroy() {} };
+      },
+      queue: { writeBuffer() {}, writeTexture() {} },
+    } as unknown as GPUDevice;
+
+    const sceneHdrView = { label: 'scene-hdr' } as unknown as GPUTextureView;
+    const { pass, pool } = setUpOnPool({ sampleCount: 4 }, device, { 0: 'quad' }, 'uber');
+    pool.setTextureView('scene-hdr', sceneHdrView);
+
+    expect(pass.msaa).toBe(4);
+    expect(pipelines.every((p) => p.multisample?.count === 4)).toBe(true);
+
+    const frame: FrameState = {
+      entityCount: 1,
+      transforms: new Float32Array(16),
+      bounds: new Float32Array(4),
+      renderMeta: new Uint32Array([0, 0]),
+      texIndices: new Uint32Array([0]),
+      primParams: new Float32Array(8),
+      entityIds: new Uint32Array([1]),
+      cameraViewProjection: new Float32Array(16),
+      canvasWidth: 200,
+      canvasHeight: 100,
+      deltaTime: 0.016,
+      transparentCount: 0,
+      frameStamp: 1,
+    };
+
+    const encoder = {
+      beginRenderPass: (desc: GPURenderPassDescriptor) => {
+        colorAttachments.push([...desc.colorAttachments][0]!);
+        return {
+          setPipeline() {}, setVertexBuffer() {}, setIndexBuffer() {}, setBindGroup() {},
+          setViewport() {}, setScissorRect() {}, setStencilReference() {},
+          drawIndexed() {}, drawIndexedIndirect() {}, end() {},
+        };
+      },
+    } as unknown as GPUCommandEncoder;
+
+    pass.prepare(device, frame);
+    pass.execute(encoder, frame, pool);
+
+    expect(colorAttachments[0]!.resolveTarget).toBe(sceneHdrView);
+    expect(colorAttachments[0]!.storeOp).toBe('discard');
+    expect(createdTextures.some((t) => t.format === 'rgba16float' && t.sampleCount === 4)).toBe(true);
+    expect(createdTextures.some((t) => t.format === 'depth24plus-stencil8' && t.sampleCount === 4)).toBe(true);
+
+    // Offscreen RTT always runs 1x (never 4x MSAA)
+    const rttView = { label: 'rtt-hdr' } as unknown as GPUTextureView;
+    const rttDepth = { createView: () => ({ label: 'rtt-depth' }) } as unknown as GPUTexture;
+    pass.executeOffscreen(encoder, frame, pool, rttView, rttDepth, 64, 64, new Float32Array(16), [0, 0, 0, 1]);
+    expect(colorAttachments[1]!.view).toBe(rttView);
+    expect(colorAttachments[1]!.resolveTarget).toBeUndefined();
+    expect(pipelines.some((p) => !p.multisample)).toBe(true);
+
+    // Toggling back to 1x rebuilds 1x pipelines
+    pass.setSampleCount(1);
+    expect(pass.msaa).toBe(1);
   });
 });

@@ -80,7 +80,8 @@ describe('render-worker-protocol (P8b)', () => {
     expect(RENDER_WORKER_COMMANDS).toContain('create-render-target');
     expect(RENDER_WORKER_COMMANDS).toContain('set-viewports');
     expect(RENDER_WORKER_COMMANDS).toContain('set-clear-color');
-    expect(RENDER_WORKER_COMMANDS).toHaveLength(37);
+    expect(RENDER_WORKER_COMMANDS).toContain('set-msaa');
+    expect(RENDER_WORKER_COMMANDS).toHaveLength(38);
     expect(RENDER_WORKER_EVENTS).toContain('render-target-result');
     expect(RENDER_WORKER_EVENTS).toHaveLength(14);
   });

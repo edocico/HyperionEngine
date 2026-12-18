@@ -158,6 +158,7 @@ export class Hyperion implements Disposable {
   private _fixedTimestep: number;
   private _maxSubSteps: number;
   private _interpolation: boolean;
+  private _msaa: 1 | 4;
 
   private constructor(
     config: ResolvedConfig,
@@ -258,7 +259,13 @@ export class Hyperion implements Disposable {
         return w > 0 && h > 0 ? [w, h] : undefined;
       });
     this.remoteSelection = !renderer && bridge.setSelection
-      ? new SelectionManager(config.maxEntities, (op, id) => bridge.setSelection!(op, id))
+      ? new SelectionManager(config.maxEntities, (op, id, styleIndex) => {
+          if (op === 'select' && styleIndex !== undefined && styleIndex !== 1) {
+            bridge.setSelection!(op, id, styleIndex);
+          } else {
+            bridge.setSelection!(op, id);
+          }
+        })
       : null;
     this.prefabRegistry = new PrefabRegistry(this);
     this.ids = new EntityIdAllocator(MAX_EXTERNAL_ID, config.entityIdReusePolicy ?? 'fresh-first');
@@ -266,6 +273,7 @@ export class Hyperion implements Disposable {
     this._fixedTimestep = config.fixedTimestep ?? FIXED_TIMESTEP;
     this._maxSubSteps = config.maxSubSteps ?? 10;
     this._interpolation = config.interpolation ?? true;
+    this._msaa = config.msaa === 4 ? 4 : 1;
     this.bridge.setLoopConfig?.({
       fixedTimestep: this._fixedTimestep,
       maxSubSteps: this._maxSubSteps,
@@ -380,6 +388,7 @@ export class Hyperion implements Disposable {
             scatterThreshold: config.scatterThreshold,
             alphaMode: config.alphaMode,
             ...(config.clearColor !== undefined ? { clearColor: config.clearColor } : {}),
+            ...(config.msaa !== undefined ? { msaa: config.msaa } : {}),
           });
           rendererOnMain = false;
         } else if (mode === ExecutionMode.PartialIsolation) {
@@ -454,6 +463,7 @@ export class Hyperion implements Disposable {
           config.powerPreference,
           config.alphaMode,
           config.clearColor,
+          config.msaa,
         );
       } catch (err) {
         bridge.destroy();
@@ -1229,6 +1239,20 @@ export class Hyperion implements Disposable {
     this.checkDestroyed();
     if (!this.renderer) return false;
     return this.renderer.textureManager.unloadStandaloneTexture(tex);
+  }
+
+  /** Current MSAA sample count (`1` or `4`, C4.3). */
+  get msaa(): 1 | 4 {
+    return this.renderer?.msaa ?? this._msaa;
+  }
+
+  /** Toggle optional scene MSAA (`1` or `4`, C4.3) at runtime across Modes A/B/C. */
+  setMsaa(samples: 1 | 4): void {
+    this.checkDestroyed();
+    const next: 1 | 4 = samples === 4 ? 4 : 1;
+    this._msaa = next;
+    if (this.renderer) this.renderer.setMsaa?.(next);
+    else this.bridge.setMsaa?.(next);
   }
 
   /** Configure the linear RGBA scene clear color `[r, g, b, a]` (C4.2). */

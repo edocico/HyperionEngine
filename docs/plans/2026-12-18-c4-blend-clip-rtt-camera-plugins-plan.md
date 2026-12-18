@@ -28,10 +28,10 @@
 - [x] `scripts/preflight.sh` verde e commit `feat(c4): RenderTarget (RTT), multi-camera viewport, setClearColor e canvas trasparente`.
 
 ### `C4.3` — MSAA Opzionale (`1×`/`4×`), Bloom 2.0 & Outline 2.0
-- [ ] `HyperionConfig.msaa?: 1 | 4` & `engine.setMsaa(1 | 4)`: pipeline `multisample: { count: 4 }` in `ForwardPass` + `msaaColorTex`/`depthTexture` 4x + resolve su `scene-hdr`.
-- [ ] `BloomPass` 2.0 & `bloom.wgsl`: `BloomParams` 32 B senza padding implicito, `levels` dinamico (`1..6`), `softKnee` quadratico, filtro di Karis 4-tap in `fs_extract`, `texelSize` esatto sulle dimensioni mip intere reali.
-- [ ] `OutlinePass` 2.0 & `SelectionManager`: skip pass a `selectedCount === 0`, iterazioni JFA da `jfaStepsForRadius(maxWidth)`, `selection-seed.wgsl` alpha-aware (`alpha < 0.5` discard su entità texturizzate), stili per entità `1..15` in `outline-composite.wgsl`, skip CPU scan in `SelectionManager.uploadMask` quando non dirty e stessa `idsGeneration`.
-- [ ] `scripts/preflight.sh` verde e commit `feat(c4): MSAA 4x opzionale, Bloom 2.0 e Outline 2.0 alpha-aware`.
+- [x] `HyperionConfig.msaa?: 1 | 4` & `engine.setMsaa(1 | 4)`: pipeline `multisample: { count: 4 }` in `ForwardPass` + `msaaColorTex`/`depthTexture` 4x + resolve su `scene-hdr`.
+- [x] `BloomPass` 2.0 & `bloom.wgsl`: `BloomParams` 32 B senza padding implicito, `levels` dinamico (`1..6`), `softKnee` quadratico, filtro di Karis 4-tap in `fs_extract`, `texelSize` esatto sulle dimensioni mip intere reali.
+- [x] `OutlinePass` 2.0 & `SelectionManager`: skip pass a `selectedCount === 0`, iterazioni JFA da `jfaStepsForRadius(maxWidth)`, `selection-seed.wgsl` alpha-aware (`alpha < 0.5` discard su entità texturizzate), stili per entità `1..15` in `outline-composite.wgsl`, skip CPU scan in `SelectionManager.uploadMask` quando non dirty e stessa `idsGeneration`.
+- [x] `scripts/preflight.sh` verde e commit `feat(c4): MSAA 4x opzionale, Bloom 2.0 e Outline 2.0 alpha-aware`.
 
 ### `C4.4` — Camera 2.0
 - [ ] `Camera` (`ts/src/camera.ts`): `perspective()`, `setPerspective()`, `setRotation()` / `rotation`, `screenToWorld()`, `worldToScreen()`.

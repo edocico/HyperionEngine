@@ -595,6 +595,7 @@ export const RENDER_WORKER_COMMANDS = [
   'destroy-render-target',
   'set-viewports',
   'set-clear-color',
+  'set-msaa',
   'particle-create',
   'particle-destroy',
   'particle-forget-entity',

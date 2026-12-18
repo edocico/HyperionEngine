@@ -194,6 +194,10 @@ export class ForwardPass implements RenderPass {
   private readonly shaders: { readonly primitiveSources: Record<number, string>; readonly uberSource: string } | null;
   private readonly directShaderSources: Record<number, string> | null;
   private readonly directUberSource: string;
+  private sampleCount: 1 | 4;
+  private msaaColorTexture: GPUTexture | null = null;
+  private msaaWidth = 0;
+  private msaaHeight = 0;
 
   constructor(
     options: {
@@ -201,6 +205,7 @@ export class ForwardPass implements RenderPass {
       shaders?: { readonly primitiveSources: Record<number, string>; readonly uberSource: string };
       shaderSources?: Record<number, string>;
       uberSource?: string;
+      sampleCount?: 1 | 4;
     } = {},
   ) {
     this.lit = options.lit ?? false;
@@ -208,6 +213,28 @@ export class ForwardPass implements RenderPass {
     this.shaders = options.shaders ?? null;
     this.directShaderSources = options.shaderSources ?? null;
     this.directUberSource = options.uberSource ?? '';
+    this.sampleCount = options.sampleCount === 4 ? 4 : 1;
+  }
+
+  get msaa(): 1 | 4 {
+    return this.sampleCount;
+  }
+
+  setSampleCount(samples: 1 | 4): void {
+    const next: 1 | 4 = samples === 4 ? 4 : 1;
+    if (next === this.sampleCount) return;
+    this.sampleCount = next;
+    this.msaaColorTexture?.destroy();
+    this.msaaColorTexture = null;
+    this.msaaWidth = 0;
+    this.msaaHeight = 0;
+    this.depthTexture?.destroy();
+    this.depthTexture = null;
+    this.depthWidth = 0;
+    this.depthHeight = 0;
+    if (this.device && this.pipelineLayout) {
+      this.rebuildBasePipelines(this.device, this.pipelineLayout);
+    }
   }
 
   setup(device: GPUDevice, resources: ResourcePool): void {
@@ -373,6 +400,8 @@ export class ForwardPass implements RenderPass {
       attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' as GPUVertexFormat }],
     };
 
+    const multisampleOpt = this.sampleCount === 4 ? { multisample: { count: 4 } } : {};
+
     // Transparent: depth write disabled, premultiplied-alpha blend (C3.1).
     // Only the uber pipeline uses it (design 5b §6.2): there are no per-type
     // transparent pipelines any more.
@@ -386,11 +415,13 @@ export class ForwardPass implements RenderPass {
       fragment: { module, entryPoint: 'fs_main', targets: [blendedTarget] },
       depthStencil: { format: 'depth24plus-stencil8', depthWriteEnabled: false, depthCompare: 'less' },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
+      ...multisampleOpt,
     });
 
     // --- Opaque: one pipeline per primitive type (depth write, no blend) ---
     this.shaderModules.clear();
     this.specialPipelines.clear();
+    this.opaquePipelines.clear();
     for (const [typeStr, source] of Object.entries(sources)) {
       const type = Number(typeStr);
       const module = device.createShaderModule({ code: source });
@@ -403,6 +434,7 @@ export class ForwardPass implements RenderPass {
         fragment: { module, entryPoint: 'fs_main', targets: [{ format }] },
         depthStencil: { format: 'depth24plus-stencil8', depthWriteEnabled: true, depthCompare: 'less' },
         primitive: { topology: 'triangle-list', cullMode: 'none' },
+        ...multisampleOpt,
       });
       this.opaquePipelines.set(type, opaquePipeline);
     }
@@ -471,11 +503,44 @@ export class ForwardPass implements RenderPass {
     }
   }
 
-  private getOrBuildSpecialPipeline(run: DrawRun): GPURenderPipeline | null {
-    if (!run.isTransparent && run.blendMode === 0 && !run.stencilMode && run.writeColor) {
+  private rebuildBasePipelines(device: GPUDevice, pipelineLayout: GPUPipelineLayout): void {
+    const format = SCENE_HDR_FORMAT;
+    const vertexBufferLayout: GPUVertexBufferLayout = {
+      arrayStride: 12,
+      attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' as GPUVertexFormat }],
+    };
+    const multisampleOpt = this.sampleCount === 4 ? { multisample: { count: 4 } } : {};
+    const blendedTarget: GPUColorTargetState = { format, blend: blendStateForMode(0) };
+
+    this.opaquePipelines.clear();
+    this.specialPipelines.clear();
+    for (const [type, module] of this.shaderModules) {
+      this.opaquePipelines.set(type, device.createRenderPipeline({
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: 'vs_main', buffers: [vertexBufferLayout] },
+        fragment: { module, entryPoint: 'fs_main', targets: [{ format }] },
+        depthStencil: { format: 'depth24plus-stencil8', depthWriteEnabled: true, depthCompare: 'less' },
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
+        ...multisampleOpt,
+      }));
+    }
+    if (this.uberModule) {
+      this.uberPipeline = device.createRenderPipeline({
+        layout: pipelineLayout,
+        vertex: { module: this.uberModule, entryPoint: 'vs_main', buffers: [vertexBufferLayout] },
+        fragment: { module: this.uberModule, entryPoint: 'fs_main', targets: [blendedTarget] },
+        depthStencil: { format: 'depth24plus-stencil8', depthWriteEnabled: false, depthCompare: 'less' },
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
+        ...multisampleOpt,
+      });
+    }
+  }
+
+  private getOrBuildSpecialPipeline(run: DrawRun, samples: 1 | 4 = this.sampleCount): GPURenderPipeline | null {
+    if (samples === this.sampleCount && !run.isTransparent && run.blendMode === 0 && !run.stencilMode && run.writeColor) {
       return this.opaquePipelines.get(run.primType) ?? null;
     }
-    if (run.isTransparent && run.blendMode === 0 && !run.stencilMode && run.writeColor && run.primType < 64) {
+    if (samples === this.sampleCount && run.isTransparent && run.blendMode === 0 && !run.stencilMode && run.writeColor && run.primType < 64) {
       return this.uberPipeline;
     }
     if (!this.device || !this.pipelineLayout) return null;
@@ -485,7 +550,7 @@ export class ForwardPass implements RenderPass {
     if (!module) return null;
 
     const moduleKey = run.primType >= 64 && !this.shaderModules.has(run.primType) ? 0 : run.primType;
-    const key = `${moduleKey}:${run.isTransparent ? 1 : 0}:${run.blendMode}:${run.stencilMode ?? 'none'}:${run.writeColor ? 1 : 0}`;
+    const key = `${moduleKey}:${run.isTransparent ? 1 : 0}:${run.blendMode}:${run.stencilMode ?? 'none'}:${run.writeColor ? 1 : 0}:${samples}`;
     const existing = this.specialPipelines.get(key);
     if (existing) return existing;
 
@@ -510,6 +575,7 @@ export class ForwardPass implements RenderPass {
         ...(stencilState ? { stencilFront: stencilState, stencilBack: stencilState } : {}),
       },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
+      ...(samples === 4 ? { multisample: { count: 4 } } : {}),
     });
     this.specialPipelines.set(key, pipeline);
     return pipeline;
@@ -764,13 +830,28 @@ export class ForwardPass implements RenderPass {
     }
 
     const clear = frame.clearColor ?? [SCENE_CLEAR_LINEAR, SCENE_CLEAR_LINEAR, SCENE_CLEAR_LINEAR, 1];
-    const renderPass = encoder.beginRenderPass({
-      colorAttachments: [{
+    let colorAttachment: GPURenderPassColorAttachment;
+    if (this.sampleCount === 4) {
+      this.ensureMsaaColorTexture(cw, ch);
+      if (!this.msaaColorTexture) return;
+      colorAttachment = {
+        view: this.msaaColorTexture.createView(),
+        resolveTarget: targetView,
+        loadOp: 'clear' as GPULoadOp,
+        storeOp: 'discard' as GPUStoreOp,
+        clearValue: { r: clear[0], g: clear[1], b: clear[2], a: clear[3] },
+      };
+    } else {
+      colorAttachment = {
         view: targetView,
         loadOp: 'clear' as GPULoadOp,
         storeOp: 'store' as GPUStoreOp,
         clearValue: { r: clear[0], g: clear[1], b: clear[2], a: clear[3] },
-      }],
+      };
+    }
+
+    const renderPass = encoder.beginRenderPass({
+      colorAttachments: [colorAttachment],
       depthStencilAttachment: {
         view: this.depthTexture.createView(),
         depthLoadOp: 'clear' as GPULoadOp,
@@ -997,7 +1078,7 @@ export class ForwardPass implements RenderPass {
     });
 
     for (const run of runs) {
-      const pipeline = this.getOrBuildSpecialPipeline(run);
+      const pipeline = this.getOrBuildSpecialPipeline(run, 1);
       if (!pipeline) continue;
       let sx = 0;
       let sy = 0;
@@ -1034,11 +1115,14 @@ export class ForwardPass implements RenderPass {
   }
 
   resize(width: number, height: number): void {
-    // Depth texture will be lazily recreated in ensureDepthTexture()
-    // when dimensions change, so just invalidate tracking.
+    // Depth and MSAA textures lazily recreate when dimensions change.
     if (this.depthWidth !== width || this.depthHeight !== height) {
       this.depthWidth = 0;
       this.depthHeight = 0;
+    }
+    if (this.msaaWidth !== width || this.msaaHeight !== height) {
+      this.msaaWidth = 0;
+      this.msaaHeight = 0;
     }
   }
 
@@ -1065,6 +1149,22 @@ export class ForwardPass implements RenderPass {
     return this.bindGroup2;
   }
 
+  private ensureMsaaColorTexture(width: number, height: number): void {
+    const w = Math.max(1, Math.floor(width));
+    const h = Math.max(1, Math.floor(height));
+    if (this.msaaColorTexture && this.msaaWidth === w && this.msaaHeight === h) return;
+    this.msaaColorTexture?.destroy();
+    if (!this.device) return;
+    this.msaaColorTexture = this.device.createTexture({
+      size: { width: w, height: h },
+      format: SCENE_HDR_FORMAT,
+      sampleCount: 4,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    this.msaaWidth = w;
+    this.msaaHeight = h;
+  }
+
   private ensureDepthTexture(width: number, height: number): void {
     const w = Math.max(1, Math.floor(width));
     const h = Math.max(1, Math.floor(height));
@@ -1075,6 +1175,7 @@ export class ForwardPass implements RenderPass {
       size: { width: w, height: h },
       format: 'depth24plus-stencil8',
       usage: GPUTextureUsage.RENDER_ATTACHMENT,
+      ...(this.sampleCount === 4 ? { sampleCount: 4 } : {}),
     });
     this.depthWidth = w;
     this.depthHeight = h;
@@ -1085,6 +1186,10 @@ export class ForwardPass implements RenderPass {
     this.indexBuffer?.destroy();
     this.cameraBuffer?.destroy();
     this.depthTexture?.destroy();
+    this.msaaColorTexture?.destroy();
+    this.msaaColorTexture = null;
+    this.msaaWidth = 0;
+    this.msaaHeight = 0;
     this.lightingBuffer?.destroy();
     this.placeholderTexture?.destroy();
     this.lightingBuffer = null;

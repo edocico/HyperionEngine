@@ -175,10 +175,10 @@ describe('BloomPass linear HDR sub-passes, private textures, and BindGroup cache
         alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
       });
 
-      // Never samples its own render target; uniform binding declares minBindingSize 16.
+      // Never samples its own render target; uniform binding declares minBindingSize 32.
       const bglEntries = [...h.bgls[0].entries];
       expect(bglEntries).toHaveLength(3);
-      expect(bglEntries.find((e) => e.binding === 0)!.buffer?.minBindingSize).toBe(16);
+      expect(bglEntries.find((e) => e.binding === 0)!.buffer?.minBindingSize).toBe(32);
       h.passes.forEach((p, i) => {
         const sampled = p.entries.filter((e) => e.binding === 1).map((e) => e.resource);
         expect(sampled, `sub-pass ${i + 1}`).not.toContain(p.attachment.view);
@@ -239,9 +239,38 @@ describe('BloomPass linear HDR sub-passes, private textures, and BindGroup cache
     }
   });
 
-  it('bloom.wgsl outputs linear HDR bloom only (no tonemapping, no FXAA)', () => {
+  it('bloom.wgsl outputs linear HDR bloom only with Karis extract and softKnee (no tonemapping, no FXAA)', () => {
     expect(bloomShaderSource).not.toContain('pbrNeutralTonemap');
     expect(bloomShaderSource).not.toContain('acesTonemap');
     expect(bloomShaderSource).not.toContain('fxaaComposite');
+    expect(bloomShaderSource).toContain('softThreshold');
+  });
+
+  it('supports configurable levels (1..6), softKnee, and exact integer mip texelSizes on odd dimensions (C4.3)', () => {
+    const h = makeBloomHarness();
+    try {
+      h.pass.configure({ threshold: 0.9, intensity: 1.25, levels: 5, softKnee: 0.25 });
+      h.runFrame(801, 601);
+      expect(h.textures.map((t) => [t.width, t.height])).toEqual([
+        [400, 300],
+        [200, 150],
+        [100, 75],
+        [50, 37],
+        [25, 18],
+      ]);
+      expect(h.passes).toHaveLength(10);
+      const firstUb = h.passes[0].entries.find((e) => e.binding === 0)!.resource as GPUBufferBinding & { buffer: { bytes: Uint8Array } };
+      const f32 = new Float32Array(firstUb.buffer.bytes.buffer, firstUb.offset ?? 0, 5);
+      expect(f32[0]).toBeCloseTo(1 / 400, 6);
+      expect(f32[1]).toBeCloseTo(1 / 300, 6);
+      expect(f32[4]).toBeCloseTo(0.25, 6);
+
+      // Clamping level=1 runs only extract + composite (2 sub-passes)
+      h.pass.configure({ levels: 0 });
+      h.runFrame(800, 600);
+      expect(h.passes).toHaveLength(2);
+    } finally {
+      h.cleanup();
+    }
   });
 });

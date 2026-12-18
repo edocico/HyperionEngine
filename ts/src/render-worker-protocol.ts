@@ -11,6 +11,7 @@ import type { SyncedEntityRenderStateSnapshot } from './render/entity-render-sta
 import type {
   CanvasAlphaMode,
   LoadTextureOptions,
+  OutlineStyleOptions,
   PostProcessingOptions,
   RenderMode,
   TextureColorSpace,
@@ -45,6 +46,7 @@ export interface TiledTextureBitmapData {
 export interface RenderOutlineOptions {
   color: [number, number, number, number];
   width: number;
+  styles?: Readonly<Record<number, OutlineStyleOptions>>;
 }
 
 /** Per-tier texture layer counts reported by `engine.debug.textureTiers()`. */
@@ -106,14 +108,16 @@ export type RenderWorkerInMessage =
       readonly maxEntities?: number;
       readonly alphaMode?: CanvasAlphaMode;
       readonly clearColor?: readonly [number, number, number, number];
+      readonly msaa?: 1 | 4;
     }
   | { readonly type: 'resize'; readonly width: number; readonly height: number }
   | { readonly type: 'camera-update'; readonly viewProjection: Float32Array }
   | { readonly type: 'lighting-quality'; readonly quality: LightingQuality }
   | { readonly type: 'post-processing'; readonly options: PostProcessingOptions }
+  | { readonly type: 'set-msaa'; readonly samples: 1 | 4 }
   | { readonly type: 'set-bloom'; readonly enabled: boolean; readonly config?: BloomConfig }
   | { readonly type: 'set-outlines'; readonly enabled: boolean; readonly options?: RenderOutlineOptions }
-  | { readonly type: 'set-selection'; readonly op: RemoteSelectionOp; readonly entityId?: number }
+  | { readonly type: 'set-selection'; readonly op: RemoteSelectionOp; readonly entityId?: number; readonly styleIndex?: number }
   | {
       readonly type: 'load-texture';
       readonly requestId: number;

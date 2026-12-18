@@ -12,6 +12,10 @@ struct BloomParams {
   texelSizeY: f32,
   threshold: f32,
   intensity: f32,
+  softKnee: f32,
+  _pad0: f32,
+  _pad1: f32,
+  _pad2: f32,
 }
 
 @group(0) @binding(0) var<uniform> params: BloomParams;
@@ -39,13 +43,32 @@ fn luminance(c: vec3f) -> f32 {
   return dot(c, vec3f(0.2126, 0.7152, 0.0722));
 }
 
+fn softThreshold(color: vec3f, threshold: f32, softKnee: f32) -> vec3f {
+  let br = max(color.r, max(color.g, color.b));
+  let knee = max(threshold * softKnee, 1e-5);
+  var soft = br - threshold + knee;
+  soft = clamp(soft, 0.0, 2.0 * knee);
+  soft = (soft * soft) / (4.0 * knee);
+  let contrib = max(soft, br - threshold) / max(br, 1e-5);
+  return color * max(contrib, 0.0);
+}
+
 @fragment
 fn fs_extract(in: VertexOutput) -> @location(0) vec4f {
-  let color = textureSampleLevel(inputTex, samp, in.uv, 0.0);
-  let lum = luminance(color.rgb);
-  let contrib = max(lum - params.threshold, 0.0);
-  let scale = contrib / max(lum, 0.001);
-  return vec4f(color.rgb * scale, 1.0);
+  // Karis 4-tap anti-firefly downsample extract with quadratic soft-knee.
+  let o = vec2f(params.texelSizeX, params.texelSizeY) * 0.5;
+  let c0 = softThreshold(textureSampleLevel(inputTex, samp, in.uv + vec2f(-o.x, -o.y), 0.0).rgb, params.threshold, params.softKnee);
+  let c1 = softThreshold(textureSampleLevel(inputTex, samp, in.uv + vec2f( o.x, -o.y), 0.0).rgb, params.threshold, params.softKnee);
+  let c2 = softThreshold(textureSampleLevel(inputTex, samp, in.uv + vec2f(-o.x,  o.y), 0.0).rgb, params.threshold, params.softKnee);
+  let c3 = softThreshold(textureSampleLevel(inputTex, samp, in.uv + vec2f( o.x,  o.y), 0.0).rgb, params.threshold, params.softKnee);
+
+  let w0 = 1.0 / (1.0 + luminance(c0));
+  let w1 = 1.0 / (1.0 + luminance(c1));
+  let w2 = 1.0 / (1.0 + luminance(c2));
+  let w3 = 1.0 / (1.0 + luminance(c3));
+  let weightSum = max(w0 + w1 + w2 + w3, 1e-5);
+  let avg = (c0 * w0 + c1 * w1 + c2 * w2 + c3 * w3) / weightSum;
+  return vec4f(avg, 1.0);
 }
 
 @fragment

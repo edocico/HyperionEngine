@@ -39,7 +39,7 @@ import {
   normalizeTransparentCount, nextFrameStamp, uploadEntityIds, missingSortInputs, overCapacityWarning,
   persistentWarning, untexturedSpriteKeys, untexturedSpriteMessage, UNTEXTURED_SPRITE_MS, textureLayerCounts,
 } from './render/frame-inputs';
-import { MAX_GPU_ENTITIES, WebGpuUnavailableError, type CameraViewport, type CanvasAlphaMode, type PostProcessingOptions, type RenderTargetHandle, type RenderTargetOptions } from './types';
+import { MAX_GPU_ENTITIES, WebGpuUnavailableError, type CameraViewport, type CanvasAlphaMode, type OutlineStyleOptions, type PostProcessingOptions, type RenderTargetHandle, type RenderTargetOptions } from './types';
 import type { EntityRenderState } from './render/entity-render-state';
 import { RenderTargetManager } from './render/render-target';
 import { STAGING_STRIDE } from './protocol.generated';
@@ -265,6 +265,7 @@ function packSingleSlot(
 export interface OutlineOptions {
   color: [number, number, number, number];
   width: number;
+  styles?: Readonly<Record<number, OutlineStyleOptions>>;
 }
 
 export interface Renderer {
@@ -322,6 +323,8 @@ export interface Renderer {
   readonly bloomEnabled: boolean;
   setPostProcessing(options: PostProcessingOptions): void;
   readonly postProcessing: Required<PostProcessingOptions>;
+  readonly msaa?: 1 | 4;
+  setMsaa?(samples: 1 | 4): void;
   /**
    * Whether the lit graph is requested. It follows the engine's lighting
    * backend (`LightingAPI.setBackend`, read back from `GPURenderState`) and,
@@ -509,6 +512,7 @@ export async function createRenderer(
   powerPreference?: GPUPowerPreference,
   alphaMode: CanvasAlphaMode = 'opaque',
   clearColor?: readonly [number, number, number, number],
+  msaa: 1 | 4 = 1,
 ): Promise<Renderer> {
   const gpuCap = normalizeMaxEntities(maxEntities);
   // --- 1. Initialize WebGPU ---
@@ -753,6 +757,7 @@ export async function createRenderer(
     ? [clearColor[0], clearColor[1], clearColor[2], clearColor[3]]
     : (resolvedAlphaMode === 'premultiplied' ? [0, 0, 0, 0] : undefined);
   let activeViewports: readonly CameraViewport[] | undefined;
+  let activeMsaa: 1 | 4 = msaa === 4 ? 4 : 1;
   const renderTargetManager = new RenderTargetManager(device, textureManager);
   const postProcessingConfig: Required<PostProcessingOptions> = {
     fxaa: true,
@@ -766,7 +771,7 @@ export async function createRenderer(
   const makeCullPass = () => new CullPass(gpuCap, { shaderSource: shaders.cull, subgroupConfig: shaders.cullSubgroupConfig });
   const makeTransparentSortPass = (probeArg: TransparentSortProbe | null) =>
     new TransparentSortPass(probeArg, gpuCap, { gatherSource: shaders.transparentGather, sortSource: shaders.transparentSort });
-  const makeForwardPass = (lit = false) => new ForwardPass({ lit, shaders });
+  const makeForwardPass = (lit = false) => new ForwardPass({ lit, shaders, sampleCount: activeMsaa });
   const makeOutlinePass = () =>
     new OutlinePass({ seedSource: shaders.outlineSeed, jfaSource: shaders.outlineJfa, compositeSource: shaders.outlineComposite });
   const makeBloomPass = (cfg?: BloomConfig) => new BloomPass(cfg, shaders.bloom);
@@ -786,6 +791,7 @@ export async function createRenderer(
       if (options) {
         pass.outlineColor = options.color;
         pass.outlineWidth = options.width;
+        pass.styles = options.styles;
       }
       return [pass];
     },
@@ -954,6 +960,7 @@ export async function createRenderer(
       if (!outlinePass) return;
       outlinePass.outlineColor = options.color;
       outlinePass.outlineWidth = options.width;
+      outlinePass.styles = options.styles;
     },
     applyBloomConfig: (config) => bloomPass?.configure(config),
     log: console,
@@ -1111,6 +1118,17 @@ export async function createRenderer(
       finalCompositePass?.configure(postProcessingConfig);
     },
 
+    get msaa(): 1 | 4 {
+      return activeMsaa;
+    },
+
+    setMsaa(samples: 1 | 4): void {
+      const next: 1 | 4 = samples === 4 ? 4 : 1;
+      if (next === activeMsaa) return;
+      activeMsaa = next;
+      forwardPass?.setSampleCount(next);
+    },
+
     recompileShader(passName: string, shaderCode: string): void {
       switch (passName) {
         case 'debug-line':
@@ -1263,7 +1281,8 @@ export async function createRenderer(
 
       // Upload selection mask if dirty (buffer created lazily on enableOutlines)
       if (requests.requested.mode.outlines || host.mode.outlines) {
-        selectionManager.uploadMask(device, ensureSelectionMaskBuffer(), state.entityIds, safeCount);
+        const idsGen = Number.isFinite(idsUpload.generation) ? idsUpload.generation : NaN;
+        selectionManager.uploadMask(device, ensureSelectionMaskBuffer(), state.entityIds, safeCount, idsGen);
       }
 
       const normalizedTransparentCount = normalizeTransparentCount(state.transparentCount, safeCount);
@@ -1331,6 +1350,7 @@ export async function createRenderer(
         bufferScale: lightingQuality.bufferScale,
         maxTextureDimension2D: device.limits?.maxTextureDimension2D,
         transparentCount: normalizedTransparentCount,
+        selectedCount: selectionManager.count,
         frameStamp,
         textureLayersUsed: textureLayerCounts(textureManager, textureLayersUsed),
         lightSlots: state.lightSlots,
