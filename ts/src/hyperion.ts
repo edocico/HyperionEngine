@@ -147,6 +147,7 @@ export class Hyperion implements Disposable {
   private profiler: ProfilerOverlay | null = null;
   private profilerHook: ((dt: number) => void) | null = null;
   private recorder: CommandTapeRecorder | null = null;
+  private resizeObserver: ResizeObserver | null = null;
   private viewportWidth = 0;
   private viewportHeight = 0;
   private lastCameraVersion = -1;
@@ -185,7 +186,7 @@ export class Hyperion implements Disposable {
       this.viewportHeight = ch > 0 ? ch : 0;
     }
     this.camera = new Camera();
-    this.cameraApi = new CameraAPI(this.camera);
+    this.cameraApi = new CameraAPI(this.camera, () => this.viewportSize);
     this.leakDetector = new LeakDetector();
     this.immediateState = new ImmediateState();
     this.entityRenderState = new EntityRenderState();
@@ -284,6 +285,27 @@ export class Hyperion implements Disposable {
       maxDeltaTime: config.maxDeltaTime,
       renderMode: config.renderMode,
     });
+    if (config.autoResize && config.canvas && typeof ResizeObserver !== 'undefined') {
+      try {
+        const ro = new ResizeObserver((entries) => {
+          if (this.destroyed) return;
+          const rect = entries[0]?.contentRect;
+          const cssW = rect?.width ?? (config.canvas as HTMLCanvasElement).clientWidth ?? 0;
+          const cssH = rect?.height ?? (config.canvas as HTMLCanvasElement).clientHeight ?? 0;
+          if (cssW <= 0 || cssH <= 0) return;
+          const dpr = typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1;
+          const pw = Math.max(1, Math.floor(cssW * dpr));
+          const ph = Math.max(1, Math.floor(cssH * dpr));
+          if (pw !== this.viewportWidth || ph !== this.viewportHeight) {
+            this.resize(pw, ph);
+          }
+        });
+        ro.observe(config.canvas as unknown as Element);
+        this.resizeObserver = ro;
+      } catch {
+        // Non-DOM / headless canvas stubs may not implement Element for ResizeObserver.observe().
+      }
+    }
   }
 
   /** Logical canvas pixel dimensions `[width, height]` preserved across Mode A OffscreenCanvas transfer. */
@@ -1682,7 +1704,9 @@ export class Hyperion implements Disposable {
     this.viewportWidth = width;
     this.viewportHeight = height;
     const aspect = width / height;
-    if (this.cameraApi.hasCustomOrtho) {
+    if (this.cameraApi.projectionMode === 'perspective') {
+      this.cameraApi.updateAspect(width, height);
+    } else if (this.cameraApi.hasCustomOrtho) {
       const h = this.cameraApi.orthoHeight;
       this.cameraApi.setOrthographic(h * aspect, h, this.cameraApi.near, this.cameraApi.far);
     } else {
@@ -1718,6 +1742,8 @@ export class Hyperion implements Disposable {
     // that is gone has no leak left to report, and the registry calls back
     // whenever V8 collects, possibly while the host is closing.
     this.leakDetector.dispose();
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
     this.disableProfiler();
     this.pluginRegistry.destroyAll();
     this.loop.stop();

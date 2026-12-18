@@ -63,6 +63,7 @@ export { subRectUv, gridFrameUv, packShelfRects, tileGridLayout } from './sprite
 export type { UvRect, PixelRegion, AtlasItemInput, AtlasPlacement, AtlasPackResult, TileGridCell, TileGridLayout } from './sprite-atlas';
 export { RawAPI } from './raw-api';
 export { CameraAPI } from './camera-api';
+export { perspective, type ProjectionMode } from './camera';
 export { SelectionManager } from './selection';
 export type { OutlineOptions } from './renderer';
 export { RenderPrimitiveType } from './entity-handle';

@@ -327,6 +327,8 @@ export interface HyperionConfig {
   clearColor?: readonly [number, number, number, number];
   /** Optional scene MSAA sample count (`1` default or `4`, C4.3). */
   msaa?: 1 | 4;
+  /** Automatically observe canvas element resizes with `ResizeObserver` and invoke `engine.resize()` (C4.4). */
+  autoResize?: boolean;
 }
 
 /** The physics world's scale and gravity, both optional (`physicsConfig`). */
@@ -380,6 +382,7 @@ export interface ResolvedConfig {
   alphaMode?: CanvasAlphaMode;
   clearColor?: readonly [number, number, number, number];
   msaa?: 1 | 4;
+  autoResize?: boolean;
 }
 
 /** Live engine statistics. */
@@ -563,6 +566,7 @@ export function validateConfig(config: HyperionConfig): ResolvedConfig {
     headless,
     alphaMode,
     msaa,
+    ...(config.autoResize ? { autoResize: true } : {}),
     ...(clearColor !== undefined ? { clearColor } : {}),
     ...(spatialConfig !== undefined ? { spatialConfig } : {}),
   };

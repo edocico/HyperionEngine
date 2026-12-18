@@ -34,9 +34,9 @@
 - [x] `scripts/preflight.sh` verde e commit `feat(c4): MSAA 4x opzionale, Bloom 2.0 e Outline 2.0 alpha-aware`.
 
 ### `C4.4` — Camera 2.0
-- [ ] `Camera` (`ts/src/camera.ts`): `perspective()`, `setPerspective()`, `setRotation()` / `rotation`, `screenToWorld()`, `worldToScreen()`.
-- [ ] `CameraAPI` & `Hyperion`: getter `z`, `width`, `height`, `rotation`, `projectionMode`, `fov`; `rotate()`, `setRotation()`, `setPerspective()`, `screenToWorld()`, `worldToScreen()`, `zoomAtPoint()`; aggiornamento aspect in `resize()` e `HyperionConfig.autoResize?: boolean` con `ResizeObserver`.
-- [ ] `scripts/preflight.sh` verde e commit `feat(c4): Camera 2.0 con rotazione, screenToWorld/worldToScreen, zoomAtPoint, prospettiva 2.5D e ResizeObserver`.
+- [x] `Camera` (`ts/src/camera.ts`): `perspective()`, `setPerspective()`, `setRotation()` / `rotation`, `screenToWorld()`, `worldToScreen()`.
+- [x] `CameraAPI` & `Hyperion`: getter `z`, `width`, `height`, `rotation`, `projectionMode`, `fov`; `rotate()`, `setRotation()`, `setPerspective()`, `screenToWorld()`, `worldToScreen()`, `zoomAtPoint()`; aggiornamento aspect in `resize()` e `HyperionConfig.autoResize?: boolean` con `ResizeObserver`.
+- [x] `scripts/preflight.sh` verde e commit `feat(c4): Camera 2.0 con rotazione, screenToWorld/worldToScreen, zoomAtPoint, prospettiva 2.5D e ResizeObserver`.
 
 ### `C4.5` — Estensibilità & Plugin System v3 (Mode A Parity — Decisione 4)
 - [ ] `MaterialRegistry`, `registerMaterial` / `updateMaterialUniforms` / `unregisterMaterial`, `registerPrimitiveType(64..127, wgsl)` e `addPostProcessPass` / `removePostProcessPass` con parità A/B/C.
