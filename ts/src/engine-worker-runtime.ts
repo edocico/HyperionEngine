@@ -108,6 +108,12 @@ export type EngineWorkerInMessage =
       readonly head?: number;
       readonly commandBytes?: ArrayBuffer;
       readonly commandByteLength?: number;
+    }
+  | {
+      readonly type: 'replay-commands';
+      readonly requestId: number;
+      readonly data: ArrayBuffer;
+      readonly ticks: number;
     };
 
 /** Canonical outbound messages posted by the Engine Worker runtime (P12). */
@@ -131,6 +137,7 @@ export type EngineWorkerOutMessage =
       readonly dt: number;
       readonly seq?: number;
       readonly tickCount: number;
+      readonly lastSimMs?: number;
       readonly interpolationAlpha?: number;
       readonly wasmHeapBytes?: number;
       readonly entityMapCapacity?: number;
@@ -193,6 +200,16 @@ export type EngineWorkerOutMessage =
       readonly sharedStateSab?: SharedArrayBuffer;
       readonly sharedStateCapacity?: number;
       readonly recycledCommandBuffers?: readonly ArrayBuffer[];
+    }
+  | {
+      readonly type: 'replay-commands-done';
+      readonly requestId: number;
+      readonly entityIds: readonly number[];
+      readonly entityMapCapacity?: number;
+      readonly wasmHeapBytes?: number;
+      readonly renderState?: WorkerRenderState;
+      readonly sharedStateSab?: SharedArrayBuffer;
+      readonly sharedStateCapacity?: number;
     };
 
 export interface EngineWorkerRuntimeDeps {
@@ -242,6 +259,7 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
     dt: number,
     seq: number | undefined,
     recycledCmdBuf?: ArrayBuffer,
+    lastSimMs?: number,
   ): void {
     if (!wasm) return;
     if (commandHeader) {
@@ -313,6 +331,7 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
           dt,
           seq,
           tickCount,
+          ...(lastSimMs !== undefined ? { lastSimMs } : {}),
           interpolationAlpha,
           wasmHeapBytes: wasm.memory.buffer.byteLength,
           ...(entityMapCapacity !== undefined ? { entityMapCapacity } : {}),
@@ -338,6 +357,7 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
           dt,
           seq,
           tickCount,
+          ...(lastSimMs !== undefined ? { lastSimMs } : {}),
           interpolationAlpha,
           wasmHeapBytes: wasm.memory.buffer.byteLength,
           ...(entityMapCapacity !== undefined ? { entityMapCapacity } : {}),
@@ -514,8 +534,10 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
                 wasm.engine_push_commands(bytes);
               }
             }
+            const simStart = performance.now();
             wasm.engine_step_ticks?.(msg.ticks);
-            emitTickOutputs(0, msg.seq, recycledCmdBuf);
+            const lastSimMs = performance.now() - simStart;
+            emitTickOutputs(0, msg.seq, recycledCmdBuf, lastSimMs);
           } catch (e) {
             deps.post({ type: 'error', error: e instanceof Error ? e.message : String(e) });
           }
@@ -544,8 +566,10 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
                 wasm.engine_push_commands(bytes);
               }
             }
+            const simStart = performance.now();
             wasm.engine_update(msg.dt);
-            emitTickOutputs(msg.dt, msg.seq, recycledCmdBuf);
+            const lastSimMs = performance.now() - simStart;
+            emitTickOutputs(msg.dt, msg.seq, recycledCmdBuf, lastSimMs);
           } catch (e) {
             deps.post({ type: 'error', error: e instanceof Error ? e.message : String(e) });
           }
@@ -754,6 +778,62 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
                   ...(recycledCmdBuf ? { recycledCommandBuffers: [recycledCmdBuf] } : {}),
                 },
                 allTransfer.length > 0 ? allTransfer : EMPTY_TRANSFER,
+              );
+            }
+          } catch (e) {
+            deps.post({ type: 'error', error: e instanceof Error ? e.message : String(e) });
+          }
+          break;
+        }
+
+        case 'replay-commands': {
+          if (!wasm) {
+            deps.post({ type: 'error', error: 'Engine Worker received replay-commands before init' });
+            return;
+          }
+          try {
+            const bytes = new Uint8Array(msg.data);
+            if (bytes.byteLength > 0) {
+              wasm.engine_push_commands(bytes);
+            }
+            const ticks = Math.max(0, Math.floor(msg.ticks));
+            if (ticks > 0) {
+              wasm.engine_step_ticks?.(ticks);
+            }
+            const entityIds = readLiveEntityIds(wasm);
+            const hasEntityMapCap = typeof wasm.engine_entity_map_capacity === 'function';
+            const entityMapCapacity = hasEntityMapCap ? (wasm.engine_entity_map_capacity!() >>> 0) : undefined;
+            deltaTracker.reset();
+            const tickCount = Number(wasm.engine_tick_count());
+            const { renderState, transfer } = captureRenderState(
+              wasm,
+              bufferPool,
+              deltaTracker,
+              scatterThreshold,
+            );
+            if (renderPort) {
+              const resized = sharedWriter?.writeFromWasm(wasm, renderState.kind ?? 'full', tickCount) ?? null;
+              renderState.tickCount = tickCount;
+              renderPort.postMessage({ renderState }, transfer);
+              deps.post({
+                type: 'replay-commands-done',
+                requestId: msg.requestId,
+                entityIds,
+                wasmHeapBytes: wasm.memory.buffer.byteLength,
+                ...(entityMapCapacity !== undefined ? { entityMapCapacity } : {}),
+                ...(resized ? { sharedStateSab: resized.resizedSab, sharedStateCapacity: resized.capacity } : {}),
+              });
+            } else {
+              deps.post(
+                {
+                  type: 'replay-commands-done',
+                  requestId: msg.requestId,
+                  entityIds,
+                  wasmHeapBytes: wasm.memory.buffer.byteLength,
+                  ...(entityMapCapacity !== undefined ? { entityMapCapacity } : {}),
+                  renderState,
+                },
+                transfer.length > 0 ? transfer : EMPTY_TRANSFER,
               );
             }
           } catch (e) {

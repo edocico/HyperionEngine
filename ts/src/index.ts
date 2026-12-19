@@ -366,10 +366,16 @@ export type { PhysicsDebugOptions } from './debug/physics-debug';
 export { DebugLinePass, LineBatchPass } from './render/passes/debug-line-pass';
 export type { BoundsVisualizerOptions } from './debug/bounds-visualizer';
 
-// Replay / Time-Travel (Phase 10c)
-export { CommandTapeRecorder, deserializeCommandTape } from './replay/command-tape';
+// Replay / Time-Travel (Phase 10c + C10.1)
+export {
+  CommandTapeRecorder,
+  deserializeCommandTape,
+  serializeCommandTapeJson,
+  serializeCommandTapeBinary,
+  deserializeCommandTapeBinary,
+} from './replay/command-tape';
 export type { CommandTape, TapeEntry, CommandTapeRecorderConfig } from './replay/command-tape';
-export { ReplayPlayer, checkTapeCompatibility } from './replay/replay-player';
+export { ReplayPlayer, checkTapeCompatibility, serializeTapeBatch } from './replay/replay-player';
 export type { ReplayCallbacks, TapeMismatch, ReplayPlayerOptions } from './replay/replay-player';
 export { SnapshotManager } from './replay/snapshot-manager';
 export type { SnapshotEntry, SnapshotManagerConfig } from './replay/snapshot-manager';
