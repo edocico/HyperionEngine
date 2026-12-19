@@ -36,9 +36,10 @@ import {
 import {
   HyperionWorkletEffect,
   isAudioWorkletSupported,
+  loadAudioWasmBytes,
   loadWorkletModule,
   registerHyperionWorklet,
-  type HyperionDspParams,
+  type WorkletDspOptions,
 } from './audio-worklet';
 
 export type AudioState = AudioContextState | 'interrupted' | 'uninitialized';
@@ -692,11 +693,14 @@ export class AudioManager {
     return new AudioWorkletNode(this.ctx!, name, opts);
   }
 
-  async createWorkletDsp(opts?: HyperionDspParams & { id?: string }): Promise<HyperionWorkletEffect | null> {
+  async createWorkletDsp(opts?: WorkletDspOptions): Promise<HyperionWorkletEffect | null> {
     this.init();
     const ok = await registerHyperionWorklet(this.ctx!);
     if (!ok || !this.ctx) return null;
-    return new HyperionWorkletEffect(this.ctx, opts);
+    const wasmBytes = opts?.backend === 'js'
+      ? null
+      : (opts?.wasmBytes ?? await loadAudioWasmBytes());
+    return new HyperionWorkletEffect(this.ctx, opts, wasmBytes);
   }
 
   // ── Spatial 2.0 ────────────────────────────────────────────────────────────

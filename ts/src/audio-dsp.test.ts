@@ -10,7 +10,9 @@ import {
   HYPERION_DSP_PROCESSOR_NAME,
   HYPERION_DSP_WORKLET_SOURCE,
   HyperionWorkletEffect,
+  clearAudioWasmCache,
   isAudioWorkletSupported,
+  loadAudioWasmBytes,
   loadWorkletModule,
   processHyperionDspSample,
   registerHyperionWorklet,
@@ -294,14 +296,79 @@ describe('AudioWorklet DSP processor (C8.3)', () => {
 
     const fx = new HyperionWorkletEffect(ctx, { drive: 0.3, bits: 8 });
     expect(fx.kind).toBe('worklet');
+    expect(fx.backend).toBe('js');
     const meters: unknown[] = [];
     fx.onMeter((m) => meters.push(m));
-    fx.node.port.onmessage?.({ data: { type: 'meter', peakL: 0.5, peakR: 0.4, rmsL: 0.2, rmsR: 0.2 } } as MessageEvent);
+    fx.node.port.onmessage?.({ data: { type: 'meter', peakL: 0.5, peakR: 0.4, rmsL: 0.2, rmsR: 0.2, gainReductionDb: -1.5 } } as MessageEvent);
     expect(meters).toHaveLength(1);
     expect(fx.getMeter()?.peakL).toBe(0.5);
+    expect(fx.getMeter()?.gainReductionDb).toBe(-1.5);
+    fx.node.port.onmessage?.({ data: { type: 'backend', backend: 'wasm' } } as MessageEvent);
+    expect(await fx.waitUntilReady(100)).toBe('wasm');
+    expect(fx.backend).toBe('wasm');
+    fx.reset();
+    expect(fx.node.port.postMessage).toHaveBeenCalledWith({ type: 'reset' });
     fx.setBypass(true);
     expect(fx.bypass).toBe(true);
     fx.destroy();
+    expect(fx.node.port.postMessage).toHaveBeenCalledWith({ type: 'destroy' });
     expect(fx.node.port.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('loads real hyperion_audio.wasm (imports===0) and processes 128-sample blocks through SVF, Freeverb, DC blocker, and Limiter', async () => {
+    clearAudioWasmCache();
+    const bytes = await loadAudioWasmBytes();
+    expect(bytes).toBeInstanceOf(ArrayBuffer);
+    expect(bytes!.byteLength).toBeGreaterThan(0);
+
+    const mod = new WebAssembly.Module(bytes!);
+    expect(WebAssembly.Module.imports(mod)).toHaveLength(0);
+    const inst = new WebAssembly.Instance(mod, {});
+    const ex = inst.exports as {
+      memory: WebAssembly.Memory;
+      audio_dsp_create(sr: number): number;
+      audio_dsp_destroy(h: number): number;
+      audio_dsp_input_left_ptr(h: number): number;
+      audio_dsp_input_right_ptr(h: number): number;
+      audio_dsp_output_left_ptr(h: number): number;
+      audio_dsp_output_right_ptr(h: number): number;
+      audio_dsp_set_core(h: number, d: number, b: number, ds: number, w: number, dc: number, bp: number): void;
+      audio_dsp_set_svf(h: number, mode: number, cut: number, q: number): void;
+      audio_dsp_set_reverb(h: number, mix: number, room: number, damp: number, width: number): void;
+      audio_dsp_set_limiter(h: number, en: number, th: number, rel: number): void;
+      audio_dsp_process(h: number, frames: number): number;
+      audio_dsp_meter_peak_l(h: number): number;
+      audio_dsp_meter_rms_l(h: number): number;
+      audio_dsp_meter_gain_reduction_db(h: number): number;
+    };
+
+    const h = ex.audio_dsp_create(48000);
+    expect(h).toBeGreaterThan(0);
+    ex.audio_dsp_set_core(h, 0.25, 16, 1, 1.1, 1, 0);
+    ex.audio_dsp_set_svf(h, 1, 4000, 0.8);
+    ex.audio_dsp_set_reverb(h, 0.2, 0.6, 0.4, 1.0);
+    ex.audio_dsp_set_limiter(h, 1, 0.6, 60);
+
+    const buf = ex.memory.buffer;
+    const inL = new Float32Array(buf, ex.audio_dsp_input_left_ptr(h) >>> 0, 128);
+    const inR = new Float32Array(buf, ex.audio_dsp_input_right_ptr(h) >>> 0, 128);
+    const outL = new Float32Array(buf, ex.audio_dsp_output_left_ptr(h) >>> 0, 128);
+
+    let idx = 0;
+    for (let b = 0; b < 6; b++) {
+      for (let i = 0; i < 128; i++) {
+        const s = Math.sin((2 * Math.PI * 220 * idx) / 48000);
+        inL[i] = s * 1.8;
+        inR[i] = s * 1.5;
+        idx++;
+      }
+      expect(ex.audio_dsp_process(h, 128)).toBe(128);
+    }
+
+    expect(Number.isFinite(outL[127])).toBe(true);
+    expect(ex.audio_dsp_meter_peak_l(h)).toBeLessThanOrEqual(0.601);
+    expect(ex.audio_dsp_meter_rms_l(h)).toBeGreaterThan(0);
+    expect(ex.audio_dsp_meter_gain_reduction_db(h)).toBeLessThan(0);
+    expect(ex.audio_dsp_destroy(h)).toBe(1);
   });
 });

@@ -185,12 +185,18 @@ export {
   HYPERION_DSP_PROCESSOR_NAME,
   HYPERION_DSP_WORKLET_SOURCE,
   processHyperionDspSample,
+  loadAudioWasmBytes,
+  clearAudioWasmCache,
   isAudioWorkletSupported,
   registerHyperionWorklet,
   loadWorkletModule,
   HyperionWorkletEffect,
 } from './audio-worklet';
 export type {
+  WorkletBackendMode,
+  ActiveWorkletBackend,
+  SvfFilterMode,
+  WorkletDspOptions,
   HyperionDspParams,
   HyperionDspSampleState,
   WorkletMeterData,
