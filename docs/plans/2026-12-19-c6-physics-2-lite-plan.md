@@ -33,9 +33,9 @@
 - [x] `scripts/preflight.sh --full` verde e commit `feat(c6): profilo physics-lite in Rust/WASM con spatial hash, AABB/Circle/OBB SAT e parita API`.
 
 ### `C6.4` — Test Integrazione & 4 Check GPU Live (`?physics`)
-- [ ] `ts/src/c6-physics-2.test.ts` (end-to-end `'2d'` e `'lite'` su WASM reale).
-- [ ] `ts/src/demo/c6-physics-checks.ts` (4 check `C6:` in `ts/src/demo/physics.ts`).
-- [ ] `caffeinate -dimsu bash scripts/preflight.sh --full` verde e commit `test(c6): suite integrazione fisica 2.0/lite e 4 check GPU live`.
+- [x] `ts/src/c6-physics-2.test.ts` (end-to-end `'2d'` e `'lite'` su WASM reale).
+- [x] `ts/src/demo/c6-physics-checks.ts` (4 check `C6:` in `ts/src/demo/physics.ts`).
+- [x] `caffeinate -dimsu bash scripts/preflight.sh --full` verde e commit `test(c6): suite integrazione fisica 2.0/lite e 4 check GPU live`.
 
 ### `C6.5` — `/gpu-check` Apple Metal-3, Docs, Merge & Push
 - [ ] `/gpu-check` su Apple Metal-3 per tutti e 6 gli URL (`?mode=B&bench`, `?mode=C&bench`, `?mode=A&bench`, `?mode=auto&bench`, `?physics&mode=B`, `?physics&mode=A`) + 4 check `C6:` verdi.
