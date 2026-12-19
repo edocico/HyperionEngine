@@ -165,7 +165,7 @@ ONDATA 5 (Ecosistema & Kit)      C12 Prefab/Scene/Assets ──▶ C13 Game Kit 
 ---
 
 ### `C7` — Input 2.0 & Picking/Interaction 2.0 *(Ondata 3)*
-- [/] **Stato:** In corso (`feat/c7-input-picking-2`) — piano esecutivo in [`docs/plans/2026-12-19-c7-input-picking-2-plan.md`](2026-12-19-c7-input-picking-2-plan.md)
+- [x] **Stato:** Chiusa (2026-12-19, `feat/c7-input-picking-2`, zero nuove deviazioni da `hyperion-masterplan.md`, zero modifiche ABI Rust/WASM). Piano esecutivo: [`docs/plans/2026-12-19-c7-input-picking-2-plan.md`](2026-12-19-c7-input-picking-2-plan.md). Evidenza GPU Apple Metal-3 (6/6 URL verdi, `Input: 7/11 passed · 4 pending`, 5/5 `C7:` `✓`, `Physics: 13/14 passed · 1 skipped`, Naga `32/32 valid`, Vitest `164/164` file `2,892 passed | 7 skipped`): [`docs/plans/assets/2026-12-19-c7-input-picking-2/README.md`](assets/2026-12-19-c7-input-picking-2/README.md).
 - **Prerequisiti:** `C0`, `C4`.
 - **Ambito:**
   - *Input 2.0:* edge triggers (`isKeyJustPressed`/`Released` + pointer), query modificatori, `ke.key` + `ke.code`, `onPointerDown`/`Up`/`onKeyUp`, `pointerDeltaX/Y`, **PointerLock**, double-click, **drag lifecycle**, `setCursor()`, `contextmenu` opt-in; **multi-touch completo** (`pointerId`, `pointerType`, pressione/tilt, `touch-action: none`, pinch/pan/rotate); **Gamepad API** (deadzone, assi, bottoni, haptics); **input testuale & IME** (`composition*`, `beforeinput`, `EditContext`/textarea); **Action Mapping** (contesti prioritari, rebinding, assi virtuali, input buffering).

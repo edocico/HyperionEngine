@@ -37,8 +37,8 @@
 - [x] `ts/src/render/gpu-picker.test.ts` + test RPC Mode A, `caffeinate -dimsu bash scripts/preflight.sh --full` verde e commit `feat(c7): GPU Color-ID alpha-aware picking (pick-id.wgsl, GpuPicker) con parita Mode A/B/C`.
 
 ### `C7.5` — Check GPU Live (`c7-checks.ts`), `/gpu-check` Apple Metal-3, Docs, Merge & Push
-- [ ] `ts/src/demo/c7-checks.ts`: 5 check live `C7:` collegati in `ts/src/demo/input.ts` (senza toccare i 6 esistenti).
-- [ ] `caffeinate -dimsu bash scripts/preflight.sh --full` verde e commit `test(c7): 5 check GPU live per Input 2.0, picking analitico e GPU Color-ID`.
-- [ ] `/gpu-check` Apple Metal-3 su tutti e 6 gli URL (`?mode=B&bench`, `?mode=C&bench`, `?mode=A&bench`, `?mode=auto&bench`, `?physics&mode=B`, `?physics&mode=A`) — 0 fail, `Input 7/11` con 5/5 `C7:` `✓`.
-- [ ] Report `docs/plans/assets/2026-12-19-c7-input-picking-2/README.md`, aggiornamento `CLAUDE.md`, `MEMORY.md`, roadmap e questo piano.
-- [ ] `scripts/preflight.sh` finale verde, commit docs, merge `--no-ff` su `master` e push su `origin/master`.
+- [x] `ts/src/demo/c7-checks.ts`: 5 check live `C7:` collegati in `ts/src/demo/input.ts` (senza toccare i 6 esistenti).
+- [x] `caffeinate -dimsu bash scripts/preflight.sh --full` verde e commit `test(c7): 5 check GPU live per Input 2.0, picking analitico e GPU Color-ID`.
+- [x] `/gpu-check` Apple Metal-3 su tutti e 6 gli URL (`?mode=B&bench`, `?mode=C&bench`, `?mode=A&bench`, `?mode=auto&bench`, `?physics&mode=B`, `?physics&mode=A`) — 0 fail, `Input 7/11` con 5/5 `C7:` `✓`.
+- [x] Report `docs/plans/assets/2026-12-19-c7-input-picking-2/README.md`, aggiornamento `CLAUDE.md`, `MEMORY.md`, roadmap e questo piano.
+- [x] `scripts/preflight.sh` finale verde, commit docs, merge `--no-ff` su `master` e push su `origin/master`.
