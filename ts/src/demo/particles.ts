@@ -3,6 +3,7 @@ import type { Hyperion } from '../hyperion';
 import type { DemoSection, TestReporter } from './types';
 import type { EntityHandle } from '../entity-handle';
 import type { ParticleHandle } from '../particle-types';
+import { runC5ParticleChecks } from './c5-particle-checks';
 
 const entities: EntityHandle[] = [];
 const emitters: (ParticleHandle | null)[] = [];
@@ -126,6 +127,9 @@ const section: DemoSection = {
         `position update threw: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
+
+    // ── 5. C5 GPU Particles 2.0 checks ─────────────────────────────────
+    await runC5ParticleChecks(engine, reporter);
   },
 
   teardown(engine: Hyperion) {

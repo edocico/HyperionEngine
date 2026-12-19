@@ -10,6 +10,7 @@ import { SCENE_CLEAR_LINEAR, srgbToLinear } from '../color';
 import { pixelCheck, near, fmt, frames, fitView, type Rgba } from './probe-checks';
 import { runSpriteChecks } from './sprite-checks';
 import { runTexture3Checks } from './texture3-checks';
+import { runC5VectorTextChecks } from './c5-vector-text-checks';
 
 const entities: EntityHandle[] = [];
 
@@ -331,6 +332,9 @@ const section: DemoSection = {
 
     // ── 8. C3 Texture Model 3.0, Color Pipeline & KTX2 checks ──────────
     await runTexture3Checks(engine, reporter, () => fitView(engine, SCENE_CENTER_X, 0, SCENE_HALF_WIDTH));
+
+    // ── 9. C5 Vector Primitives & Text 2.0 checks ──────────────────────
+    await runC5VectorTextChecks(engine, reporter, () => fitView(engine, SCENE_CENTER_X, 0, SCENE_HALF_WIDTH));
   },
 
   teardown(engine: Hyperion) {
