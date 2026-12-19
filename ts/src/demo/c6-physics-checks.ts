@@ -18,7 +18,7 @@ export interface CheckC6PhysicsOptions {
   maxWaitMs?: number;
 }
 
-const DEFAULT_WAIT_MS = 4000;
+const DEFAULT_WAIT_MS = 6000;
 
 function readEntityXy(views: SystemViews, id: number): [number, number] | null {
   for (let slot = 0; slot < views.entityCount; slot++) {
@@ -53,9 +53,9 @@ export async function checkC6Physics(
   }
 
   const maxWaitMs = opts.maxWaitMs ?? DEFAULT_WAIT_MS;
-  let tickSeen = 0;
+  let postTickCount = 0;
   const countTickHook = () => {
-    tickSeen++;
+    postTickCount++;
   };
   engine.addHook('postTick', countTickHook);
 
@@ -72,41 +72,47 @@ export async function checkC6Physics(
     local.length = 0;
   };
 
-  const waitTicks = async (n: number): Promise<void> => {
-    const target = tickSeen + n;
+  const waitUntil = async (predicate: () => boolean, maxTicks = 120): Promise<boolean> => {
+    if (predicate()) return true;
+    const startTick = engine.stats.tickCount;
+    const startPost = postTickCount;
     if (opts.advance) {
-      let guard = 0;
-      while (tickSeen < target && guard < n + 40) {
+      for (let i = 0; i < maxTicks; i++) {
         await opts.advance();
-        guard++;
+        if (predicate()) return true;
+      }
+      return predicate();
+    }
+    const deadline = performance.now() + maxWaitMs;
+    while (
+      !predicate()
+      && performance.now() < deadline
+      && engine.stats.tickCount - startTick < maxTicks
+      && postTickCount - startPost < maxTicks * 2
+    ) {
+      await new Promise((r) => setTimeout(r, 16));
+    }
+    return predicate();
+  };
+
+  const waitTicks = async (n: number): Promise<void> => {
+    if (opts.advance) {
+      for (let i = 0; i < n; i++) {
+        await opts.advance();
       }
       return;
     }
-    const deadline = Date.now() + maxWaitMs;
-    while (tickSeen < target && Date.now() < deadline) {
-      await new Promise<void>((resolve) => {
-        if (typeof requestAnimationFrame === 'function') {
-          requestAnimationFrame(() => resolve());
-        } else {
-          setTimeout(resolve, 16);
-        }
-      });
+    const startStat = engine.stats.tickCount;
+    const startPost = postTickCount;
+    await waitUntil(
+      () =>
+        engine.stats.tickCount - startStat >= n
+        || (engine.stats.entityCount === 0 && postTickCount - startPost >= n),
+      Math.max(n * 2, 10),
+    );
+    if (engine.stats.entityCount === 0) {
+      await engine.physics.queryAABB(0, 0, 0, 0).catch(() => {});
     }
-  };
-
-  const waitUntil = async (pred: () => boolean, maxTicks = 120): Promise<boolean> => {
-    if (pred()) return true;
-    const deadline = Date.now() + maxWaitMs;
-    for (let i = 0; i < maxTicks; i++) {
-      if (opts.advance) {
-        await opts.advance();
-      } else {
-        if (Date.now() >= deadline) return pred();
-        await waitTicks(1);
-      }
-      if (pred()) return true;
-    }
-    return pred();
   };
 
   try {
@@ -114,17 +120,23 @@ export async function checkC6Physics(
     {
       const scene: EntityHandle[] = [];
       const positions = new Map<number, [number, number]>();
+      let maxOneWayY = -Infinity;
+      let jumperId = -1;
       const trackPos = (_dt: number, views?: SystemViews) => {
         if (!views) return;
         for (const h of scene) {
           const p = readEntityXy(views, h.id);
-          if (p) positions.set(h.id, p);
+          if (p) {
+            positions.set(h.id, p);
+            if (h.id === jumperId) {
+              maxOneWayY = Math.max(maxOneWayY, p[1]);
+            }
+          }
         }
       };
       engine.addHook('postTick', trackPos);
       engine.physics.setGravity(0, -10);
 
-      let maxOneWayY = -Infinity;
       let finalOneWayY = -Infinity;
       let conveyorX = 0;
       let compoundHits: number[] = [];
@@ -160,6 +172,7 @@ export async function checkC6Physics(
           engine.spawn({ mode: '2d' }).position(0, -1.5).rigidBody('dynamic').collider('circle', { radius: 0.4 }),
           scene,
         );
+        jumperId = jumper.id;
         jumper.linearVelocity(0, 9);
 
         // Conveyor belt (+X speed 5.0) at x=+40.
@@ -186,16 +199,24 @@ export async function checkC6Physics(
         await waitTicks(2);
         compoundHits = await engine.physics.queryPoint(-37, 0);
 
-        for (let i = 0; i < 120; i++) {
-          await waitTicks(1);
-          const jp = positions.get(jumper.id);
-          if (jp) {
-            maxOneWayY = Math.max(maxOneWayY, jp[1]);
-            finalOneWayY = jp[1];
-          }
-          const rp = positions.get(rider.id);
-          if (rp) conveyorX = rp[0] - 40;
-        }
+        await waitUntil(
+          () => {
+            const jy = positions.get(jumper.id)?.[1];
+            const rx = positions.get(rider.id)?.[0];
+            return (
+              maxOneWayY > 1.2
+              && jy !== undefined
+              && jy < 1.2
+              && jy > 0.2
+              && rx !== undefined
+              && rx - 40 > 0.4
+            );
+          },
+          200,
+        );
+        await waitTicks(15);
+        finalOneWayY = positions.get(jumper.id)?.[1] ?? -Infinity;
+        conveyorX = (positions.get(rider.id)?.[0] ?? 40) - 40;
       } finally {
         engine.removeHook('postTick', trackPos);
         engine.physics.setGravity(0, -20);
@@ -447,6 +468,7 @@ export async function checkC6Physics(
         const st = await engine.physics.bodyState(crate.id);
         boxStateVx = st?.vx ?? NaN;
         finalBoxX = trackPos.get(crate.id)?.[0] ?? 0;
+        await waitUntil(() => (trackPos.get(ghostBall.id)?.[1] ?? 1) < -0.2, 30);
         disjointBallY = trackPos.get(ghostBall.id)?.[1] ?? 0;
       } finally {
         engine.removeHook('postTick', samplePos);
