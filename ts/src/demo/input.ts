@@ -3,6 +3,7 @@ import type { Hyperion } from '../hyperion';
 import type { DemoSection, TestReporter } from './types';
 import type { EntityHandle } from '../entity-handle';
 import type { Unsubscribe } from '../input-manager';
+import { runC7Checks, teardownC7Checks } from './c7-checks';
 
 const entities: EntityHandle[] = [];
 const unsubs: Unsubscribe[] = [];
@@ -138,9 +139,13 @@ const section: DemoSection = {
     // ── Camera: position to show the grid ────────────────────────────────
     engine.cam.position(0, 0, 0);
     engine.cam.zoom(1);
+
+    // ── C7 live checks (Input 2.0, Analytic Picking, GPU Color-ID) ───────
+    await runC7Checks(engine, reporter);
   },
 
   teardown(engine: Hyperion) {
+    teardownC7Checks(engine);
     for (const unsub of unsubs) unsub();
     unsubs.length = 0;
     for (const e of entities) e.destroy();
