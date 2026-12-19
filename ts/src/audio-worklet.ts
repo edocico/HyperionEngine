@@ -1,5 +1,6 @@
 import type { AudioEffect } from './audio-types';
 import { wasmUrl as audioWasmUrl } from './wasm-asset-audio';
+import { readUrlBytes } from './platform-io';
 
 export const HYPERION_DSP_PROCESSOR_NAME = 'hyperion-dsp-processor';
 
@@ -155,25 +156,7 @@ export function loadAudioWasmBytes(): Promise<ArrayBuffer | null> {
 
   cachedAudioWasmPromise = (async () => {
     try {
-      if (audioWasmUrl.protocol === 'file:') {
-        const fsModule = 'node:fs/promises';
-        const { readFile } = (await import(/* @vite-ignore */ fsModule)) as {
-          readFile: (path: URL) => Promise<Uint8Array>;
-        };
-        const raw = await readFile(audioWasmUrl);
-        return raw.buffer instanceof ArrayBuffer &&
-          raw.byteOffset === 0 &&
-          raw.byteLength === raw.buffer.byteLength
-          ? raw.buffer
-          : raw.slice().buffer;
-      }
-
-      const resp = await fetch(audioWasmUrl);
-      if (!resp.ok) {
-        cachedAudioWasmPromise = null;
-        return null;
-      }
-      return await resp.arrayBuffer();
+      return await readUrlBytes(audioWasmUrl);
     } catch {
       cachedAudioWasmPromise = null;
       return null;

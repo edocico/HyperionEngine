@@ -49,7 +49,7 @@ export class ProfilerOverlay {
   }
 
   show(canvas: HTMLCanvasElement): void {
-    if (this.container) return;
+    if (this.container || typeof document === 'undefined') return;
     this.parent = this.config.mount ?? canvas.parentElement;
     if (!this.parent) return;
 

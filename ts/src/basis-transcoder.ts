@@ -5,6 +5,8 @@
  * Uses the KTX2File high-level API from the Basis module for transcoding.
  */
 
+import { isFileUrl, readUrlBytes } from './platform-io';
+
 export type TranscodeTarget = 'bc7' | 'astc' | 'etc2' | 'rgba8';
 
 export interface TranscodeResult {
@@ -108,7 +110,7 @@ export class BasisTranscoder {
             ? (globalThis as unknown as { BASIS?: unknown }).BASIS
             : null
     ) as ((opts: Record<string, unknown>) => Promise<BasisModule>) | null;
-    if (!createModule && typeof fetch === 'function') {
+    if (!createModule && typeof __DEV__ !== 'undefined' && __DEV__ && typeof fetch === 'function') {
       const scriptUrl = new URL('../vendor/basis_transcoder.js', import.meta.url);
       const res = await fetch(scriptUrl);
       if (res.ok) {
@@ -122,12 +124,8 @@ export class BasisTranscoder {
     }
     const basisWasmUrl = new URL('../vendor/basis_transcoder.wasm', import.meta.url);
     let initOpts: Record<string, unknown>;
-    if (basisWasmUrl.protocol === 'file:') {
-      const fsModule = 'node:fs/promises';
-      const { readFile } = (await import(/* @vite-ignore */ fsModule)) as {
-        readFile: (path: URL) => Promise<Uint8Array>;
-      };
-      initOpts = { wasmBinary: await readFile(basisWasmUrl) };
+    if (isFileUrl(basisWasmUrl)) {
+      initOpts = { wasmBinary: new Uint8Array(await readUrlBytes(basisWasmUrl)) };
     } else {
       initOpts = { locateFile: () => basisWasmUrl.href };
     }

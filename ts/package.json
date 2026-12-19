@@ -1,20 +1,92 @@
 {
   "name": "hyperion-engine",
   "version": "0.1.0",
-  "description": "Web-native 2D game engine (Rust/WASM + TypeScript/WebGPU)",
+  "description": "Web-native 2D/2.5D game and canvas engine (Rust/WASM + TypeScript/WebGPU)",
   "license": "MIT",
-  "private": true,
+  "sideEffects": false,
   "type": "module",
   "main": "./dist-lib/index.js",
   "module": "./dist-lib/index.js",
   "types": "./dist-lib/types/index.d.ts",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/edocico/HyperionEngine.git",
+    "directory": "ts"
+  },
+  "homepage": "https://github.com/edocico/HyperionEngine#readme",
+  "bugs": {
+    "url": "https://github.com/edocico/HyperionEngine/issues"
+  },
+  "keywords": [
+    "webgpu",
+    "wasm",
+    "rust",
+    "game-engine",
+    "2d",
+    "canvas",
+    "ecs",
+    "rapier2d",
+    "msdf",
+    "ktx2",
+    "audioworklet"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "files": [
-    "dist-lib/"
+    "dist-lib/",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
   ],
   "exports": {
     ".": {
       "types": "./dist-lib/types/index.d.ts",
-      "import": "./dist-lib/index.js"
+      "browser": "./dist-lib/index.js",
+      "node": "./dist-lib/node/index.js",
+      "default": "./dist-lib/index.js"
+    },
+    "./physics": {
+      "types": "./dist-lib/types/subpaths/physics.d.ts",
+      "browser": "./dist-lib/physics.js",
+      "node": "./dist-lib/node/physics.js",
+      "default": "./dist-lib/physics.js"
+    },
+    "./physics-lite": {
+      "types": "./dist-lib/types/subpaths/physics-lite.d.ts",
+      "browser": "./dist-lib/physics-lite.js",
+      "node": "./dist-lib/node/physics-lite.js",
+      "default": "./dist-lib/physics-lite.js"
+    },
+    "./basis": {
+      "types": "./dist-lib/types/subpaths/basis.d.ts",
+      "browser": "./dist-lib/basis.js",
+      "node": "./dist-lib/node/basis.js",
+      "default": "./dist-lib/basis.js"
+    },
+    "./lighting": {
+      "types": "./dist-lib/types/subpaths/lighting.d.ts",
+      "browser": "./dist-lib/lighting.js",
+      "node": "./dist-lib/node/lighting.js",
+      "default": "./dist-lib/lighting.js"
+    },
+    "./audio": {
+      "types": "./dist-lib/types/subpaths/audio.d.ts",
+      "browser": "./dist-lib/audio.js",
+      "node": "./dist-lib/node/audio.js",
+      "default": "./dist-lib/audio.js"
+    },
+    "./replay": {
+      "types": "./dist-lib/types/subpaths/replay.d.ts",
+      "browser": "./dist-lib/replay.js",
+      "node": "./dist-lib/node/replay.js",
+      "default": "./dist-lib/replay.js"
+    },
+    "./debug": {
+      "types": "./dist-lib/types/subpaths/debug.d.ts",
+      "browser": "./dist-lib/debug.js",
+      "node": "./dist-lib/node/debug.js",
+      "default": "./dist-lib/debug.js"
     },
     "./asset-pipeline": {
       "types": "./dist-lib/types/asset-pipeline/index.d.ts",
@@ -32,6 +104,9 @@
     "build:types": "tsc -p tsconfig.lib.json",
     "build:lib": "node ../scripts/build-lib.mjs && npm run build:types",
     "test:pack-smoke": "node ../scripts/smoke-package.mjs",
+    "test:bundlers": "node ../scripts/smoke-bundlers.mjs",
+    "docs:ts": "typedoc --options typedoc.json",
+    "docs:rust": "node -e \"const cp=require('node:child_process');cp.execFileSync('cargo',['doc','-p','hyperion-core','-p','hyperion-audio','--all-features','--no-deps'],{cwd:'..',stdio:'inherit',env:{...process.env,RUSTDOCFLAGS:'-D warnings'}});\"",
     "build:wasm": "node ../scripts/build-wasm.mjs --out-dir ts/wasm --profile release",
     "build:wasm:dev": "node ../scripts/build-wasm.mjs --out-dir ts/wasm-dev --profile release --features dev-tools",
     "build:wasm:opt": "command -v wasm-opt >/dev/null 2>&1 || { echo 'ERROR: wasm-opt not found on PATH. Install binaryen (macOS: brew install binaryen).' >&2; exit 1; }; test -f wasm/hyperion_core.wasm || { echo 'ERROR: wasm/hyperion_core.wasm not found. Run build:wasm first.' >&2; exit 1; }; wasm-opt -O3 --strip-debug --enable-simd wasm/hyperion_core.wasm -o wasm/hyperion_core.wasm",
@@ -54,7 +129,7 @@
     "test:watch": "vitest"
   },
   "engines": {
-    "node": "^24"
+    "node": ">=20"
   },
   "dependencies": {
     "@webgpu/types": "^0.1.71"

@@ -48,8 +48,8 @@ run() {
 
 cd "$(dirname "$0")/.."
 NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
-if [ "$NODE_MAJOR" != "24" ]; then
-  printf '%sERRORE: Node.js %s rilevato, richiesto Node 24 (.nvmrc / .node-version).%s\n' "$RED" "$NODE_MAJOR" "$OFF" >&2
+if [ "$NODE_MAJOR" -lt 20 ]; then
+  printf '%sERRORE: Node.js %s rilevato, richiesto Node >=20 (.nvmrc consigliato: 24).%s\n' "$RED" "$NODE_MAJOR" "$OFF" >&2
   printf 'Esegui con: fnm exec --using=24 bash scripts/preflight.sh%s\n' "$( [ "$FULL" = 1 ] && echo ' --full' )" >&2
   exit 1
 fi
@@ -102,7 +102,7 @@ fi
 
 # ── Shader WGSL (Naga su tutti gli shader attivi e composti) ───
 run "WGSL — validazione Naga (attivi + composti + cull-atomic)" \
-    "D=\"\$(mktemp -d)\" && trap 'rm -rf \"\$D\"' EXIT && DUMP_WGSL_DIR=\"\$D\" npx --prefix ts vitest run --root ts src/render/dump-composed-wgsl.test.ts >/dev/null && node scripts/validate-wgsl-naga.mjs --skip=cull.wgsl ts/src/shaders \"\$D\""
+    "D=\"\$(mktemp -d)\" && trap 'rm -rf \"\$D\"' EXIT && if command -v cygpath >/dev/null 2>&1; then D=\"\$(cygpath -m \"\$D\")\"; fi && DUMP_WGSL_DIR=\"\$D\" npx --prefix ts vitest run --root ts src/render/dump-composed-wgsl.test.ts >/dev/null && node scripts/validate-wgsl-naga.mjs --skip=cull.wgsl ts/src/shaders \"\$D\""
 
 # ── Coerenza del protocollo Rust <-> TypeScript ────────────────
 run "Protocollo Rust <-> TypeScript (CommandType + MAX)" "bash scripts/check-protocol-drift.sh"

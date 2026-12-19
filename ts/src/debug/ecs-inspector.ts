@@ -404,6 +404,7 @@ export function ecsInspectorPlugin(options?: EcsInspectorOptions): HyperionPlugi
       };
 
       const unsubKey = engine.input.onKey(toggleKey, () => {
+        if (typeof document === 'undefined') return;
         visible = !visible;
         if (visible) {
           if (!panel) {
