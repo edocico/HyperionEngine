@@ -47,6 +47,7 @@ describe('P9 package contract, Node 24 pinning, and public API exports', () => {
         import: './dist-lib/asset-pipeline.js',
       },
       './wasm': './dist-lib/wasm/core.wasm',
+      './wasm-audio': './dist-lib/wasm/audio.wasm',
       './wasm-physics': './dist-lib/wasm/physics.wasm',
       './wasm-physics-lite': './dist-lib/wasm/physics-lite.wasm',
     });

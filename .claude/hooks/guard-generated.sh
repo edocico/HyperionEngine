@@ -13,7 +13,7 @@ file=$(printf '%s' "$input" | jq -r '.tool_input.file_path // empty' 2>/dev/null
 [ -n "$file" ] || exit 0
 
 case "$file" in
-  */ts/wasm/*|*/ts/wasm-physics/*|*/ts/loro-spike-wasm/*|*/ts/rapier-spike-wasm/*)
+  */ts/wasm/*|*/ts/wasm-physics/*|*/ts/wasm-audio/*|*/ts/loro-spike-wasm/*|*/ts/rapier-spike-wasm/*)
     cat >&2 <<EOF
 BLOCKED: $file is generated output, not source.
 

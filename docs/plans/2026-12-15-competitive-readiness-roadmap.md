@@ -66,8 +66,8 @@ ONDATA 5 (Ecosistema & Kit)      C12 Prefab/Scene/Assets ──▶ C13 Game Kit 
 | **C4** | 2 | Blend Modes, Clipping/Masking, RTT, Camera 2.0 & Plugin Mode A | Blend modes, alpha cutout, scissor/stencil, RTT, transparent canvas, MSAA, Bind Group 3, plugin grafici Mode A | `[x]` Completato (`feat/c4-blend-clip-rtt-camera-plugins`) | `C2`, `C3` |
 | **C5** | 2 | Primitive Vettoriali 2D, Testo MSDF 2.0, Lighting 2.0 & Particelle 2.0 | RoundedRect/9-slice/SVG/Line2/Gradient2/BoxShadow2/Mesh, MSDF completo+runtime glyphs, Normal+GI, Particelle RenderGraph | `[x]` Completato (`feat/c5-vectors-text-lighting-particles`) | `C3`, `C4` |
 | **C6** | 3 | Fisica 2D 2.0 (Rapier2D Completo, Performance & `physics-lite`) | Fix O(N²)/O(D×J), LockedAxes/SetVel/Multi-collider/Convex/Polyline/One-Way/CastShape/Dettagli eventi, `physics: 'lite'` | `[x]` Completato (`feat/c6-physics-2-lite`) | `C1`, `C2` |
-| **C7** | 3 | Input 2.0 & Picking/Interaction 2.0 | Edge triggers, multi-touch, Gamepad, IME, Action Mapping, `SpatialGrid` cablato, picking analitico + Color-ID, `queryRect` | `[/]` In corso (`feat/c7-input-picking-2`) | `C0`, `C4` |
-| **C8** | 3 | Audio 2.0 | Streaming musica, Bus/Mixer, fade/crossfade, pause/seek/loop points, polyphony cap, DSP, HRTF/doppler | `[ ]` Da iniziare | `C0` |
+| **C7** | 3 | Input 2.0 & Picking/Interaction 2.0 | Edge triggers, multi-touch, Gamepad, IME, Action Mapping, `SpatialGrid` cablato, picking analitico + Color-ID, `queryRect` | `[x]` Completato (`master @ e10ea56`) | `C0`, `C4` |
+| **C8** | 3 | Audio 2.0 & `crates/hyperion-audio` | Streaming musica, Bus/Mixer, fade/crossfade, pause/seek/loop points, polyphony cap, DSP, HRTF/doppler, kernel Rust/WASM AudioWorklet | `[x]` Completato (`feat/c8-audio-2`) | `C0` |
 | **C9** | 4 | Resilienza Runtime Completa & Non-SAB Worker Mode | Worker recovery/degradazione runtime A→B→C, `device.lost` recovery trasparente, Mode B Transferable (no COOP/COEP) | `[ ]` Da iniziare | `C1`, `C2`, `C3` |
 | **C10** | 4 | DevTools, Time-Travel Debugging & HMR 2.0 | Replay/Rewind cablati su `engine.debug`, `ecsInspector` TLV virtualizzato, `ProfilerOverlay 2.0`, `createHotSystem 2.0` | `[ ]` Da iniziare | `C2`, `C4` |
 | **C11** | 4 | WebGPU Universale, Packaging npm Pubblico, Multi-Bundler & CI Multi-OS | Fallback `indirect-first-instance`, subgroups multi-width, Mode A Safari/Tauri, npm subpath exports, multi-bundler, docs, CI 3-OS | `[ ]` Da iniziare | `C3`–`C10` |
@@ -174,8 +174,8 @@ ONDATA 5 (Ecosistema & Kit)      C12 Prefab/Scene/Assets ──▶ C13 Game Kit 
 
 ---
 
-### `C8` — Audio 2.0 *(Ondata 3)*
-- [ ] **Stato:** Da iniziare
+### `C8` — Audio 2.0 & `crates/hyperion-audio` *(Ondata 3)*
+- [x] **Stato:** **Completato** (`feat/c8-audio-2`, zero nuove deviazioni da `hyperion-masterplan.md`; chiude `AudioWorklet` e `Dual WASM binary (hyperion-audio)` in `hyperion-masterplan.md:329-331,785`). Piano esecutivo: [`docs/plans/2026-12-19-c8-audio-2-plan.md`](2026-12-19-c8-audio-2-plan.md). Evidenza `preflight.sh --full` `24/24 PASS` (`crates/hyperion-audio` `57,398 B` raw / `24,830 B` = `24.25 KiB` gzip `< 30 KiB`, `19` export, `0` import), Chrome Apple Metal-3 6/6 URL (`Audio: 9/9 passed`, `worklet=wasm`) e Safari/WebKit `27.3` (pre-gesto + click reale `Audio: 9/9 passed`, `worklet=wasm`, `0` errori): [`docs/plans/assets/2026-12-19-c8-audio-2/README.md`](assets/2026-12-19-c8-audio-2/README.md).
 - **Prerequisiti:** `C0`.
 - **Ambito:** streaming musica (`HTMLAudioElement`/`MediaElementAudioSourceNode`), **Audio Buses / Mixer gerarchico** (`Master`, `Music`, `SFX`, `UI`), **fade & crossfade** smooth, `pause`/`resume`/`seek`/`getPosition`/`getDuration`/`isPlaying`/`onEnded`/`loopStart`/`loopEnd`/`offset`/`when`/`activeCount` per suono, **polyphony/voice limiting + cooldown**, DSP (`BiquadFilter`, `Convolver`, `DynamicsCompressor`) + `AudioWorklet` processor opzionale, **spatial 2.0** (posizione iniziale in `PlaybackOptions`, `PannerNode`/HRTF/rolloff/Doppler, orientamento listener, `attachToEntity`).
 - **Criterio d'uscita:** suite audio completa + verifica Chrome & WebKit autoplay unlock e streaming, `preflight.sh --full`.

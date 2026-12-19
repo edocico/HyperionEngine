@@ -188,3 +188,86 @@ describe('SoundRegistry unload + destroy', () => {
     expect(reg.count).toBe(0);
   });
 });
+
+describe('SoundRegistry streaming (C8.2)', () => {
+  function makeFakeElement() {
+    const listeners = new Map<string, Set<EventListener>>();
+    return {
+      src: '',
+      preload: '',
+      crossOrigin: null as string | null,
+      duration: 42,
+      paused: true,
+      pause: vi.fn(),
+      removeAttribute: vi.fn(),
+      load: vi.fn(),
+      addEventListener: vi.fn((ev: string, fn: EventListener) => {
+        if (!listeners.has(ev)) listeners.set(ev, new Set());
+        listeners.get(ev)!.add(fn);
+      }),
+      removeEventListener: vi.fn((ev: string, fn: EventListener) => {
+        listeners.get(ev)?.delete(fn);
+      }),
+    };
+  }
+
+  it('deduplicates streams separately from buffers and sets COEP-safe crossOrigin', async () => {
+    const elements: ReturnType<typeof makeFakeElement>[] = [];
+    const reg = new SoundRegistry(
+      mockDecoder(),
+      mockFetcher(),
+      () => {
+        const el = makeFakeElement();
+        elements.push(el);
+        return el as unknown as HTMLAudioElement;
+      },
+    );
+
+    const bufH = await reg.load('music/theme.mp3', { bus: 'sfx' });
+    const s1 = await reg.loadStream('music/theme.mp3', { bus: 'music' });
+    const s2 = await reg.loadStream('music/theme.mp3');
+    expect(s1).not.toBe(bufH);
+    expect(s2).toBe(s1);
+    expect(reg.isStream(bufH)).toBe(false);
+    expect(reg.isStream(s1)).toBe(true);
+    expect(reg.getEntry(bufH)?.defaultBus).toBe('sfx');
+    expect(reg.getEntry(s1)?.defaultBus).toBe('music');
+    expect(reg.getDuration(s1)).toBe(42);
+    expect(elements[0].crossOrigin).toBe('anonymous');
+
+    // blob: URLs must not force crossOrigin='anonymous'
+    await reg.loadStream('blob:https://example.com/123');
+    expect(elements[1].crossOrigin).toBeNull();
+  });
+
+  it('pools HTMLAudioElements without calling createMediaElementSource twice on the same element', async () => {
+    const reg = new SoundRegistry(
+      mockDecoder(),
+      mockFetcher(),
+      () => makeFakeElement() as unknown as HTMLAudioElement,
+    );
+    const createdFor = new Set<object>();
+    const ctx = {
+      createMediaElementSource: vi.fn((el: object) => {
+        if (createdFor.has(el)) throw new Error('InvalidStateError: duplicate MediaElementSource');
+        createdFor.add(el);
+        return { connect: vi.fn().mockReturnThis(), disconnect: vi.fn() };
+      }),
+    } as unknown as AudioContext;
+
+    const h = await reg.loadStream('music/loop.mp3');
+    const slot1 = reg.acquireStreamSlot(h, ctx)!;
+    const slot2 = reg.acquireStreamSlot(h, ctx)!;
+    expect(slot1).not.toBe(slot2);
+    expect(ctx.createMediaElementSource).toHaveBeenCalledTimes(2);
+
+    // Releasing slot1 lets it be reused with its existing MediaElementAudioSourceNode
+    reg.releaseStreamSlot(h, slot1);
+    const slot3 = reg.acquireStreamSlot(h, ctx)!;
+    expect(slot3).toBe(slot1);
+    expect(ctx.createMediaElementSource).toHaveBeenCalledTimes(2);
+
+    reg.unload(h);
+    expect(reg.isStream(h)).toBe(false);
+  });
+});

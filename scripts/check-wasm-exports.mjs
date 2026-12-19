@@ -132,6 +132,55 @@ export function runCli(repoRoot = REPO_ROOT) {
   checkBackend('ts/wasm (core)', corePath, 0);
   checkBackend('ts/wasm-physics/lite', litePath, 1);
   checkBackend('ts/wasm-physics', physicsPath, 2);
+
+  // Validate hyperion-audio DSP WASM binary (zero-import + 18 audio_dsp_* exports + smoke run)
+  const audioPath = resolve(repoRoot, 'ts/wasm-audio/hyperion_audio.wasm');
+  const REQUIRED_AUDIO_EXPORTS = [
+    'memory',
+    'audio_dsp_create',
+    'audio_dsp_destroy',
+    'audio_dsp_reset',
+    'audio_dsp_max_block_size',
+    'audio_dsp_input_left_ptr',
+    'audio_dsp_input_right_ptr',
+    'audio_dsp_output_left_ptr',
+    'audio_dsp_output_right_ptr',
+    'audio_dsp_set_core',
+    'audio_dsp_set_svf',
+    'audio_dsp_set_reverb',
+    'audio_dsp_set_limiter',
+    'audio_dsp_process',
+    'audio_dsp_meter_peak_l',
+    'audio_dsp_meter_peak_r',
+    'audio_dsp_meter_rms_l',
+    'audio_dsp_meter_rms_r',
+    'audio_dsp_meter_gain_reduction_db',
+  ];
+  const audio = inspectModule(audioPath);
+  if (audio.imports.length > 0) {
+    res.errors.push(`ts/wasm-audio unexpectedly requires WASM imports: ${audio.imports.join(', ')}`);
+  }
+  const audioSet = new Set(audio.exports);
+  for (const name of REQUIRED_AUDIO_EXPORTS) {
+    if (!audioSet.has(name)) {
+      res.errors.push(`ts/wasm-audio missing required export '${name}'`);
+    }
+  }
+  if (audio.imports.length === 0 && audioSet.has('audio_dsp_create') && audioSet.has('audio_dsp_process') && audioSet.has('audio_dsp_destroy')) {
+    const audioMod = new WebAssembly.Module(readFileSync(audioPath));
+    const audioInst = new WebAssembly.Instance(audioMod, {});
+    const h = audioInst.exports.audio_dsp_create(48000);
+    if (!h) {
+      res.errors.push('ts/wasm-audio audio_dsp_create(48000) returned 0');
+    } else {
+      const processed = audioInst.exports.audio_dsp_process(h, 128);
+      if (processed !== 128) {
+        res.errors.push(`ts/wasm-audio audio_dsp_process(h, 128) returned ${processed}`);
+      }
+      audioInst.exports.audio_dsp_destroy(h);
+    }
+  }
+
   res.ok = res.errors.length === 0;
   if (!res.ok) {
     for (const err of res.errors) console.error(`ERROR: ${err}`);
@@ -139,7 +188,7 @@ export function runCli(repoRoot = REPO_ROOT) {
     return res;
   }
   console.log(
-    `PASS: core=${core.exports.length} exports (backend=0, imports=0), physics-lite=${lite.exports.length} exports (backend=1, imports=0), physics=${physics.exports.length} exports (backend=2, imports=0, ${CORE_WASM_EXPORTS.length} core + all ${PHYSICS_EXPORTS.length} wiring, release-only)`,
+    `PASS: core=${core.exports.length} exports (backend=0, imports=0), physics-lite=${lite.exports.length} exports (backend=1, imports=0), physics=${physics.exports.length} exports (backend=2, imports=0, ${CORE_WASM_EXPORTS.length} core + all ${PHYSICS_EXPORTS.length} wiring, release-only), audio=${audio.exports.length} exports (imports=0)`,
   );
   return res;
 }

@@ -578,11 +578,35 @@ export function validateConfig(config: HyperionConfig): ResolvedConfig {
 
 function resolveSpatialConfig(options?: Partial<SpatialConfig>): Partial<SpatialConfig> | undefined {
   if (!options) return undefined;
-  for (const key of ['panSpread', 'rolloff', 'maxDistance'] as const) {
+  for (const key of ['panSpread', 'rolloff', 'maxDistance', 'refDistance', 'speedOfSound'] as const) {
     const value = options[key];
     if (value !== undefined && (!Number.isFinite(value) || value <= 0)) {
       throw new Error(`spatialConfig.${key} must be a finite number above 0, got ${String(value)}`);
     }
+  }
+  if (options.mode !== undefined && options.mode !== 'stereo' && options.mode !== 'hrtf' && options.mode !== 'equalpower') {
+    throw new Error(`spatialConfig.mode must be 'stereo', 'hrtf', or 'equalpower', got ${String(options.mode)}`);
+  }
+  if (
+    options.distanceModel !== undefined
+    && options.distanceModel !== 'hyperion'
+    && options.distanceModel !== 'inverse'
+    && options.distanceModel !== 'linear'
+    && options.distanceModel !== 'exponential'
+  ) {
+    throw new Error(`spatialConfig.distanceModel must be 'hyperion', 'inverse', 'linear', or 'exponential', got ${String(options.distanceModel)}`);
+  }
+  if (options.dopplerFactor !== undefined && (!Number.isFinite(options.dopplerFactor) || options.dopplerFactor < 0)) {
+    throw new Error(`spatialConfig.dopplerFactor must be a finite number >= 0, got ${String(options.dopplerFactor)}`);
+  }
+  for (const key of ['coneInnerAngle', 'coneOuterAngle'] as const) {
+    const value = options[key];
+    if (value !== undefined && (!Number.isFinite(value) || value < 0 || value > 360)) {
+      throw new Error(`spatialConfig.${key} must be a finite number in [0, 360], got ${String(value)}`);
+    }
+  }
+  if (options.coneOuterGain !== undefined && (!Number.isFinite(options.coneOuterGain) || options.coneOuterGain < 0 || options.coneOuterGain > 1)) {
+    throw new Error(`spatialConfig.coneOuterGain must be a finite number in [0, 1], got ${String(options.coneOuterGain)}`);
   }
   return { ...options };
 }

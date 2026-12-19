@@ -239,6 +239,19 @@ export class Hyperion implements Disposable {
     this.pluginRegistry = new PluginRegistry();
     this.inputManager = new InputManager();
     this.audioManager = new AudioManager({ spatial: config.spatialConfig });
+    this.audioManager._setEntityPositionResolver((entityId) => {
+      const imm = this.immediateState.get(entityId);
+      if (imm) {
+        return [imm[0], imm[1], imm[2] ?? 0];
+      }
+      const state = this.bridge.latestRenderState;
+      if (!state || state.entityCount <= 0) return null;
+      const slot = this.slotOf(entityId);
+      if (slot < 0) return null;
+      const base = slot * 16;
+      if (base + 14 >= state.transforms.length) return null;
+      return [state.transforms[base + 12], state.transforms[base + 13], state.transforms[base + 14]];
+    });
     this.eventBus = new EventBus();
     this.physicsApi = new PhysicsAPI();
     this.physicsApi._initProducer(bridge.commandBuffer);
@@ -1362,6 +1375,7 @@ export class Hyperion implements Disposable {
     }
     this.selection?.deselect(id);
     this.pickingSystem.forgetEntity(id);
+    this.audioManager._forgetEntity(id);
     this.renderer?.particleSystem.forgetEntity(id);
     this.bridge.forgetParticleEntity?.(id);
     this.textManager.destroyText(id);
@@ -1885,6 +1899,7 @@ export class Hyperion implements Disposable {
     this.entityCount = 0;
     this.ids.reset();
     this.immediateState.clearAll();
+    this.audioManager._clearEntityAttachments();
     this.selection?.clear();
     this.physicsApi._clear(resetLoopAndCamera);
     if (resetLoopAndCamera) {
@@ -1947,6 +1962,7 @@ export class Hyperion implements Disposable {
     this.ids.resyncLive(restoredIds, 'handle');
     this.entityCount = restoredIds.length;
     this.immediateState.clearAll();
+    this.audioManager._clearEntityAttachments();
     this.selection?.clear();
     this.physicsApi._clear(false);
 
@@ -2453,9 +2469,18 @@ export class Hyperion implements Disposable {
       this.renderFrame(state, dt);
     }
 
-    // Read WASM-extrapolated listener position from render state
-    if (state && this.audioManager.isInitialized && this.audioManager.autoFollowCamera) {
-      this.audioManager._syncListenerPosition(state.listenerX, state.listenerY);
+    // Read WASM-extrapolated listener pose and update entity-attached spatial audio
+    if (state && this.audioManager.isInitialized) {
+      if (this.audioManager.autoFollowCamera) {
+        this.audioManager._syncListenerPose(
+          state.listenerX,
+          state.listenerY,
+          state.listenerZ,
+          this.cameraApi.rotation,
+          dt,
+        );
+      }
+      this.audioManager._updateSpatial(dt);
     }
   }
 
