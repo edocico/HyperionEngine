@@ -1,8 +1,8 @@
 // ts/src/demo/audio.ts — Demo section: audio loading, playback, spatial positioning, lifecycle
 import type { Hyperion } from '../hyperion';
 import type { DemoSection, TestReporter } from './types';
-import type { SoundHandle } from '../audio-types';
-import type { PlaybackId } from '../audio-types';
+import type { SoundHandle, PlaybackId } from '../audio-types';
+import { runC8Checks, teardownC8Checks } from './c8-checks';
 
 let loadedHandle: SoundHandle | null = null;
 let runToken = 0;
@@ -71,7 +71,14 @@ const section: DemoSection = {
       }
     }
 
-    // ── 4. Suspend / resume (independent of load/play, A.1 non-blocking) ──
+    // ── 4. C8 Audio 2.0 checks (non-breaking when using minimal mocks) ─────
+    if (token !== runToken) return;
+    if (typeof engine.audio.loadStream === 'function') {
+      await runC8Checks(engine, reporter, () => token !== runToken);
+      if (token !== runToken) return;
+    }
+
+    // ── 5. Suspend / resume (independent of load/play, A.1 non-blocking) ──
     reporter.pending('Suspend/resume');
     void (async () => {
       try {
@@ -92,6 +99,7 @@ const section: DemoSection = {
 
   teardown(engine: Hyperion) {
     runToken++;
+    teardownC8Checks(engine);
     engine.audio.stopAll();
     loadedHandle = null;
   },

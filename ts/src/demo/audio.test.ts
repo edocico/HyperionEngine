@@ -125,4 +125,30 @@ describe('demo/audio (A.1 local fix)', () => {
     expect(engine.audio.suspend).not.toHaveBeenCalled();
     expect(reporter.results()).toHaveLength(0);
   });
+
+  it('invokes C8 checks when loadStream is available and honours runToken cancellation', async () => {
+    const deferredStream = makeDeferred<SoundHandle>();
+    const engine = {
+      audio: {
+        load: vi.fn(async () => 7 as SoundHandle),
+        loadStream: vi.fn(() => deferredStream.promise),
+        unload: vi.fn(),
+        play: vi.fn(() => 11 as PlaybackId),
+        setSoundPosition: vi.fn(),
+        suspend: vi.fn(async () => {}),
+        resume: vi.fn(async () => {}),
+        stopAll: vi.fn(),
+      },
+    } as unknown as Hyperion;
+    const reporter = createTestReporter();
+
+    const setupPromise = audioSection.setup(engine, reporter);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(engine.audio.loadStream).toHaveBeenCalled();
+    audioSection.teardown?.(engine);
+    deferredStream.resolve(8 as SoundHandle);
+    await setupPromise;
+
+    expect(engine.audio.suspend).not.toHaveBeenCalled();
+  });
 });
