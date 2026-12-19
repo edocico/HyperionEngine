@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { CullPass, computeWorkgroupSize, prepareShaderSource, NUM_PRIM_TYPES, DRAWABLE_PRIM_TYPES, BUCKETS_PER_TYPE, BLEND_MODES, OPAQUE_DRAW_BUCKETS, TOTAL_DRAW_BUCKETS, TRANSPARENT_BUCKET_OFFSET, extractTransparentFlag, extractHiddenFlag, extractPrimType } from './cull-pass';
+import { CullPass, alignBucketRegionStride, computeWorkgroupSize, prepareShaderSource, NUM_PRIM_TYPES, DRAWABLE_PRIM_TYPES, BUCKETS_PER_TYPE, BLEND_MODES, OPAQUE_DRAW_BUCKETS, TOTAL_DRAW_BUCKETS, TRANSPARENT_BUCKET_OFFSET, extractTransparentFlag, extractHiddenFlag, extractPrimType } from './cull-pass';
 import cullShaderSource from '../../shaders/cull.wgsl?raw';
 import { ResourcePool } from '../resource-pool';
 import type { FrameState } from '../render-pass';
@@ -446,6 +446,52 @@ describe('CullPass sizes its regions with MAX_GPU_ENTITIES', () => {
     const args = writes.get(indirect) as Uint32Array;
     for (let i = 0; i < TOTAL_DRAW_BUCKETS; i++) {
       expect(args[i * 5 + 4], `bucket ${i}`).toBe(i * 1024);
+    }
+  });
+});
+
+describe('CullPass fallback without indirect-first-instance (C11.1)', () => {
+  it('aligns bucket region stride to minStorageBufferOffsetAlignment (256 B = 64 u32 words)', () => {
+    expect(alignBucketRegionStride(100_000, 256)).toBe(100_032);
+    expect(alignBucketRegionStride(1024, 256)).toBe(1024);
+    expect(alignBucketRegionStride(1, 256)).toBe(64);
+    expect(alignBucketRegionStride(65, 512)).toBe(128);
+  });
+
+  it('sets firstInstance=0 on opaque buckets 0..11 while keeping i*regionStride on transparent buckets 12..23', () => {
+    const stride = alignBucketRegionStride(100_000, 256);
+    const pass = new CullPass(100_000, {
+      shaderSource: cullShaderSource,
+      indirectFirstInstance: false,
+      storageOffsetAlignmentBytes: 256,
+    });
+    const uniform = { label: 'cull-uniform' };
+    const indirect = { label: 'indirect-args' };
+    Object.assign(pass as unknown as Record<string, unknown>, { cullUniformBuffer: uniform, indirectBuffer: indirect });
+    const writes = new Map<unknown, ArrayBuffer | Uint32Array>();
+    const device = {
+      queue: {
+        writeBuffer: (target: unknown, _offset: number, data: ArrayBuffer | Uint32Array) => {
+          writes.set(target, data instanceof ArrayBuffer ? data.slice(0) : data.slice());
+        },
+      },
+    } as unknown as GPUDevice;
+    const identity = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+    pass.prepare(device, { entityCount: 150_000, cameraViewProjection: identity } as unknown as FrameState);
+
+    const uints = new Uint32Array(writes.get(uniform) as ArrayBuffer, 96, 4);
+    // Clamped to real SoA capacity (100_000), NOT padded regionStride (100_032).
+    expect(uints[0]).toBe(100_000);
+    // cull.wgsl region step uses aligned regionStride.
+    expect(uints[1]).toBe(stride);
+
+    const args = writes.get(indirect) as Uint32Array;
+    for (let i = 0; i < OPAQUE_DRAW_BUCKETS; i++) {
+      expect(args[i * 5 + 4], `opaque bucket ${i}`).toBe(0);
+    }
+    for (let i = OPAQUE_DRAW_BUCKETS; i < TOTAL_DRAW_BUCKETS; i++) {
+      // transparent-gather.wgsl reads these offsets as storage buffer indices.
+      expect(args[i * 5 + 4], `transparent bucket ${i}`).toBe(i * stride);
     }
   });
 });

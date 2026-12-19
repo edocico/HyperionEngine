@@ -358,9 +358,9 @@ export function retryDeviceFeatures(requested: readonly GPUFeatureName[]): GPUFe
  */
 export function indirectFirstInstanceWarning(deviceFeatures: ReadonlySet<string>): string | null {
   if (deviceFeatures.has('indirect-first-instance')) return null;
-  return "[Hyperion] The GPU device lacks 'indirect-first-instance': indirect draws with a non-zero "
-    + 'firstInstance are no-ops, so only opaque quads on texture tier 0 (untextured ones included) render among '
-    + 'the opaque entities, and only they cast shadows or get an outline. Lights and transparent entities still draw.';
+  return "[Hyperion] The GPU device lacks 'indirect-first-instance': activating per-bucket storage-offset "
+    + 'fallback (firstInstance = 0 for all opaque draws and outline seeds). All opaque, transparent, outline, '
+    + 'and light draws remain active with full rendering parity.';
 }
 
 /**

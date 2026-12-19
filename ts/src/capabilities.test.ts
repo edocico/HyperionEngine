@@ -395,14 +395,12 @@ describe("indirectFirstInstanceWarning", () => {
     expect(indirectFirstInstanceWarning(new Set(["indirect-first-instance"]))).toBeNull();
   });
 
-  it("warns on a device without it, naming the feature and what goes missing", () => {
+  it("warns on a device without it, naming the feature and describing the active storage-offset fallback", () => {
     const warning = indirectFirstInstanceWarning(new Set());
     expect(warning).toContain("indirect-first-instance");
-    expect(warning).toMatch(/only opaque/i);
-    // Lights (one direct draw per group, round step 7) and transparent
-    // entities (the uber draw, phase 5b) draw from firstInstance 0.
-    expect(warning).toMatch(/Lights and transparent entities still draw/);
-    expect(warning).not.toMatch(/every transparent entity is missing/i);
+    expect(warning).toMatch(/storage-offset|per-bucket/i);
+    expect(warning).toMatch(/firstInstance\s*=\s*0/i);
+    expect(warning).toMatch(/all opaque|full rendering/i);
   });
 });
 

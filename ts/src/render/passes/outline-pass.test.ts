@@ -376,3 +376,87 @@ describe('Outline WGSL contracts (textureLoad, zero samplers, relative texel-del
     expect(outlineCompositeSource).not.toContain('applyFXAA');
   });
 });
+
+describe('OutlinePass fallback without indirect-first-instance (C11.1)', () => {
+  it('binds per-bucket visible-indices slices with aligned offsets for all 12 opaque seed draws', () => {
+    const g = globalThis as Record<string, unknown>;
+    g.GPUShaderStage ??= { VERTEX: 0x1, FRAGMENT: 0x2, COMPUTE: 0x4 };
+    g.GPUBufferUsage ??= { VERTEX: 0x20, INDEX: 0x10, UNIFORM: 0x40, STORAGE: 0x80, COPY_DST: 0x08 };
+    g.GPUTextureUsage ??= { RENDER_ATTACHMENT: 0x10, TEXTURE_BINDING: 0x04 };
+
+    const stride = 1024;
+    const visBuf = { label: 'visible-indices' } as unknown as GPUBuffer;
+    const indirectBuf = { label: 'indirect-args' } as unknown as GPUBuffer;
+    const seedDraws: Array<{ offset: number; binding2: GPUBufferBinding }> = [];
+    let currentGroup0: GPUBindGroupEntry[] = [];
+
+    const device = {
+      createShaderModule: () => ({}),
+      createBindGroupLayout: (d: GPUBindGroupLayoutDescriptor) => d,
+      createPipelineLayout: () => ({}),
+      createRenderPipeline: () => ({}),
+      createBuffer: (d: GPUBufferDescriptor) => ({ size: d.size, destroy() {} }),
+      createTexture: () => ({ createView: () => ({}), destroy() {} }),
+      createBindGroup: (d: GPUBindGroupDescriptor) => ({ entries: [...d.entries] }),
+      queue: { writeBuffer() {} },
+    } as unknown as GPUDevice;
+
+    const pass = new OutlinePass({
+      seedSource: selectionSeedSource,
+      jfaSource: jfaShaderSource,
+      compositeSource: outlineCompositeSource,
+      indirectFirstInstance: false,
+      bucketRegionStride: stride,
+    });
+    const pool = {
+      getBuffer: (name: string) => (name === 'visible-indices' ? visBuf : name === 'indirect-args' ? indirectBuf : {}),
+      getTextureView: () => ({}),
+      getSampler: () => ({}),
+    } as unknown as ResourcePool;
+
+    pass.setup(device, pool);
+    const frame = {
+      canvasWidth: 256,
+      canvasHeight: 256,
+      transparentCount: 0,
+      selectedCount: 1,
+      cameraViewProjection: new Float32Array(16),
+    } as unknown as FrameState;
+    pass.prepare(device, frame);
+
+    let passIdx = 0;
+    const encoder = {
+      beginRenderPass: () => {
+        const isSeed = passIdx++ === 0;
+        return {
+          setPipeline() {},
+          setVertexBuffer() {},
+          setIndexBuffer() {},
+          setBindGroup(idx: number, bg: { entries: GPUBindGroupEntry[] }) {
+            if (isSeed && idx === 0) currentGroup0 = [...bg.entries];
+          },
+          drawIndexedIndirect(buf: GPUBuffer, offset: number) {
+            if (isSeed && buf === indirectBuf) {
+              const b2 = currentGroup0.find((e) => e.binding === 2)?.resource as GPUBufferBinding;
+              seedDraws.push({ offset, binding2: b2 });
+            }
+          },
+          draw() {},
+          end() {},
+        };
+      },
+    } as unknown as GPUCommandEncoder;
+
+    pass.execute(encoder, frame, pool);
+    expect(seedDraws).toHaveLength(12);
+    for (let bucket = 0; bucket < 12; bucket++) {
+      expect(seedDraws[bucket].offset).toBe(bucket * 20);
+      expect(seedDraws[bucket].binding2).toEqual({
+        buffer: visBuf,
+        offset: bucket * stride * 4,
+        size: stride * 4,
+      });
+    }
+    pass.destroy();
+  });
+});

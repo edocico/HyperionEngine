@@ -1,6 +1,6 @@
 import type { RenderPass, FrameState } from '../render-pass';
 import type { ResourcePool } from '../resource-pool';
-import { BUCKETS_PER_TYPE } from './cull-pass';
+import { BUCKETS_PER_TYPE, OPAQUE_DRAW_BUCKETS } from './cull-pass';
 import { H_DRAW } from './transparent-sort-constants';
 import { SCENE_HDR_FORMAT } from '../formats';
 import { SCENE_CLEAR_LINEAR } from '../../color';
@@ -156,6 +156,10 @@ export class ForwardPass implements RenderPass {
   private vpBindGroup0: GPUBindGroup[] = [];
   private vpBindGroup0Sorted: GPUBindGroup[] = [];
   private vpBindGroup0Special: GPUBindGroup[] = [];
+  private bucketBindGroup0: GPUBindGroup[] = [];
+  private vpBucketBindGroup0: GPUBindGroup[][] = [];
+  private readonly indirectFirstInstance: boolean;
+  private readonly bucketRegionStride: number;
   /** CameraUniform staging, reused every frame. */
   private readonly cameraData = new ArrayBuffer(CAMERA_UNIFORM_BYTES);
   private visibleIndicesBuffer: GPUBuffer | null = null;
@@ -220,6 +224,8 @@ export class ForwardPass implements RenderPass {
       shaderSources?: Record<number, string>;
       uberSource?: string;
       sampleCount?: 1 | 4;
+      indirectFirstInstance?: boolean;
+      bucketRegionStride?: number;
     } = {},
   ) {
     this.lit = options.lit ?? false;
@@ -228,6 +234,8 @@ export class ForwardPass implements RenderPass {
     this.directShaderSources = options.shaderSources ?? null;
     this.directUberSource = options.uberSource ?? '';
     this.sampleCount = options.sampleCount === 4 ? 4 : 1;
+    this.indirectFirstInstance = options.indirectFirstInstance ?? true;
+    this.bucketRegionStride = Math.max(1, Math.floor(options.bucketRegionStride ?? 1));
   }
 
   get msaa(): 1 | 4 {
@@ -565,6 +573,11 @@ export class ForwardPass implements RenderPass {
     this.bindGroup0 = this.createGroup0(device, visibleIndicesBuffer);
     this.bindGroup0Sorted = this.createGroup0(device, transparentOrderBuffer);
     this.boundTransparentOrder = transparentOrderBuffer;
+    this.bucketBindGroup0 = [];
+    this.vpBucketBindGroup0 = [];
+    if (!this.indirectFirstInstance) {
+      this.rebuildBucketGroup0s(device, visibleIndicesBuffer);
+    }
 
     this.bindGroup1 = this.tierBinding.current(device, resources);
 
@@ -722,21 +735,73 @@ export class ForwardPass implements RenderPass {
     camBuffer: GPUBuffer = this.cameraBuffer!,
     camOffset = 0,
     sliced = this.cameraSliceCap > 1,
+    visibleSlice?: { offset: number; size: number },
   ): GPUBindGroup {
     const camResource: GPUBufferBinding = (sliced || camOffset > 0)
       ? { buffer: camBuffer, offset: camOffset, size: CAMERA_UNIFORM_BYTES }
       : { buffer: camBuffer };
+    const visResource: GPUBufferBinding = visibleSlice
+      ? { buffer: visible, offset: visibleSlice.offset, size: visibleSlice.size }
+      : { buffer: visible };
     return device.createBindGroup({
       layout: this.bindGroupLayout0!,
       entries: [
         { binding: 0, resource: camResource },
         { binding: 1, resource: { buffer: this.transformBuffer! } },
-        { binding: 2, resource: { buffer: visible } },
+        { binding: 2, resource: visResource },
         { binding: 3, resource: { buffer: this.texIndexBuffer! } },
         { binding: 4, resource: { buffer: this.renderMetaBuffer! } },
         { binding: 5, resource: { buffer: this.primParamsBuffer! } },
       ],
     });
+  }
+
+  private rebuildBucketGroup0s(device: GPUDevice, visible: GPUBuffer): void {
+    if (!this.bindGroupLayout0 || !this.cameraBuffer) return;
+    const regionBytes = this.bucketRegionStride * 4;
+    this.bucketBindGroup0 = new Array<GPUBindGroup>(OPAQUE_DRAW_BUCKETS);
+    for (let bucket = 0; bucket < OPAQUE_DRAW_BUCKETS; bucket++) {
+      this.bucketBindGroup0[bucket] = this.createGroup0(
+        device,
+        visible,
+        this.cameraBuffer,
+        0,
+        this.cameraSliceCap > 1,
+        { offset: bucket * regionBytes, size: regionBytes },
+      );
+    }
+    this.vpBucketBindGroup0 = [];
+  }
+
+  private getViewportBucketGroup0(
+    device: GPUDevice,
+    resources: ResourcePool,
+    viewportIndex: number,
+    argSlot: number,
+  ): GPUBindGroup | null {
+    if (viewportIndex === 0) return this.bucketBindGroup0[argSlot] ?? null;
+    if (!this.cameraBuffer || !this.bindGroupLayout0) return null;
+    const vis = this.visibleIndicesBuffer ?? resources.getBuffer('visible-indices');
+    if (!vis) return null;
+    let row = this.vpBucketBindGroup0[viewportIndex];
+    if (!row) {
+      row = new Array<GPUBindGroup>(OPAQUE_DRAW_BUCKETS);
+      this.vpBucketBindGroup0[viewportIndex] = row;
+    }
+    let bg = row[argSlot];
+    if (!bg) {
+      const regionBytes = this.bucketRegionStride * 4;
+      bg = this.createGroup0(
+        device,
+        vis,
+        this.cameraBuffer,
+        viewportIndex * CAMERA_SLICE_STRIDE,
+        true,
+        { offset: argSlot * regionBytes, size: regionBytes },
+      );
+      row[argSlot] = bg;
+    }
+    return bg;
   }
 
   private ensureCameraSliceCapacity(device: GPUDevice, resources: ResourcePool, needed: number): void {
@@ -753,9 +818,13 @@ export class ForwardPass implements RenderPass {
     this.vpBindGroup0 = [];
     this.vpBindGroup0Sorted = [];
     this.vpBindGroup0Special = [];
+    this.vpBucketBindGroup0 = [];
     const vis = this.visibleIndicesBuffer ?? resources.getBuffer('visible-indices');
     if (vis && this.bindGroupLayout0) {
       this.bindGroup0 = this.createGroup0(device, vis, this.cameraBuffer, 0, true);
+      if (!this.indirectFirstInstance) {
+        this.rebuildBucketGroup0s(device, vis);
+      }
     }
     const tOrder = this.boundTransparentOrder ?? resources.getBuffer('transparent-order');
     if (tOrder && this.bindGroupLayout0) {
@@ -867,8 +936,12 @@ export class ForwardPass implements RenderPass {
         this.vpBindGroup0 = [];
         this.vpBindGroup0Sorted = [];
         this.vpBindGroup0Special = [];
+        this.vpBucketBindGroup0 = [];
         if (this.visibleIndicesBuffer && this.bindGroupLayout0) {
           this.bindGroup0 = this.createGroup0(device, this.visibleIndicesBuffer, this.cameraBuffer, 0, true);
+          if (!this.indirectFirstInstance) {
+            this.rebuildBucketGroup0s(device, this.visibleIndicesBuffer);
+          }
         }
         if (this.boundTransparentOrder && this.bindGroupLayout0) {
           this.bindGroup0Sorted = this.createGroup0(device, this.boundTransparentOrder, this.cameraBuffer, 0, true);
@@ -1089,6 +1162,10 @@ export class ForwardPass implements RenderPass {
             renderPass.setBindGroup(3, this.defaultBindGroup3);
             for (let bucket = 0; bucket < BUCKETS_PER_TYPE; bucket++) {
               const argSlot = primType * BUCKETS_PER_TYPE + bucket;
+              if (!this.indirectFirstInstance) {
+                const bucketBg = this.getViewportBucketGroup0(this.device, resources, vi, argSlot);
+                if (bucketBg) renderPass.setBindGroup(0, bucketBg);
+              }
               renderPass.drawIndexedIndirect(this.indirectBuffer, argSlot * 20);
         this._lastDrawCalls += 1;
             }
@@ -1131,6 +1208,10 @@ export class ForwardPass implements RenderPass {
       renderPass.setBindGroup(3, this.defaultBindGroup3);
       for (let bucket = 0; bucket < BUCKETS_PER_TYPE; bucket++) {
         const argSlot = primType * BUCKETS_PER_TYPE + bucket;
+        if (!this.indirectFirstInstance) {
+          const bucketBg = this.bucketBindGroup0[argSlot];
+          if (bucketBg) renderPass.setBindGroup(0, bucketBg);
+        }
         renderPass.drawIndexedIndirect(this.indirectBuffer, argSlot * 20);
         this._lastDrawCalls += 1;
       }
@@ -1384,6 +1465,8 @@ export class ForwardPass implements RenderPass {
     this.vpBindGroup0 = [];
     this.vpBindGroup0Sorted = [];
     this.vpBindGroup0Special = [];
+    this.bucketBindGroup0 = [];
+    this.vpBucketBindGroup0 = [];
     this.cameraSliceCap = 1;
     this.visibleIndicesBuffer = null;
     this.shaderModules.clear();

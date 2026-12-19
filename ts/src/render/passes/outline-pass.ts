@@ -53,11 +53,21 @@ export class OutlinePass implements RenderPass {
   private readonly seedShaderSource: string;
   private readonly jfaShaderSource: string;
   private readonly compositeShaderSource: string;
+  private readonly indirectFirstInstance: boolean;
+  private readonly bucketRegionStride: number;
 
-  constructor(shaders?: { seedSource?: string; jfaSource?: string; compositeSource?: string }) {
+  constructor(shaders?: {
+    seedSource?: string;
+    jfaSource?: string;
+    compositeSource?: string;
+    indirectFirstInstance?: boolean;
+    bucketRegionStride?: number;
+  }) {
     this.seedShaderSource = shaders?.seedSource ?? '';
     this.jfaShaderSource = shaders?.jfaSource ?? '';
     this.compositeShaderSource = shaders?.compositeSource ?? '';
+    this.indirectFirstInstance = shaders?.indirectFirstInstance ?? true;
+    this.bucketRegionStride = Math.max(1, Math.floor(shaders?.bucketRegionStride ?? 1));
   }
 
   readonly name = 'outline';
@@ -93,8 +103,10 @@ export class OutlinePass implements RenderPass {
   private readonly seedCameraData = new ArrayBuffer(SEED_CAMERA_SIZE);
   private readonly seedCameraF32 = new Float32Array(this.seedCameraData);
   private seedGroupOpaque: GPUBindGroup | null = null;
+  private seedGroupOpaqueBuckets: GPUBindGroup[] = [];
   private seedGroupTransparent: GPUBindGroup | null = null;
   private cachedSeedOpaqueIndex: GPUBuffer | null = null;
+  private cachedSeedOpaqueBucketsIndex: GPUBuffer | null = null;
   private cachedSeedTranspIndex: GPUBuffer | null = null;
 
   // JFA stage resources
@@ -382,6 +394,11 @@ export class OutlinePass implements RenderPass {
     seedPass.setBindGroup(0, opaqueGroup);
     seedPass.setBindGroup(1, tierGroup);
     for (let bucket = 0; bucket < OPAQUE_BUCKET_COUNT; bucket++) {
+      if (!this.indirectFirstInstance) {
+        const bucketGroup = this.resolveSeedOpaqueBucketGroup(resources, bucket);
+        if (!bucketGroup) continue;
+        seedPass.setBindGroup(0, bucketGroup);
+      }
       seedPass.drawIndexedIndirect(indirectArgs, bucket * INDIRECT_STRIDE_BYTES);
     }
     if ((frame.transparentCount ?? 0) > 0) {
@@ -516,6 +533,40 @@ export class OutlinePass implements RenderPass {
     return this.seedGroupOpaque;
   }
 
+  private resolveSeedOpaqueBucketGroup(resources: ResourcePool, bucket: number): GPUBindGroup | null {
+    if (!this.device || !this.seedBgl || !this.seedCameraBuffer) return null;
+    const indexBuf = resources.getBuffer('visible-indices');
+    const transforms = resources.getBuffer('entity-transforms');
+    const selectionMask = resources.getBuffer('selection-mask');
+    const renderMeta = resources.getBuffer('render-meta');
+    const primParams = resources.getBuffer('prim-params');
+    const texIndices = resources.getBuffer('tex-indices');
+    if (!indexBuf || !transforms || !selectionMask || !renderMeta || !primParams || !texIndices) return null;
+
+    if (this.cachedSeedOpaqueBucketsIndex !== indexBuf) {
+      this.seedGroupOpaqueBuckets = [];
+      this.cachedSeedOpaqueBucketsIndex = indexBuf;
+    }
+    const existing = this.seedGroupOpaqueBuckets[bucket];
+    if (existing) return existing;
+
+    const regionBytes = this.bucketRegionStride * 4;
+    const bg = this.device.createBindGroup({
+      layout: this.seedBgl,
+      entries: [
+        { binding: 0, resource: { buffer: this.seedCameraBuffer } },
+        { binding: 1, resource: { buffer: transforms } },
+        { binding: 2, resource: { buffer: indexBuf, offset: bucket * regionBytes, size: regionBytes } },
+        { binding: 3, resource: { buffer: selectionMask } },
+        { binding: 4, resource: { buffer: renderMeta } },
+        { binding: 5, resource: { buffer: primParams } },
+        { binding: 6, resource: { buffer: texIndices } },
+      ],
+    });
+    this.seedGroupOpaqueBuckets[bucket] = bg;
+    return bg;
+  }
+
   private resolveJfaGroup(step: number, input: GPUTextureView): GPUBindGroup | null {
     if (!this.device || !this.jfaBgl || !this.jfaParamBuffer) return null;
     const cached = this.jfaBindGroups.get(step);
@@ -549,8 +600,10 @@ export class OutlinePass implements RenderPass {
 
   private invalidateBindGroups(): void {
     this.seedGroupOpaque = null;
+    this.seedGroupOpaqueBuckets = [];
     this.seedGroupTransparent = null;
     this.cachedSeedOpaqueIndex = null;
+    this.cachedSeedOpaqueBucketsIndex = null;
     this.cachedSeedTranspIndex = null;
     this.jfaBindGroups.clear();
     this.compositeBindGroup = null;

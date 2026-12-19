@@ -90,12 +90,26 @@ export function extractPrimType(meta: number): number {
 }
 
 /**
+ * Align a bucket region capacity (in u32 words) up so every bucket starts on a
+ * `storageOffsetAlignmentBytes` boundary (minimum 256 B = 64 u32 words).
+ */
+export function alignBucketRegionStride(
+  maxEntitiesPerType: number,
+  storageOffsetAlignmentBytes: number = 256,
+): number {
+  const safeCap = Math.max(1, Math.floor(Number.isFinite(maxEntitiesPerType) ? maxEntitiesPerType : MAX_GPU_ENTITIES));
+  const alignBytes = Math.max(256, Math.floor(Number.isFinite(storageOffsetAlignmentBytes) ? storageOffsetAlignmentBytes : 256));
+  const alignWords = Math.max(1, Math.ceil(alignBytes / 4));
+  return Math.ceil(safeCap / alignWords) * alignWords;
+}
+
+/**
  * GPU frustum-culling compute pass with 2-bucket material sort and opaque/transparent split.
  *
  * Reads SoA entity buffers (bounds + renderMeta + texIndices) and writes
- * per-primitive-type compacted visible-indices lists plus 28 sets of
- * indirect draw arguments: 14 opaque (7 types x 2 material buckets) followed by
- * 14 transparent (7 types x 2 material buckets).
+ * per-primitive-type compacted visible-indices lists plus 24 sets of
+ * indirect draw arguments: 12 opaque (6 drawable types x 2 material buckets) followed by
+ * 12 transparent (6 drawable types x 2 material buckets).
  * Transparency is determined by bit 8 of renderMeta.
  * This reduces fragment divergence and enables correct alpha-blended rendering.
  */
@@ -110,6 +124,8 @@ export class CullPass implements RenderPass {
   private cullUniformBuffer: GPUBuffer | null = null;
   private indirectBuffer: GPUBuffer | null = null;
   readonly maxEntitiesPerType: number;
+  readonly regionStride: number;
+  readonly indirectFirstInstance: boolean;
   private readonly shaderSource: string;
   private readonly subgroupConfig: { useSubgroups: boolean; subgroupSize: number; useSubgroupId: boolean };
   private readonly cullData = new ArrayBuffer(112);
@@ -122,6 +138,9 @@ export class CullPass implements RenderPass {
     options?: {
       shaderSource?: string;
       subgroupConfig?: { useSubgroups: boolean; subgroupSize: number; useSubgroupId: boolean };
+      indirectFirstInstance?: boolean;
+      storageOffsetAlignmentBytes?: number;
+      bucketRegionStride?: number;
     },
   ) {
     this.shaderSource = options?.shaderSource ?? '';
@@ -134,12 +153,24 @@ export class CullPass implements RenderPass {
       1,
       Math.min(MAX_GPU_ENTITIES, Math.floor(Number.isFinite(maxEntitiesPerType) ? maxEntitiesPerType : MAX_GPU_ENTITIES)),
     );
+    this.indirectFirstInstance = options?.indirectFirstInstance ?? true;
+    this.regionStride = options?.bucketRegionStride !== undefined
+      ? Math.max(this.maxEntitiesPerType, Math.floor(options.bucketRegionStride))
+      : this.indirectFirstInstance
+        ? this.maxEntitiesPerType
+        : alignBucketRegionStride(this.maxEntitiesPerType, options?.storageOffsetAlignmentBytes ?? 256);
     for (let i = 0; i < TOTAL_DRAW_BUCKETS; i++) {
       this.resetData[i * 5 + 0] = 6;  // indexCount (quad = 6 indices)
       this.resetData[i * 5 + 1] = 0;  // instanceCount
       this.resetData[i * 5 + 2] = 0;  // firstIndex
       this.resetData[i * 5 + 3] = 0;  // baseVertex
-      this.resetData[i * 5 + 4] = i * this.maxEntitiesPerType;  // firstInstance = region offset
+      // Opaque buckets (0..11) use firstInstance=0 when 'indirect-first-instance' is absent
+      // (ForwardPass / OutlinePass bind each bucket's storage-buffer slice directly).
+      // Transparent buckets (12..23) ALWAYS keep i * regionStride because
+      // transparent-gather.wgsl reads them as storage indices (never via drawIndexedIndirect).
+      this.resetData[i * 5 + 4] = (!this.indirectFirstInstance && i < OPAQUE_DRAW_BUCKETS)
+        ? 0
+        : i * this.regionStride;
     }
   }
 
@@ -214,11 +245,11 @@ export class CullPass implements RenderPass {
     const frustumPlanes = extractFrustumPlanes(frame.cameraViewProjection);
     this.cullFloats.set(frustumPlanes);
     this.cullUints[0] = Math.min(frame.entityCount, this.maxEntitiesPerType);
-    this.cullUints[1] = this.maxEntitiesPerType;
+    this.cullUints[1] = this.regionStride;
     device.queue.writeBuffer(this.cullUniformBuffer, 0, this.cullData);
 
     // Reset indirect draw arguments: 24 buckets (12 opaque + 12 transparent) × 5 u32 each.
-    // firstInstance stays pinned at i * maxEntitiesPerType; reset only instanceCount to 0.
+    // firstInstance stays pinned (0 for opaque in fallback mode, i * regionStride otherwise).
     for (let i = 0; i < TOTAL_DRAW_BUCKETS; i++) {
       this.resetData[i * 5 + 1] = 0;
     }

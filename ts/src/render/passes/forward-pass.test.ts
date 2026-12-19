@@ -1364,3 +1364,128 @@ describe('ForwardPass C4.1: blend modes, depth-stencil, scissor, alphaMask & ent
     expect(meshPipeline).toBeDefined();
   });
 });
+
+describe('ForwardPass fallback without indirect-first-instance (C11.1)', () => {
+  it('binds per-bucket visible-indices slices with 256B-aligned offsets in single- and multi-viewport opaque loops', () => {
+    const g = globalThis as Record<string, unknown>;
+    g.GPUShaderStage ??= { VERTEX: 0x1, FRAGMENT: 0x2, COMPUTE: 0x4 };
+    g.GPUBufferUsage ??= { COPY_DST: 0x8, INDEX: 0x10, VERTEX: 0x20, UNIFORM: 0x40, STORAGE: 0x80 };
+    g.GPUTextureUsage ??= { RENDER_ATTACHMENT: 0x10, TEXTURE_BINDING: 0x4 };
+
+    const boundGroup0ByDraw: Array<{ offset: number; binding2: GPUBufferBinding }> = [];
+    let lastGroup0: { entries: GPUBindGroupEntry[] } | null = null;
+    const visBuf = { label: 'visible-indices' } as unknown as GPUBuffer;
+    const indirectBuf = { label: 'indirect-args' } as unknown as GPUBuffer;
+
+    const device = {
+      createBuffer: () => ({ destroy() {} }),
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipeline: () => ({}),
+      createSampler: () => ({}),
+      createTexture: () => ({ createView: () => ({}), destroy() {} }),
+      createBindGroup: (d: GPUBindGroupDescriptor) => ({ entries: [...d.entries] }),
+      queue: { writeBuffer() {}, writeTexture() {} },
+    } as unknown as GPUDevice;
+
+    const stride = 1024;
+    const pass = new ForwardPass({
+      shaderSources: { 0: 'q', 1: 'l', 2: 'm', 3: 'b', 4: 'g', 5: 's' },
+      uberSource: 'uber',
+      indirectFirstInstance: false,
+      bucketRegionStride: stride,
+    });
+    const pool = new ResourcePool();
+    pool.setBuffer('entity-transforms', {} as GPUBuffer);
+    pool.setBuffer('visible-indices', visBuf);
+    pool.setBuffer('tex-indices', {} as GPUBuffer);
+    pool.setBuffer('indirect-args', indirectBuf);
+    pool.setBuffer('render-meta', {} as GPUBuffer);
+    pool.setBuffer('prim-params', {} as GPUBuffer);
+    pool.setBuffer('transparent-order', {} as GPUBuffer);
+    pool.setBuffer('transparent-args', {} as GPUBuffer);
+    for (const t of ['tier0', 'tier1', 'tier2', 'tier3', 'ovf0', 'ovf1', 'ovf2', 'ovf3', 'ext0', 'ext1', 'ext2', 'ext3', 'ext4', 'ext5']) {
+      pool.setTextureView(t, {} as GPUTextureView);
+    }
+    pool.setBuffer('tex-table', {} as GPUBuffer);
+    for (const s of ['texSampler', 'texSamplerNearest', 'texSamplerRepeat', 'texSamplerMirror', 'texSamplerAniso', 'texSamplerRepeatAniso']) {
+      pool.setSampler(s, {} as GPUSampler);
+    }
+    pool.setTextureView('scene-hdr', {} as GPUTextureView);
+
+    pass.setup(device, pool);
+
+    const recordEncoder = () => ({
+      beginRenderPass: () => ({
+        setPipeline() {},
+        setVertexBuffer() {},
+        setIndexBuffer() {},
+        setViewport() {},
+        setScissorRect() {},
+        setBindGroup(idx: number, bg: { entries: GPUBindGroupEntry[] }) {
+          if (idx === 0) lastGroup0 = bg;
+        },
+        drawIndexedIndirect(buf: GPUBuffer, offset: number) {
+          if (buf !== indirectBuf) return;
+          const b2 = lastGroup0?.entries.find((e) => e.binding === 2)?.resource as GPUBufferBinding;
+          boundGroup0ByDraw.push({ offset, binding2: b2 });
+        },
+        end() {},
+      }),
+    }) as unknown as GPUCommandEncoder;
+
+    const baseFrame = {
+      entityCount: 12,
+      transforms: new Float32Array(12 * 16),
+      bounds: new Float32Array(12 * 4),
+      renderMeta: new Uint32Array(12 * 2),
+      texIndices: new Uint32Array(12),
+      primParams: new Float32Array(12 * 8),
+      entityIds: new Uint32Array(12),
+      cameraViewProjection: new Float32Array(16),
+      canvasWidth: 320,
+      canvasHeight: 240,
+      deltaTime: 0.016,
+      transparentCount: 0,
+      frameStamp: 1,
+    } as FrameState;
+
+    // Single viewport: 12 opaque indirect draws, each bound to its bucket slice
+    pass.prepare(device, baseFrame);
+    pass.execute(recordEncoder(), baseFrame, pool);
+    expect(boundGroup0ByDraw).toHaveLength(12);
+    for (let argSlot = 0; argSlot < 12; argSlot++) {
+      expect(boundGroup0ByDraw[argSlot].offset).toBe(argSlot * 20);
+      expect(boundGroup0ByDraw[argSlot].binding2).toEqual({
+        buffer: visBuf,
+        offset: argSlot * stride * 4,
+        size: stride * 4,
+      });
+    }
+
+    // Multi-viewport: 2 viewports × 12 opaque draws = 24 draws with matching bucket offsets
+    boundGroup0ByDraw.length = 0;
+    const mvFrame: FrameState = {
+      ...baseFrame,
+      viewports: [
+        { x: 0, y: 0, width: 160, height: 240, viewProjection: new Float32Array(16) },
+        { x: 160, y: 0, width: 160, height: 240, viewProjection: new Float32Array(16) },
+      ],
+    };
+    pass.prepare(device, mvFrame);
+    pass.execute(recordEncoder(), mvFrame, pool);
+    expect(boundGroup0ByDraw).toHaveLength(24);
+    for (let vi = 0; vi < 2; vi++) {
+      for (let argSlot = 0; argSlot < 12; argSlot++) {
+        const rec = boundGroup0ByDraw[vi * 12 + argSlot];
+        expect(rec.offset).toBe(argSlot * 20);
+        expect(rec.binding2).toEqual({
+          buffer: visBuf,
+          offset: argSlot * stride * 4,
+          size: stride * 4,
+        });
+      }
+    }
+  });
+});
