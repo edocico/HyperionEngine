@@ -57,7 +57,7 @@ const section: DemoSection = {
 
     // ── 3. ECS Inspector ───────────────────────────────────────────────
     try {
-      const plugin = ecsInspectorPlugin({ toggleKey: 'F12' });
+      const plugin = ecsInspectorPlugin({ toggleKey: 'F9' });
       engine.use(plugin);
       pluginNames.push('ecs-inspector');
       reporter.check('ECS Inspector', true, 'plugin installed');

@@ -363,6 +363,8 @@ export { fpsCounterPlugin } from './plugins/fps-counter';
 export { boundsVisualizerPlugin } from './debug/bounds-visualizer';
 export { physicsDebugPlugin } from './debug/physics-debug';
 export type { PhysicsDebugOptions } from './debug/physics-debug';
+export { ecsInspectorPlugin, parseTLV, COMPONENT_NAMES } from './debug/ecs-inspector';
+export type { EcsInspectorOptions, ParsedComponent } from './debug/ecs-inspector';
 export { DebugLinePass, LineBatchPass } from './render/passes/debug-line-pass';
 export type { BoundsVisualizerOptions } from './debug/bounds-visualizer';
 
