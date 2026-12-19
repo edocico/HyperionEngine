@@ -22,12 +22,12 @@
 - [x] `ts/src/gamepad-action.test.ts`, `scripts/preflight.sh` verde e commit `feat(c7): Gamepad API con deadzone/haptics e ActionMap prioritario con input buffering`.
 
 ### `C7.3` — Picking 2.0 (`SpatialGrid` cablato, Narrowphase Analitica, Marquee, Bubbling, `SelectionManager 2.0`)
-- [ ] `ts/src/spatial-grid.ts`: aggiunta `queryRect` e `queryCircle` zero-alloc (fallback lineare su box giganti).
-- [ ] `ts/src/hit-tester.ts`: `hitTestEntityAnalytic` (OBB, RoundedRect, CircleArc, Line, BezierPath, BoxShadow, SDFGlyph/Text caret, Mesh2D, clipRect).
-- [ ] `ts/src/picking-system.ts`: `PickingSystem` & `InteractionDispatcher` (`hitTest`, `hitTestAll`, `hitTestWorld`, `queryRect`, `queryScreenRect`, `queryCircle`, `pickable`, `interactive`, `hitLayer`, `cursor`, bubbling scene-graph + `stopPropagation()`, fast-path zero-cost).
-- [ ] `ts/src/selection.ts`: `SelectionManager 2.0` (`onChange`, `selectAll`, `setSelection`, `getBounds`, evento `'selection:changed'`).
-- [ ] Wiring su `EntityHandle` e `Hyperion` (`forgetId`/`clear`/`getSelectionBounds`).
-- [ ] `ts/src/picking-interaction.test.ts`, `scripts/preflight.sh` verde e commit `feat(c7): Picking 2.0 analitico con SpatialGrid, queryRect/Circle, bubbling scene-graph e SelectionManager 2.0`.
+- [x] `ts/src/spatial-grid.ts`: aggiunta `queryRect` e `queryCircle` zero-alloc (fallback lineare su box giganti).
+- [x] `ts/src/hit-tester.ts`: `hitTestEntityAnalytic` (OBB, RoundedRect, CircleArc, Line, BezierPath, BoxShadow, SDFGlyph/Text caret, Mesh2D, clipRect).
+- [x] `ts/src/picking-system.ts`: `PickingSystem` & `InteractionDispatcher` (`hitTest`, `hitTestAll`, `hitTestWorld`, `queryRect`, `queryScreenRect`, `queryCircle`, `pickable`, `interactive`, `hitLayer`, `cursor`, bubbling scene-graph + `stopPropagation()`, fast-path zero-cost).
+- [x] `ts/src/selection.ts`: `SelectionManager 2.0` (`onChange`, `selectAll`, `setSelection`, `getBounds`, evento `'selection:changed'`).
+- [x] Wiring su `EntityHandle` e `Hyperion` (`forgetId`/`clear`/`getSelectionBounds`).
+- [x] `ts/src/picking-interaction.test.ts`, `scripts/preflight.sh` verde e commit `feat(c7): Picking 2.0 analitico con SpatialGrid, queryRect/Circle, bubbling scene-graph e SelectionManager 2.0`.
 
 ### `C7.4` — GPU Color-ID / Alpha-Aware Picking (`pick-id.wgsl`, `GpuPicker`, Parità Mode A/B/C)
 - [ ] `protocol/protocol.json`: `gpu-pick` (`54`) e `gpu-pick-result` (`14`) + `gen:protocol` + `render-worker-protocol.ts`.

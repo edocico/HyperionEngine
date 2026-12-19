@@ -6,22 +6,45 @@
  * per GPU SLOT (0 = unselected, 1..15 = outline style index), since
  * selection-seed.wgsl indexes it with `visibleIndices`, which are slots.
  */
+
+export interface SelectionChangeEvent {
+  readonly added: readonly number[];
+  readonly removed: readonly number[];
+  readonly selected: readonly number[];
+}
+
+export interface SelectionBounds {
+  readonly minX: number;
+  readonly minY: number;
+  readonly maxX: number;
+  readonly maxY: number;
+  readonly width: number;
+  readonly height: number;
+  readonly centerX: number;
+  readonly centerY: number;
+  readonly count: number;
+}
+
+export type SelectionChangeCallback = (event: SelectionChangeEvent) => void;
+export type SelectionUnsubscribe = () => void;
+
 export class SelectionManager {
   private selected = new Map<number, number>();
   private dirty = false;
   private lastUploadedGen = -1;
   private lastUploadedCount = -1;
   private readonly maxEntities: number;
-  private readonly onChange?: (op: 'select' | 'deselect' | 'clear', entityId?: number, styleIndex?: number) => void;
+  private readonly onSync?: (op: 'select' | 'deselect' | 'clear', entityId?: number, styleIndex?: number) => void;
+  private readonly changeListeners = new Set<SelectionChangeCallback>();
   /** Scratch mask by slot, reused across frames. */
   private slotMask = new Uint32Array(0);
 
   constructor(
     maxEntities: number,
-    onChange?: (op: 'select' | 'deselect' | 'clear', entityId?: number, styleIndex?: number) => void,
+    onSync?: (op: 'select' | 'deselect' | 'clear', entityId?: number, styleIndex?: number) => void,
   ) {
     this.maxEntities = maxEntities;
-    this.onChange = onChange;
+    this.onSync = onSync;
   }
 
   private static normalizeStyle(styleIndex: number): number {
@@ -29,14 +52,82 @@ export class SelectionManager {
     return Math.max(1, Math.min(15, Math.floor(styleIndex)));
   }
 
+  /** Subscribe to batched selection changes (`{ added, removed, selected }`). */
+  onChange(cb: SelectionChangeCallback): SelectionUnsubscribe {
+    this.changeListeners.add(cb);
+    return () => {
+      this.changeListeners.delete(cb);
+    };
+  }
+
+  private emitChange(added: number[], removed: number[]): void {
+    if (this.changeListeners.size === 0 || (added.length === 0 && removed.length === 0)) return;
+    const ev: SelectionChangeEvent = {
+      added,
+      removed,
+      selected: Array.from(this.selected.keys()),
+    };
+    for (const cb of this.changeListeners) {
+      cb(ev);
+    }
+  }
+
   /** Mark an entity as selected with an optional style index (1..15, default 1). */
   select(entityId: number, styleIndex = 1): void {
     const s = SelectionManager.normalizeStyle(styleIndex);
     const prev = this.selected.get(entityId);
     if (prev === s) return;
+    const wasSelected = prev !== undefined;
     this.selected.set(entityId, s);
     this.dirty = true;
-    this.onChange?.('select', entityId, s);
+    this.onSync?.('select', entityId, s);
+    if (!wasSelected) {
+      this.emitChange([entityId], []);
+    }
+  }
+
+  /** Select multiple entities in one batched notification. */
+  selectAll(entityIds: Iterable<number>, styleIndex = 1): void {
+    const s = SelectionManager.normalizeStyle(styleIndex);
+    const added: number[] = [];
+    for (const id of entityIds) {
+      const prev = this.selected.get(id);
+      if (prev === s) continue;
+      if (prev === undefined) added.push(id);
+      this.selected.set(id, s);
+      this.dirty = true;
+      this.onSync?.('select', id, s);
+    }
+    this.emitChange(added, []);
+  }
+
+  /** Replace the entire selection atomically with one batched notification. */
+  setSelection(entityIds: Iterable<number>, styleIndex = 1): void {
+    const s = SelectionManager.normalizeStyle(styleIndex);
+    const nextSet = new Set<number>(entityIds);
+    const removed: number[] = [];
+    const added: number[] = [];
+
+    for (const id of [...this.selected.keys()]) {
+      if (!nextSet.has(id)) {
+        this.selected.delete(id);
+        removed.push(id);
+        this.dirty = true;
+        this.onSync?.('deselect', id);
+      }
+    }
+    for (const id of nextSet) {
+      const prev = this.selected.get(id);
+      if (prev !== s) {
+        if (prev === undefined) added.push(id);
+        this.selected.set(id, s);
+        this.dirty = true;
+        this.onSync?.('select', id, s);
+      }
+    }
+    if (added.length > 0 || removed.length > 0) {
+      this.emitChange(added, removed);
+    }
   }
 
   /** Remove an entity from the selection set. */
@@ -45,7 +136,8 @@ export class SelectionManager {
     // frees, and with outlines on each upload is a full-size mask.
     if (this.selected.delete(entityId)) {
       this.dirty = true;
-      this.onChange?.('deselect', entityId);
+      this.onSync?.('deselect', entityId);
+      this.emitChange([], [entityId]);
     }
   }
 
@@ -54,13 +146,15 @@ export class SelectionManager {
     if (this.selected.has(entityId)) {
       this.selected.delete(entityId);
       this.dirty = true;
-      this.onChange?.('deselect', entityId);
+      this.onSync?.('deselect', entityId);
+      this.emitChange([], [entityId]);
       return false;
     } else {
       const s = SelectionManager.normalizeStyle(styleIndex);
       this.selected.set(entityId, s);
       this.dirty = true;
-      this.onChange?.('select', entityId, s);
+      this.onSync?.('select', entityId, s);
+      this.emitChange([entityId], []);
       return true;
     }
   }
@@ -73,9 +167,11 @@ export class SelectionManager {
   /** Clear all selections. */
   clear(): void {
     if (this.selected.size === 0) return;
+    const removed = Array.from(this.selected.keys());
     this.selected.clear();
     this.dirty = true;
-    this.onChange?.('clear');
+    this.onSync?.('clear');
+    this.emitChange([], removed);
   }
 
   /** Whether a specific entity is currently selected. */
@@ -96,6 +192,53 @@ export class SelectionManager {
   /** Iterator over all currently selected entity IDs. */
   get selectedIds(): IterableIterator<number> {
     return this.selected.keys();
+  }
+
+  /** Compute axis-aligned world-space bounding box of all currently selected live entities. */
+  getBounds(
+    transforms: Float32Array,
+    bounds: Float32Array,
+    entityIds: Uint32Array,
+    entityCount: number,
+  ): SelectionBounds | null {
+    if (this.selected.size === 0 || entityCount === 0) return null;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    let found = 0;
+    const n = Math.min(entityCount, entityIds.length);
+    for (let slot = 0; slot < n; slot++) {
+      if (!this.selected.has(entityIds[slot])) continue;
+      const bb = slot * 4;
+      const r = bounds[bb + 3];
+      const cx = transforms[slot * 16 + 12];
+      const cy = transforms[slot * 16 + 13];
+      const half = Number.isFinite(r) && r > 0 && r < 1e15 ? r : 0;
+      const x0 = (Number.isFinite(cx) ? cx : bounds[bb]) - half;
+      const y0 = (Number.isFinite(cy) ? cy : bounds[bb + 1]) - half;
+      const x1 = (Number.isFinite(cx) ? cx : bounds[bb]) + half;
+      const y1 = (Number.isFinite(cy) ? cy : bounds[bb + 1]) + half;
+      if (x0 < minX) minX = x0;
+      if (y0 < minY) minY = y0;
+      if (x1 > maxX) maxX = x1;
+      if (y1 > maxY) maxY = y1;
+      found++;
+    }
+    if (found === 0) return null;
+    const width = maxX - minX;
+    const height = maxY - minY;
+    return {
+      minX,
+      minY,
+      maxX,
+      maxY,
+      width,
+      height,
+      centerX: (minX + maxX) * 0.5,
+      centerY: (minY + maxY) * 0.5,
+      count: found,
+    };
   }
 
   /** Mark the mask dirty so the next upload refreshes GPU state (e.g. after lazy mask creation). */
@@ -147,6 +290,7 @@ export class SelectionManager {
   /** Release all internal state. */
   destroy(): void {
     this.selected.clear();
+    this.changeListeners.clear();
     this.dirty = false;
     this.lastUploadedGen = -1;
     this.lastUploadedCount = -1;

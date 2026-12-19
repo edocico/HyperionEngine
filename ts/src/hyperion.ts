@@ -50,7 +50,8 @@ import type { MaterialDescriptor } from './render/material-registry';
 import type { HookPhase, HookFn } from './game-loop';
 import { InputManager } from './input-manager';
 import { ImmediateState } from './immediate-state';
-import { hitTestRay } from './hit-tester';
+import { PickingSystem } from './picking-system';
+import type { SelectionBounds } from './selection';
 import { AudioManager } from './audio-manager';
 import { ProfilerOverlay } from './profiler';
 import type { ProfilerConfig } from './profiler';
@@ -129,7 +130,9 @@ export class Hyperion implements Disposable {
   private readonly lightingApi: LightingAPI;
   private readonly prefabRegistry: PrefabRegistry;
   private readonly remoteSelection: SelectionManager | null;
+  private readonly pickingSystem: PickingSystem;
   private readonly textManager: TextManager;
+  private readonly unsubSelectionChange: (() => void) | null = null;
 
   /** External entity ids, reused under quarantine (not readonly: tests shrink it). */
   private ids: EntityIdAllocator;
@@ -275,6 +278,12 @@ export class Hyperion implements Disposable {
         })
       : null;
     this.prefabRegistry = new PrefabRegistry(this);
+    const activeSelection = this.renderer?.selectionManager ?? this.remoteSelection;
+    if (activeSelection) {
+      this.unsubSelectionChange = activeSelection.onChange((ev) => {
+        this.eventBus.emit('selection:changed', ev);
+      });
+    }
     this.textManager = new TextManager({
       ...(renderer ? { textureManager: renderer.textureManager } : {}),
       createDynamicTexture: (w: number, h: number, cs: 'linear' | 'srgb') => {
@@ -327,6 +336,21 @@ export class Hyperion implements Disposable {
     this.loop = new GameLoop((dt) => this.tick(dt), config.onError, {
       maxDeltaTime: config.maxDeltaTime,
       renderMode: config.renderMode,
+    });
+    this.pickingSystem = new PickingSystem({
+      camera: this.camera,
+      input: this.inputManager,
+      immediateState: this.immediateState,
+      entityRenderState: this.entityRenderState,
+      textManager: this.textManager,
+      getLatestState: () => this.bridge.latestRenderState,
+      getCssSize: () => {
+        const [vw, vh] = this.viewportSize;
+        const canvas = this.config.canvas;
+        const hasCssSize = Boolean(canvas && canvas.clientWidth > 0 && canvas.clientHeight > 0);
+        return [hasCssSize ? canvas.clientWidth : vw, hasCssSize ? canvas.clientHeight : vh];
+      },
+      getParentId: (entityId) => this.parentOf.get(entityId),
     });
     // Poll gamepads and update ActionMap input buffering BEFORE user preTick hooks.
     this.loop.addHook('preTick', () => {
@@ -784,48 +808,22 @@ export class Hyperion implements Disposable {
   }
 
   /**
-   * Picking API for hit-testing CSS pixel coordinates (matching `InputManager`
-   * pointer events) against entity bounding spheres.
-   * Uses Camera.screenToRay() and CPU-side ray-sphere intersection.
+   * Picking & Interaction 2.0 API (C7.3): `hitTest`, `hitTestAll`, `queryRect`,
+   * `queryScreenRect`, `queryCircle`, `pickable`/`interactive`/`hitLayer`,
+   * scene-graph pointer bubbling, and `gpuPick`/`gpuPickRect`.
    */
-  get picking(): { hitTest: (cssX: number, cssY: number) => number | null } {
-    return {
-      hitTest: (cssX: number, cssY: number): number | null => {
-        this.checkDestroyed();
-        const state = this.bridge.latestRenderState;
-        if (!state || state.entityCount === 0 || !state.entityIds) return null;
+  get picking(): PickingSystem {
+    this.checkDestroyed();
+    return this.pickingSystem;
+  }
 
-        const [vw, vh] = this.viewportSize;
-        const canvas = this.config.canvas;
-        const hasCssSize = Boolean(canvas && canvas.clientWidth > 0 && canvas.clientHeight > 0);
-        const cssW = hasCssSize ? canvas.clientWidth : vw;
-        const cssH = hasCssSize ? canvas.clientHeight : vh;
-        const ray = this.camera.screenToRay(
-          cssX, cssY,
-          cssW, cssH,
-        );
-
-        let patchedImmediate = false;
-        if (this.immediateState.count > 0) {
-          this.immediateState.pruneExpired(state.tickCount);
-          patchedImmediate = this.immediateState.patchAndCapture(
-            state.transforms,
-            state.bounds,
-            state.entityIds,
-            state.entityCount,
-            state.entityIdsGeneration,
-            false,
-          );
-        }
-        try {
-          return hitTestRay(ray, state.bounds, state.entityIds, undefined, state.renderMeta);
-        } finally {
-          if (patchedImmediate) {
-            this.immediateState.restore(state.transforms, state.bounds);
-          }
-        }
-      },
-    };
+  /** World-space bounding box of all currently selected live entities (`null` if none). */
+  getSelectionBounds(): SelectionBounds | null {
+    this.checkDestroyed();
+    const sel = this.selection;
+    const state = this.bridge.latestRenderState;
+    if (!sel || !state || state.entityCount === 0 || !state.entityIds) return null;
+    return sel.getBounds(state.transforms, state.bounds, state.entityIds, state.entityCount);
   }
 
   /**
@@ -1082,6 +1080,11 @@ export class Hyperion implements Disposable {
         }
         map.set(id, val);
       },
+      onSetPickable: (id, v) => this.pickingSystem.setPickable(id, v),
+      onSetInteractive: (id, v) => this.pickingSystem.setInteractive(id, v),
+      onSetHitLayer: (id, mask) => this.pickingSystem.setHitLayer(id, mask),
+      onSetCursor: (id, cursor) => this.pickingSystem.setCursor(id, cursor),
+      onEntityPointer: (id, type, fn) => this.pickingSystem.on(id, type, fn),
     };
   }
 
@@ -1190,6 +1193,7 @@ export class Hyperion implements Disposable {
     this.childrenOf.clear();
     this.pendingRecursiveDespawns.clear();
     this.entityRenderState.clear();
+    this.pickingSystem.clear();
     this.slotCache.clear();
     this.slotCacheGen = -1;
     this.slotCacheIdsRef = null;
@@ -1294,6 +1298,7 @@ export class Hyperion implements Disposable {
       map.delete(id);
     }
     this.selection?.deselect(id);
+    this.pickingSystem.forgetEntity(id);
     this.renderer?.particleSystem.forgetEntity(id);
     this.bridge.forgetParticleEntity?.(id);
     this.textManager.destroyText(id);
@@ -2006,6 +2011,8 @@ export class Hyperion implements Disposable {
     this.pluginRegistry.destroyAll();
     this.loop.stop();
     this.inputManager.destroy();
+    this.pickingSystem.destroy();
+    this.unsubSelectionChange?.();
     this.immediateState.clearAll();
     this.eventBus.destroy();
     void this.audioManager.destroy();
