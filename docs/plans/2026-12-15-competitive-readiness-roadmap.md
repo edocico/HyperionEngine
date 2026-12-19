@@ -69,7 +69,7 @@ ONDATA 5 (Ecosistema & Kit)      C12 Prefab/Scene/Assets ──▶ C13 Game Kit 
 | **C7** | 3 | Input 2.0 & Picking/Interaction 2.0 | Edge triggers, multi-touch, Gamepad, IME, Action Mapping, `SpatialGrid` cablato, picking analitico + Color-ID, `queryRect` | `[x]` Completato (`master @ e10ea56`) | `C0`, `C4` |
 | **C8** | 3 | Audio 2.0 & `crates/hyperion-audio` | Streaming musica, Bus/Mixer, fade/crossfade, pause/seek/loop points, polyphony cap, DSP, HRTF/doppler, kernel Rust/WASM AudioWorklet | `[x]` Completato (`feat/c8-audio-2`) | `C0` |
 | **C9** | 4 | Resilienza Runtime Completa & Non-SAB Worker Mode | Worker recovery/degradazione runtime A→B→C, `device.lost` recovery trasparente, Mode B Transferable (no COOP/COEP) | `[x]` Completato (`feat/c9-resilience-non-sab`) | `C1`, `C2`, `C3` |
-| **C10** | 4 | DevTools, Time-Travel Debugging & HMR 2.0 | Replay/Rewind cablati su `engine.debug`, `ecsInspector` TLV virtualizzato, `ProfilerOverlay 2.0`, `createHotSystem 2.0` | `[ ]` Da iniziare | `C2`, `C4` |
+| **C10** | 4 | DevTools, Time-Travel Debugging & HMR 2.0 | Replay/Rewind cablati su `engine.debug`, `ecsInspector` TLV virtualizzato, `ProfilerOverlay 2.0`, `createHotSystem 2.0` | `[x]` Completato (`feat/c10-devtools-timetravel-hmr`) | `C2`, `C4` |
 | **C11** | 4 | WebGPU Universale, Packaging npm Pubblico, Multi-Bundler & CI Multi-OS | Fallback `indirect-first-instance`, subgroups multi-width, Mode A Safari/Tauri, npm subpath exports, multi-bundler, docs, CI 3-OS | `[ ]` Da iniziare | `C3`–`C10` |
 | **C12** | 5 | Prefab 2.0, Scene Manager, Asset Manager Unificato & Pipeline 2.0 | Prefab ricorsivi/fisica/luci, `SceneManager` + JSON save, `Assets` manifest/bundle/AbortController, build-time KTX2/atlas | `[ ]` Da iniziare | `C2`, `C3`, `C5`, `C6`, `C8` |
 | **C13** | 5 | Game Kit (`@hyperion/game-kit`) | Aseprite/TexturePacker/BMFont, Tilemap Tiled/LDtk GPU chunked + collider, Tween, Timer, CameraController, skeletal 2D | `[ ]` Da iniziare | `C5`, `C6`, `C7`, `C8`, `C12` |
@@ -183,7 +183,7 @@ ONDATA 5 (Ecosistema & Kit)      C12 Prefab/Scene/Assets ──▶ C13 Game Kit 
 ---
 
 ### `C9` — Resilienza Runtime Completa & Non-SAB Worker Mode *(Ondata 4)*
-- [ ] **Stato:** Da iniziare
+- [x] **Stato:** **Completato** (`master @ c2f4988`, evidenza in [`docs/plans/assets/2026-12-19-c9-resilience-non-sab/README.md`](assets/2026-12-19-c9-resilience-non-sab/README.md))
 - **Prerequisiti:** `C1`, `C2`, `C3`.
 - **Ambito:**
   - *Worker Supervisor 2.0 & Degradazione Runtime A→B→C:* timeout/crash/WASM trap → `worker.terminate()`, ripristino da snapshot/shadow o degradazione trasparente A→B→C (`onWorkerError`/`onModeChange`/`onWorkerRecovered`), chiusura reale del Principio #3 del masterplan.
@@ -194,7 +194,7 @@ ONDATA 5 (Ecosistema & Kit)      C12 Prefab/Scene/Assets ──▶ C13 Game Kit 
 ---
 
 ### `C10` — DevTools, Time-Travel Debugging & HMR 2.0 *(Ondata 4)*
-- [ ] **Stato:** Da iniziare
+- [x] **Stato:** **Completato** (`feat/c10-devtools-timetravel-hmr`, evidenza in [`docs/plans/assets/2026-12-19-c10-devtools-timetravel-hmr/README.md`](assets/2026-12-19-c10-devtools-timetravel-hmr/README.md))
 - **Prerequisiti:** `C2`, `C4`.
 - **Ambito:**
   - *Time-Travel Cablato:* `replayFromTick()`, `stepForward()`, `stepBackward()`, `seek(tick)` con `SnapshotManager` esposti su `engine.debug` in A/B/C, snapshot iniziale per registrazioni mid-session, export/import binario/JSON, fix tick-stamping e allocazione tape lazy, script `build:wasm:dev` core + subpath opzionale `wasm-dev`.
