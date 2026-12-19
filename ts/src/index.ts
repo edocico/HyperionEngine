@@ -312,7 +312,7 @@ export { MeshManager, MESH2D_VERTEX_STRIDE_FLOATS, MESH2D_VERTEX_STRIDE_BYTES } 
 
 // Profiler
 export { ProfilerOverlay } from './profiler';
-export type { ProfilerConfig } from './profiler';
+export type { ProfilerConfig, ProfilerExtraStats } from './profiler';
 
 // Rendering passes
 export type { RenderPass, FrameState } from './render/render-pass';
@@ -382,9 +382,9 @@ export type { ReplayCallbacks, TapeMismatch, ReplayPlayerOptions } from './repla
 export { SnapshotManager } from './replay/snapshot-manager';
 export type { SnapshotEntry, SnapshotManagerConfig } from './replay/snapshot-manager';
 
-// HMR State Preservation (Phase 10c)
+// HMR State Preservation (Phase 10c + C10.4)
 export { createHotSystem } from './hmr/hot-system';
-export type { HotSystemConfig } from './hmr/hot-system';
+export type { HotSystemConfig, HotSystemHandle, HotSystemEngineTarget, ViteHotModule } from './hmr/hot-system';
 
 // Physics API (Phase 15c + C6.2)
 export { PhysicsAPI } from './physics-api';

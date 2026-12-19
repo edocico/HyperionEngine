@@ -2928,7 +2928,18 @@ export class Hyperion implements Disposable {
     if (this.profiler) return;
     this.profiler = new ProfilerOverlay(config);
     this.profiler.show(this.config.canvas);
-    this.profilerHook = () => this.profiler?.update(this.stats);
+    this.profilerHook = () => {
+      if (!this.profiler) return;
+      const frameTiming = this.getGpuFrameTiming();
+      const gpuTimings = this.getGpuTimings();
+      this.profiler.update(this.stats, {
+        memoryStats: this.memoryStats,
+        gpuTimings,
+        gpuFrameMs: frameTiming ? frameTiming.averageMs : null,
+        drawCalls: this.renderer?.lastDrawCalls ?? this.bridge.drawCalls,
+        simMs: this.bridge.lastSimMs,
+      });
+    };
     this.loop.addHook('postTick', this.profilerHook);
   }
 

@@ -170,6 +170,7 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
   let rafToken = 0;
   let activeEcsPort: MessagePort | null = null;
   let lastReportedGpuBytes = -1;
+  let lastReportedDrawCalls = -1;
   let uncapturedHandler: ((ev: Event) => void) | null = null;
   let lastEmittedTextureStateSeq = 0;
   let lastClientSeq = 0;
@@ -228,9 +229,16 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
   function reportGpuBytesIfChanged(): void {
     if (!renderer || typeof renderer.gpuBufferBytes !== 'number') return;
     const bytes = renderer.gpuBufferBytes;
-    if (bytes !== lastReportedGpuBytes) {
+    const drawCalls = typeof renderer.lastDrawCalls === 'number' ? renderer.lastDrawCalls : undefined;
+    const drawsChanged = drawCalls !== undefined && drawCalls !== lastReportedDrawCalls;
+    if (bytes !== lastReportedGpuBytes || drawsChanged) {
       lastReportedGpuBytes = bytes;
-      deps.post({ type: 'gpu-stats', gpuBufferBytes: bytes });
+      if (drawCalls !== undefined) lastReportedDrawCalls = drawCalls;
+      deps.post({
+        type: 'gpu-stats',
+        gpuBufferBytes: bytes,
+        ...(drawCalls !== undefined ? { drawCalls } : {}),
+      });
     }
   }
 

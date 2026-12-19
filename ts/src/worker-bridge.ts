@@ -331,6 +331,8 @@ export interface EngineBridge {
   readonly entityMapCapacity?: number;
   /** Latest GPU entity/sort/scatter buffer allocation in Mode A's render worker. */
   readonly gpuBufferBytes?: number;
+  /** Latest forward-pass draw call count in Mode A's render worker (C10.4). */
+  readonly drawCalls?: number;
   /** Count of malformed/rejected commands observed in WASM since bridge creation. */
   readonly rejectedCommands?: number;
   /** Total dropped ring bytes on unknown-opcode resync in WASM since bridge creation. */
@@ -1227,6 +1229,7 @@ export function createFullIsolationBridge(
   let wasmHeapBytesA = 0;
   let entityMapCapacityA = 0;
   let gpuBufferBytesA = 0;
+  let drawCallsA = 0;
   let rejectedCommandsA = 0;
   let droppedCommandBytesA = 0;
   let lastSimMsA = 0;
@@ -1452,6 +1455,7 @@ export function createFullIsolationBridge(
         break;
       case "gpu-stats":
         if (typeof msg.gpuBufferBytes === "number") gpuBufferBytesA = msg.gpuBufferBytes;
+        if (typeof msg.drawCalls === "number") drawCallsA = msg.drawCalls;
         break;
       case "texture-state":
         textureMirror.applyWorkerSnapshot({
@@ -1889,6 +1893,9 @@ export function createFullIsolationBridge(
     },
     get gpuBufferBytes() {
       return gpuBufferBytesA;
+    },
+    get drawCalls() {
+      return drawCallsA;
     },
     get rejectedCommands() {
       return rejectedCommandsA;
