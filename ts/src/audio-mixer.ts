@@ -71,8 +71,9 @@ export function scheduleGainRamp(
       param.linearRampToValueAtTime(safeTarget, endTime);
     } else if (typeof param.setTargetAtTime === 'function') {
       param.setTargetAtTime(safeTarget, safeNow, Math.max(1e-4, durationSec / 3));
+    } else {
+      param.value = safeTarget;
     }
-    param.value = safeTarget;
     return;
   }
 
@@ -84,11 +85,12 @@ export function scheduleGainRamp(
       param.exponentialRampToValueAtTime(expTarget, endTime);
     } else if (typeof param.setTargetAtTime === 'function') {
       param.setTargetAtTime(safeTarget, safeNow, Math.max(1e-4, durationSec / 3));
+    } else {
+      param.value = safeTarget;
     }
     if (safeTarget === 0) {
       param.setValueAtTime?.(0, endTime);
     }
-    param.value = safeTarget;
     return;
   }
 
@@ -97,8 +99,9 @@ export function scheduleGainRamp(
   param.setValueAtTime?.(param.value, safeNow);
   if (typeof param.setTargetAtTime === 'function') {
     param.setTargetAtTime(safeTarget, safeNow, tau);
+  } else {
+    param.value = safeTarget;
   }
-  param.value = safeTarget;
 }
 
 /**

@@ -20,9 +20,9 @@ function setParamSmooth(
   if (!Number.isFinite(value)) return;
   if (Number.isFinite(rampSec) && rampSec > 0 && typeof param.setTargetAtTime === 'function') {
     param.setTargetAtTime(value, now, Math.max(1e-4, rampSec / 3));
-  } else {
-    param.setValueAtTime?.(value, now);
+    return;
   }
+  param.setValueAtTime?.(value, now);
   param.value = value;
 }
 

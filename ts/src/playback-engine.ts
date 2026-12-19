@@ -2,24 +2,37 @@ import type {
   AudioBusName,
   AudioEffect,
   CrossfadeOptions,
+  DistanceModel,
+  EntityAttachOptions,
+  EntityRef,
   FadeCurve,
   FadeOptions,
   PlaybackEndReason,
   PlaybackEndedCallback,
   PlaybackId,
   PlaybackOptions,
+  PlaybackSpatialOptions,
+  ResolvedSpatialConfig,
   SoundHandle,
   SoundPolicy,
   SpatialConfig,
   VoiceStealPolicy,
 } from './audio-types';
-import { DEFAULT_PLAYBACK_OPTIONS, DEFAULT_SPATIAL_CONFIG } from './audio-types';
+import {
+  DEFAULT_PLAYBACK_OPTIONS,
+  DEFAULT_SPATIAL_CONFIG,
+  resolveEntityRefId,
+  resolveFullSpatialConfig,
+} from './audio-types';
 import { AudioMixer, scheduleGainRamp } from './audio-mixer';
 import type { StreamVoiceSlot } from './sound-registry';
 
 const DEFAULT_MAX_VOICES = 64;
 const STREAM_MIN_RATE = 0.0625;
 const STREAM_MAX_RATE = 16;
+const SPATIAL_TAU = 0.015;
+
+export type EntityPositionResolver = (entityId: number) => readonly [number, number, number] | null;
 
 function defaultNow(): number {
   if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
@@ -43,23 +56,144 @@ function clampStreamRate(p: number): number {
   return Math.max(STREAM_MIN_RATE, Math.min(STREAM_MAX_RATE, p));
 }
 
+function toVec3(
+  pos: readonly [number, number] | readonly [number, number, number],
+): [number, number, number] {
+  return [
+    Number.isFinite(pos[0]) ? pos[0] : 0,
+    Number.isFinite(pos[1]) ? pos[1] : 0,
+    pos.length > 2 && pos[2] !== undefined && Number.isFinite(pos[2]) ? pos[2] : 0,
+  ];
+}
+
+function mapDistanceModel(model: DistanceModel): DistanceModelType {
+  if (model === 'linear') return 'linear';
+  if (model === 'exponential') return 'exponential';
+  return 'inverse';
+}
+
+function setNodeParam(
+  param: AudioParam | undefined,
+  value: number,
+  now: number,
+  immediate: boolean,
+): void {
+  if (!param) return;
+  if (immediate) {
+    param.setValueAtTime?.(value, now);
+    param.value = value;
+  } else {
+    param.setValueAtTime?.(param.value, now);
+    if (typeof param.setTargetAtTime === 'function') {
+      param.setTargetAtTime(value, now, SPATIAL_TAU);
+    } else {
+      param.value = value;
+    }
+  }
+}
+
+/**
+ * Compute Doppler pitch ratio between a moving source and listener.
+ * Approaches yield `> 1`, receding `< 1`, supersonic relative speeds are
+ * safely clamped to `[-0.5c, +0.5c]` and the output ratio to `[0.25, 4.0]`.
+ */
+export function computeDopplerRatio(
+  srcPos: readonly [number, number, number],
+  srcVel: readonly [number, number, number],
+  lstPos: readonly [number, number, number],
+  lstVel: readonly [number, number, number],
+  dopplerFactor: number,
+  speedOfSound = 343.3,
+): number {
+  if (!Number.isFinite(dopplerFactor) || dopplerFactor <= 0) return 1;
+  const c = Number.isFinite(speedOfSound) && speedOfSound > 0 ? speedOfSound : 343.3;
+  const dx = srcPos[0] - lstPos[0];
+  const dy = srcPos[1] - lstPos[1];
+  const dz = srcPos[2] - lstPos[2];
+  const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+  if (dist < 1e-6) return 1;
+
+  const invD = 1 / dist;
+  const ux = dx * invD;
+  const uy = dy * invD;
+  const uz = dz * invD;
+
+  // Radial velocities along the vector from listener to source.
+  const vL = lstVel[0] * ux + lstVel[1] * uy + lstVel[2] * uz;
+  const vS = srcVel[0] * ux + srcVel[1] * uy + srcVel[2] * uz;
+
+  const limit = 0.5 * c;
+  const dvL = Math.max(-limit, Math.min(limit, dopplerFactor * vL));
+  const dvS = Math.max(-limit, Math.min(limit, dopplerFactor * vS));
+
+  const denom = c + dvS;
+  if (Math.abs(denom) < 1e-4) return 1;
+  const ratio = (c + dvL) / denom;
+  if (!Number.isFinite(ratio)) return 1;
+  return Math.max(0.25, Math.min(4.0, ratio));
+}
+
+function computeDistanceAttenuation(
+  distance: number,
+  cfg: ResolvedSpatialConfig,
+): number {
+  const { distanceModel, refDistance, rolloff, maxDistance } = cfg;
+  if (distanceModel === 'hyperion') {
+    if (maxDistance <= 0 || distance >= maxDistance) return 0;
+    const edgeFade = Math.max(0, 1 - distance / maxDistance);
+    const rolloffAtten = rolloff > 0 ? 1 / (1 + distance / rolloff) : (distance === 0 ? 1 : 0);
+    return rolloffAtten * edgeFade;
+  }
+
+  const ref = Math.max(1e-4, refDistance);
+  if (distanceModel === 'linear') {
+    const span = Math.max(1e-4, maxDistance - ref);
+    const clampedD = Math.max(ref, Math.min(maxDistance, distance));
+    return Math.max(0, 1 - (rolloff * (clampedD - ref)) / span);
+  }
+
+  if (distanceModel === 'exponential') {
+    const d = Math.max(ref, distance);
+    return Math.pow(d / ref, -Math.max(0, rolloff));
+  }
+
+  // 'inverse'
+  const d = Math.max(ref, distance);
+  const denom = ref + rolloff * (d - ref);
+  return denom > 0 ? ref / denom : 0;
+}
+
+interface EntityAttachment {
+  readonly entityId: number;
+  readonly offsetX: number;
+  readonly offsetY: number;
+  readonly offsetZ: number;
+  readonly stopOnDestroy: boolean;
+  prevPos: [number, number, number] | null;
+}
+
 interface ActivePlaybackBase {
   readonly id: PlaybackId;
   readonly soundHandle: SoundHandle | null;
   readonly bus: AudioBusName;
   readonly gain: GainNode;
-  readonly panner: StereoPannerNode;
+  readonly stereoPanner: StereoPannerNode | null;
+  readonly panner3d: PannerNode | null;
   readonly outputNode: AudioNode;
   readonly effects: readonly AudioEffect[];
   readonly startedSeq: number;
   readonly priority: number;
+  readonly spatialOverride?: PlaybackSpatialOptions;
   baseVolume: number;
   basePitch: number;
   loop: boolean;
   loopStart: number;
   loopEnd: number;
   paused: boolean;
-  position: [number, number] | null;
+  position: [number, number, number] | null;
+  velocity: [number, number, number];
+  orientation: [number, number, number] | null;
+  attachment: EntityAttachment | null;
   endedCallbacks: PlaybackEndedCallback[];
   fadeTimer: ReturnType<typeof setTimeout> | null;
   fadeToken: number;
@@ -113,6 +247,9 @@ export class PlaybackEngine {
   private _stealPolicy: VoiceStealPolicy;
   private listenerX = 0;
   private listenerY = 0;
+  private listenerZ = 0;
+  private listenerVel: [number, number, number] = [0, 0, 0];
+  private listenerRight: [number, number, number] = [1, 0, 0];
   private spatialConfig: SpatialConfig = { ...DEFAULT_SPATIAL_CONFIG };
 
   constructor(ctx: AudioContext, spatial?: Partial<SpatialConfig>, opts?: PlaybackEngineOptions) {
@@ -152,7 +289,8 @@ export class PlaybackEngine {
   setSpatialConfig(partial: Partial<SpatialConfig>): void {
     this.spatialConfig = { ...this.spatialConfig, ...partial };
     for (const [, p] of this.playbacks) {
-      if (p.position) this.applySpatial(p);
+      this.syncPannerConfig(p);
+      if (p.position) this.applySpatial(p, false);
     }
   }
 
@@ -172,6 +310,7 @@ export class PlaybackEngine {
     buffer: AudioBuffer,
     soundHandle: SoundHandle | null,
     opts?: PlaybackOptions,
+    resolveEntityPos?: EntityPositionResolver,
   ): PlaybackId | null {
     const o = { ...DEFAULT_PLAYBACK_OPTIONS, ...opts };
     const bus: AudioBusName = o.bus && this.mixer.hasBus(o.bus) ? o.bus : 'master';
@@ -205,22 +344,25 @@ export class PlaybackEngine {
     // Create playback gain BEFORE resolving lazy bus GainNodes so createGain()
     // call index 1 remains the first playback gain (preserving unit test contracts).
     const gain = this.ctx.createGain();
-    const panner = this.ctx.createStereoPanner();
-    panner.pan.value = 0;
+    const spatialCfg = resolveFullSpatialConfig(this.spatialConfig, opts?.spatial);
+    const { stereoPanner, panner3d, node: spatialNode } = this.createSpatialNode(spatialCfg);
 
     const effects = opts?.effects ? [...opts.effects] : [];
     source.connect(gain);
-    gain.connect(panner);
-    const outputNode = this.wirePlaybackEffects(panner, effects);
+    gain.connect(spatialNode);
+    const outputNode = this.wirePlaybackEffects(spatialNode, effects);
     this.mixer.connectSourceToBus(outputNode, bus);
 
     const fadeIn = opts?.fadeIn !== undefined && Number.isFinite(opts.fadeIn) && opts.fadeIn > 0
       ? opts.fadeIn
       : 0;
     gain.gain.value = fadeIn > 0 ? 0 : volume;
-    if (fadeIn > 0) {
-      scheduleGainRamp(gain.gain, volume, fadeIn, this.ctx.currentTime, opts?.fadeCurve ?? 'smooth');
-    }
+
+    const initialPos = this.resolveInitialPosition(opts, resolveEntityPos);
+    const initialVel: [number, number, number] = opts?.velocity ? toVec3(opts.velocity) : [0, 0, 0];
+    const initialOrientation: [number, number, number] | null = opts?.orientation
+      ? [opts.orientation[0], opts.orientation[1], opts.orientation[2]]
+      : null;
 
     const playback: ActiveBufferPlayback = {
       kind: 'buffer',
@@ -230,9 +372,11 @@ export class PlaybackEngine {
       buffer,
       source,
       gain,
-      panner,
+      stereoPanner,
+      panner3d,
       outputNode,
       effects,
+      spatialOverride: opts?.spatial,
       startedSeq: this.nextSeq++,
       priority,
       baseVolume: volume,
@@ -244,12 +388,29 @@ export class PlaybackEngine {
       pausedAt: offset,
       playAnchorCtxTime: startTime,
       playAnchorOffset: offset,
-      position: null,
+      position: initialPos,
+      velocity: initialVel,
+      orientation: initialOrientation,
+      attachment: this.createInitialAttachment(opts, initialPos),
       endedCallbacks: opts?.onEnded ? [opts.onEnded] : [],
       fadeTimer: null,
       fadeToken: 0,
       terminated: false,
     };
+
+    this.syncPannerConfig(playback);
+    if (playback.orientation) {
+      this.applyOrientation(playback, playback.orientation, true);
+    }
+    if (playback.position) {
+      this.applySpatial(playback, true, fadeIn > 0);
+    }
+
+    if (fadeIn > 0) {
+      const targetGain = playback.position ? this.computeSpatialGain(playback, volume) : volume;
+      gain.gain.setValueAtTime?.(0, startTime);
+      scheduleGainRamp(gain.gain, targetGain, fadeIn, startTime, opts?.fadeCurve ?? 'smooth');
+    }
 
     source.onended = () => {
       if (playback.source !== source || playback.paused || playback.terminated) return;
@@ -275,6 +436,7 @@ export class PlaybackEngine {
     soundHandle: SoundHandle,
     onRelease: () => void,
     opts?: PlaybackOptions,
+    resolveEntityPos?: EntityPositionResolver,
   ): PlaybackId | null {
     const o = { ...DEFAULT_PLAYBACK_OPTIONS, ...opts };
     const bus: AudioBusName = o.bus && this.mixer.hasBus(o.bus) ? o.bus : 'music';
@@ -300,26 +462,29 @@ export class PlaybackEngine {
     const offset = o.offset !== undefined && Number.isFinite(o.offset) ? Math.max(0, o.offset) : 0;
 
     const gain = this.ctx.createGain();
-    const panner = this.ctx.createStereoPanner();
-    panner.pan.value = 0;
+    const spatialCfg = resolveFullSpatialConfig(this.spatialConfig, opts?.spatial);
+    const { stereoPanner, panner3d, node: spatialNode } = this.createSpatialNode(spatialCfg);
 
     const effects = opts?.effects ? [...opts.effects] : [];
     source.connect(gain);
-    gain.connect(panner);
-    const outputNode = this.wirePlaybackEffects(panner, effects);
+    gain.connect(spatialNode);
+    const outputNode = this.wirePlaybackEffects(spatialNode, effects);
     this.mixer.connectSourceToBus(outputNode, bus);
 
     const fadeIn = opts?.fadeIn !== undefined && Number.isFinite(opts.fadeIn) && opts.fadeIn > 0
       ? opts.fadeIn
       : 0;
     gain.gain.value = fadeIn > 0 ? 0 : volume;
-    if (fadeIn > 0) {
-      scheduleGainRamp(gain.gain, volume, fadeIn, this.ctx.currentTime, opts?.fadeCurve ?? 'smooth');
-    }
 
     const el = slot.element;
     el.loop = o.loop && loopStart === 0 && loopEnd === 0;
     try { el.playbackRate = pitch; } catch { /* ignore unsupported rate */ }
+
+    const initialPos = this.resolveInitialPosition(opts, resolveEntityPos);
+    const initialVel: [number, number, number] = opts?.velocity ? toVec3(opts.velocity) : [0, 0, 0];
+    const initialOrientation: [number, number, number] | null = opts?.orientation
+      ? [opts.orientation[0], opts.orientation[1], opts.orientation[2]]
+      : null;
 
     const playback: ActiveStreamPlayback = {
       kind: 'stream',
@@ -329,9 +494,11 @@ export class PlaybackEngine {
       slot,
       onRelease,
       gain,
-      panner,
+      stereoPanner,
+      panner3d,
       outputNode,
       effects,
+      spatialOverride: opts?.spatial,
       startedSeq: this.nextSeq++,
       priority,
       baseVolume: volume,
@@ -342,7 +509,10 @@ export class PlaybackEngine {
       paused: false,
       pendingSeek: null,
       blockedByAutoplay: false,
-      position: null,
+      position: initialPos,
+      velocity: initialVel,
+      orientation: initialOrientation,
+      attachment: this.createInitialAttachment(opts, initialPos),
       endedCallbacks: opts?.onEnded ? [opts.onEnded] : [],
       fadeTimer: null,
       fadeToken: 0,
@@ -351,6 +521,19 @@ export class PlaybackEngine {
       onElementTimeUpdate: () => {},
       onElementLoadedMetadata: () => {},
     };
+
+    this.syncPannerConfig(playback);
+    if (playback.orientation) {
+      this.applyOrientation(playback, playback.orientation, true);
+    }
+    if (playback.position) {
+      this.applySpatial(playback, true, fadeIn > 0);
+    }
+    if (fadeIn > 0) {
+      const targetGain = playback.position ? this.computeSpatialGain(playback, volume) : volume;
+      gain.gain.setValueAtTime?.(0, this.ctx.currentTime);
+      scheduleGainRamp(gain.gain, targetGain, fadeIn, this.ctx.currentTime, opts?.fadeCurve ?? 'smooth');
+    }
 
     playback.onElementEnded = () => {
       if (playback.terminated || playback.paused) return;
@@ -616,17 +799,12 @@ export class PlaybackEngine {
     if (!p || p.terminated) return;
     const clamped = p.kind === 'stream' ? clampStreamRate(pitch) : clampPitch(pitch);
     if (p.kind === 'buffer' && !p.paused) {
-      // Snapshot position before rate change so getPosition() stays continuous
       const curPos = this.getPosition(id);
       p.playAnchorOffset = curPos;
       p.playAnchorCtxTime = this.ctx.currentTime;
     }
     p.basePitch = clamped;
-    if (p.kind === 'buffer' && p.source) {
-      p.source.playbackRate.value = clamped;
-    } else if (p.kind === 'stream') {
-      try { p.slot.element.playbackRate = clamped; } catch { /* ignore */ }
-    }
+    this.applyEffectivePitch(p);
   }
 
   setVolume(id: PlaybackId, volume: number): void {
@@ -636,25 +814,173 @@ export class PlaybackEngine {
     const clamped = clampVolume(volume);
     p.baseVolume = clamped;
     if (p.position) {
-      this.applySpatial(p);
+      this.applySpatial(p, false);
     } else {
       p.gain.gain.value = clamped;
     }
   }
 
-  setListenerPosition(x: number, y: number): void {
-    this.listenerX = x;
-    this.listenerY = y;
+  setListenerPosition(x: number, y: number, z = 0): void {
+    this.listenerX = Number.isFinite(x) ? x : 0;
+    this.listenerY = Number.isFinite(y) ? y : 0;
+    this.listenerZ = Number.isFinite(z) ? z : 0;
+    this.syncAudioListenerPosition();
     for (const [, p] of this.playbacks) {
-      if (p.position) this.applySpatial(p);
+      if (p.position) this.applySpatial(p, false);
     }
   }
 
-  setSoundPosition(id: PlaybackId, x: number, y: number): void {
+  setListenerVelocity(vx: number, vy: number, vz = 0): void {
+    this.listenerVel = [
+      Number.isFinite(vx) ? vx : 0,
+      Number.isFinite(vy) ? vy : 0,
+      Number.isFinite(vz) ? vz : 0,
+    ];
+    for (const [, p] of this.playbacks) {
+      if (p.position) this.applyEffectivePitch(p);
+    }
+  }
+
+  setListenerOrientation(
+    fx: number,
+    fy: number,
+    fz: number,
+    ux: number,
+    uy: number,
+    uz: number,
+  ): void {
+    // right = normalize(forward x up)
+    const rx = fy * uz - fz * uy;
+    const ry = fz * ux - fx * uz;
+    const rz = fx * uy - fy * ux;
+    const len = Math.sqrt(rx * rx + ry * ry + rz * rz);
+    if (len > 1e-6) {
+      this.listenerRight = [rx / len, ry / len, rz / len];
+    }
+
+    const listener = this.ctx.listener as AudioListener & {
+      setOrientation?: (fx: number, fy: number, fz: number, ux: number, uy: number, uz: number) => void;
+    } | undefined;
+    if (listener) {
+      const now = this.ctx.currentTime;
+      if (listener.forwardX && listener.forwardY && listener.forwardZ && listener.upX && listener.upY && listener.upZ) {
+        setNodeParam(listener.forwardX, fx, now, true);
+        setNodeParam(listener.forwardY, fy, now, true);
+        setNodeParam(listener.forwardZ, fz, now, true);
+        setNodeParam(listener.upX, ux, now, true);
+        setNodeParam(listener.upY, uy, now, true);
+        setNodeParam(listener.upZ, uz, now, true);
+      } else if (typeof listener.setOrientation === 'function') {
+        listener.setOrientation(fx, fy, fz, ux, uy, uz);
+      }
+    }
+
+    for (const [, p] of this.playbacks) {
+      if (p.position) this.applySpatial(p, false);
+    }
+  }
+
+  /** Set 2D listener Z-rotation in radians, aligned to `Camera.rebuildView()`. */
+  setListenerRotation(radians: number): void {
+    const r = Number.isFinite(radians) ? radians : 0;
+    this.setListenerOrientation(0, 0, -1, -Math.sin(r), Math.cos(r), 0);
+  }
+
+  setSoundPosition(id: PlaybackId, x: number, y: number, z = 0): void {
     const p = this.playbacks.get(id);
     if (!p || p.terminated) return;
-    p.position = [x, y];
-    this.applySpatial(p);
+    p.position = [
+      Number.isFinite(x) ? x : 0,
+      Number.isFinite(y) ? y : 0,
+      Number.isFinite(z) ? z : 0,
+    ];
+    this.applySpatial(p, false);
+  }
+
+  setSoundVelocity(id: PlaybackId, vx: number, vy: number, vz = 0): void {
+    const p = this.playbacks.get(id);
+    if (!p || p.terminated) return;
+    p.velocity = [
+      Number.isFinite(vx) ? vx : 0,
+      Number.isFinite(vy) ? vy : 0,
+      Number.isFinite(vz) ? vz : 0,
+    ];
+    this.applyEffectivePitch(p);
+  }
+
+  setSoundOrientation(id: PlaybackId, x: number, y: number, z: number): void {
+    const p = this.playbacks.get(id);
+    if (!p || p.terminated) return;
+    p.orientation = [
+      Number.isFinite(x) ? x : 0,
+      Number.isFinite(y) ? y : 0,
+      Number.isFinite(z) ? z : 0,
+    ];
+    this.applyOrientation(p, p.orientation, false);
+  }
+
+  attachToEntity(id: PlaybackId, entity: EntityRef, opts?: EntityAttachOptions): void {
+    const p = this.playbacks.get(id);
+    if (!p || p.terminated) return;
+    p.attachment = {
+      entityId: resolveEntityRefId(entity),
+      offsetX: opts?.offsetX ?? 0,
+      offsetY: opts?.offsetY ?? 0,
+      offsetZ: opts?.offsetZ ?? 0,
+      stopOnDestroy: opts?.stopOnDestroy ?? true,
+      prevPos: null,
+    };
+  }
+
+  detachFromEntity(id: PlaybackId): void {
+    const p = this.playbacks.get(id);
+    if (!p) return;
+    p.attachment = null;
+  }
+
+  /** Advance attached-entity spatial tracking, Doppler velocity derivation, and stream loop checks. */
+  updateSpatial(dt: number, resolveEntityPos: EntityPositionResolver | null): void {
+    if (resolveEntityPos) {
+      const safeDt = Number.isFinite(dt) && dt > 1e-6 ? dt : 0;
+      for (const p of [...this.playbacks.values()]) {
+        const att = p.attachment;
+        if (!att || p.terminated) continue;
+        const pos = resolveEntityPos(att.entityId);
+        if (!pos) continue;
+        const wx = pos[0] + att.offsetX;
+        const wy = pos[1] + att.offsetY;
+        const wz = pos[2] + att.offsetZ;
+        if (att.prevPos && safeDt > 0) {
+          this.setSoundVelocity(
+            p.id,
+            (wx - att.prevPos[0]) / safeDt,
+            (wy - att.prevPos[1]) / safeDt,
+            (wz - att.prevPos[2]) / safeDt,
+          );
+        }
+        att.prevPos = [wx, wy, wz];
+        this.setSoundPosition(p.id, wx, wy, wz);
+      }
+    }
+    this.updateStreams();
+  }
+
+  forgetEntity(entityId: number): void {
+    for (const p of [...this.playbacks.values()]) {
+      if (p.attachment?.entityId === entityId) {
+        if (p.attachment.stopOnDestroy) {
+          this.stop(p.id);
+        } else {
+          p.attachment = null;
+        }
+      }
+    }
+  }
+
+  clearEntityAttachments(): void {
+    for (const p of this.playbacks.values()) {
+      p.attachment = null;
+    }
   }
 
   get masterVolume(): number {
@@ -704,6 +1030,132 @@ export class PlaybackEngine {
     return this.playbacks.size;
   }
 
+  private createSpatialNode(cfg: ResolvedSpatialConfig): {
+    stereoPanner: StereoPannerNode | null;
+    panner3d: PannerNode | null;
+    node: AudioNode;
+  } {
+    if ((cfg.mode === 'hrtf' || cfg.mode === 'equalpower') && typeof this.ctx.createPanner === 'function') {
+      const panner3d = this.ctx.createPanner();
+      panner3d.panningModel = cfg.mode === 'hrtf' ? 'HRTF' : 'equalpower';
+      panner3d.distanceModel = mapDistanceModel(cfg.distanceModel);
+      panner3d.refDistance = cfg.refDistance;
+      panner3d.maxDistance = cfg.maxDistance;
+      panner3d.rolloffFactor = cfg.rolloff;
+      panner3d.coneInnerAngle = cfg.coneInnerAngle;
+      panner3d.coneOuterAngle = cfg.coneOuterAngle;
+      panner3d.coneOuterGain = cfg.coneOuterGain;
+      return { stereoPanner: null, panner3d, node: panner3d };
+    }
+    const stereoPanner = this.ctx.createStereoPanner();
+    stereoPanner.pan.value = 0;
+    return { stereoPanner, panner3d: null, node: stereoPanner };
+  }
+
+  private syncPannerConfig(p: ActivePlayback): void {
+    if (!p.panner3d) return;
+    const cfg = resolveFullSpatialConfig(this.spatialConfig, p.spatialOverride);
+    p.panner3d.panningModel = cfg.mode === 'hrtf' ? 'HRTF' : 'equalpower';
+    p.panner3d.distanceModel = mapDistanceModel(cfg.distanceModel);
+    p.panner3d.refDistance = cfg.refDistance;
+    p.panner3d.maxDistance = cfg.maxDistance;
+    p.panner3d.rolloffFactor = cfg.rolloff;
+    p.panner3d.coneInnerAngle = cfg.coneInnerAngle;
+    p.panner3d.coneOuterAngle = cfg.coneOuterAngle;
+    p.panner3d.coneOuterGain = cfg.coneOuterGain;
+  }
+
+  private resolveInitialPosition(
+    opts: PlaybackOptions | undefined,
+    resolveEntityPos?: EntityPositionResolver,
+  ): [number, number, number] | null {
+    if (opts?.position) return toVec3(opts.position);
+    if (opts?.entity !== undefined && resolveEntityPos) {
+      const id = resolveEntityRefId(opts.entity);
+      const pos = resolveEntityPos(id);
+      if (pos) {
+        const off = opts.entityOffset ? toVec3(opts.entityOffset) : [0, 0, 0];
+        return [pos[0] + off[0], pos[1] + off[1], pos[2] + off[2]];
+      }
+    }
+    return null;
+  }
+
+  private createInitialAttachment(
+    opts: PlaybackOptions | undefined,
+    initialPos: [number, number, number] | null,
+  ): EntityAttachment | null {
+    if (opts?.entity === undefined) return null;
+    const off = opts.entityOffset ? toVec3(opts.entityOffset) : [0, 0, 0];
+    return {
+      entityId: resolveEntityRefId(opts.entity),
+      offsetX: off[0],
+      offsetY: off[1],
+      offsetZ: off[2],
+      stopOnDestroy: opts.stopOnEntityDestroy ?? true,
+      prevPos: initialPos ? [initialPos[0], initialPos[1], initialPos[2]] : null,
+    };
+  }
+
+  private syncAudioListenerPosition(): void {
+    const listener = this.ctx.listener as AudioListener & {
+      setPosition?: (x: number, y: number, z: number) => void;
+    } | undefined;
+    if (!listener) return;
+    const now = this.ctx.currentTime;
+    if (listener.positionX && listener.positionY && listener.positionZ) {
+      setNodeParam(listener.positionX, this.listenerX, now, true);
+      setNodeParam(listener.positionY, this.listenerY, now, true);
+      setNodeParam(listener.positionZ, this.listenerZ, now, true);
+    } else if (typeof listener.setPosition === 'function') {
+      listener.setPosition(this.listenerX, this.listenerY, this.listenerZ);
+    }
+  }
+
+  private applyOrientation(
+    p: ActivePlayback,
+    orientation: readonly [number, number, number],
+    immediate: boolean,
+  ): void {
+    if (!p.panner3d) return;
+    const p3 = p.panner3d as PannerNode & {
+      setOrientation?: (x: number, y: number, z: number) => void;
+    };
+    const now = this.ctx.currentTime;
+    if (p3.orientationX && p3.orientationY && p3.orientationZ) {
+      setNodeParam(p3.orientationX, orientation[0], now, immediate);
+      setNodeParam(p3.orientationY, orientation[1], now, immediate);
+      setNodeParam(p3.orientationZ, orientation[2], now, immediate);
+    } else if (typeof p3.setOrientation === 'function') {
+      p3.setOrientation(orientation[0], orientation[1], orientation[2]);
+    }
+  }
+
+  private applyEffectivePitch(p: ActivePlayback): void {
+    let ratio = 1;
+    if (p.position) {
+      const cfg = resolveFullSpatialConfig(this.spatialConfig, p.spatialOverride);
+      if (cfg.dopplerFactor > 0) {
+        ratio = computeDopplerRatio(
+          p.position,
+          p.velocity,
+          [this.listenerX, this.listenerY, this.listenerZ],
+          this.listenerVel,
+          cfg.dopplerFactor,
+          cfg.speedOfSound,
+        );
+      }
+    }
+    const effective = p.kind === 'stream'
+      ? clampStreamRate(p.basePitch * ratio)
+      : clampPitch(p.basePitch * ratio);
+    if (p.kind === 'buffer' && p.source) {
+      p.source.playbackRate.value = effective;
+    } else if (p.kind === 'stream') {
+      try { p.slot.element.playbackRate = effective; } catch { /* ignore */ }
+    }
+  }
+
   private startBufferSourceAt(p: ActiveBufferPlayback, offset: number, when: number): void {
     const src = this.ctx.createBufferSource();
     src.buffer = p.buffer;
@@ -716,6 +1168,7 @@ export class PlaybackEngine {
     p.source = src;
     p.playAnchorCtxTime = when;
     p.playAnchorOffset = offset;
+    this.applyEffectivePitch(p);
     src.onended = () => {
       if (p.source !== src || p.paused || p.terminated) return;
       this.cleanup(p.id, 'ended');
@@ -856,32 +1309,48 @@ export class PlaybackEngine {
 
   private computeSpatialGain(p: ActivePlayback, baseVolume: number): number {
     if (!p.position) return baseVolume;
-    const [sx, sy] = p.position;
-    const dx = sx - this.listenerX;
-    const dy = sy - this.listenerY;
-    const distance = Math.sqrt(dx * dx + dy * dy);
-    const { rolloff, maxDistance } = this.spatialConfig;
-    if (maxDistance <= 0 || distance >= maxDistance) return 0;
-    const edgeFade = Math.max(0, 1 - distance / maxDistance);
-    const rolloffAtten = rolloff > 0 ? 1 / (1 + distance / rolloff) : (distance === 0 ? 1 : 0);
-    return baseVolume * rolloffAtten * edgeFade;
+    const cfg = resolveFullSpatialConfig(this.spatialConfig, p.spatialOverride);
+    const dx = p.position[0] - this.listenerX;
+    const dy = p.position[1] - this.listenerY;
+    const dz = p.position[2] - this.listenerZ;
+    const distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    return baseVolume * computeDistanceAttenuation(distance, cfg);
   }
 
-  private applySpatial(p: ActivePlayback): void {
+  private applySpatial(p: ActivePlayback, immediate: boolean, skipGain = false): void {
     if (!p.position) return;
-    const [sx] = p.position;
-    const dx = sx - this.listenerX;
     const now = this.ctx.currentTime;
-    const TAU = 0.015; // 15ms time constant for smooth transitions
+    const cfg = resolveFullSpatialConfig(this.spatialConfig, p.spatialOverride);
 
-    const { panSpread } = this.spatialConfig;
-    const newPan = panSpread > 0 ? Math.max(-1, Math.min(1, dx / panSpread)) : 0;
-    p.panner.pan.setValueAtTime(p.panner.pan.value, now);
-    p.panner.pan.setTargetAtTime(newPan, now, TAU);
+    if (p.panner3d) {
+      const p3 = p.panner3d as PannerNode & {
+        setPosition?: (x: number, y: number, z: number) => void;
+      };
+      if (p3.positionX && p3.positionY && p3.positionZ) {
+        setNodeParam(p3.positionX, p.position[0], now, immediate);
+        setNodeParam(p3.positionY, p.position[1], now, immediate);
+        setNodeParam(p3.positionZ, p.position[2], now, immediate);
+      } else if (typeof p3.setPosition === 'function') {
+        p3.setPosition(p.position[0], p.position[1], p.position[2]);
+      }
+      if (!skipGain) {
+        setNodeParam(p.gain.gain, p.baseVolume, now, immediate);
+      }
+    } else if (p.stereoPanner) {
+      const dx = p.position[0] - this.listenerX;
+      const dy = p.position[1] - this.listenerY;
+      const dz = p.position[2] - this.listenerZ;
+      const localX = dx * this.listenerRight[0] + dy * this.listenerRight[1] + dz * this.listenerRight[2];
+      const newPan = cfg.panSpread > 0 ? Math.max(-1, Math.min(1, localX / cfg.panSpread)) : 0;
+      setNodeParam(p.stereoPanner.pan, newPan, now, immediate);
 
-    const newGain = this.computeSpatialGain(p, p.baseVolume);
-    p.gain.gain.setValueAtTime(p.gain.gain.value, now);
-    p.gain.gain.setTargetAtTime(newGain, now, TAU);
+      if (!skipGain) {
+        const newGain = this.computeSpatialGain(p, p.baseVolume);
+        setNodeParam(p.gain.gain, newGain, now, immediate);
+      }
+    }
+
+    this.applyEffectivePitch(p);
   }
 
   private cancelPlaybackFade(p: ActivePlayback): void {
@@ -915,7 +1384,8 @@ export class PlaybackEngine {
       p.onRelease();
     }
     try { p.gain.disconnect(); } catch { /* ignore */ }
-    try { p.panner.disconnect(); } catch { /* ignore */ }
+    try { p.stereoPanner?.disconnect(); } catch { /* ignore */ }
+    try { p.panner3d?.disconnect(); } catch { /* ignore */ }
     for (const fx of p.effects) {
       try { fx.output.disconnect(); } catch { /* ignore */ }
     }

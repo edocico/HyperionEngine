@@ -361,9 +361,9 @@ export class HyperionWorkletEffect implements AudioEffect {
       if (!param) return;
       if (rampSec > 0 && typeof param.setTargetAtTime === 'function') {
         param.setTargetAtTime(val, now, Math.max(1e-4, rampSec / 3));
-      } else {
-        param.setValueAtTime?.(val, now);
+        return;
       }
+      param.setValueAtTime?.(val, now);
       param.value = val;
     };
     setOne('drive', params.drive);
