@@ -103,7 +103,7 @@ export async function runC9Checks(_engine: Hyperion, reporter: TestReporter): Pr
       const diag = tmp.crossOriginDiagnostics;
       const diagOk = typeof diag.recommendedTransport === 'string'
         && Array.isArray(diag.recommendedHeaders)
-        && diag.recommendedHeaders.length > 0
+        && (diag.isolated ? diag.recommendedHeaders.length === 0 : diag.recommendedHeaders.length > 0)
         && typeof diag.message === 'string'
         && diag.message.length > 0;
       const modeOk = tmp.mode === 'B' && tmp.transport === 'transferable';
