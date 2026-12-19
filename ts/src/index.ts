@@ -312,7 +312,7 @@ export { MeshManager, MESH2D_VERTEX_STRIDE_FLOATS, MESH2D_VERTEX_STRIDE_BYTES } 
 
 // Profiler
 export { ProfilerOverlay } from './profiler';
-export type { ProfilerConfig } from './profiler';
+export type { ProfilerConfig, ProfilerExtraStats } from './profiler';
 
 // Rendering passes
 export type { RenderPass, FrameState } from './render/render-pass';
@@ -363,20 +363,28 @@ export { fpsCounterPlugin } from './plugins/fps-counter';
 export { boundsVisualizerPlugin } from './debug/bounds-visualizer';
 export { physicsDebugPlugin } from './debug/physics-debug';
 export type { PhysicsDebugOptions } from './debug/physics-debug';
+export { ecsInspectorPlugin, parseTLV, COMPONENT_NAMES } from './debug/ecs-inspector';
+export type { EcsInspectorOptions, ParsedComponent } from './debug/ecs-inspector';
 export { DebugLinePass, LineBatchPass } from './render/passes/debug-line-pass';
 export type { BoundsVisualizerOptions } from './debug/bounds-visualizer';
 
-// Replay / Time-Travel (Phase 10c)
-export { CommandTapeRecorder, deserializeCommandTape } from './replay/command-tape';
+// Replay / Time-Travel (Phase 10c + C10.1)
+export {
+  CommandTapeRecorder,
+  deserializeCommandTape,
+  serializeCommandTapeJson,
+  serializeCommandTapeBinary,
+  deserializeCommandTapeBinary,
+} from './replay/command-tape';
 export type { CommandTape, TapeEntry, CommandTapeRecorderConfig } from './replay/command-tape';
-export { ReplayPlayer, checkTapeCompatibility } from './replay/replay-player';
+export { ReplayPlayer, checkTapeCompatibility, serializeTapeBatch } from './replay/replay-player';
 export type { ReplayCallbacks, TapeMismatch, ReplayPlayerOptions } from './replay/replay-player';
 export { SnapshotManager } from './replay/snapshot-manager';
 export type { SnapshotEntry, SnapshotManagerConfig } from './replay/snapshot-manager';
 
-// HMR State Preservation (Phase 10c)
+// HMR State Preservation (Phase 10c + C10.4)
 export { createHotSystem } from './hmr/hot-system';
-export type { HotSystemConfig } from './hmr/hot-system';
+export type { HotSystemConfig, HotSystemHandle, HotSystemEngineTarget, ViteHotModule } from './hmr/hot-system';
 
 // Physics API (Phase 15c + C6.2)
 export { PhysicsAPI } from './physics-api';

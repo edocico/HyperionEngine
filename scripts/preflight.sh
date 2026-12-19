@@ -83,15 +83,16 @@ if [ "$FULL" = 1 ]; then
   run "WASM — gate dimensione fisica <400KiB" "cd ts && npm run check:wasm-size:physics"
   run "WASM — build audio (release)"        "cd ts && npm run build:wasm:audio:release"
   run "WASM — gate dimensione audio <30KiB" "cd ts && npm run check:wasm-size:audio"
-  run "WASM — gate export core vs lite vs physics vs audio"  "cd ts && npm run check:wasm-exports"
+  run "WASM — build dev-tools (release)"    "cd ts && npm run build:wasm:dev"
+  run "WASM — gate export core vs core-dev vs lite vs physics vs audio"  "cd ts && npm run check:wasm-exports"
 fi
 
 # ── TypeScript ─────────────────────────────────────────────────
 run "TypeScript — type check"       "cd ts && npx tsc --noEmit"
 if [ "$FULL" = 1 ]; then
   run "TypeScript — vitest (L2 obbligatorio)" "cd ts && HYPERION_REQUIRE_REAL_WASM=1 npm test"
-  run "TypeScript — bundle vite build + quattro .wasm in dist (zero bindgen glue)" \
-      "cd ts && npm run build && node -e \"const fs=require('fs');const files=fs.readdirSync('dist/assets');const w=files.filter(f=>f.endsWith('.wasm'));const glue=files.filter(f=>f.startsWith('wasm-glue-')&&f.endsWith('.js'));const coreSz=fs.statSync('wasm/hyperion_core.wasm').size;const liteSz=fs.statSync('wasm-physics/lite/hyperion_core.wasm').size;const physSz=fs.statSync('wasm-physics/hyperion_core.wasm').size;const audioSz=fs.statSync('wasm-audio/hyperion_audio.wasm').size;const sizes=new Set(w.map(f=>fs.statSync('dist/assets/'+f).size));console.log('dist .wasm:',w);if(glue.length>0){console.error('Unexpected wasm-bindgen glue chunks:',glue);process.exit(1)}if(!sizes.has(coreSz)||!sizes.has(liteSz)||!sizes.has(physSz)||!sizes.has(audioSz)){console.error('Expected core ('+coreSz+'), lite ('+liteSz+'), physics ('+physSz+'), and audio ('+audioSz+') wasm assets in ts/dist/assets');process.exit(1)}\""
+  run "TypeScript — bundle vite build + cinque .wasm in dist (zero bindgen glue)" \
+      "cd ts && npm run build && node -e \"const fs=require('fs');const files=fs.readdirSync('dist/assets');const w=files.filter(f=>f.endsWith('.wasm'));const glue=files.filter(f=>f.startsWith('wasm-glue-')&&f.endsWith('.js'));const coreSz=fs.statSync('wasm/hyperion_core.wasm').size;const devSz=fs.statSync('wasm-dev/hyperion_core.wasm').size;const liteSz=fs.statSync('wasm-physics/lite/hyperion_core.wasm').size;const physSz=fs.statSync('wasm-physics/hyperion_core.wasm').size;const audioSz=fs.statSync('wasm-audio/hyperion_audio.wasm').size;const sizes=new Set(w.map(f=>fs.statSync('dist/assets/'+f).size));console.log('dist .wasm:',w);if(glue.length>0){console.error('Unexpected wasm-bindgen glue chunks:',glue);process.exit(1)}if(!sizes.has(coreSz)||!sizes.has(devSz)||!sizes.has(liteSz)||!sizes.has(physSz)||!sizes.has(audioSz)){console.error('Expected core ('+coreSz+'), core-dev ('+devSz+'), lite ('+liteSz+'), physics ('+physSz+'), and audio ('+audioSz+') wasm assets in ts/dist/assets');process.exit(1)}\""
   run "Packaging — library ESM + .d.ts + consumer smoke test" \
       "cd ts && npm run build:lib && npm run test:pack-smoke"
 else

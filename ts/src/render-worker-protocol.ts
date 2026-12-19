@@ -246,7 +246,7 @@ export type RenderWorkerOutMessage =
       readonly stateSeq?: number;
       readonly ackSeq?: number;
     }
-  | { readonly type: 'gpu-stats'; readonly gpuBufferBytes: number }
+  | { readonly type: 'gpu-stats'; readonly gpuBufferBytes: number; readonly drawCalls?: number }
   | {
       readonly type: 'texture-state';
       readonly compressedFormat: GPUTextureFormat | null;

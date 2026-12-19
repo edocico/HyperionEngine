@@ -171,6 +171,11 @@ export class ForwardPass implements RenderPass {
   private transparentArgsBuffer: GPUBuffer | null = null;
   private device: GPUDevice | null = null;
   private depthWidth = 0;
+  private _lastDrawCalls = 0;
+
+  get lastDrawCalls(): number {
+    return this._lastDrawCalls;
+  }
   private depthHeight = 0;
   private bindGroupLayout2: GPUBindGroupLayout | null = null;
   private bindGroup2: GPUBindGroup | null = null;
@@ -895,6 +900,7 @@ export class ForwardPass implements RenderPass {
   }
 
   execute(encoder: GPUCommandEncoder, frame: FrameState, resources: ResourcePool): void {
+    this._lastDrawCalls = 0;
     if (this.device && this.tierBinding) this.bindGroup1 = this.tierBinding.current(this.device, resources);
     const bindGroup2 = this.lightBindGroup(resources);
     if (frame.transparentCount !== 0 && this.device && this.bindGroupLayout0) {
@@ -1044,6 +1050,7 @@ export class ForwardPass implements RenderPass {
         }
         if (typeof renderPass.drawIndexed === 'function') {
           renderPass.drawIndexed(mesh ? mesh.indexCount : 6, run.count, 0, 0, run.firstInstance);
+        this._lastDrawCalls += 1;
         }
       }
     };
@@ -1083,6 +1090,7 @@ export class ForwardPass implements RenderPass {
             for (let bucket = 0; bucket < BUCKETS_PER_TYPE; bucket++) {
               const argSlot = primType * BUCKETS_PER_TYPE + bucket;
               renderPass.drawIndexedIndirect(this.indirectBuffer, argSlot * 20);
+        this._lastDrawCalls += 1;
             }
           }
         }
@@ -1097,6 +1105,7 @@ export class ForwardPass implements RenderPass {
             renderPass.setBindGroup(2, bindGroup2);
             renderPass.setBindGroup(3, this.defaultBindGroup3);
             renderPass.drawIndexedIndirect(this.transparentArgsBuffer, H_DRAW * 4);
+      this._lastDrawCalls += 1;
           }
         }
       }
@@ -1123,6 +1132,7 @@ export class ForwardPass implements RenderPass {
       for (let bucket = 0; bucket < BUCKETS_PER_TYPE; bucket++) {
         const argSlot = primType * BUCKETS_PER_TYPE + bucket;
         renderPass.drawIndexedIndirect(this.indirectBuffer, argSlot * 20);
+        this._lastDrawCalls += 1;
       }
     }
 
@@ -1140,6 +1150,7 @@ export class ForwardPass implements RenderPass {
       renderPass.setBindGroup(2, bindGroup2);
       renderPass.setBindGroup(3, this.defaultBindGroup3);
       renderPass.drawIndexedIndirect(this.transparentArgsBuffer, H_DRAW * 4);
+      this._lastDrawCalls += 1;
     }
 
     renderPass.end();
@@ -1253,6 +1264,7 @@ export class ForwardPass implements RenderPass {
       }
       if (typeof renderPass.drawIndexed === 'function') {
         renderPass.drawIndexed(mesh ? mesh.indexCount : 6, run.count, 0, 0, run.firstInstance);
+        this._lastDrawCalls += 1;
       }
     }
     renderPass.end();

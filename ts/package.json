@@ -21,6 +21,7 @@
       "import": "./dist-lib/asset-pipeline.js"
     },
     "./wasm": "./dist-lib/wasm/core.wasm",
+    "./wasm-dev": "./dist-lib/wasm/core-dev.wasm",
     "./wasm-physics": "./dist-lib/wasm/physics.wasm",
     "./wasm-physics-lite": "./dist-lib/wasm/physics-lite.wasm",
     "./wasm-audio": "./dist-lib/wasm/audio.wasm"
@@ -32,6 +33,7 @@
     "build:lib": "node ../scripts/build-lib.mjs && npm run build:types",
     "test:pack-smoke": "node ../scripts/smoke-package.mjs",
     "build:wasm": "node ../scripts/build-wasm.mjs --out-dir ts/wasm --profile release",
+    "build:wasm:dev": "node ../scripts/build-wasm.mjs --out-dir ts/wasm-dev --profile release --features dev-tools",
     "build:wasm:opt": "command -v wasm-opt >/dev/null 2>&1 || { echo 'ERROR: wasm-opt not found on PATH. Install binaryen (macOS: brew install binaryen).' >&2; exit 1; }; test -f wasm/hyperion_core.wasm || { echo 'ERROR: wasm/hyperion_core.wasm not found. Run build:wasm first.' >&2; exit 1; }; wasm-opt -O3 --strip-debug --enable-simd wasm/hyperion_core.wasm -o wasm/hyperion_core.wasm",
     "build:wasm:release": "node ../scripts/build-wasm.mjs --out-dir ts/wasm --profile release --opt",
     "build:wasm:physics": "node ../scripts/build-wasm.mjs --out-dir ts/wasm-physics --profile release --features physics-2d",

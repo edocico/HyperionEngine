@@ -416,6 +416,8 @@ export interface Renderer {
   readonly gpuBufferBytes?: number;
   /** Current total GPU texture bytes allocated across tiers and standalone/dynamic slots. */
   readonly gpuTextureBytes?: number;
+  /** Number of draw calls issued during the most recent forward pass (C10.4). */
+  readonly lastDrawCalls?: number;
 
   destroy(): void;
 }
@@ -1611,6 +1613,7 @@ export async function createRenderer(
         + (transparentSortPass?.gpuBufferBytes ?? 0);
     },
     get gpuTextureBytes() { return textureManager.getGpuTextureBytes(); },
+    get lastDrawCalls() { return forwardPass?.lastDrawCalls ?? 0; },
 
     get gpuProfilingSupported() { return timestampSupported; },
 

@@ -14,7 +14,7 @@ export {
   type PhysicsExportSpec,
 };
 
-export type WasmBuild = 'core' | 'physics' | 'physics-lite';
+export type WasmBuild = 'core' | 'core-dev' | 'physics' | 'physics-lite';
 
 export type PhysicsBackendKind = 'none' | 'lite' | '2d';
 
@@ -56,7 +56,9 @@ export class WasmBuildError extends Error {
   constructor(options: WasmBuildErrorOptions) {
     const action = options.reason === 'load'
       ? `Failed to load WASM build '${options.build}' (${options.specifier})`
-      : `WASM build '${options.build}' is missing required physics-2d exports (${options.specifier})`;
+      : options.build === 'core-dev'
+        ? `WASM build '${options.build}' is missing required dev-tools exports (${options.specifier})`
+        : `WASM build '${options.build}' is missing required physics-2d exports (${options.specifier})`;
     super(`${action}. Rebuild with: npm --prefix ts run ${options.npmScript}`, { cause: options.cause });
     this.name = 'WasmBuildError';
     this.build = options.build;
@@ -97,6 +99,7 @@ export type WasmInstantiator = (url: URL) => Promise<InitializedWasm>;
 
 export const BUILD_META: Record<WasmBuild, { specifier: string; npmScript: string }> = {
   core: { specifier: '../wasm/hyperion_core.wasm', npmScript: 'build:wasm' },
+  'core-dev': { specifier: '../wasm-dev/hyperion_core.wasm', npmScript: 'build:wasm:dev' },
   physics: { specifier: '../wasm-physics/hyperion_core.wasm', npmScript: 'build:wasm:physics' },
   'physics-lite': {
     specifier: '../wasm-physics/lite/hyperion_core.wasm',
@@ -106,6 +109,7 @@ export const BUILD_META: Record<WasmBuild, { specifier: string; npmScript: strin
 
 const DEFAULT_IMPORTERS: WasmAssetImporters = {
   core: () => import('./wasm-asset-core'),
+  'core-dev': () => import('./wasm-asset-core-dev'),
   physics: () => import('./wasm-asset-physics'),
   'physics-lite': () => import('./wasm-asset-physics-lite'),
 };
@@ -437,6 +441,32 @@ function attachConvenienceHelpers(
         new Uint8Array(memory.buffer, ptr, len).set(data);
       }
       return snapRestore(len) !== 0;
+    };
+  }
+
+  if (
+    typeof wrapped.engine_debug_get_components === 'function' &&
+    typeof wrapped.engine_cmd_scratch_ptr === 'function' &&
+    typeof wrapped.engine_cmd_scratch_cap === 'function' &&
+    typeof wrapped.engine_cmd_scratch_reserve === 'function'
+  ) {
+    const getComponents = wrapped.engine_debug_get_components as (
+      entityId: number,
+      outPtr: number,
+      outLen: number,
+    ) => number;
+    const scratchPtr = wrapped.engine_cmd_scratch_ptr as () => number;
+    const scratchCap = wrapped.engine_cmd_scratch_cap as () => number;
+    const scratchReserve = wrapped.engine_cmd_scratch_reserve as (minBytes: number) => number;
+
+    wrapped.debugGetComponents = (entityId: number, minBytes = 4096): Uint8Array => {
+      const needed = Math.max(256, minBytes >>> 0);
+      const cap = scratchCap() >>> 0;
+      const ptr = (needed > cap ? scratchReserve(needed) : scratchPtr()) >>> 0;
+      const outCap = Math.max(cap, needed);
+      const written = getComponents(entityId >>> 0, ptr, outCap) >>> 0;
+      if (written === 0) return new Uint8Array(0);
+      return new Uint8Array(memory.buffer, ptr, written).slice();
     };
   }
 }

@@ -336,6 +336,7 @@ describe('instantiateWasmUrl and loadEngineGlue (step 8b, P3, P5b, P9)', () => {
       'core',
       {
         core: async () => ({ wasmUrl: coreUrl }),
+        'core-dev': async () => ({ wasmUrl: new URL('file:///tmp/core-dev.wasm') }),
         physics: async () => ({ wasmUrl: physicsUrl }),
         'physics-lite': async () => ({ wasmUrl: new URL('file:///tmp/physics-lite.wasm') }),
       },
@@ -352,6 +353,7 @@ describe('instantiateWasmUrl and loadEngineGlue (step 8b, P3, P5b, P9)', () => {
         'physics',
         {
           core: async () => ({ wasmUrl: new URL('file:///tmp/core.wasm') }),
+          'core-dev': async () => ({ wasmUrl: new URL('file:///tmp/core-dev.wasm') }),
           physics: async () => { throw boom; },
           'physics-lite': async () => ({ wasmUrl: new URL('file:///tmp/physics-lite.wasm') }),
         },
@@ -370,6 +372,7 @@ describe('instantiateWasmUrl and loadEngineGlue (step 8b, P3, P5b, P9)', () => {
         'core',
         {
           core: async () => ({ wasmUrl: new URL('file:///tmp/core.wasm') }),
+          'core-dev': async () => ({ wasmUrl: new URL('file:///tmp/core-dev.wasm') }),
           physics: async () => ({ wasmUrl: new URL('file:///tmp/physics.wasm') }),
           'physics-lite': async () => ({ wasmUrl: new URL('file:///tmp/physics-lite.wasm') }),
         },
@@ -392,7 +395,7 @@ describe('WASM import isolation and worker bundler format (step 8b, P5b, P8, P9)
     expect(existsSync(join(srcRoot, 'wasm-glue-physics.ts'))).toBe(false);
 
     const legacyRe = /hyperion_core\.js|hyperion_core_bg\.wasm/;
-    const wasmAssetRe = /(?:from\s+|import\s+|import\s*\([^)]*|new\s+URL\s*\(\s*)['"](?:\.\.\/)+wasm(?:-physics(?:\/lite)?)?\/hyperion_core\.wasm['"]/;
+    const wasmAssetRe = /(?:from\s+|import\s+|import\s*\([^)]*|new\s+URL\s*\(\s*)['"](?:\.\.\/)+wasm(?:-dev|-physics(?:\/lite)?)?\/hyperion_core\.wasm['"]/;
     const legacyOffenders: string[] = [];
     const assetRefs: string[] = [];
 
@@ -417,6 +420,7 @@ describe('WASM import isolation and worker bundler format (step 8b, P5b, P8, P9)
     expect(legacyOffenders).toEqual([]);
     expect(assetRefs.sort()).toEqual([
       'real-wasm.fixture.ts',
+      'wasm-asset-core-dev.ts',
       'wasm-asset-core.ts',
       'wasm-asset-physics-lite.ts',
       'wasm-asset-physics.ts',

@@ -72,8 +72,18 @@ import type { ProfilerConfig } from './profiler';
 import { DEFAULT_PARTICLE_CONFIG } from './particle-types';
 import type { ParticleEmitterConfig, ParticleHandle } from './particle-types';
 import { PrefabRegistry } from './prefab/registry';
-import { CommandTapeRecorder } from './replay/command-tape';
+import {
+  CommandTapeRecorder,
+  deserializeCommandTape,
+  deserializeCommandTapeBinary,
+  serializeCommandTapeBinary,
+  serializeCommandTapeJson,
+} from './replay/command-tape';
 import type { CommandTape } from './replay/command-tape';
+import { ReplayPlayer } from './replay/replay-player';
+import type { ReplayPlayerOptions } from './replay/replay-player';
+import { SnapshotManager } from './replay/snapshot-manager';
+import { parseTLV, type ParsedComponent } from './debug/tlv-parser';
 import { PhysicsAPI } from './physics-api';
 import { LightingAPI } from './lighting-api';
 import { TIER_SIZES } from './texture-manager';
@@ -169,6 +179,10 @@ export class Hyperion implements Disposable {
   private profiler: ProfilerOverlay | null = null;
   private profilerHook: ((dt: number) => void) | null = null;
   private recorder: CommandTapeRecorder | null = null;
+  private recordingTick = 0;
+  private replayPlayer: ReplayPlayer | null = null;
+  private replaySnapshots: SnapshotManager | null = null;
+  private lastRecordedTape: CommandTape | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private viewportWidth = 0;
   private viewportHeight = 0;
@@ -277,7 +291,11 @@ export class Hyperion implements Disposable {
     this.physicsApi._initProducer(bridge.commandBuffer);
     const hasPhysics = Boolean(bridge.wasmFeatures?.physics2d);
     const loadedBuild: WasmBuild =
-      config.physics === '2d' ? 'physics' : config.physics === 'lite' ? 'physics-lite' : 'core';
+      config.physics === '2d'
+        ? 'physics'
+        : config.physics === 'lite'
+          ? 'physics-lite'
+          : (config.devToolsWasm ? 'core-dev' : 'core');
     const warnAbsentPhysics = (): void => {
       if (this.warnedAbsentPhysics) return;
       this.warnedAbsentPhysics = true;
@@ -485,7 +503,11 @@ export class Hyperion implements Disposable {
     }
 
     const build: WasmBuild =
-      config.physics === '2d' ? 'physics' : config.physics === 'lite' ? 'physics-lite' : 'core';
+      config.physics === '2d'
+        ? 'physics'
+        : config.physics === 'lite'
+          ? 'physics-lite'
+          : (config.devToolsWasm ? 'core-dev' : 'core');
     let engineRef: Hyperion | null = null;
     const bridgeOptions: BridgeOptions = {
       build,
@@ -757,19 +779,68 @@ export class Hyperion implements Disposable {
       get isRecording(): boolean {
         return self.recorder !== null;
       },
-      startRecording(config?: { maxEntries?: number }): void {
+      startRecording(config?: {
+        maxEntries?: number;
+        captureInitialSnapshot?: boolean;
+        snapshotIntervalTicks?: number;
+      }): void {
         if (self.recorder) return;
         const features = self.wasmFeatures;
-        self.recorder = new CommandTapeRecorder({
-          ...config,
+        const startTick = self.bridge.latestRenderState?.tickCount ?? 0;
+        self.recordingTick = startTick;
+        const recorder = new CommandTapeRecorder({
+          maxEntries: config?.maxEntries,
           tickRate: FIXED_TIMESTEP,
+          startTick,
           wasmFeatures: features,
           ...(features.physics2d ? { physicsConfig: self.config.physicsConfig } : {}),
         });
+        self.recorder = recorder;
         self.bridge.commandBuffer.setRecordingTap((type, entityId, payload, flags) => {
-          const tick = self.bridge.latestRenderState?.tickCount ?? 0;
-          self.recorder?.record({
-            tick,
+          recorder.record({
+            tick: self.recordingTick,
+            timestamp: performance.now(),
+            type,
+            entityId,
+            payload: new Uint8Array(payload),
+            ...(flags ? { flags } : {}),
+          });
+        });
+        if (config?.captureInitialSnapshot !== false && self.entityCount > 0 && self.bridge.snapshotCreate) {
+          void self.bridge.snapshotCreate().then((snap) => {
+            if (snap && self.recorder === recorder) {
+              recorder.setInitialSnapshot(snap.wasmBytes, startTick);
+            }
+          }).catch(() => {});
+        }
+      },
+      async startRecordingAsync(config?: {
+        maxEntries?: number;
+        captureInitialSnapshot?: boolean;
+        snapshotIntervalTicks?: number;
+      }): Promise<void> {
+        if (self.recorder) return;
+        const features = self.wasmFeatures;
+        const startTick = self.bridge.latestRenderState?.tickCount ?? 0;
+        self.recordingTick = startTick;
+        let initialSnapshot: Uint8Array | undefined;
+        if (config?.captureInitialSnapshot !== false && self.entityCount > 0 && self.bridge.snapshotCreate) {
+          const snap = await self.bridge.snapshotCreate();
+          if (snap) initialSnapshot = snap.wasmBytes;
+        }
+        if (self.recorder) return;
+        const recorder = new CommandTapeRecorder({
+          maxEntries: config?.maxEntries,
+          tickRate: FIXED_TIMESTEP,
+          startTick,
+          ...(initialSnapshot ? { initialSnapshot } : {}),
+          wasmFeatures: features,
+          ...(features.physics2d ? { physicsConfig: self.config.physicsConfig } : {}),
+        });
+        self.recorder = recorder;
+        self.bridge.commandBuffer.setRecordingTap((type, entityId, payload, flags) => {
+          recorder.record({
+            tick: self.recordingTick,
             timestamp: performance.now(),
             type,
             entityId,
@@ -782,8 +853,125 @@ export class Hyperion implements Disposable {
         if (!self.recorder) return null;
         const tape = self.recorder.stop();
         self.recorder = null;
+        self.lastRecordedTape = tape;
         self.bridge.commandBuffer.setRecordingTap(null);
         return tape;
+      },
+      loadTape(
+        tape: CommandTape,
+        opts?: ReplayPlayerOptions & { snapshotIntervalTicks?: number; maxSnapshots?: number },
+      ): void {
+        self.replaySnapshots = new SnapshotManager({
+          intervalTicks: opts?.snapshotIntervalTicks ?? 30,
+          maxSnapshots: opts?.maxSnapshots ?? 32,
+          snapshotCreateAsync: self.bridge.snapshotCreate
+            ? async () => {
+                const snap = await self.bridge.snapshotCreate!();
+                return snap ? snap.wasmBytes : new Uint8Array(0);
+              }
+            : undefined,
+        });
+        let pendingBatch: Uint8Array | null = null;
+        self.replayPlayer = new ReplayPlayer(
+          tape,
+          {
+            reset: async () => {
+              pendingBatch = null;
+              if (self.bridge.reset) {
+                await self.bridge.reset();
+                self.syncAfterReplay(self.bridge.latestRenderState?.entityIds ?? []);
+              }
+            },
+            restoreSnapshot: async (data) => {
+              pendingBatch = null;
+              if (!self.bridge.snapshotRestore) {
+                throw new Error('Active bridge does not support snapshotRestore()');
+              }
+              const res = await self.bridge.snapshotRestore(data);
+              if (!res.ok) {
+                throw new Error('Failed to restore replay snapshot');
+              }
+              self.syncAfterReplay(res.entityIds);
+            },
+            pushCommands: (data) => {
+              pendingBatch = data;
+            },
+            update: async (dt) => {
+              if (self.bridge.replayCommands) {
+                const batch = pendingBatch ?? new Uint8Array(0);
+                pendingBatch = null;
+                const res = await self.bridge.replayCommands(batch, 1);
+                self.syncAfterReplay(res.entityIds);
+              } else {
+                pendingBatch = null;
+                self.bridge.tick(dt);
+                self.syncAfterReplay(self.bridge.latestRenderState?.entityIds ?? []);
+              }
+            },
+          },
+          {
+            wasmFeatures: opts?.wasmFeatures ?? self.wasmFeatures,
+            physicsConfig: opts?.physicsConfig ?? self.config.physicsConfig,
+            ...(opts?.onMismatch ? { onMismatch: opts.onMismatch } : {}),
+          },
+        );
+      },
+      exportTapeJson(tape?: CommandTape): string {
+        const target = tape ?? self.lastRecordedTape;
+        if (!target) throw new Error('No CommandTape available to export');
+        return serializeCommandTapeJson(target);
+      },
+      exportTapeBinary(tape?: CommandTape): Uint8Array {
+        const target = tape ?? self.lastRecordedTape;
+        if (!target) throw new Error('No CommandTape available to export');
+        return serializeCommandTapeBinary(target);
+      },
+      importTape(raw: string | Uint8Array): CommandTape {
+        return typeof raw === 'string'
+          ? deserializeCommandTape(raw)
+          : deserializeCommandTapeBinary(raw);
+      },
+      async seek(tick: number): Promise<number> {
+        if (!self.replayPlayer) throw new Error('No CommandTape loaded. Call debug.loadTape() first.');
+        const current = await self.replayPlayer.seek(tick, self.replaySnapshots ?? undefined);
+        self.recordingTick = self.bridge.latestRenderState?.tickCount ?? current;
+        return current;
+      },
+      async replayFromTick(fromTick: number, toTick?: number): Promise<number> {
+        if (!self.replayPlayer) throw new Error('No CommandTape loaded. Call debug.loadTape() first.');
+        const current = await self.replayPlayer.replayFromTick(fromTick, toTick, self.replaySnapshots ?? undefined);
+        self.recordingTick = self.bridge.latestRenderState?.tickCount ?? current;
+        return current;
+      },
+      async stepForward(steps = 1): Promise<number> {
+        if (!self.replayPlayer) throw new Error('No CommandTape loaded. Call debug.loadTape() first.');
+        const current = await self.replayPlayer.stepForward(steps, self.replaySnapshots ?? undefined);
+        self.recordingTick = self.bridge.latestRenderState?.tickCount ?? current;
+        return current;
+      },
+      async stepBackward(steps = 1): Promise<number> {
+        if (!self.replayPlayer) throw new Error('No CommandTape loaded. Call debug.loadTape() first.');
+        const current = await self.replayPlayer.stepBackward(steps, self.replaySnapshots ?? undefined);
+        self.recordingTick = self.bridge.latestRenderState?.tickCount ?? current;
+        return current;
+      },
+      get timeTravel(): {
+        loaded: boolean;
+        currentTick: number;
+        startTick: number;
+        endTick: number;
+        snapshotCount: number;
+      } {
+        if (!self.replayPlayer) {
+          return { loaded: false, currentTick: 0, startTick: 0, endTick: 0, snapshotCount: 0 };
+        }
+        return {
+          loaded: true,
+          currentTick: self.replayPlayer.currentTick,
+          startTick: self.replayPlayer.startTick,
+          endTick: self.replayPlayer.endTick,
+          snapshotCount: self.replaySnapshots?.count ?? 0,
+        };
       },
       /**
        * Reads pixels of the NEXT rendered frame: `scene-hdr` and `light-buffer`
@@ -885,6 +1073,17 @@ export class Hyperion implements Disposable {
        */
       stateHash(): Promise<bigint | null> {
         return self.bridge.getStateHash?.() ?? Promise.resolve(null);
+      },
+      /**
+       * Read and decode real WASM TLV components for an entity (`dev-tools` builds only).
+       * Returns `null` when the loaded WASM build lacks `dev-tools`, or `[]` if the entity is unmapped.
+       */
+      async getEntityComponents(entityId: number): Promise<ParsedComponent[] | null> {
+        if (!self.bridge.debugGetComponents) return null;
+        const bytes = await self.bridge.debugGetComponents(entityId >>> 0);
+        if (bytes === null) return null;
+        if (bytes.byteLength === 0) return [];
+        return parseTLV(bytes);
       },
     };
   }
@@ -2729,7 +2928,18 @@ export class Hyperion implements Disposable {
     if (this.profiler) return;
     this.profiler = new ProfilerOverlay(config);
     this.profiler.show(this.config.canvas);
-    this.profilerHook = () => this.profiler?.update(this.stats);
+    this.profilerHook = () => {
+      if (!this.profiler) return;
+      const frameTiming = this.getGpuFrameTiming();
+      const gpuTimings = this.getGpuTimings();
+      this.profiler.update(this.stats, {
+        memoryStats: this.memoryStats,
+        gpuTimings,
+        gpuFrameMs: frameTiming ? frameTiming.averageMs : null,
+        drawCalls: this.renderer?.lastDrawCalls ?? this.bridge.drawCalls,
+        simMs: this.bridge.lastSimMs,
+      });
+    };
     this.loop.addHook('postTick', this.profilerHook);
   }
 
@@ -2998,6 +3208,9 @@ export class Hyperion implements Disposable {
 
     advanceBridge();
     if (this.destroyed) return;
+    if (this.recorder) {
+      this.recordingTick += 1;
+    }
     this.readbackTick += 1;
     this.checkCommandRejectionCounters();
 
@@ -3113,6 +3326,16 @@ export class Hyperion implements Disposable {
       this.lastRejectedCommands = rejected;
       this.lastDroppedCommandBytes = dropped;
     }
+  }
+
+  private syncAfterReplay(entityIds: readonly number[] | Uint32Array): void {
+    const idsArray = entityIds instanceof Uint32Array ? Array.from(entityIds) : entityIds;
+    this.ids.resyncLive(idsArray, 'handle');
+    this.entityCount = idsArray.length;
+    this.slotCacheGen = -1;
+    this.slotCacheCount = -1;
+    this.slotCacheIdsRef = null;
+    this.slotCache.clear();
   }
 
   private checkDestroyed(): void {

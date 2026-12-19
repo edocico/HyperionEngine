@@ -317,6 +317,12 @@ export interface EngineBridge {
   snapshotCreate?(): Promise<{ wasmBytes: Uint8Array; entityIds: number[] } | null>;
   /** Restore WASM world from snapshot bytes and return restored live entity IDs (C2.2). */
   snapshotRestore?(wasmBytes: Uint8Array): Promise<{ ok: boolean; entityIds: number[] }>;
+  /** Push a raw Binary Protocol v2 command batch and advance `ticks` deterministically (C10.1). */
+  replayCommands?(data: Uint8Array, ticks: number): Promise<{ entityIds: number[] }>;
+  /** Read raw TLV component bytes for an entity when running a `dev-tools` WASM build (C10.2). */
+  debugGetComponents?(entityId: number): Promise<Uint8Array | null>;
+  /** Last simulation tick duration in ms reported by WASM worker or direct bridge (C10.4). */
+  readonly lastSimMs?: number;
   /** Compact WASM allocations (`entityMap` / `renderState`) and CPU shadow/SAB buffers. */
   compactWasm?(opts: { entityMap: boolean; renderState: boolean; aggressive?: boolean }): void;
   /** Current WASM linear memory size in bytes (Modes A, B, C). */
@@ -325,6 +331,8 @@ export interface EngineBridge {
   readonly entityMapCapacity?: number;
   /** Latest GPU entity/sort/scatter buffer allocation in Mode A's render worker. */
   readonly gpuBufferBytes?: number;
+  /** Latest forward-pass draw call count in Mode A's render worker (C10.4). */
+  readonly drawCalls?: number;
   /** Count of malformed/rejected commands observed in WASM since bridge creation. */
   readonly rejectedCommands?: number;
   /** Total dropped ring bytes on unknown-opcode resync in WASM since bridge creation. */
@@ -516,6 +524,7 @@ export function createWorkerBridge(
   let entityMapCapacityB = 0;
   let rejectedCommandsB = 0;
   let droppedCommandBytesB = 0;
+  let lastSimMsB = 0;
 
   const shadowB = new RenderStateShadow();
 
@@ -555,6 +564,7 @@ export function createWorkerBridge(
       if (typeof msg.entityMapCapacity === "number") entityMapCapacityB = msg.entityMapCapacity;
       if (typeof msg.rejectedCommands === "number") rejectedCommandsB = msg.rejectedCommands;
       if (typeof msg.droppedCommandBytes === "number") droppedCommandBytesB = msg.droppedCommandBytes;
+      if (typeof msg.lastSimMs === "number") lastSimMsB = msg.lastSimMs;
       if (wasmFeatures.physics2d) {
         physicsFrames.push((msg.physics as PhysicsFrame | undefined) ?? EMPTY_PHYSICS_FRAME);
       }
@@ -608,6 +618,22 @@ export function createWorkerBridge(
         ok: Boolean(msg.ok),
         entityIds: (msg.entityIds as number[] | undefined) ?? [],
       });
+    } else if (msg.type === "replay-commands-done") {
+      if (typeof msg.entityMapCapacity === "number") entityMapCapacityB = msg.entityMapCapacity;
+      if (typeof msg.wasmHeapBytes === "number") wasmHeapBytesB = msg.wasmHeapBytes;
+      if (msg.renderState) {
+        const rs = msg.renderState as WorkerRenderState;
+        shadowB.reset();
+        shadowB.applyWorkerState(rs, rs.tickCount ?? 0);
+        latestRenderState = shadowB.toGPURenderState();
+        const recyclable = collectRecyclableWorkerBuffers(rs);
+        if (recyclable.length > 0 && !destroyed) {
+          worker.postMessage({ type: "recycle", buffers: recyclable }, recyclable);
+        }
+      }
+      pending.settleLifecycle(msg.requestId as number, {
+        entityIds: (msg.entityIds as number[] | undefined) ?? [],
+      });
     } else if (msg.type === "error") {
       console.error("Engine Worker error:", msg.error);
       const errText = String(msg.error);
@@ -622,6 +648,11 @@ export function createWorkerBridge(
         pending,
         msg.results as readonly BatchedPhysicsQueryResult[] | undefined,
         queryBatcher.takeBatch(),
+      );
+    } else if (msg.type === "debug-get-components-result") {
+      pending.settleLifecycle(
+        msg.requestId as number,
+        msg.ok && msg.data instanceof ArrayBuffer ? new Uint8Array(msg.data) : null,
       );
     } else if (msg.type === "state-hash-result") {
       pending.settleStateHash(
@@ -740,6 +771,9 @@ export function createWorkerBridge(
     get droppedCommandBytes() {
       return droppedCommandBytesB;
     },
+    get lastSimMs() {
+      return lastSimMsB;
+    },
     forceFault(workerId: 1 | 2, kind: WorkerErrorKind, message = `Forced worker ${workerId} ${kind}`) {
       if (destroyed) return;
       if (workerId === 1) {
@@ -828,6 +862,27 @@ export function createWorkerBridge(
             [copy.buffer],
           );
         }
+      }
+      return promise;
+    },
+    replayCommands(data: Uint8Array, ticks: number) {
+      const { id, promise } = pending.addLifecycle<{ entityIds: number[] }>();
+      if (!pending.isClosed) {
+        queryBatcher.clear();
+        const copy = new Uint8Array(data.byteLength);
+        copy.set(data);
+        worker.postMessage(
+          { type: "replay-commands", requestId: id, data: copy.buffer, ticks },
+          [copy.buffer],
+        );
+      }
+      return promise;
+    },
+    debugGetComponents(entityId: number) {
+      if (!wasmFeatures.devTools) return Promise.resolve(null);
+      const { id, promise } = pending.addLifecycle<Uint8Array | null>();
+      if (!pending.isClosed) {
+        worker.postMessage({ type: "debug-get-components", requestId: id, entityId: entityId >>> 0 });
       }
       return promise;
     },
@@ -1174,8 +1229,10 @@ export function createFullIsolationBridge(
   let wasmHeapBytesA = 0;
   let entityMapCapacityA = 0;
   let gpuBufferBytesA = 0;
+  let drawCallsA = 0;
   let rejectedCommandsA = 0;
   let droppedCommandBytesA = 0;
+  let lastSimMsA = 0;
 
   const bindEcsHandlers = (w: Worker): void => {
     w.onerror = (event) => {
@@ -1206,6 +1263,7 @@ export function createFullIsolationBridge(
         if (typeof msg.entityMapCapacity === "number") entityMapCapacityA = msg.entityMapCapacity;
         if (typeof msg.rejectedCommands === "number") rejectedCommandsA = msg.rejectedCommands;
         if (typeof msg.droppedCommandBytes === "number") droppedCommandBytesA = msg.droppedCommandBytes;
+        if (typeof msg.lastSimMs === "number") lastSimMsA = msg.lastSimMs;
         if (msg.sharedStateSab instanceof SharedArrayBuffer && typeof msg.sharedStateCapacity === "number") {
           sharedReader.attach(msg.sharedStateSab, msg.sharedStateCapacity);
         }
@@ -1295,6 +1353,15 @@ export function createFullIsolationBridge(
           ok: Boolean(msg.ok),
           entityIds: (msg.entityIds as number[] | undefined) ?? [],
         });
+      } else if (msg.type === "replay-commands-done") {
+        if (typeof msg.entityMapCapacity === "number") entityMapCapacityA = msg.entityMapCapacity;
+        if (typeof msg.wasmHeapBytes === "number") wasmHeapBytesA = msg.wasmHeapBytes;
+        if (msg.sharedStateSab instanceof SharedArrayBuffer && typeof msg.sharedStateCapacity === "number") {
+          sharedReader.attach(msg.sharedStateSab, msg.sharedStateCapacity);
+        }
+        pendingA.settleLifecycle(msg.requestId as number, {
+          entityIds: (msg.entityIds as number[] | undefined) ?? [],
+        });
       } else if (msg.type === "error") {
         const errText = String(msg.error);
         console.error("ECS Worker error:", errText);
@@ -1315,6 +1382,11 @@ export function createFullIsolationBridge(
           pendingA,
           msg.results as readonly BatchedPhysicsQueryResult[] | undefined,
           queryBatcherA.takeBatch(),
+        );
+      } else if (msg.type === "debug-get-components-result") {
+        pendingA.settleLifecycle(
+          msg.requestId as number,
+          msg.ok && msg.data instanceof ArrayBuffer ? new Uint8Array(msg.data) : null,
         );
       } else if (msg.type === "state-hash-result") {
         pendingA.settleStateHash(
@@ -1383,6 +1455,7 @@ export function createFullIsolationBridge(
         break;
       case "gpu-stats":
         if (typeof msg.gpuBufferBytes === "number") gpuBufferBytesA = msg.gpuBufferBytes;
+        if (typeof msg.drawCalls === "number") drawCallsA = msg.drawCalls;
         break;
       case "texture-state":
         textureMirror.applyWorkerSnapshot({
@@ -1735,6 +1808,27 @@ export function createFullIsolationBridge(
       }
       return promise;
     },
+    replayCommands(data: Uint8Array, ticks: number) {
+      const { id, promise } = pendingA.addLifecycle<{ entityIds: number[] }>();
+      if (!pendingA.isClosed) {
+        queryBatcherA.clear();
+        const copy = new Uint8Array(data.byteLength);
+        copy.set(data);
+        ecsWorker.postMessage(
+          { type: "replay-commands", requestId: id, data: copy.buffer, ticks },
+          [copy.buffer],
+        );
+      }
+      return promise;
+    },
+    debugGetComponents(entityId: number) {
+      if (!wasmFeaturesA.devTools) return Promise.resolve(null);
+      const { id, promise } = pendingA.addLifecycle<Uint8Array | null>();
+      if (!pendingA.isClosed) {
+        ecsWorker.postMessage({ type: "debug-get-components", requestId: id, entityId: entityId >>> 0 });
+      }
+      return promise;
+    },
     async ready() {
       await readyPromise;
     },
@@ -1800,11 +1894,17 @@ export function createFullIsolationBridge(
     get gpuBufferBytes() {
       return gpuBufferBytesA;
     },
+    get drawCalls() {
+      return drawCallsA;
+    },
     get rejectedCommands() {
       return rejectedCommandsA;
     },
     get droppedCommandBytes() {
       return droppedCommandBytesA;
+    },
+    get lastSimMs() {
+      return lastSimMsA;
     },
     forceFault(workerId: 1 | 2, kind: WorkerErrorKind, message = `Forced worker ${workerId} ${kind}`) {
       if (destroyedA) return;
@@ -2343,6 +2443,14 @@ export async function createDirectBridge(
 
   const { glue } = await loadWasm(build);
   const wasmFeatures = featuresOf(glue);
+  if (build === 'core-dev' && !wasmFeatures.devTools) {
+    throw new WasmBuildError({
+      build,
+      reason: 'missing-feature',
+      specifier: BUILD_META[build].specifier,
+      npmScript: BUILD_META[build].npmScript,
+    });
+  }
 
   const engine = glue as unknown as DirectWasmEngine;
 
@@ -2367,6 +2475,7 @@ export async function createDirectBridge(
   let lastLightingGenC = NaN;
   let rejectedCommandsC = 0;
   let droppedCommandBytesC = 0;
+  let lastSimMsC = 0;
 
   function applyDirectLoopConfig(cfg?: LoopConfigUpdate): void {
     if (!cfg) return;
@@ -2529,6 +2638,30 @@ export async function createDirectBridge(
     getStateHash() {
       return Promise.resolve(engine.engine_state_hash?.() ?? null);
     },
+    debugGetComponents(entityId: number) {
+      if (!wasmFeatures.devTools) return Promise.resolve(null);
+      const helper = (engine as unknown as {
+        debugGetComponents?: (entityId: number, minBytes?: number) => Uint8Array;
+      }).debugGetComponents;
+      if (typeof helper === 'function') {
+        return Promise.resolve(helper(entityId >>> 0));
+      }
+      if (
+        typeof engine.engine_debug_get_components === 'function' &&
+        typeof engine.engine_cmd_scratch_cap === 'function' &&
+        typeof engine.engine_cmd_scratch_reserve === 'function' &&
+        typeof engine.engine_cmd_scratch_ptr === 'function'
+      ) {
+        const cap = engine.engine_cmd_scratch_cap() >>> 0;
+        const needed = 4096;
+        const ptr = (needed > cap ? engine.engine_cmd_scratch_reserve(needed) : engine.engine_cmd_scratch_ptr()) >>> 0;
+        const written = engine.engine_debug_get_components(entityId >>> 0, ptr, Math.max(cap, needed)) >>> 0;
+        return Promise.resolve(
+          written > 0 ? new Uint8Array(engine.memory.buffer, ptr, written).slice() : new Uint8Array(0),
+        );
+      }
+      return Promise.resolve(null);
+    },
     reset() {
       commandBuffer.flush();
       ringReaderC.extractUnread(producer.writeHead);
@@ -2576,6 +2709,31 @@ export async function createDirectBridge(
       }
       return Promise.resolve({ ok, entityIds });
     },
+    replayCommands(data: Uint8Array, ticks: number) {
+      if (data.byteLength > 0) {
+        engine.engine_push_commands(data);
+      }
+      const count = Math.max(0, Math.floor(ticks));
+      if (count > 0) {
+        const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
+        if (typeof engine.engine_step_ticks === 'function') {
+          engine.engine_step_ticks(count);
+        } else {
+          for (let i = 0; i < count; i++) {
+            engine.engine_update(FIXED_TIMESTEP);
+          }
+        }
+        if (typeof performance !== 'undefined') lastSimMsC = performance.now() - t0;
+      }
+      const entityIds = readDirectLiveEntityIds();
+      shadowC.reset();
+      physicsFrames.length = 0;
+      lastCountC = 0;
+      lastIdsGenC = NaN;
+      lastLightingGenC = NaN;
+      publishDirectState(ticksC.send());
+      return Promise.resolve({ entityIds });
+    },
     setLoopConfig(config: LoopConfigUpdate) {
       applyDirectLoopConfig(config);
     },
@@ -2604,7 +2762,9 @@ export async function createDirectBridge(
       if (bytes.length > 0) {
         engine.engine_push_commands(bytes);
       }
+      const simT0 = typeof performance !== 'undefined' ? performance.now() : 0;
       engine.engine_update(dt);
+      if (typeof performance !== 'undefined') lastSimMsC = performance.now() - simT0;
       publishDirectState(seq);
     },
     async ready() {
@@ -2641,6 +2801,9 @@ export async function createDirectBridge(
     },
     get droppedCommandBytes() {
       return droppedCommandBytesC;
+    },
+    get lastSimMs() {
+      return lastSimMsC;
     },
     compactWasm(opts: { entityMap: boolean; renderState: boolean; aggressive?: boolean }) {
       if (opts.entityMap) {
