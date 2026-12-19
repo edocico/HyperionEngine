@@ -116,10 +116,11 @@ export async function runC7Checks(engine: Hyperion, reporter: TestReporter): Pro
       inp.handleKeyUp('Space', ' ');
       inp.resetFrame();
 
-      // Drag lifecycle
+      // Drag lifecycle (first move past threshold starts drag, second emits dragMove)
       inp.handlePointerDown(0, 10, 10);
       inp.handlePointerMove(30, 10);
-      inp.handlePointerUp(0, 30, 10);
+      inp.handlePointerMove(40, 10);
+      inp.handlePointerUp(0, 40, 10);
       const dragOk = dragStarts === 1 && dragMoves >= 1 && dragEnds === 1;
 
       // Two-finger pinch gesture
