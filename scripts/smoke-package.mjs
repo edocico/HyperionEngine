@@ -44,6 +44,7 @@ for (const reqPath of [
   resolve(DIST_LIB, 'wasm/core.wasm'),
   resolve(DIST_LIB, 'wasm/physics.wasm'),
   resolve(DIST_LIB, 'wasm/physics-lite.wasm'),
+  resolve(DIST_LIB, 'wasm/audio.wasm'),
   resolve(DIST_LIB, 'types/index.d.ts'),
   resolve(DIST_LIB, 'types/asset-pipeline/index.d.ts'),
   resolve(DIST_LIB, 'LICENSE'),
@@ -57,6 +58,7 @@ for (const reqPath of [
 const coreWasmBytes = statSync(resolve(TS_ROOT, 'wasm/hyperion_core.wasm')).size;
 const physicsLiteWasmBytes = statSync(resolve(TS_ROOT, 'wasm-physics/lite/hyperion_core.wasm')).size;
 const physicsWasmBytes = statSync(resolve(TS_ROOT, 'wasm-physics/hyperion_core.wasm')).size;
+const audioWasmBytes = statSync(resolve(TS_ROOT, 'wasm-audio/hyperion_audio.wasm')).size;
 
 const tmpRoot = mkdtempSync(join(tmpdir(), 'hyperion-pack-smoke-'));
 let succeeded = false;
@@ -95,9 +97,11 @@ try {
     'package/dist-lib/wasm-asset-core.js',
     'package/dist-lib/wasm-asset-physics.js',
     'package/dist-lib/wasm-asset-physics-lite.js',
+    'package/dist-lib/wasm-asset-audio.js',
     'package/dist-lib/wasm/core.wasm',
     'package/dist-lib/wasm/physics.wasm',
     'package/dist-lib/wasm/physics-lite.wasm',
+    'package/dist-lib/wasm/audio.wasm',
     'package/dist-lib/vendor/basis_transcoder.wasm',
     'package/dist-lib/types/index.d.ts',
     'package/dist-lib/types/asset-pipeline/index.d.ts',
@@ -229,6 +233,7 @@ export default defineConfig({
   RenderPrimitiveType,
   FIXED_TIMESTEP,
   loadEngineGlue,
+  loadAudioWasmBytes,
   featuresOf,
   type HyperionConfig,
   type RenderPass,
@@ -279,12 +284,14 @@ window.__smokeRun = async () => {
 
   const physWasm = await loadEngineGlue('physics');
   const physFeatures = featuresOf(physWasm.glue);
+  const audioBytes = await loadAudioWasmBytes();
 
   return {
     crossOriginIsolated: window.crossOriginIsolated,
     mode,
     memoryStats: stats,
     physFeatures,
+    audioBytes: audioBytes ? audioBytes.byteLength : 0,
   };
 };
 `,
@@ -293,7 +300,7 @@ window.__smokeRun = async () => {
   writeFileSync(
     join(consumerDir, 'src/node-check.mjs'),
     `import assert from 'node:assert/strict';
-import { Hyperion, FIXED_TIMESTEP, RenderPrimitiveType, loadEngineGlue, featuresOf } from 'hyperion-engine';
+import { Hyperion, FIXED_TIMESTEP, RenderPrimitiveType, loadEngineGlue, loadAudioWasmBytes, featuresOf } from 'hyperion-engine';
 import { hyperionVite, generateAssetCode } from 'hyperion-engine/asset-pipeline';
 
 assert.equal(typeof Hyperion.create, 'function');
@@ -322,6 +329,16 @@ assert.equal(liteFeatures.physicsBackend, 'lite');
 physicsLite.glue.engine_init();
 physicsLite.glue.engine_update(1 / 60);
 assert.equal(physicsLite.glue.engine_tick_count(), 1n);
+
+const audioBytes = await loadAudioWasmBytes();
+assert.ok(audioBytes instanceof ArrayBuffer && audioBytes.byteLength > 0);
+const audioMod = new WebAssembly.Module(audioBytes);
+assert.equal(WebAssembly.Module.imports(audioMod).length, 0);
+const audioInst = new WebAssembly.Instance(audioMod, {});
+const audioH = audioInst.exports.audio_dsp_create(48000);
+assert.ok(audioH > 0);
+assert.equal(audioInst.exports.audio_dsp_process(audioH, 128), 128);
+assert.equal(audioInst.exports.audio_dsp_destroy(audioH), 1);
 
 const plugin = hyperionVite();
 assert.equal(plugin.name, 'hyperion-vite');
@@ -380,8 +397,8 @@ console.log('NODE_ESM_CHECK_OK');
   const distWasmSizes = new Set(
     assetFiles.filter((f) => f.endsWith('.wasm')).map((f) => statSync(join(assetsDir, f)).size),
   );
-  if (!distWasmSizes.has(coreWasmBytes) || !distWasmSizes.has(physicsLiteWasmBytes) || !distWasmSizes.has(physicsWasmBytes)) {
-    throw new Error(`Consumer dist/assets missing core (${coreWasmBytes}), physics-lite (${physicsLiteWasmBytes}), or physics (${physicsWasmBytes}) wasm: ${assetFiles.join(', ')}`);
+  if (!distWasmSizes.has(coreWasmBytes) || !distWasmSizes.has(physicsLiteWasmBytes) || !distWasmSizes.has(physicsWasmBytes) || !distWasmSizes.has(audioWasmBytes)) {
+    throw new Error(`Consumer dist/assets missing core (${coreWasmBytes}), physics-lite (${physicsLiteWasmBytes}), physics (${physicsWasmBytes}), or audio (${audioWasmBytes}) wasm: ${assetFiles.join(', ')}`);
   }
   const hasEngineWorker = assetFiles.some((f) => f.includes('engine-worker') && f.endsWith('.js'));
   const hasRenderWorker = assetFiles.some((f) => f.includes('render-worker') && f.endsWith('.js'));
@@ -397,6 +414,7 @@ console.log('NODE_ESM_CHECK_OK');
     coreWasmBytes,
     physicsLiteWasmBytes,
     physicsWasmBytes,
+    audioWasmBytes,
     consumerDistAssets: assetFiles.sort(),
     ...(keepTmp ? { tmpRoot, consumerDir } : {}),
   }, null, 2));

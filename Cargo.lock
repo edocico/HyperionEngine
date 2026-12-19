@@ -151,6 +151,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "hyperion-audio"
+version = "0.1.0"
+
+[[package]]
 name = "hyperion-core"
 version = "0.1.0"
 dependencies = [

@@ -16,6 +16,7 @@ const REPO_ROOT = resolve(__dirname, '..');
 
 function parseArgs(argv) {
   const opts = {
+    pkg: 'hyperion-core',
     outDir: '',
     profile: 'release',
     features: '',
@@ -23,7 +24,9 @@ function parseArgs(argv) {
   };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    if (arg === '--out-dir') {
+    if (arg === '--package') {
+      opts.pkg = argv[++i] ?? 'hyperion-core';
+    } else if (arg === '--out-dir') {
       opts.outDir = argv[++i] ?? '';
     } else if (arg === '--profile') {
       opts.profile = argv[++i] ?? 'release';
@@ -56,7 +59,8 @@ function main() {
   const opts = parseArgs(process.argv.slice(2));
   const outDir = resolve(REPO_ROOT, opts.outDir);
 
-  const cargoArgs = ['build', '-p', 'hyperion-core', '--target', 'wasm32-unknown-unknown'];
+  const wasmFile = `${opts.pkg.replaceAll('-', '_')}.wasm`;
+  const cargoArgs = ['build', '-p', opts.pkg, '--target', 'wasm32-unknown-unknown'];
   if (opts.profile === 'release') {
     cargoArgs.push('--release');
   }
@@ -67,20 +71,22 @@ function main() {
   execFileSync('cargo', cargoArgs, { cwd: REPO_ROOT, stdio: 'inherit' });
 
   const profileDir = opts.profile === 'dev' ? 'debug' : 'release';
-  const builtWasm = resolve(REPO_ROOT, 'target/wasm32-unknown-unknown', profileDir, 'hyperion_core.wasm');
+  const builtWasm = resolve(REPO_ROOT, 'target/wasm32-unknown-unknown', profileDir, wasmFile);
   if (!existsSync(builtWasm)) {
     throw new Error(`Expected built WASM binary at ${builtWasm}`);
   }
 
   mkdirSync(outDir, { recursive: true });
-  for (const stale of STALE_WASM_PACK_FILES) {
-    const stalePath = resolve(outDir, stale);
-    if (existsSync(stalePath)) {
-      rmSync(stalePath, { force: true });
+  if (opts.pkg === 'hyperion-core') {
+    for (const stale of STALE_WASM_PACK_FILES) {
+      const stalePath = resolve(outDir, stale);
+      if (existsSync(stalePath)) {
+        rmSync(stalePath, { force: true });
+      }
     }
   }
 
-  const outWasm = resolve(outDir, 'hyperion_core.wasm');
+  const outWasm = resolve(outDir, wasmFile);
   copyFileSync(builtWasm, outWasm);
 
   if (opts.opt) {

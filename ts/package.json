@@ -22,7 +22,8 @@
     },
     "./wasm": "./dist-lib/wasm/core.wasm",
     "./wasm-physics": "./dist-lib/wasm/physics.wasm",
-    "./wasm-physics-lite": "./dist-lib/wasm/physics-lite.wasm"
+    "./wasm-physics-lite": "./dist-lib/wasm/physics-lite.wasm",
+    "./wasm-audio": "./dist-lib/wasm/audio.wasm"
   },
   "scripts": {
     "dev": "vite",
@@ -38,9 +39,12 @@
     "build:wasm:physics:release": "node ../scripts/build-wasm.mjs --out-dir ts/wasm-physics --profile release --features physics-2d --opt",
     "build:wasm:physics-lite": "node ../scripts/build-wasm.mjs --out-dir ts/wasm-physics/lite --profile release --features physics-lite",
     "build:wasm:physics-lite:release": "node ../scripts/build-wasm.mjs --out-dir ts/wasm-physics/lite --profile release --features physics-lite --opt",
+    "build:wasm:audio": "node ../scripts/build-wasm.mjs --package hyperion-audio --out-dir ts/wasm-audio --profile release",
+    "build:wasm:audio:release": "node ../scripts/build-wasm.mjs --package hyperion-audio --out-dir ts/wasm-audio --profile release --opt",
     "check:wasm-size": "node -e \"const fs=require('fs');const s=fs.statSync('wasm/hyperion_core.wasm').size;const z=require('zlib').gzipSync(fs.readFileSync('wasm/hyperion_core.wasm')).length;console.log('Raw:',s,'('+Math.round(s/1024)+'KB)');console.log('Gzipped:',z,'('+Math.round(z/1024)+'KB)');if(z>200*1024){console.error('FAIL: >200KB');process.exit(1)}console.log('PASS')\"",
     "check:wasm-size:physics": "node -e \"const fs=require('fs');const s=fs.statSync('wasm-physics/hyperion_core.wasm').size;const z=require('zlib').gzipSync(fs.readFileSync('wasm-physics/hyperion_core.wasm')).length;console.log('Physics Raw:',s,'('+Math.round(s/1024)+'KB)');console.log('Physics Gzipped:',z,'('+Math.round(z/1024)+'KB)');if(z>409600){console.error('FAIL: >400KiB (409600 B)');process.exit(1)}console.log('PASS')\"",
     "check:wasm-size:physics-lite": "node -e \"const fs=require('fs'),z=require('zlib');const cs=fs.statSync('wasm/hyperion_core.wasm').size,cz=z.gzipSync(fs.readFileSync('wasm/hyperion_core.wasm')).length;const ls=fs.statSync('wasm-physics/lite/hyperion_core.wasm').size,lz=z.gzipSync(fs.readFileSync('wasm-physics/lite/hyperion_core.wasm')).length;const d=lz-cz;console.log('Physics-Lite Raw:',ls,'('+(ls/1024).toFixed(2)+' KiB)');console.log('Physics-Lite Gzipped:',lz,'('+(lz/1024).toFixed(2)+' KiB), delta over core:',d,'B ('+(d/1024).toFixed(2)+' KiB)');if(lz>97280){console.error('FAIL: >95KiB (97280 B)');process.exit(1)}if(d>40960){console.error('FAIL: delta >40KiB (40960 B)');process.exit(1)}console.log('PASS')\"",
+    "check:wasm-size:audio": "node -e \"const fs=require('fs');const s=fs.statSync('wasm-audio/hyperion_audio.wasm').size;const z=require('zlib').gzipSync(fs.readFileSync('wasm-audio/hyperion_audio.wasm')).length;console.log('Audio Raw:',s,'('+(s/1024).toFixed(2)+' KiB)');console.log('Audio Gzipped:',z,'('+(z/1024).toFixed(2)+' KiB)');if(z>30720){console.error('FAIL: >30KiB (30720 B)');process.exit(1)}console.log('PASS')\"",
     "check:wasm-exports": "node ../scripts/check-wasm-exports.mjs",
     "gen:protocol": "node ../scripts/gen-protocol.mjs",
     "check:protocol": "node ../scripts/gen-protocol.mjs --check",
