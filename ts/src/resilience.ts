@@ -347,7 +347,7 @@ export interface ReplayJournalResult {
 export async function replayGpuJournalToRenderer(
   journal: GpuStateJournal,
   renderer: Renderer,
-  selectedEntityIds?: readonly number[],
+  selectedEntities?: ReadonlyArray<number | readonly [number, number]>,
 ): Promise<ReplayJournalResult> {
   const textureRemap: Array<[number, number]> = [];
   let texturesRestored = 0;
@@ -457,9 +457,13 @@ export async function replayGpuJournalToRenderer(
   if (journal.outlines.enabled && journal.outlines.options) {
     renderer.enableOutlines(journal.outlines.options);
   }
-  if (selectedEntityIds && selectedEntityIds.length > 0 && renderer.selectionManager) {
-    for (const eid of selectedEntityIds) {
-      renderer.selectionManager.select(eid);
+  if (selectedEntities && selectedEntities.length > 0 && renderer.selectionManager) {
+    for (const entry of selectedEntities) {
+      if (typeof entry === 'number') {
+        renderer.selectionManager.select(entry);
+      } else {
+        renderer.selectionManager.select(entry[0], entry[1]);
+      }
     }
   }
 
@@ -467,8 +471,8 @@ export async function replayGpuJournalToRenderer(
   const ps = renderer.particleSystem as {
     createEmitter?: (cfg: ParticleEmitterConfig, entityId?: number) => ParticleHandle;
     createEmitterWithHandle?: (h: ParticleHandle, cfg: ParticleEmitterConfig, entityId?: number) => ParticleHandle;
-    pause?: (h: ParticleHandle) => void;
-    stop?: (h: ParticleHandle) => void;
+    pauseEmitter?: (h: ParticleHandle) => void;
+    stopEmitter?: (h: ParticleHandle) => void;
   } | undefined;
   if (ps) {
     for (const [handle, rec] of journal.particles) {
@@ -477,8 +481,8 @@ export async function replayGpuJournalToRenderer(
       } else if (typeof ps.createEmitter === 'function') {
         ps.createEmitter(rec.config, rec.entityId);
       }
-      if (rec.paused) ps.pause?.(handle);
-      if (rec.stopped) ps.stop?.(handle);
+      if (rec.paused) ps.pauseEmitter?.(handle);
+      if (rec.stopped) ps.stopEmitter?.(handle);
     }
   }
 

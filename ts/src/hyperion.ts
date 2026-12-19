@@ -65,6 +65,7 @@ import {
   type WorkerErrorKind,
   type WorkerErrorEvent,
   type WorkerRecoveredEvent,
+  type DeviceRecoveredEvent,
 } from './resilience';
 import { ProfilerOverlay } from './profiler';
 import type { ProfilerConfig } from './profiler';
@@ -145,7 +146,7 @@ export class Hyperion implements Disposable {
   private readonly remoteSelection: SelectionManager | null;
   private readonly pickingSystem: PickingSystem;
   private readonly textManager: TextManager;
-  private readonly unsubSelectionChange: (() => void) | null = null;
+  private unsubSelectionChange: (() => void) | null = null;
 
   /** External entity ids, reused under quarantine (not readonly: tests shrink it). */
   private ids: EntityIdAllocator;
@@ -187,6 +188,7 @@ export class Hyperion implements Disposable {
   private lastCheckpointTick = 0;
   private workerRestartsUsed = 0;
   private workerRecoveryQueue: Promise<void> = Promise.resolve();
+  private deviceRecoveryQueue: Promise<void> = Promise.resolve();
 
   private constructor(
     config: ResolvedConfig,
@@ -540,6 +542,9 @@ export class Hyperion implements Disposable {
           bridge = createFullIsolationBridge(config.canvas, {
             ...bridgeOptions,
             onDeviceLost: config.onDeviceLost,
+            onInternalDeviceLost: (reason) => {
+              engineRef?.enqueueDeviceLost(reason);
+            },
             scatterThreshold: config.scatterThreshold,
             alphaMode: config.alphaMode,
             ...(config.clearColor !== undefined ? { clearColor: config.clearColor } : {}),
@@ -621,7 +626,10 @@ export class Hyperion implements Disposable {
       try {
         renderer = await createRenderer(
           config.canvas,
-          config.onDeviceLost,
+          (reason) => {
+            if (engineRef) engineRef.enqueueDeviceLost(reason);
+            else config.onDeviceLost?.(reason);
+          },
           config.scatterThreshold,
           undefined,
           config.maxEntities,
@@ -1461,6 +1469,7 @@ export class Hyperion implements Disposable {
       url,
       ...(opts !== undefined ? { opts } : {}),
     });
+    this.gpuJournal.recordUrlTexture(Number(handle) >>> 0, url, opts);
     return handle;
   }
 
@@ -1485,6 +1494,7 @@ export class Hyperion implements Disposable {
       url,
       ...(opts !== undefined ? { opts } : {}),
     });
+    this.gpuJournal.recordUrlTexture(Number(handle) >>> 0, url, opts);
     return handle;
   }
 
@@ -1496,6 +1506,7 @@ export class Hyperion implements Disposable {
       : (this.bridge.unloadTexture?.(handle) ?? false);
     if (removed) {
       this.loadedTextures.delete(Number(handle) >>> 0);
+      this.gpuJournal.deleteTexture(Number(handle) >>> 0);
     }
     return removed;
   }
@@ -1556,6 +1567,7 @@ export class Hyperion implements Disposable {
     this.checkDestroyed();
     const next: 1 | 4 = samples === 4 ? 4 : 1;
     this._msaa = next;
+    this.gpuJournal.msaa = next;
     if (this.renderer) this.renderer.setMsaa?.(next);
     else this.bridge.setMsaa?.(next);
   }
@@ -1563,6 +1575,7 @@ export class Hyperion implements Disposable {
   /** Configure the linear RGBA scene clear color `[r, g, b, a]` (C4.2). */
   setClearColor(r: number, g: number, b: number, a = 1): void {
     this.checkDestroyed();
+    this.gpuJournal.clearColor = [r, g, b, a];
     if (this.renderer) this.renderer.setClearColor?.(r, g, b, a);
     else this.bridge.setClearColor?.(r, g, b, a);
   }
@@ -1570,6 +1583,7 @@ export class Hyperion implements Disposable {
   /** Configure multi-camera viewports (`CameraViewport[]`) for split-screen / minimap rendering (C4.2). */
   setViewports(viewports: readonly CameraViewport[]): void {
     this.checkDestroyed();
+    this.gpuJournal.viewports = viewports.map((v) => ({ ...v }));
     if (this.renderer) this.renderer.setViewports?.(viewports);
     else this.bridge.setViewports?.(viewports);
   }
@@ -1577,6 +1591,7 @@ export class Hyperion implements Disposable {
   /** Clear multi-camera viewports and restore full-canvas rendering (C4.2). */
   clearViewports(): void {
     this.checkDestroyed();
+    this.gpuJournal.viewports = null;
     if (this.renderer) this.renderer.clearViewports?.();
     else this.bridge.setViewports?.(null);
   }
@@ -1587,11 +1602,13 @@ export class Hyperion implements Disposable {
     if (this.renderer) this.renderer.registerMaterial?.(id, descriptor);
     else if (this.bridge.registerMaterial) this.bridge.registerMaterial(id, descriptor);
     else throw new Error('Cannot registerMaterial: no renderer available');
+    this.gpuJournal.recordMaterial(id, descriptor);
   }
 
   /** Update a registered material's uniform vec4 block (`@group(3) @binding(0)`) without pipeline rebuilds (C4.5). */
   updateMaterialUniforms(id: number, uniforms: Float32Array | readonly number[]): void {
     this.checkDestroyed();
+    this.gpuJournal.recordMaterialUniforms(id, uniforms);
     if (this.renderer) this.renderer.updateMaterialUniforms?.(id, uniforms);
     else this.bridge.updateMaterialUniforms?.(id, uniforms);
   }
@@ -1599,6 +1616,7 @@ export class Hyperion implements Disposable {
   /** Unregister and destroy a previously registered material (C4.5). */
   unregisterMaterial(id: number): void {
     this.checkDestroyed();
+    this.gpuJournal.deleteMaterial(id);
     if (this.renderer) this.renderer.unregisterMaterial?.(id);
     else this.bridge.unregisterMaterial?.(id);
   }
@@ -1609,6 +1627,7 @@ export class Hyperion implements Disposable {
     if (this.renderer) this.renderer.registerPrimitiveType?.(typeId, wgslSource);
     else if (this.bridge.registerPrimitiveType) this.bridge.registerPrimitiveType(typeId, wgslSource);
     else throw new Error('Cannot registerPrimitiveType: no renderer available');
+    this.gpuJournal.customPrimitives.set(typeId, wgslSource);
   }
 
   /** Create a GPU 2D mesh (`posX, posY, u, v, r, g, b, a` = 8 f32 / 32 B stride) across Modes A/B/C (C5.1). */
@@ -1632,6 +1651,7 @@ export class Hyperion implements Disposable {
       this.liveMeshHandles.delete(handle);
       throw new Error('Cannot createMesh: no renderer available');
     }
+    this.gpuJournal.recordMesh(handle, data);
     return handle;
   }
 
@@ -1639,6 +1659,7 @@ export class Hyperion implements Disposable {
   updateMesh(handle: MeshHandle, data: MeshData): boolean {
     this.checkDestroyed();
     if (!this.liveMeshHandles.has(handle)) return false;
+    this.gpuJournal.recordMesh(handle, data);
     if (this.renderer?.updateMesh) return this.renderer.updateMesh(handle, data);
     if (this.bridge.updateMesh) {
       this.bridge.updateMesh(handle, data);
@@ -1650,6 +1671,7 @@ export class Hyperion implements Disposable {
   /** Destroy a GPU 2D mesh handle across Modes A/B/C (C5.1). */
   destroyMesh(handle: MeshHandle): boolean {
     if (!this.liveMeshHandles.delete(handle)) return false;
+    this.gpuJournal.deleteMesh(handle);
     if (this.destroyed) return true;
     if (this.renderer?.destroyMesh) return this.renderer.destroyMesh(handle);
     if (this.bridge.destroyMesh) {
@@ -1665,11 +1687,13 @@ export class Hyperion implements Disposable {
     if (this.renderer) this.renderer.addPostProcessPass?.(name, wgslSource, uniforms);
     else if (this.bridge.addPostProcessPass) this.bridge.addPostProcessPass(name, wgslSource, uniforms);
     else throw new Error('Cannot addPostProcessPass: no renderer available');
+    this.gpuJournal.recordPostProcess(name, wgslSource, uniforms);
   }
 
   /** Update uniforms of a registered custom post-process pass (C4.5). */
   updatePostProcessUniforms(name: string, uniforms: Float32Array | readonly number[]): void {
     this.checkDestroyed();
+    this.gpuJournal.recordPostProcessUniforms(name, uniforms);
     if (this.renderer) this.renderer.updatePostProcessUniforms?.(name, uniforms);
     else this.bridge.updatePostProcessUniforms?.(name, uniforms);
   }
@@ -1677,6 +1701,7 @@ export class Hyperion implements Disposable {
   /** Remove and destroy a registered custom post-process pass (C4.5). */
   removePostProcessPass(name: string): void {
     this.checkDestroyed();
+    this.gpuJournal.deletePostProcess(name);
     if (this.renderer) this.renderer.removePostProcessPass?.(name);
     else this.bridge.removePostProcessPass?.(name);
   }
@@ -1709,9 +1734,12 @@ export class Hyperion implements Disposable {
     },
   ): Promise<TextureHandle> {
     this.checkDestroyed();
-    if (this.renderer) return this.renderer.textureManager.createDynamicTexture(width, height, opts);
-    if (this.bridge.createDynamicTexture) return this.bridge.createDynamicTexture(width, height, opts);
-    throw new Error('Cannot create dynamic textures: no renderer available');
+    let handle: TextureHandle;
+    if (this.renderer) handle = this.renderer.textureManager.createDynamicTexture(width, height, opts);
+    else if (this.bridge.createDynamicTexture) handle = await this.bridge.createDynamicTexture(width, height, opts);
+    else throw new Error('Cannot create dynamic textures: no renderer available');
+    this.gpuJournal.recordDynamicTexture(Number(handle) >>> 0, width, height, opts);
+    return handle;
   }
 
   /**
@@ -1724,6 +1752,7 @@ export class Hyperion implements Disposable {
     region?: TextureRegion,
   ): void {
     this.checkDestroyed();
+    this.gpuJournal.recordDynamicTextureUpdate(Number(handle) >>> 0, source, region);
     if (this.renderer) {
       this.renderer.textureManager.updateTexture(handle, source, region);
       return;
@@ -2103,6 +2132,182 @@ export class Hyperion implements Disposable {
       });
   }
 
+  /**
+   * Trigger a simulated WebGPU `device.lost` for resilience testing/verification (C9.3).
+   * On main-thread renderers with a live `GPUDevice`, calls `device.destroy()` to fire the real WebGPU loss event.
+   */
+  forceDeviceLost(reason = 'forced-device-lost'): void {
+    this.checkDestroyed();
+    if (this.renderer?.device && typeof this.renderer.device.destroy === 'function') {
+      this.renderer.device.destroy();
+      return;
+    }
+    this.enqueueDeviceLost(reason);
+  }
+
+  private enqueueDeviceLost(reason: string): void {
+    if (this.destroyed) return;
+    this.deviceRecoveryQueue = this.deviceRecoveryQueue
+      .then(() => this.handleDeviceLost(reason))
+      .catch((err) => {
+        if (!this.destroyed) this.config.onError?.(err);
+      });
+  }
+
+  private applyTextureRemap(remap: ReadonlyArray<readonly [number, number]>): void {
+    if (remap.length === 0 || !this.bridge.latestRenderState) return;
+    const remapMap = new Map<number, number>(remap.map(([o, n]) => [o >>> 0, n >>> 0]));
+    const st = this.bridge.latestRenderState;
+    let remappedAny = false;
+    for (let i = 0; i < st.entityCount; i++) {
+      const oldTex = st.texIndices[i] >>> 0;
+      const nextTex = remapMap.get(oldTex);
+      if (nextTex !== undefined && nextTex !== oldTex) {
+        this.bridge.commandBuffer.setTextureLayer(st.entityIds[i], nextTex);
+        remappedAny = true;
+      }
+    }
+    if (remappedAny) {
+      this.bridge.commandBuffer.flush();
+      this.bridge.tick(0);
+    }
+    const nextLoaded = new Map<number, { url: string; opts?: LoadTextureOptions }>();
+    for (const [k, v] of this.loadedTextures) {
+      nextLoaded.set(remapMap.get(k) ?? k, v);
+    }
+    this.loadedTextures.clear();
+    for (const [k, v] of nextLoaded) this.loadedTextures.set(k, v);
+  }
+
+  private async handleDeviceLost(reason: string): Promise<void> {
+    if (this.destroyed) return;
+    this.config.onDeviceLost?.(reason);
+    this.eventBus.emit('device:lost', { reason });
+    if (!this.config.deviceLostRecovery || this.config.headless) return;
+
+    const maxAttempts = Math.max(1, this.config.maxDeviceRecoveryAttempts ?? 3);
+    const baseDelayMs = Math.max(0, this.config.deviceRecoveryDelayMs ?? 150);
+    const wait = (ms: number) => (ms > 0 ? new Promise<void>((r) => setTimeout(r, ms)) : Promise.resolve());
+
+    if (this.lightingApi._needsRebuild) {
+      this.gpuJournal.lightingQuality = { ...this.lightingApi.quality };
+    }
+
+    // Mode A: Render Worker owns the GPUDevice.
+    if (this.bridge.mode === ExecutionMode.FullIsolation && typeof this.bridge.recoverDevice === 'function') {
+      let lastError = 'Device recovery failed';
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        if (this.destroyed) return;
+        if (attempt > 1) await wait(baseDelayMs * (attempt - 1));
+        if (this.destroyed) return;
+        try {
+          const ev = await this.bridge.recoverDevice(attempt);
+          if (this.destroyed) return;
+          if (ev.ok) {
+            this.applyTextureRemap(ev.textureRemap);
+            this.config.onDeviceRecovered?.(ev);
+            this.eventBus.emit('device:recovered', ev);
+            return;
+          }
+          lastError = ev.error ?? lastError;
+        } catch (err) {
+          lastError = err instanceof Error ? err.message : String(err);
+        }
+      }
+      const failEv: DeviceRecoveredEvent = {
+        ok: false,
+        attempt: maxAttempts,
+        mode: 'A',
+        texturesRestored: 0,
+        textureRemap: [],
+        error: lastError,
+      };
+      this.config.onDeviceRecovered?.(failEv);
+      this.eventBus.emit('device:recovered', failEv);
+      if (this.config.workerRecovery && !this.destroyed) {
+        await this.handleWorkerFault(2, 'crash', `Device recovery exhausted: ${lastError}`);
+      }
+      return;
+    }
+
+    // Mode B / C: main-thread renderer owns the GPUDevice.
+    const oldRenderer = this.renderer;
+    const selectionPairs: Array<[number, number]> = [];
+    if (oldRenderer?.selectionManager) {
+      for (const eid of oldRenderer.selectionManager.selectedIds) {
+        selectionPairs.push([eid, oldRenderer.selectionManager.getStyle(eid)]);
+      }
+    }
+    this.unsubSelectionChange?.();
+    this.unsubSelectionChange = null;
+    if (oldRenderer) {
+      this.renderer = null;
+      this.textManager.setTextureManager(undefined);
+      try { oldRenderer.destroy(); } catch {}
+    }
+
+    let lastError = 'Device recovery failed';
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      if (this.destroyed) return;
+      if (attempt > 1) await wait(baseDelayMs * (attempt - 1));
+      if (this.destroyed) return;
+      try {
+        const nextRenderer = await createRenderer(
+          this.config.canvas,
+          (r) => { this.enqueueDeviceLost(r); },
+          this.config.scatterThreshold,
+          undefined,
+          this.config.maxEntities,
+          this.config.powerPreference,
+          this.config.alphaMode,
+          this.config.clearColor,
+          this._msaa,
+        );
+        if (this.destroyed) {
+          try { nextRenderer.destroy(); } catch {}
+          return;
+        }
+        nextRenderer.setEntityRenderState?.(this.entityRenderState);
+        this.textManager.setTextureManager(nextRenderer.textureManager);
+        const { texturesRestored, textureRemap } = await replayGpuJournalToRenderer(
+          this.gpuJournal,
+          nextRenderer,
+          selectionPairs,
+        );
+        this.renderer = nextRenderer;
+        if (nextRenderer.selectionManager) {
+          this.unsubSelectionChange = nextRenderer.selectionManager.onChange((ev) => {
+            this.eventBus.emit('selection:changed', ev);
+          });
+        }
+        this.applyTextureRemap(textureRemap);
+        const okEv: DeviceRecoveredEvent = {
+          ok: true,
+          attempt,
+          mode: this.bridge.mode,
+          texturesRestored,
+          textureRemap,
+        };
+        this.config.onDeviceRecovered?.(okEv);
+        this.eventBus.emit('device:recovered', okEv);
+        return;
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : String(err);
+      }
+    }
+
+    const failEv: DeviceRecoveredEvent = {
+      ok: false,
+      attempt: maxAttempts,
+      mode: this.bridge.mode,
+      texturesRestored: 0,
+      textureRemap: [],
+      error: lastError,
+    };
+    this.config.onDeviceRecovered?.(failEv);
+    this.eventBus.emit('device:recovered', failEv);
+  }
+
   private async handleWorkerFault(
     workerId: 1 | 2,
     kind: WorkerErrorKind,
@@ -2267,7 +2472,7 @@ export class Hyperion implements Disposable {
         try {
           const nextRenderer = await createRenderer(
             this.config.canvas,
-            (reason) => { this.config.onDeviceLost?.(reason); },
+            (reason) => { this.enqueueDeviceLost(reason); },
             this.config.scatterThreshold,
             undefined,
             this.config.maxEntities,
@@ -2281,12 +2486,23 @@ export class Hyperion implements Disposable {
             return;
           }
           nextRenderer.setEntityRenderState?.(this.entityRenderState);
-          await replayGpuJournalToRenderer(
+          this.textManager.setTextureManager(nextRenderer.textureManager);
+          const selPairs: Array<[number, number]> = this.selection
+            ? Array.from(this.selection.selectedIds, (eid) => [eid, this.selection!.getStyle(eid)] as [number, number])
+            : [];
+          const { textureRemap } = await replayGpuJournalToRenderer(
             this.gpuJournal,
             nextRenderer,
-            this.selection ? Array.from(this.selection.selectedIds) : undefined,
+            selPairs,
           );
           this.renderer = nextRenderer;
+          this.unsubSelectionChange?.();
+          if (nextRenderer.selectionManager) {
+            this.unsubSelectionChange = nextRenderer.selectionManager.onChange((ev) => {
+              this.eventBus.emit('selection:changed', ev);
+            });
+          }
+          this.applyTextureRemap(textureRemap);
         } catch (err) {
           this.config.onError?.(err);
         }
@@ -2442,6 +2658,7 @@ export class Hyperion implements Disposable {
       this.bridge.destroyMesh?.(mh);
     }
     this.liveMeshHandles.clear();
+    this.gpuJournal.clear();
     this.bridge.destroy();
     this.renderer?.destroy();
   }
@@ -2501,6 +2718,7 @@ export class Hyperion implements Disposable {
   /** Configure display-space tonemapping and FXAA on the final composite pass. */
   enablePostProcessing(options: PostProcessingOptions): void {
     this.checkDestroyed();
+    this.gpuJournal.postProcessing = { ...options };
     if (this.renderer) this.renderer.setPostProcessing(options);
     else this.bridge.setPostProcessing?.(options);
   }
@@ -2550,12 +2768,16 @@ export class Hyperion implements Disposable {
    */
   enableGpuProfiling(): boolean {
     this.checkDestroyed();
-    if (this.renderer) return this.renderer.enableGpuProfiling();
-    return this.bridge.enableGpuProfiling?.() ?? false;
+    const ok = this.renderer
+      ? this.renderer.enableGpuProfiling()
+      : (this.bridge.enableGpuProfiling?.() ?? false);
+    this.gpuJournal.gpuProfilingEnabled = ok;
+    return ok;
   }
 
   /** Stop measuring per-pass GPU time. */
   disableGpuProfiling(): void {
+    this.gpuJournal.gpuProfilingEnabled = false;
     if (this.renderer) this.renderer.disableGpuProfiling();
     else this.bridge.disableGpuProfiling?.();
   }
@@ -2610,6 +2832,7 @@ export class Hyperion implements Disposable {
    */
   enableOutlines(options: OutlineOptions): void {
     this.checkDestroyed();
+    this.gpuJournal.outlines = { enabled: true, options: { ...options } };
     if (this.renderer) this.renderer.enableOutlines(options);
     else if (this.bridge.setOutlines) this.bridge.setOutlines(true, options);
     else throw new Error('Cannot enable outlines: no renderer available');
@@ -2618,6 +2841,7 @@ export class Hyperion implements Disposable {
   /** Disable selection outlines while keeping any active bloom intact. */
   disableOutlines(): void {
     this.checkDestroyed();
+    this.gpuJournal.outlines = { enabled: false };
     if (this.renderer) this.renderer.disableOutlines();
     else this.bridge.setOutlines?.(false);
   }
@@ -2630,6 +2854,7 @@ export class Hyperion implements Disposable {
    */
   enableBloom(config?: BloomConfig): void {
     this.checkDestroyed();
+    this.gpuJournal.bloom = { enabled: true, ...(config !== undefined ? { config: { ...config } } : {}) };
     if (this.renderer) this.renderer.enableBloom(config);
     else if (this.bridge.setBloom) this.bridge.setBloom(true, config);
     else throw new Error('Cannot enable bloom: no renderer available');
@@ -2638,6 +2863,7 @@ export class Hyperion implements Disposable {
   /** Disable bloom post-processing while keeping outlines and FinalCompositePass intact. */
   disableBloom(): void {
     this.checkDestroyed();
+    this.gpuJournal.bloom = { enabled: false };
     if (this.renderer) this.renderer.disableBloom();
     else this.bridge.setBloom?.(false);
   }
@@ -2650,6 +2876,7 @@ export class Hyperion implements Disposable {
    */
   recompileShader(passName: string, shaderCode: string): void {
     this.checkDestroyed();
+    this.gpuJournal.shaderRecompiles.set(passName, shaderCode);
     if (this.renderer) this.renderer.recompileShader(passName, shaderCode);
     else this.bridge.recompileShader?.(passName, shaderCode);
   }
@@ -2666,9 +2893,11 @@ export class Hyperion implements Disposable {
   createParticleEmitter(config: Partial<ParticleEmitterConfig>, entityId?: number): ParticleHandle | null {
     this.checkDestroyed();
     const merged = { ...DEFAULT_PARTICLE_CONFIG, ...config };
-    if (this.renderer) return this.renderer.particleSystem.createEmitter(merged, entityId);
-    if (this.bridge.createParticleEmitter) return this.bridge.createParticleEmitter(merged, entityId);
-    return null;
+    let handle: ParticleHandle | null = null;
+    if (this.renderer) handle = this.renderer.particleSystem.createEmitter(merged, entityId);
+    else if (this.bridge.createParticleEmitter) handle = this.bridge.createParticleEmitter(merged, entityId);
+    if (handle !== null) this.gpuJournal.recordParticle(handle, merged, entityId);
+    return handle;
   }
 
   /**
@@ -2678,6 +2907,7 @@ export class Hyperion implements Disposable {
   destroyParticleEmitter(handle: ParticleHandle | null): void {
     this.checkDestroyed();
     if (handle === null) return;
+    this.gpuJournal.deleteParticle(handle);
     if (this.renderer) this.renderer.particleSystem.destroyEmitter(handle);
     else this.bridge.destroyParticleEmitter?.(handle);
   }
@@ -2686,6 +2916,7 @@ export class Hyperion implements Disposable {
   updateParticleEmitter(handle: ParticleHandle | null, config: Partial<ParticleEmitterConfig>): void {
     this.checkDestroyed();
     if (handle === null) return;
+    this.gpuJournal.updateParticle(handle, config);
     if (this.renderer) this.renderer.particleSystem.updateEmitter(handle, config);
     else this.bridge.updateParticleEmitter?.(handle, config);
   }
@@ -2702,6 +2933,7 @@ export class Hyperion implements Disposable {
   pauseParticleEmitter(handle: ParticleHandle | null): void {
     this.checkDestroyed();
     if (handle === null) return;
+    this.gpuJournal.controlParticle(handle, 'pause');
     if (this.renderer) this.renderer.particleSystem.pauseEmitter(handle);
     else this.bridge.controlParticleEmitter?.(handle, 'pause');
   }
@@ -2710,6 +2942,7 @@ export class Hyperion implements Disposable {
   resumeParticleEmitter(handle: ParticleHandle | null): void {
     this.checkDestroyed();
     if (handle === null) return;
+    this.gpuJournal.controlParticle(handle, 'resume');
     if (this.renderer) this.renderer.particleSystem.resumeEmitter(handle);
     else this.bridge.controlParticleEmitter?.(handle, 'resume');
   }
@@ -2718,6 +2951,7 @@ export class Hyperion implements Disposable {
   stopParticleEmitter(handle: ParticleHandle | null): void {
     this.checkDestroyed();
     if (handle === null) return;
+    this.gpuJournal.controlParticle(handle, 'stop');
     if (this.renderer) this.renderer.particleSystem.stopEmitter(handle);
     else this.bridge.controlParticleEmitter?.(handle, 'stop');
   }
@@ -2738,6 +2972,7 @@ export class Hyperion implements Disposable {
     }
     if (this.lightingApi._needsRebuild) {
       const quality = this.lightingApi.quality;
+      this.gpuJournal.lightingQuality = { ...quality };
       if (this.renderer) this.renderer.setLightingQuality(quality);
       else this.bridge.setLightingQuality?.(quality);
       this.lightingApi._clearRebuildFlag();

@@ -304,6 +304,15 @@ export class ParticleSystem {
   /** Create a new particle emitter. Optionally tracks an entity's world `[x, y]`. */
   createEmitter(config: ParticleEmitterConfig, entityId?: number): ParticleHandle {
     const handle = this.nextHandle++ as ParticleHandle;
+    return this.createEmitterWithHandle(handle, config, entityId);
+  }
+
+  /** Create a particle emitter using an explicit handle (used by device.lost recovery). */
+  createEmitterWithHandle(handle: ParticleHandle, config: ParticleEmitterConfig, entityId?: number): ParticleHandle {
+    const numericHandle = Number(handle);
+    if (Number.isFinite(numericHandle) && numericHandle >= this.nextHandle) {
+      this.nextHandle = Math.trunc(numericHandle) + 1;
+    }
     const maxParticles = Math.max(1, Math.trunc(config.maxParticles));
     const normalized: ParticleEmitterConfig = { ...config, maxParticles };
 

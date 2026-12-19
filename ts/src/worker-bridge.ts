@@ -78,7 +78,7 @@ import { BackpressuredProducer, type BackpressureMode } from "./backpressure";
 import { CameraSyncRing } from "./camera-sync-ring";
 import type { ImmediateOverrideRecord } from "./immediate-state";
 import { WorkerSupervisor } from "./supervisor";
-import { classifyWorkerError, type WorkerErrorKind } from "./resilience";
+import { classifyWorkerError, type DeviceRecoveredEvent, type WorkerErrorKind } from "./resilience";
 import { TickSequencer } from "./tick-sequencer";
 import {
   EMPTY_PHYSICS_FRAME,
@@ -125,6 +125,8 @@ export interface BridgeOptions {
   readonly supervisorMaxMissedBeats?: number;
   /** Existing producer to rebind during transparent restart/degradation (C9.2). */
   readonly existingCommandBuffer?: BackpressuredProducer;
+  /** Internal Mode A device-lost callback so Hyperion can coordinate recovery without double-firing onDeviceLost (C9.3). */
+  readonly onInternalDeviceLost?: (reason: string) => void;
 }
 
 export interface GpuUploadPlan {
@@ -331,6 +333,8 @@ export interface EngineBridge {
   forceFault?(workerId: 1 | 2, kind: WorkerErrorKind, message?: string): void;
   /** Restart only Worker 1 (ECS) inside Mode A while keeping Render Worker alive (C9.2). */
   restartEcsWorker?(): Promise<void>;
+  /** Trigger transparent WebGPU device recovery inside Mode A's Render Worker (C9.3). */
+  recoverDevice?(attempt?: number): Promise<DeviceRecoveredEvent>;
 }
 
 function createQueryBatcher(worker: Worker, pending: PendingRequests) {
@@ -857,6 +861,9 @@ export function createFullIsolationBridge(
   let faultedA = false;
   let restartEcsResolve: (() => void) | null = null;
   let restartEcsReject: ((err: Error) => void) | null = null;
+  let pendingDeviceRecoveryResolve: ((ev: DeviceRecoveredEvent) => void) | null = null;
+  let pendingDeviceRecoveryReject: ((err: Error) => void) | null = null;
+  let pendingDeviceRecoveryTimer: ReturnType<typeof setTimeout> | undefined;
   const emitFaultA = (workerId: 1 | 2, kind: WorkerErrorKind, message: string): void => {
     if (destroyedA || faultedA) return;
     faultedA = true;
@@ -1536,10 +1543,33 @@ export function createFullIsolationBridge(
           try { cb(msg.message); } catch {}
         }
         break;
-      case "device-lost":
-        settleAllRpcs(new Error(`GPU device lost: ${String(msg.reason ?? "unknown")}`));
-        options.onDeviceLost?.(String(msg.reason ?? "unknown"));
+      case "device-lost": {
+        const reason = String(msg.reason ?? "unknown");
+        settleAllRpcs(new Error(`GPU device lost: ${reason}`));
+        if (options.onInternalDeviceLost) options.onInternalDeviceLost(reason);
+        else options.onDeviceLost?.(reason);
         break;
+      }
+      case "device-recovered": {
+        if (pendingDeviceRecoveryTimer !== undefined) {
+          clearTimeout(pendingDeviceRecoveryTimer);
+          pendingDeviceRecoveryTimer = undefined;
+        }
+        const res = pendingDeviceRecoveryResolve;
+        pendingDeviceRecoveryResolve = null;
+        pendingDeviceRecoveryReject = null;
+        if (res) {
+          res({
+            ok: Boolean(msg.ok),
+            attempt: typeof msg.attempt === "number" ? msg.attempt : 1,
+            mode: "A",
+            texturesRestored: typeof msg.texturesRestored === "number" ? msg.texturesRestored : 0,
+            textureRemap: Array.isArray(msg.textureRemap) ? msg.textureRemap : [],
+            ...(typeof msg.error === "string" ? { error: msg.error } : {}),
+          });
+        }
+        break;
+      }
       case "error":
         console.error("Render Worker error:", msg.error);
         failWorkerA(new WorkerStartError(`Render Worker failed: ${msg.error}`, { canvasTransferred }));
@@ -1715,6 +1745,16 @@ export function createFullIsolationBridge(
       sharedDebugLines = null;
       gpuErrorListeners.clear();
       settleAllRpcs(new DOMException("Engine destroyed", "AbortError"));
+      if (pendingDeviceRecoveryTimer !== undefined) {
+        clearTimeout(pendingDeviceRecoveryTimer);
+        pendingDeviceRecoveryTimer = undefined;
+      }
+      if (pendingDeviceRecoveryReject) {
+        const rej = pendingDeviceRecoveryReject;
+        pendingDeviceRecoveryResolve = null;
+        pendingDeviceRecoveryReject = null;
+        rej(new DOMException("Engine destroyed", "AbortError"));
+      }
       queryBatcherA.clear();
       physicsFramesA.length = 0;
       pendingA.destroy();
@@ -1813,6 +1853,41 @@ export function createFullIsolationBridge(
           },
           [nextChannel.port1],
         );
+      });
+    },
+    recoverDevice(attempt = 1): Promise<DeviceRecoveredEvent> {
+      if (destroyedA) return Promise.reject(new DOMException("Engine destroyed", "AbortError"));
+      if (pendingDeviceRecoveryReject) {
+        pendingDeviceRecoveryReject(new Error("Superseded by newer device recovery attempt"));
+        pendingDeviceRecoveryResolve = null;
+        pendingDeviceRecoveryReject = null;
+      }
+      if (pendingDeviceRecoveryTimer !== undefined) {
+        clearTimeout(pendingDeviceRecoveryTimer);
+        pendingDeviceRecoveryTimer = undefined;
+      }
+      return new Promise<DeviceRecoveredEvent>((resolve, reject) => {
+        pendingDeviceRecoveryResolve = resolve;
+        pendingDeviceRecoveryReject = reject;
+        pendingDeviceRecoveryTimer = setTimeout(() => {
+          if (pendingDeviceRecoveryResolve === resolve) {
+            pendingDeviceRecoveryResolve = null;
+            pendingDeviceRecoveryReject = null;
+            pendingDeviceRecoveryTimer = undefined;
+            resolve({
+              ok: false,
+              attempt,
+              mode: "A",
+              texturesRestored: 0,
+              textureRemap: [],
+              error: `RenderWorker device recovery timed out (${rpcTimeoutMs}ms)`,
+            });
+          }
+        }, rpcTimeoutMs);
+        if (typeof (pendingDeviceRecoveryTimer as { unref?: () => void }).unref === "function") {
+          (pendingDeviceRecoveryTimer as { unref: () => void }).unref();
+        }
+        renderWorker.postMessage({ type: "recover-device", attempt });
       });
     },
     compactWasm(opts: { entityMap: boolean; renderState: boolean; aggressive?: boolean }) {

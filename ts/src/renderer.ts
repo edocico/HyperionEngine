@@ -759,6 +759,7 @@ export async function createRenderer(
   // engine (whose generation restarts at 0) must reset this marker to NaN.
   let uploadedIdsGeneration = NaN;
   let gpuInitialized = false;
+  let hasUploadedFullBaseline = false;
   let frameStamp = 0; // the first render() stamps 1
   let warnedMissingSortInputs = false;
   let warnedOverCapacity = false;
@@ -1294,6 +1295,7 @@ export async function createRenderer(
       const safeCount = Math.min(state.entityCount, gpuCap);
       if (safeCount === 0) {
         gpuInitialized = false;
+        hasUploadedFullBaseline = false;
       }
       // No early return on an empty world: its frame is the clear (CullPass
       // skips its dispatch, the indirect draws count zero). Returning here left
@@ -1303,20 +1305,21 @@ export async function createRenderer(
       // - 'scatter': upload only dirty entities via GPU compute ScatterPass
       // - 'full': upload dense SoA columns (baseline, > threshold, forced, or uninitialized)
       // - 'none': static frame — reuse persistent GPU buffers with zero writeBuffer calls
+      const effectiveForceFull = forceFullUpload || (safeCount > 0 && !hasUploadedFullBaseline);
       let plan = resolveGpuUploadPlan(
         state,
         safeCount,
         resolvedScatterThreshold,
         scatterPass !== null,
         gpuInitialized,
-        forceFullUpload,
+        effectiveForceFull,
       );
       if (
         extraScatterSlots
         && extraScatterSlots.length > 0
         && safeCount > 0
         && gpuInitialized
-        && !forceFullUpload
+        && !effectiveForceFull
         && scatterPass
         && (plan.mode === 'scatter' || plan.mode === 'none')
       ) {
@@ -1387,6 +1390,7 @@ export async function createRenderer(
           );
         }
         gpuInitialized = true;
+        hasUploadedFullBaseline = true;
       }
 
       // Entity ids: on EVERY frame kind, outside the if/else above — the
