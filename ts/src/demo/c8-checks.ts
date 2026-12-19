@@ -235,7 +235,8 @@ export async function runC8Checks(
         if (v2 !== null) audio.stop(v2);
         if (v3 !== null) audio.stop(v3);
 
-        // Cooldown gate
+        // Cooldown gate (clear prior lastTriggerTime recorded during polyphony check)
+        audio.clearSoundPolicy(handle);
         audio.setSoundPolicy(handle, { cooldown: 5 });
         const c1 = audio.play(handle, { volume: 0.01 });
         const c2 = audio.play(handle, { volume: 0.01 });
