@@ -573,6 +573,11 @@ describe('createRenderWorkerRuntime (Step 10)', () => {
     const deselect = vi.fn();
     const clear = vi.fn();
     const createEmitter = vi.fn(() => 99 as any);
+    const updateEmitter = vi.fn();
+    const burst = vi.fn();
+    const pauseEmitter = vi.fn();
+    const resumeEmitter = vi.fn();
+    const stopEmitter = vi.fn();
     const destroyEmitter = vi.fn();
     const forgetEntity = vi.fn();
     const enableBloom = vi.fn();
@@ -620,7 +625,16 @@ describe('createRenderWorkerRuntime (Step 10)', () => {
         shrinkUnusedTiers,
       },
       selectionManager: { select, deselect, clear },
-      particleSystem: { createEmitter, destroyEmitter, forgetEntity },
+      particleSystem: {
+        createEmitter,
+        updateEmitter,
+        burst,
+        pauseEmitter,
+        resumeEmitter,
+        stopEmitter,
+        destroyEmitter,
+        forgetEntity,
+      },
       gpuProfilingSupported: true,
       enableGpuProfiling: () => { profilingEnabled = true; return true; },
       disableGpuProfiling: () => { profilingEnabled = false; },
@@ -731,6 +745,11 @@ describe('createRenderWorkerRuntime (Step 10)', () => {
     await runtime.onMessage({ type: 'set-bloom', enabled: true, config: { threshold: 0.7, intensity: 0.4 } });
     await runtime.onMessage({ type: 'set-outlines', enabled: true, options: { color: [1, 0.5, 0, 1], width: 2 } });
     await runtime.onMessage({ type: 'particle-create', remoteHandle: 1, config: { maxParticles: 10 } as any, entityId: 7 });
+    await runtime.onMessage({ type: 'particle-update', remoteHandle: 1, config: { emissionRate: 42 } });
+    await runtime.onMessage({ type: 'particle-burst', remoteHandle: 1, count: 16 });
+    await runtime.onMessage({ type: 'particle-control', remoteHandle: 1, action: 'pause' });
+    await runtime.onMessage({ type: 'particle-control', remoteHandle: 1, action: 'resume' });
+    await runtime.onMessage({ type: 'particle-control', remoteHandle: 1, action: 'stop' });
     await runtime.onMessage({ type: 'particle-forget-entity', entityId: 7 });
     await runtime.onMessage({ type: 'particle-destroy', remoteHandle: 1 });
     await runtime.onMessage({ type: 'recompile-shader', passName: 'quad', shaderCode: '// wgsl' });
@@ -741,6 +760,11 @@ describe('createRenderWorkerRuntime (Step 10)', () => {
     expect(enableBloom).toHaveBeenCalledWith({ threshold: 0.7, intensity: 0.4 });
     expect(enableOutlines).toHaveBeenCalledWith({ color: [1, 0.5, 0, 1], width: 2 });
     expect(createEmitter).toHaveBeenCalledTimes(1);
+    expect(updateEmitter).toHaveBeenCalledWith(99, { emissionRate: 42 });
+    expect(burst).toHaveBeenCalledWith(99, 16);
+    expect(pauseEmitter).toHaveBeenCalledWith(99);
+    expect(resumeEmitter).toHaveBeenCalledWith(99);
+    expect(stopEmitter).toHaveBeenCalledWith(99);
     expect(forgetEntity).toHaveBeenCalledWith(7);
     expect(destroyEmitter).toHaveBeenCalledWith(99);
     expect(recompileShader).toHaveBeenCalledWith('quad', '// wgsl');
@@ -1848,5 +1872,52 @@ describe('createRenderWorkerRuntime (Step 10)', () => {
     await runtime.onMessage({ type: 'unregister-worker-pass', name: 'custom-alias' });
     expect(removePass).toHaveBeenCalledTimes(2);
     expect(activePasses.size).toBe(0);
+  });
+
+  it('replays pending create-mesh/update-mesh/destroy-mesh across attach-canvas (C5.1)', async () => {
+    const createMesh = vi.fn();
+    const updateMesh = vi.fn();
+    const destroyMesh = vi.fn();
+    const fakeRenderer = {
+      render: vi.fn(),
+      setLightingQuality: vi.fn(),
+      setPostProcessing: vi.fn(),
+      setEntityRenderState: vi.fn(),
+      createMesh,
+      updateMesh,
+      destroyMesh,
+      destroy: vi.fn(),
+    } as unknown as Renderer;
+
+    const runtime = createRenderWorkerRuntime({
+      post: vi.fn(),
+      acquireDevice: async () => makeFakeDevice('mesh-test'),
+      createRenderer: async () => fakeRenderer,
+      requestFrame: () => 1,
+      cancelFrame: () => {},
+    });
+
+    const v1 = new Float32Array(3 * 8).buffer;
+    const i1 = new Uint16Array([0, 1, 2]).buffer;
+    await runtime.onMessage({ type: 'create-mesh', handle: 7, vertices: v1, indices: i1, indexFormat: 'uint16' });
+    await runtime.onMessage({
+      type: 'attach-canvas',
+      canvas: { width: 100, height: 100 } as unknown as OffscreenCanvas,
+      width: 100,
+      height: 100,
+      ecsPort: { onmessage: null, postMessage: vi.fn() } as unknown as MessagePort,
+    });
+    expect(createMesh).toHaveBeenCalledTimes(1);
+    expect(createMesh.mock.calls[0][1]).toBe(7);
+
+    const v2 = new Float32Array(4 * 8).buffer;
+    const i2 = new Uint32Array([0, 1, 2, 2, 3, 0]).buffer;
+    await runtime.onMessage({ type: 'update-mesh', handle: 7, vertices: v2, indices: i2, indexFormat: 'uint32' });
+    expect(updateMesh).toHaveBeenCalledTimes(1);
+    expect(updateMesh.mock.calls[0][0]).toBe(7);
+    expect(updateMesh.mock.calls[0][1].indices).toBeInstanceOf(Uint32Array);
+
+    await runtime.onMessage({ type: 'destroy-mesh', handle: 7 });
+    expect(destroyMesh).toHaveBeenCalledWith(7);
   });
 });

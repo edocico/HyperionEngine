@@ -85,8 +85,14 @@ describe('render-worker-protocol (P8b)', () => {
     expect(RENDER_WORKER_COMMANDS).toContain('register-primitive-type');
     expect(RENDER_WORKER_COMMANDS).toContain('add-post-process');
     expect(RENDER_WORKER_COMMANDS).toContain('register-worker-pass');
+    expect(RENDER_WORKER_COMMANDS).toContain('create-mesh');
+    expect(RENDER_WORKER_COMMANDS).toContain('update-mesh');
+    expect(RENDER_WORKER_COMMANDS).toContain('destroy-mesh');
+    expect(RENDER_WORKER_COMMANDS).toContain('particle-update');
+    expect(RENDER_WORKER_COMMANDS).toContain('particle-burst');
+    expect(RENDER_WORKER_COMMANDS).toContain('particle-control');
     expect(RENDER_WORKER_COMMANDS).not.toContain('set-debug-overlay');
-    expect(RENDER_WORKER_COMMANDS).toHaveLength(47);
+    expect(RENDER_WORKER_COMMANDS).toHaveLength(53);
     expect(RENDER_WORKER_EVENTS).toContain('render-target-result');
     expect(RENDER_WORKER_EVENTS).toHaveLength(14);
   });

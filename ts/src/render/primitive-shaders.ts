@@ -37,11 +37,11 @@ export interface PrimitiveLibrary {
 /** The primitive libraries, types 0-5 in order. Type 6 (Light2D) has none: ForwardPass never draws it. */
 export const PRIMITIVE_LIBRARIES: readonly PrimitiveLibrary[] = [
   { type: 0, name: 'quad', prefix: 'quad_', lit: true },
-  { type: 1, name: 'line', prefix: 'line_', lit: false },
-  { type: 2, name: 'msdf-text', prefix: 'msdf_', lit: false },
-  { type: 3, name: 'bezier', prefix: 'bezier_', lit: false },
+  { type: 1, name: 'line', prefix: 'line_', lit: true },
+  { type: 2, name: 'msdf-text', prefix: 'msdf_', lit: true },
+  { type: 3, name: 'bezier', prefix: 'bezier_', lit: true },
   { type: 4, name: 'gradient', prefix: 'gradient_', lit: true },
-  { type: 5, name: 'box-shadow', prefix: 'boxshadow_', lit: false },
+  { type: 5, name: 'box-shadow', prefix: 'boxshadow_', lit: true },
 ];
 
 /** The current text of every piece: the prelude, and each library by primitive type. */

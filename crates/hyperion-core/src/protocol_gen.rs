@@ -312,7 +312,7 @@ impl CommandType {
     }
 }
 
-pub const NUM_PRIM_TYPES: u8 = 7;
+pub const NUM_PRIM_TYPES: u8 = 12;
 pub const DRAWABLE_PRIM_TYPES: u8 = 6;
 pub const PLUGIN_PRIM_TYPE_MIN: u8 = 64;
 pub const PLUGIN_PRIM_TYPE_MAX: u8 = 127;
@@ -323,6 +323,11 @@ pub const PRIM_TYPE_BEZIER_PATH: u8 = 3;
 pub const PRIM_TYPE_GRADIENT: u8 = 4;
 pub const PRIM_TYPE_BOX_SHADOW: u8 = 5;
 pub const PRIM_TYPE_LIGHT2D: u8 = 6;
+pub const PRIM_TYPE_ROUNDED_RECT: u8 = 7;
+pub const PRIM_TYPE_CIRCLE_ARC: u8 = 8;
+pub const PRIM_TYPE_NINE_SLICE: u8 = 9;
+pub const PRIM_TYPE_GRADIENT2: u8 = 10;
+pub const PRIM_TYPE_MESH2D: u8 = 11;
 
 pub const RENDER_META_PRIM_TYPE_MASK: u32 = 0x0000_007F;
 pub const RENDER_META0_MESH_MASK: u32 = 0x0000_FFFF;

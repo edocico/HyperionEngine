@@ -121,6 +121,7 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
   const pendingMaterials = new Map<number, SerializedMaterialDescriptor>();
   const pendingPrimitiveTypes = new Map<number, string>();
   const pendingPostProcesses = new Map<string, { wgslSource: string; uniforms?: readonly number[] }>();
+  const pendingMeshes = new Map<number, { vertices: ArrayBuffer; indices: ArrayBuffer; indexFormat: 'uint16' | 'uint32' }>();
 
   interface WorkerPassEntry {
     readonly name: string;
@@ -727,6 +728,13 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
           for (const [typeId, wgslSource] of pendingPrimitiveTypes) {
             renderer.registerPrimitiveType?.(typeId, wgslSource);
           }
+          for (const [handle, mesh] of pendingMeshes) {
+            renderer.createMesh?.({
+              vertices: new Float32Array(mesh.vertices),
+              indices: mesh.indexFormat === 'uint32' ? new Uint32Array(mesh.indices) : new Uint16Array(mesh.indices),
+            }, handle);
+          }
+          pendingMeshes.clear();
           for (const [name, fx] of pendingPostProcesses) {
             renderer.addPostProcessPass?.(name, fx.wgslSource, fx.uniforms);
           }
@@ -1034,6 +1042,31 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
           }
           return Promise.resolve();
         }
+        case 'particle-update': {
+          const pending = pendingParticles.get(msg.remoteHandle);
+          if (pending) pending.config = { ...pending.config, ...msg.config };
+          const localHandle = remoteToLocalParticles.get(msg.remoteHandle);
+          if (localHandle !== undefined) {
+            renderer?.particleSystem?.updateEmitter?.(localHandle, msg.config);
+          }
+          return Promise.resolve();
+        }
+        case 'particle-burst': {
+          const localHandle = remoteToLocalParticles.get(msg.remoteHandle);
+          if (localHandle !== undefined) {
+            renderer?.particleSystem?.burst?.(localHandle, msg.count);
+          }
+          return Promise.resolve();
+        }
+        case 'particle-control': {
+          const localHandle = remoteToLocalParticles.get(msg.remoteHandle);
+          if (localHandle !== undefined && renderer?.particleSystem) {
+            if (msg.action === 'pause') renderer.particleSystem.pauseEmitter?.(localHandle);
+            else if (msg.action === 'resume') renderer.particleSystem.resumeEmitter?.(localHandle);
+            else if (msg.action === 'stop') renderer.particleSystem.stopEmitter?.(localHandle);
+          }
+          return Promise.resolve();
+        }
         case 'particle-destroy': {
           pendingParticles.delete(msg.remoteHandle);
           const localHandle = remoteToLocalParticles.get(msg.remoteHandle);
@@ -1112,6 +1145,33 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
         case 'register-primitive-type': {
           pendingPrimitiveTypes.set(msg.typeId, msg.wgslSource);
           renderer?.registerPrimitiveType?.(msg.typeId, msg.wgslSource);
+          return Promise.resolve();
+        }
+        case 'create-mesh': {
+          if (!renderer?.createMesh) {
+            pendingMeshes.set(msg.handle, { vertices: msg.vertices, indices: msg.indices, indexFormat: msg.indexFormat });
+          } else {
+            renderer.createMesh({
+              vertices: new Float32Array(msg.vertices),
+              indices: msg.indexFormat === 'uint32' ? new Uint32Array(msg.indices) : new Uint16Array(msg.indices),
+            }, msg.handle);
+          }
+          return Promise.resolve();
+        }
+        case 'update-mesh': {
+          if (!renderer?.updateMesh) {
+            pendingMeshes.set(msg.handle, { vertices: msg.vertices, indices: msg.indices, indexFormat: msg.indexFormat });
+          } else {
+            renderer.updateMesh(msg.handle, {
+              vertices: new Float32Array(msg.vertices),
+              indices: msg.indexFormat === 'uint32' ? new Uint32Array(msg.indices) : new Uint16Array(msg.indices),
+            });
+          }
+          return Promise.resolve();
+        }
+        case 'destroy-mesh': {
+          pendingMeshes.delete(msg.handle);
+          renderer?.destroyMesh?.(msg.handle);
           return Promise.resolve();
         }
         case 'add-post-process': {

@@ -87,6 +87,10 @@ export interface LightingQuality {
    * the frame's state, every light drawn in one fixed order (round step 7).
    */
   deterministic: boolean;
+  /** C5.3: maximum distinct SDF sets before merging excess sets (default 8). */
+  maxSdfSets?: number;
+  /** C5.3: SDF resolution LOD scale in `(0, 1]` relative to `bufferScale` (default 1.0). */
+  sdfLodScale?: number;
 }
 
 export const DEFAULT_LIGHTING_QUALITY: LightingQuality = {
@@ -95,6 +99,8 @@ export const DEFAULT_LIGHTING_QUALITY: LightingQuality = {
   shadowSteps: 48,
   cascades: 6,
   deterministic: true,
+  maxSdfSets: 8,
+  sdfLodScale: 1.0,
 };
 
 export class LightingAPI {
@@ -250,6 +256,12 @@ export class LightingAPI {
     }
     if (quality.shadowSteps !== undefined && quality.shadowSteps < 1) {
       throw new Error(`shadowSteps must be >= 1, got ${quality.shadowSteps}`);
+    }
+    if (quality.maxSdfSets !== undefined && quality.maxSdfSets < 1) {
+      throw new Error(`maxSdfSets must be >= 1, got ${quality.maxSdfSets}`);
+    }
+    if (quality.sdfLodScale !== undefined && (quality.sdfLodScale <= 0 || quality.sdfLodScale > 1)) {
+      throw new Error(`sdfLodScale must be in (0, 1], got ${quality.sdfLodScale}`);
     }
     this._quality = { ...this._quality, ...quality };
     this._qualityDirty = true;

@@ -1,4 +1,5 @@
 import {
+  RENDER_META0_MESH_MASK,
   RENDER_META_ENTITY_BLEND_MASK,
   RENDER_META_ENTITY_BLEND_SHIFT,
   RENDER_META_HIDDEN_BIT,
@@ -24,6 +25,7 @@ export interface DrawRun {
   readonly writeColor: boolean;
   readonly clipRect: ClipRect | null;
   readonly materialId: number;
+  readonly meshHandle: number;
   readonly firstInstance: number;
   readonly count: number;
 }
@@ -63,6 +65,20 @@ function clipRectsEqual(a: ClipRect | null, b: ClipRect | null): boolean {
   return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
 }
 
+function hasExtValues(e: EntityRenderStateEntry): boolean {
+  return (
+    e.alphaTest !== 0
+    || e.alphaMask !== 0
+    || e.materialId !== 0
+    || (e.extraZ ?? 0) !== 0
+    || (e.extraW ?? 0) !== 0
+    || (e.normalMap ?? 0) !== 0
+    || (e.emissiveMap ?? 0) !== 0
+    || (e.specularPacked ?? 0) !== 0
+    || (e.emissiveIntensity ?? 0) !== 0
+  );
+}
+
 function isDefaultEntry(e: EntityRenderStateEntry): boolean {
   return (
     e.blendMode === 0
@@ -72,6 +88,17 @@ function isDefaultEntry(e: EntityRenderStateEntry): boolean {
     && e.alphaMask === 0
     && e.materialId === 0
     && e.customPrimType === 0
+    && (e.extraZ ?? 0) === 0
+    && (e.extraW ?? 0) === 0
+    && (e.normalMap ?? 0) === 0
+    && (e.emissiveMap ?? 0) === 0
+    && (e.specularPacked ?? 0) === 0
+    && (e.emissiveIntensity ?? 0) === 0
+    && e.receiverLayers === undefined
+    && e.occluderLayers === undefined
+    && (e.sourceAngle ?? 0) === 0
+    && (e.shadowHardness ?? 0) === 0
+    && (e.meshHandle ?? 0) === 0
   );
 }
 
@@ -82,7 +109,8 @@ function entryTriggersSpecialPath(e: EntityRenderStateEntry): boolean {
     || e.stencil !== null
     || e.alphaMask !== 0
     || e.materialId !== 0
-    || e.customPrimType >= 64
+    || e.customPrimType >= 7
+    || (e.meshHandle ?? 0) > 0
   );
 }
 
@@ -97,6 +125,7 @@ interface DrawItem {
   writeColor: boolean;
   clipRect: ClipRect | null;
   materialId: number;
+  meshHandle: number;
   worldZ: number;
   phaseWeight: number;
 }
@@ -147,8 +176,8 @@ export class EntityRenderState {
     const isSpecial = entryTriggersSpecialPath(next);
     if (wasSpecial !== isSpecial) this.specialCount += isSpecial ? 1 : -1;
 
-    const hadExt = prev ? (prev.alphaTest !== 0 || prev.alphaMask !== 0 || prev.materialId !== 0) : false;
-    const hasExt = next.alphaTest !== 0 || next.alphaMask !== 0 || next.materialId !== 0;
+    const hadExt = prev ? hasExtValues(prev) : false;
+    const hasExt = hasExtValues(next);
     if (hadExt !== hasExt) this.extCount += hasExt ? 1 : -1;
 
     if (isDefaultEntry(next)) {
@@ -204,8 +233,59 @@ export class EntityRenderState {
   }
 
   setCustomPrimType(entityId: number, primType: number): void {
-    const pt = Number.isInteger(primType) && primType >= 64 && primType <= 127 ? primType : 0;
+    const pt = Number.isInteger(primType) && ((primType >= 7 && primType <= 11) || (primType >= 64 && primType <= 127))
+      ? primType
+      : 0;
     this.writeEntry(entityId, { customPrimType: pt });
+  }
+
+  setExtraParams(entityId: number, extraZ: number, extraW: number): void {
+    this.writeEntry(entityId, {
+      extraZ: Number.isFinite(extraZ) ? extraZ : 0,
+      extraW: Number.isFinite(extraW) ? extraW : 0,
+    });
+  }
+
+  setMeshHandle(entityId: number, meshHandle: number): void {
+    const mh = Number.isInteger(meshHandle) && meshHandle > 0 ? (meshHandle >>> 0) : 0;
+    this.writeEntry(entityId, { meshHandle: mh });
+  }
+
+  setNormalMap(entityId: number, texHandle: number): void {
+    this.writeEntry(entityId, { normalMap: texHandle >>> 0 });
+  }
+
+  setEmissiveMap(entityId: number, texHandle: number): void {
+    this.writeEntry(entityId, { emissiveMap: texHandle >>> 0 });
+  }
+
+  setSpecular(entityId: number, specularPacked: number, emissiveIntensity?: number): void {
+    const patch: Partial<EntityRenderStateEntry> = emissiveIntensity !== undefined
+      ? {
+          specularPacked: specularPacked >>> 0,
+          emissiveIntensity: Number.isFinite(emissiveIntensity) ? Math.max(0, emissiveIntensity) : 0,
+        }
+      : { specularPacked: specularPacked >>> 0 };
+    this.writeEntry(entityId, patch);
+  }
+
+  setEmissiveIntensity(entityId: number, intensity: number): void {
+    this.writeEntry(entityId, { emissiveIntensity: Number.isFinite(intensity) ? Math.max(0, intensity) : 0 });
+  }
+
+  setReceiverLayers(entityId: number, mask: number | undefined): void {
+    this.writeEntry(entityId, { receiverLayers: mask === undefined ? undefined : (mask & 0xFFFF) });
+  }
+
+  setOccluderLayers(entityId: number, mask: number | undefined): void {
+    this.writeEntry(entityId, { occluderLayers: mask === undefined ? undefined : (mask & 0xFFFF) });
+  }
+
+  setLightShadowParams(entityId: number, sourceAngle: number, shadowHardness: number): void {
+    this.writeEntry(entityId, {
+      sourceAngle: Number.isFinite(sourceAngle) ? Math.max(0, sourceAngle) : 0,
+      shadowHardness: Number.isFinite(shadowHardness) ? Math.max(0, shadowHardness) : 0,
+    });
   }
 
   setParent(entityId: number, parentId: number): void {
@@ -224,7 +304,7 @@ export class EntityRenderState {
     let changed = false;
     if (prev) {
       if (entryTriggersSpecialPath(prev)) this.specialCount--;
-      if (prev.alphaTest !== 0 || prev.alphaMask !== 0 || prev.materialId !== 0) this.extCount--;
+      if (hasExtValues(prev)) this.extCount--;
       this.entries.delete(entityId);
       changed = true;
     }
@@ -256,7 +336,7 @@ export class EntityRenderState {
     for (const [id, entry] of snapshot.entries) {
       this.entries.set(id, entry);
       if (entryTriggersSpecialPath(entry)) this.specialCount++;
-      if (entry.alphaTest !== 0 || entry.alphaMask !== 0 || entry.materialId !== 0) this.extCount++;
+      if (hasExtValues(entry)) this.extCount++;
     }
     for (const [id, pid] of snapshot.parents) {
       this.parents.set(id, pid);
@@ -311,8 +391,8 @@ export class EntityRenderState {
 
       const entityId = entityIds[slot];
       const entry = this.entries.get(entityId);
-      const metaPrim = m0 & RENDER_META_PRIM_TYPE_MASK;
-      const primType = entry && entry.customPrimType >= 64 ? entry.customPrimType : metaPrim;
+      const metaPrim = m1 & RENDER_META_PRIM_TYPE_MASK;
+      const primType = entry && entry.customPrimType >= 7 ? entry.customPrimType : metaPrim;
       if (primType === LIGHT2D_TYPE) continue;
 
       const clipRect = this.resolveHierarchicalClipRect(entityId, canvasW, canvasH);
@@ -326,6 +406,7 @@ export class EntityRenderState {
       const stencilRef = stencil?.ref ?? 0;
       const writeColor = stencil ? (stencil.writeColor ?? stencilMode !== 'write') : true;
       const materialId = entry?.materialId ?? 0;
+      const meshHandle = entry?.meshHandle || (m0 & RENDER_META0_MESH_MASK);
       const worldZ = transforms && (slot * 16 + 14) < transforms.length ? transforms[slot * 16 + 14] : 0;
 
       // Phase order:
@@ -345,6 +426,7 @@ export class EntityRenderState {
         writeColor,
         clipRect,
         materialId,
+        meshHandle,
         worldZ,
         phaseWeight,
       });
@@ -359,6 +441,7 @@ export class EntityRenderState {
       if (a.primType !== b.primType) return a.primType - b.primType;
       if (a.blendMode !== b.blendMode) return a.blendMode - b.blendMode;
       if (a.materialId !== b.materialId) return a.materialId - b.materialId;
+      if (a.meshHandle !== b.meshHandle) return a.meshHandle - b.meshHandle;
       return a.slot - b.slot;
     });
 
@@ -376,6 +459,7 @@ export class EntityRenderState {
         && last.stencilRef === it.stencilRef
         && last.writeColor === it.writeColor
         && last.materialId === it.materialId
+        && last.meshHandle === it.meshHandle
         && clipRectsEqual(last.clipRect, it.clipRect)
       ) {
         runs[runs.length - 1] = { ...last, count: last.count + 1 };
@@ -389,6 +473,7 @@ export class EntityRenderState {
           writeColor: it.writeColor,
           clipRect: it.clipRect,
           materialId: it.materialId,
+          meshHandle: it.meshHandle,
           firstInstance: i,
           count: 1,
         });
@@ -398,9 +483,13 @@ export class EntityRenderState {
   }
 }
 
+/** Float stride per entity in `entityExt` storage buffer (2 vec4f = 32 B/entity, C5.1/C5.3). */
+export const ENTITY_EXT_FLOATS_PER_SLOT = 8;
+
 /**
- * Pack per-slot `vec4f` extended render data (`entityExt` storage buffer):
- * `[x = alphaTestThreshold (f32), y = alphaMaskHandle (bitcast u32), z = materialId (bitcast u32), w = 0]`.
+ * Pack per-slot stride-2 `vec4f` extended render data (`entityExt` storage buffer, 32 B/entity):
+ * - `ext0` (`+0..3`): `[alphaTestThreshold (f32), alphaMaskHandle (bitcast u32), extraZ (f32), extraW (f32)]`
+ * - `ext1` (`+4..7`): `[normalMapHandle (bitcast u32), emissiveMapHandle (bitcast u32), specularPacked (bitcast u32), emissiveIntensity (f32)]`
  */
 export function packEntityExtBuffer(
   state: EntityRenderState,
@@ -409,24 +498,25 @@ export function packEntityExtBuffer(
   f32Out: Float32Array,
   u32Out: Uint32Array,
 ): void {
-  const n = Math.min(entityCount, entityIds.length, Math.floor(f32Out.length / 4));
+  const n = Math.min(entityCount, entityIds.length, Math.floor(f32Out.length / ENTITY_EXT_FLOATS_PER_SLOT));
   if (!state.hasExtData) {
-    f32Out.fill(0, 0, n * 4);
+    f32Out.fill(0, 0, n * ENTITY_EXT_FLOATS_PER_SLOT);
     return;
   }
   for (let slot = 0; slot < n; slot++) {
-    const off = slot * 4;
+    const off = slot * ENTITY_EXT_FLOATS_PER_SLOT;
     const entry = state.getEntry(entityIds[slot]);
     if (!entry) {
-      f32Out[off] = 0;
-      u32Out[off + 1] = 0;
-      u32Out[off + 2] = 0;
-      u32Out[off + 3] = 0;
+      f32Out.fill(0, off, off + ENTITY_EXT_FLOATS_PER_SLOT);
       continue;
     }
     f32Out[off] = entry.alphaTest;
     u32Out[off + 1] = entry.alphaMask >>> 0;
-    u32Out[off + 2] = entry.materialId >>> 0;
-    u32Out[off + 3] = 0;
+    f32Out[off + 2] = entry.extraZ ?? 0;
+    f32Out[off + 3] = entry.extraW ?? 0;
+    u32Out[off + 4] = (entry.normalMap ?? 0) >>> 0;
+    u32Out[off + 5] = (entry.emissiveMap ?? 0) >>> 0;
+    u32Out[off + 6] = (entry.specularPacked ?? 0) >>> 0;
+    f32Out[off + 7] = entry.emissiveIntensity ?? 0;
   }
 }

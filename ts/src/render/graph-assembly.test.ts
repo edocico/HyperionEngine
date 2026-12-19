@@ -137,3 +137,21 @@ describe('composeRenderGraph — transparent sort', () => {
     });
   }
 });
+
+describe('composeRenderGraph — particles (C5.4)', () => {
+  for (const mode of ALL_MODES) {
+    it(`outlines=${mode.outlines} bloom=${mode.bloom} lighting=${mode.lighting}: particles runs after forward/lighting and before bloom/outline/fxaa-tonemap`, () => {
+      const f = {
+        ...factories(),
+        particles: vi.fn(() => mockPass('particles', ['scene-hdr'], ['scene-hdr'])),
+      };
+      const order = composeRenderGraph(mode, f, []).graph.compile();
+      const at = (name: string) => order.indexOf(name);
+      expect(at('particles')).toBeGreaterThan(at('forward'));
+      if (mode.lighting) expect(at('particles')).toBeGreaterThan(at('light-groups'));
+      if (mode.bloom) expect(at('bloom')).toBeGreaterThan(at('particles'));
+      if (mode.outlines) expect(at('outline')).toBeGreaterThan(at('particles'));
+      expect(at('fxaa-tonemap')).toBeGreaterThan(at('particles'));
+    });
+  }
+});

@@ -217,8 +217,8 @@ describe('verifySortReadback', () => {
 
 describe('LIGHT2D, LAST_SORTED_TYPE and REGION_CLASSES', () => {
   it('are Light2D everywhere (protocol SSOT and both RenderPrimitiveType enums) and the type before it', () => {
-    expect(LIGHT2D, 'NUM_PRIM_TYPES - 1').toBe(NUM_PRIM_TYPES - 1);
     expect(LIGHT2D, 'protocol SSOT Light2D').toBe(ProtocolPrimitiveType.Light2D);
+    expect(NUM_PRIM_TYPES, 'includes built-in vector primitives 7..11').toBeGreaterThanOrEqual(LIGHT2D + 1);
     expect(LIGHT2D, 'RenderPrimitiveType.Light2D (entity-handle.ts)').toBe(RenderPrimitiveType.Light2D);
     expect(LIGHT2D, 'RenderPrimitiveType.Light2D (prim-params-schema.ts)').toBe(SchemaPrimitiveType.Light2D);
     expect(LAST_SORTED_TYPE, 'the last type the gather takes: the one before Light2D').toBe(LIGHT2D - 1);

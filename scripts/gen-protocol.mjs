@@ -439,7 +439,7 @@ export function renderTsProtocol(schema) {
   const opaqueBuckets = drawablePrimTypes * bucketsPerType;
   const totalBuckets = opaqueBuckets * 2;
   const lastSortedType = drawablePrimTypes - 1;
-  const light2dId = numPrimTypes - 1;
+  const light2dId = primitives.types.find((p) => p.name === 'Light2D')?.id ?? (numPrimTypes - 1);
   const gatherRegions = drawablePrimTypes * bucketsPerType;
 
   const primTypeMask = maskOf(renderMeta.primTypeBits);

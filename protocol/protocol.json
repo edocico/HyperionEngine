@@ -114,7 +114,12 @@
       { "id": 3, "name": "BezierPath", "constName": "BEZIER_PATH" },
       { "id": 4, "name": "Gradient", "constName": "GRADIENT" },
       { "id": 5, "name": "BoxShadow", "constName": "BOX_SHADOW" },
-      { "id": 6, "name": "Light2D", "constName": "LIGHT2D" }
+      { "id": 6, "name": "Light2D", "constName": "LIGHT2D" },
+      { "id": 7, "name": "RoundedRect", "constName": "ROUNDED_RECT" },
+      { "id": 8, "name": "CircleArc", "constName": "CIRCLE_ARC" },
+      { "id": 9, "name": "NineSlice", "constName": "NINE_SLICE" },
+      { "id": 10, "name": "Gradient2", "constName": "GRADIENT2" },
+      { "id": 11, "name": "Mesh2D", "constName": "MESH2D" }
     ]
   },
   "renderMetaWord0": {
@@ -283,6 +288,9 @@
       "set-clear-color",
       "set-msaa",
       "particle-create",
+      "particle-update",
+      "particle-burst",
+      "particle-control",
       "particle-destroy",
       "particle-forget-entity",
       "immediate-patch",
@@ -302,6 +310,9 @@
       "register-worker-pass",
       "update-worker-pass",
       "unregister-worker-pass",
+      "create-mesh",
+      "update-mesh",
+      "destroy-mesh",
       "set-paused",
       "set-render-mode",
       "request-render",

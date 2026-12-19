@@ -75,9 +75,22 @@ export { ImmediateState } from './immediate-state';
 export type { ImmediateTransformOptions, ImmediateOverrideRecord } from './immediate-state';
 export { CameraSyncRing } from './camera-sync-ring';
 export type { FontAtlas, GlyphMetrics } from './text/font-atlas';
-export { loadFontAtlas } from './text/font-atlas';
-export { layoutText } from './text/text-layout';
-export type { LayoutGlyph } from './text/text-layout';
+export { loadFontAtlas, parseFontAtlas, getKerning } from './text/font-atlas';
+export { layoutText, layoutRichText, hitTestText, getSelectionRects } from './text/text-layout';
+export type {
+  LayoutGlyph,
+  LayoutLine,
+  SelectionRect,
+  TextAlign,
+  TextLayoutOptions,
+  TextLayoutResult,
+  TextSpan,
+  TextVerticalAlign,
+} from './text/text-layout';
+export { DynamicGlyphAtlas, compute2dEdtSdf, isColorEmojiCodePoint } from './text/dynamic-glyph-atlas';
+export type { DynamicGlyphAtlasOptions } from './text/dynamic-glyph-atlas';
+export { TextManager, packMsdfEffects } from './text/text-manager';
+export type { TextOptions, TextGlyphHost, GlyphEntityAdapter } from './text/text-manager';
 export { AudioManager } from './audio-manager';
 export type { AudioState, AudioManagerOptions } from './audio-manager';
 export type { SoundHandle, PlaybackId, PlaybackOptions, SpatialConfig } from './audio-types';
@@ -108,7 +121,37 @@ export type {
   CameraViewport,
   RenderTargetHandle,
   RenderTargetOptions,
+  MeshHandle,
+  MeshData,
+  VectorCap,
+  VectorJoin,
+  Gradient2Options,
+  RoundedRectOptions,
+  CircleArcOptions,
+  NineSliceOptions,
+  PolylineOptions,
+  CubicBezierOptions,
+  PolygonOptions,
+  SvgPathOptions,
 } from './types';
+
+// 2D Vector Geometry & Mesh2D helpers (C5.1)
+export {
+  linearSrgbToOklab,
+  oklabToLinearSrgb,
+  srgbToOklab,
+  packAlphaPair,
+  rasterizeGradientLut,
+} from './vector/gradient-lut';
+export { triangulatePolygon, buildPolygonMesh } from './vector/triangulate';
+export { buildPolylineMesh } from './vector/polyline';
+export {
+  flattenCubicBezier,
+  flattenQuadraticBezier,
+  parseSvgPath,
+  buildSvgPathMesh,
+} from './vector/svg-path';
+export { MeshManager, MESH2D_VERTEX_STRIDE_FLOATS, MESH2D_VERTEX_STRIDE_BYTES } from './render/mesh-manager';
 
 // Profiler
 export { ProfilerOverlay } from './profiler';
@@ -122,8 +165,20 @@ export type { PassTiming, GpuFrameTiming } from './render/gpu-profiler';
 export { SCENE_HDR_FORMAT, JFA_FORMAT, SDF_SEED_FORMAT, SDF_FORMAT } from './render/formats';
 
 // GPU Particle System
-export type { ParticleEmitterConfig, ParticleHandle } from './particle-types';
-export { DEFAULT_PARTICLE_CONFIG } from './particle-types';
+export type {
+  ParticleAttractor,
+  ParticleBlendMode,
+  ParticleBurst,
+  ParticleColorStop,
+  ParticleEmissionShape,
+  ParticleEmitterConfig,
+  ParticleFlipbookConfig,
+  ParticleHandle,
+  ParticleSizeStop,
+  ParticleSpace,
+  ParticleTurbulence,
+} from './particle-types';
+export { DEFAULT_PARTICLE_CONFIG, PARTICLE_STRIDE_BYTES, PARTICLE_STRIDE_FLOATS } from './particle-types';
 
 // KTX2 / Compressed Textures
 export { parseKTX2, isKTX2, VK_FORMAT } from './ktx2-parser';

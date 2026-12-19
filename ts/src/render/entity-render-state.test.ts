@@ -3,7 +3,7 @@ import {
   RENDER_META_HIDDEN_BIT,
   RENDER_META_TRANSPARENT_BIT,
 } from '../protocol.generated';
-import { EntityRenderState, packEntityExtBuffer } from './entity-render-state';
+import { ENTITY_EXT_FLOATS_PER_SLOT, EntityRenderState, packEntityExtBuffer } from './entity-render-state';
 
 describe('EntityRenderState (C4.1)', () => {
   it('stays in fast indirect path when only default state or opaque alphaTest is set', () => {
@@ -69,27 +69,34 @@ describe('EntityRenderState (C4.1)', () => {
     expect(() => state.resolveHierarchicalClipRect(30, 800, 600)).not.toThrow();
   });
 
-  it('packs entityExt vec4f preserving unsigned 32-bit mask handle bits and material id', () => {
+  it('packs stride-2 entityExt (2 vec4f = 32 B/entity) preserving unsigned 32-bit handle bits', () => {
     const state = new EntityRenderState();
     state.setAlphaTest(10, 0.35);
     const highBitMask = (0x8004_0002 | 0) as number;
     state.setAlphaMask(10, highBitMask);
-    state.setMaterial(10, 7);
+    state.setExtraParams(10, 12.5, -3.25);
+    state.setNormalMap(10, 0x8001_0003 | 0);
+    state.setEmissiveMap(10, 0x4002_0004 | 0);
+    state.setSpecular(10, 0x0000_80FF, 2.5);
 
     const entityIds = new Uint32Array([10, 11]);
-    const f32 = new Float32Array(8);
+    const f32 = new Float32Array(2 * ENTITY_EXT_FLOATS_PER_SLOT);
     const u32 = new Uint32Array(f32.buffer);
     packEntityExtBuffer(state, entityIds, 2, f32, u32);
 
+    // Slot 0: ext0
     expect(f32[0]).toBeCloseTo(0.35, 6);
     expect(u32[1]).toBe(0x8004_0002);
-    expect(u32[2]).toBe(7);
-    expect(u32[3]).toBe(0);
+    expect(f32[2]).toBeCloseTo(12.5, 6);
+    expect(f32[3]).toBeCloseTo(-3.25, 6);
+    // Slot 0: ext1
+    expect(u32[4]).toBe(0x8001_0003);
+    expect(u32[5]).toBe(0x4002_0004);
+    expect(u32[6]).toBe(0x0000_80FF);
+    expect(f32[7]).toBeCloseTo(2.5, 6);
 
-    expect(f32[4]).toBe(0);
-    expect(u32[5]).toBe(0);
-    expect(u32[6]).toBe(0);
-    expect(u32[7]).toBe(0);
+    // Slot 1: zeroed
+    for (let i = 8; i < 16; i++) expect(u32[i]).toBe(0);
   });
 
   it('builds coalesced ordered draw runs without duplicating entities and skips hidden/Light2D/zero-clipped', () => {
@@ -106,12 +113,17 @@ describe('EntityRenderState (C4.1)', () => {
 
     const entityIds = new Uint32Array([100, 101, 102, 103, 104]);
     const renderMeta = new Uint32Array(10);
-    // slot 0 (100): prim 0, opaque
-    // slot 1 (101): prim 0, opaque
+    // slot 0 (100): m0 has non-zero alpha bits, m1 = Line (1) -> decoded from m1, not m0!
+    renderMeta[0 * 2 + 0] = 0x1234 << 16;
+    renderMeta[0 * 2 + 1] = 1;
+    // slot 1 (101): m0 has non-zero alpha bits, m1 = Line (1) -> coalesced with 100
+    renderMeta[1 * 2 + 0] = 0x5678 << 16;
+    renderMeta[1 * 2 + 1] = 1;
     // slot 2 (102): hidden
     renderMeta[2 * 2 + 1] = RENDER_META_HIDDEN_BIT;
-    // slot 3 (103): prim 6 (Light2D)
-    renderMeta[3 * 2 + 0] = 6;
+    // slot 3 (103): m0 has non-zero mesh bits, m1 = Light2D (6) -> skipped cleanly
+    renderMeta[3 * 2 + 0] = 0x0009;
+    renderMeta[3 * 2 + 1] = 6;
     // slot 4 (104): prim 0, transparent + additive
     renderMeta[4 * 2 + 1] = RENDER_META_TRANSPARENT_BIT | (1 << 11);
 
@@ -120,7 +132,7 @@ describe('EntityRenderState (C4.1)', () => {
 
     expect(runs).toHaveLength(2);
     expect(runs[0]).toMatchObject({
-      primType: 0,
+      primType: 1,
       isTransparent: false,
       blendMode: 0,
       firstInstance: 0,
@@ -136,6 +148,25 @@ describe('EntityRenderState (C4.1)', () => {
       clipRect: null,
     });
     expect(Array.from(outOrder.subarray(0, 3))).toEqual([0, 1, 4]);
+  });
+
+  it('coalesces multiple entities sharing the same non-zero meshHandle into one instanced run', () => {
+    const state = new EntityRenderState();
+    state.setCustomPrimType(1, 11);
+    state.setMeshHandle(1, 42);
+    state.setCustomPrimType(2, 11);
+    state.setMeshHandle(2, 42);
+    state.setCustomPrimType(3, 11);
+    state.setMeshHandle(3, 43);
+
+    const entityIds = new Uint32Array([1, 2, 3]);
+    const renderMeta = new Uint32Array([0, 11, 0, 11, 0, 11]);
+    const outOrder = new Uint32Array(4);
+    const runs = state.buildOrderedDrawRuns(entityIds, renderMeta, 3, 800, 600, outOrder);
+
+    expect(runs).toHaveLength(2);
+    expect(runs[0]).toMatchObject({ primType: 11, meshHandle: 42, firstInstance: 0, count: 2 });
+    expect(runs[1]).toMatchObject({ primType: 11, meshHandle: 43, firstInstance: 2, count: 1 });
   });
 
   it('evicts entity state on deleteEntity', () => {

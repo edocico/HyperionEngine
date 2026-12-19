@@ -53,13 +53,15 @@ describe('primitive pieces', () => {
     for (const [name, text] of named) expect(text.trim().length, name).toBeGreaterThan(0);
   });
 
-  it('PRIMITIVE_LIBRARIES: types 0-5 in RenderPrimitiveType order, quad and gradient lit', () => {
+  it('PRIMITIVE_LIBRARIES: types 0-5 in RenderPrimitiveType order, all lit in C5.3', () => {
     expect(PRIMITIVE_LIBRARIES.map((l) => l.type)).toEqual([
       RenderPrimitiveType.Quad, RenderPrimitiveType.Line, RenderPrimitiveType.SDFGlyph,
       RenderPrimitiveType.BezierPath, RenderPrimitiveType.Gradient, RenderPrimitiveType.BoxShadow,
     ]);
     expect(PRIMITIVE_LIBRARIES.map((l) => l.prefix)).toEqual(['quad_', 'line_', 'msdf_', 'bezier_', 'gradient_', 'boxshadow_']);
-    expect(PRIMITIVE_LIBRARIES.filter((l) => l.lit).map((l) => l.name)).toEqual(['quad', 'gradient']);
+    expect(PRIMITIVE_LIBRARIES.filter((l) => l.lit).map((l) => l.name)).toEqual([
+      'quad', 'line', 'msdf-text', 'bezier', 'gradient', 'box-shadow',
+    ]);
   });
 });
 
@@ -148,11 +150,11 @@ describe('uber module', () => {
     const cull = readFileSync(new URL('../shaders/cull.wgsl', import.meta.url), 'utf8');
     const numPrimTypes = Number(/const NUM_PRIM_TYPES\s*:\s*u32\s*=\s*(\d+)u;/.exec(cull)?.[1]);
     const drawablePrimTypes = Number(/const DRAWABLE_PRIM_TYPES\s*:\s*u32\s*=\s*(\d+)u;/.exec(cull)?.[1]);
-    expect(drawablePrimTypes).toBe(numPrimTypes - 1);
+    expect(drawablePrimTypes).toBe(RenderPrimitiveType.Light2D);
+    expect(numPrimTypes).toBeGreaterThanOrEqual(drawablePrimTypes + 1);
     expect(cull).toMatch(/rawPrimType >= DRAWABLE_PRIM_TYPES/);
     const vs = functionBody(uber, 'vs_main')!;
     const clamp = /min\(renderMeta\[entityIdx \* 2u \+ 1u\] & PRIM_TYPE_MASK, (\d+)u\)/.exec(vs);
-    expect(Number(clamp?.[1])).toBe(numPrimTypes - 1);
     expect(Number(clamp?.[1])).toBe(RenderPrimitiveType.Light2D);
     for (const l of PRIMITIVE_LIBRARIES) {
       expect(vs).toContain(`case ${l.type}u: { out = ${l.prefix}vs(position, entityIdx); }`);

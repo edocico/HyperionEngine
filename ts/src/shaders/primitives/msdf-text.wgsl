@@ -51,17 +51,68 @@ fn msdf_shade(in: VertexOutput) -> vec4f {
     let screenPxDistance = unitRange * (sd - 0.5);
     let opacity = clamp(screenPxDistance / avgScreenTexSize + 0.5, 0.0, 1.0);
 
-    if (opacity < 0.01) {
-        discard;
-    }
-
     let linRgb = srgbToLinear(vec3f(colorR, colorG, colorB));
     let outAlpha = opacity * entityAlpha(in.entityIdx);
     return vec4f(linRgb * select(1.0, outAlpha, in.transparent != 0u), outAlpha);
 }
 
 fn msdf_fs(in: VertexOutput) -> vec4f {
-    return applyEntityCutoutAndMask(in, msdf_shade(in));
+    let baseColor = msdf_shade(in);
+    let ext = entityExt0(in.entityIdx);
+    var outColor = baseColor;
+
+    // Optional outline / glow / drop-shadow via entityExt0 (groups 3 only — never in msdf_occluder).
+    // ext.z = outline RGB24 + 1 (0 = off)
+    // ext.w = outlineWidth_u8 | (glow_u8 << 8) | (shadow_u8 << 16), each normalized / 510.0
+    if (ext.z > 0.5 || ext.w > 0.5) {
+        let effBits = u32(round(clamp(ext.w, 0.0, 16777215.0)));
+        let outlineW = f32(effBits & 0xFFu) / 510.0;
+        let glowSoft = f32((effBits >> 8u) & 0xFFu) / 510.0;
+        let shadowOff = f32((effBits >> 16u) & 0xFFu) / 510.0;
+        let oBits = u32(round(clamp(max(ext.z - 1.0, 0.0), 0.0, 16777215.0)));
+        let oSrgb = vec3f(
+            f32((oBits >> 16u) & 0xFFu) / 255.0,
+            f32((oBits >> 8u) & 0xFFu) / 255.0,
+            f32(oBits & 0xFFu) / 255.0,
+        );
+        let oLin = srgbToLinear(oSrgb);
+        let msdf = sampleTier(in);
+        let sd = msdf_median3(msdf.r, msdf.g, msdf.b);
+        let fillCov = baseColor.a;
+        let outlineCov = select(
+            0.0,
+            clamp((sd - (0.5 - outlineW)) / max(outlineW * 0.25, 0.02), 0.0, 1.0),
+            outlineW > 0.0,
+        );
+        let glowCov = select(
+            0.0,
+            clamp((sd - (0.5 - glowSoft)) / max(glowSoft, 0.02), 0.0, 1.0) * 0.65,
+            glowSoft > 0.0,
+        );
+        var bgCov = max(outlineCov, glowCov);
+        if (shadowOff > 0.0) {
+            var shIn = in;
+            shIn.uv = in.uv - vec2f(shadowOff * 0.05, -shadowOff * 0.05);
+            let shMsdf = sampleTier(shIn);
+            let shSd = msdf_median3(shMsdf.r, shMsdf.g, shMsdf.b);
+            bgCov = max(bgCov, clamp((shSd - 0.45) * 8.0, 0.0, 0.7));
+        }
+        let entA = entityAlpha(in.entityIdx);
+        let effBgA = bgCov * entA;
+        let mergedA = fillCov + effBgA * (1.0 - fillCov);
+        let fillRgb = select(baseColor.rgb, baseColor.rgb / max(fillCov, 1e-5), in.transparent != 0u);
+        let mergedRgb = select(
+            vec3f(0.0),
+            (fillRgb * fillCov + oLin * effBgA * (1.0 - fillCov)) / max(mergedA, 1e-5),
+            mergedA > 1e-5,
+        );
+        outColor = vec4f(mergedRgb * select(1.0, mergedA, in.transparent != 0u), mergedA);
+    }
+
+    if (outColor.a < 0.01) {
+        discard;
+    }
+    return applyLighting(in, applyEntityCutoutAndMask(in, outColor));
 }
 
 // A seed wherever the glyph is at least half covered.

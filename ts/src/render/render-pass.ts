@@ -46,6 +46,16 @@ export interface FrameState {
   bufferScale?: number;
   /** Device `maxTextureDimension2D` used to clamp padded SDF textures. */
   maxTextureDimension2D?: number;
+  /** C5.3: SDF resolution LOD scale in `(0, 1]` relative to `bufferScale`. */
+  sdfLodScale?: number;
+  /** C5.3: Radiance Cascades GI cascade count (1..6). */
+  giCascades?: number;
+  /** C5.3: Radiance Cascades deterministic angle offsets. */
+  giDeterministic?: boolean;
+  /** C5.3: Radiance Cascades indirect bounce gain. */
+  giBounceIntensity?: number;
+  /** C5.3: maximum SDF sets derived by `deriveLightGroups` (default 16). */
+  maxSdfSets?: number;
   /** Compact slot indices from `HyperionStore` (P6c) for O(L+O+R) lighting grouping. */
   lightSlots?: Uint32Array;
   occluderSlots?: Uint32Array;

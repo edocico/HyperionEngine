@@ -101,7 +101,7 @@ struct LightingUniform {
     // 4 bits per layer. Layers 0-7 here, 8-15 in the next word.
     groupTableLo: u32,
     groupTableHi: u32,
-    _pad0: u32,
+    groupCount: u32,
 };
 
 // One layer per light group (LightGroupsPass).
@@ -720,20 +720,74 @@ fn occluderSeed(in: VertexOutput, alpha: f32) -> vec4f {
     return vec4f(1.0, 0.0, 0.0, 1.0);
 }
 
-// The light buffer applied to a receiver's colour. Only the lit libraries'
-// <prefix>_fs call it (quad_fs, gradient_fs: LIT_PRIMITIVE_TYPES), never a
-// shade or occluder function, and never the uber after its switch: every other
-// type would then be lit, which deriveLightGroups does not model.
+// Helper to sample an auxiliary texture handle (normal/emissive) via the existing tier/standalone bindings.
+fn sampleAuxTexLod(in: VertexOutput, handle: u32, lod: f32) -> vec4f {
+    var auxIn = in;
+    auxIn.texPacked = handle;
+    auxIn.isOverflow = (handle >> TEX_OVERFLOW_SHIFT) & 1u;
+    auxIn.isNearest = (handle >> TEX_NEAREST_SHIFT) & 1u;
+    auxIn.texTier = (handle >> TEX_TIER_SHIFT) & TEX_TIER_MASK;
+    auxIn.texLayer = handle & TEX_LAYER_MASK;
+    return sampleTierOrWhiteLod(auxIn, lod);
+}
+
+// The light buffer applied to a receiver's colour, plus optional C5.3 normal mapping,
+// Blinn-Phong specular (reading dominant light direction MRT layer) and post-lighting HDR emissive.
+// Only *_fs wrappers call it — never *_shade or *_occluder.
 fn applyLighting(in: VertexOutput, color: vec4f) -> vec4f {
     let meta1 = renderMeta[in.entityIdx * 2u + 1u];
+    let ext1 = entityExt1(in.entityIdx);
+    let normalHandle = bitcast<u32>(ext1.x);
+    let emissiveHandle = bitcast<u32>(ext1.y);
+    let specularPacked = bitcast<u32>(ext1.z);
+    let emissiveIntensity = ext1.w;
+
+    var litRgb = color.rgb;
     // entityIdx is flat, so the branch is uniform across the quad. Unlit
-    // entities skip the lookup, and keep their full colour.
+    // entities skip the light-buffer lookup and keep their full colour.
     if (lighting.enabled == 1u && (meta1 & RECEIVES_LIGHT_BIT) != 0u) {
+        let group = lightGroupOf((meta1 >> LIGHT_MASK_SHIFT) & LIGHT_MASK_MASK);
+        let dirOffset = textureNumLayers(lightBuffer) / 2u;
         // A subtractive light can push the buffer below zero: clamp before tinting.
-        let light = max(textureSampleLevel(lightBuffer, lightSampler, in.screenUV, lightGroupOf((meta1 >> LIGHT_MASK_SHIFT) & LIGHT_MASK_MASK), 0.0).rgb, vec3f(0.0));
-        return vec4f(color.rgb * light, color.a);
+        var irradiance = max(textureSampleLevel(lightBuffer, lightSampler, in.screenUV, group, 0.0).rgb, vec3f(0.0));
+        var specAdd = vec3f(0.0);
+
+        if (normalHandle != 0u && dirOffset > 0u) {
+            let nTex = sampleAuxTexLod(in, normalHandle, 0.0).xyz * 2.0 - vec3f(1.0);
+            let nLen = max(length(nTex), 1e-4);
+            let N = nTex / nLen;
+            let dirSample = textureSampleLevel(lightBuffer, lightSampler, in.screenUV, group + dirOffset, 0.0);
+            let w = max(dirSample.w, 1e-4);
+            let hasDir = dirSample.w > 1e-4;
+            let rawL = select(vec3f(0.0, 0.0, 1.0), dirSample.xyz / w, hasDir);
+            let lLen = max(length(rawL), 1e-4);
+            let L = rawL / lLen;
+            let ndotl = max(dot(N, L), 0.0);
+            // Keep an ambient floor so shadowed back-faces stay grounded rather than NaN/clipped.
+            let normFactor = select(1.0, 0.25 + 0.75 * ndotl, hasDir);
+            irradiance *= normFactor;
+
+            if (hasDir && specularPacked != 0u) {
+                let specStrength = f32(specularPacked & 0xFFu) / 255.0;
+                let shininess = max(1.0, f32((specularPacked >> 8u) & 0xFFu));
+                let V = vec3f(0.0, 0.0, 1.0);
+                let H = normalize(L + V);
+                let spec = pow(max(dot(N, H), 0.0), shininess) * specStrength;
+                specAdd = irradiance * spec;
+            }
+        }
+        litRgb = color.rgb * irradiance + specAdd * color.a;
     }
-    return color;
+
+    if (emissiveHandle != 0u) {
+        let emTex = sampleAuxTexLod(in, emissiveHandle, 0.0);
+        let gain = select(1.0, emissiveIntensity, emissiveIntensity > 0.0);
+        litRgb += emTex.rgb * gain * color.a;
+    } else if (emissiveIntensity > 0.0) {
+        litRgb += color.rgb * emissiveIntensity;
+    }
+
+    return vec4f(litRgb, color.a);
 }
 
 // Hierarchical entity opacity multiplier unpacked from renderMeta[slot * 2][16..31] (C2.3).
@@ -757,11 +811,20 @@ fn srgbToLinear(c: vec3f) -> vec3f {
     );
 }
 
+// Per-entity extended storage accessors (stride 2 vec4f = 32 B/entity, C5.1/C5.3).
+fn entityExt0(entityIdx: u32) -> vec4f {
+    return entityExt[entityIdx * 2u];
+}
+
+fn entityExt1(entityIdx: u32) -> vec4f {
+    return entityExt[entityIdx * 2u + 1u];
+}
+
 // Per-entity alpha-mask multiply and opaque alpha-cutout discard (C4.1).
 // Invoked only from *_fs fragment wrappers, never *_shade or *_occluder.
 fn applyEntityCutoutAndMask(in: VertexOutput, color: vec4f) -> vec4f {
     var out = color;
-    let ext = entityExt[in.entityIdx];
+    let ext = entityExt0(in.entityIdx);
     let threshold = ext.x;
     let maskHandle = bitcast<u32>(ext.y);
     if (maskHandle != 0u) {

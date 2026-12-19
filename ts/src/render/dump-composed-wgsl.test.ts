@@ -7,6 +7,8 @@ import transparentGatherSource from '../shaders/transparent-gather.wgsl?raw';
 import transparentSortSource from '../shaders/transparent-sort.wgsl?raw';
 import cullSource from '../shaders/cull.wgsl?raw';
 import { prepareShaderSource } from './passes/cull-pass';
+import { composeVectorModules, VECTOR_PRIMITIVE_NAMES, VECTOR_PRIMITIVE_TYPES } from './vector-shaders';
+import preludeSource from '../shaders/primitives/prelude.wgsl?raw';
 
 // Dumps every WGSL module the engine composes, so a validator outside the
 // browser can read it: `scripts/validate-wgsl-naga.mjs` runs naga (Firefox's
@@ -24,18 +26,22 @@ const DUMP_DIR = process.env.DUMP_WGSL_DIR;
 /** Every composed module, by the file name it is dumped under. */
 function composedModules(): Array<[file: string, code: string]> {
   const modules = composedPrimitiveModules();
+  const vectorMods = composeVectorModules(preludeSource);
   return [
     ...PRIMITIVE_LIBRARIES.map((lib): [string, string] => [`type-${lib.type}-${lib.name}.wgsl`, modules[`composed ${lib.name}`]]),
     ['uber.wgsl', modules['composed uber']],
+    ...VECTOR_PRIMITIVE_TYPES.map((t): [string, string] => [`type-${t}-${VECTOR_PRIMITIVE_NAMES[t]}.wgsl`, vectorMods[t]]),
   ];
 }
 
 describe('composed WGSL modules for external validators', () => {
-  it('one module per primitive library plus the uber, each named once', () => {
+  it('one module per primitive library plus the uber and C5 vector primitives, each named once', () => {
     const files = composedModules().map(([file]) => file);
     expect(files).toEqual([
       'type-0-quad.wgsl', 'type-1-line.wgsl', 'type-2-msdf-text.wgsl',
       'type-3-bezier.wgsl', 'type-4-gradient.wgsl', 'type-5-box-shadow.wgsl', 'uber.wgsl',
+      'type-7-rounded-rect.wgsl', 'type-8-circle-arc.wgsl', 'type-9-nine-slice.wgsl',
+      'type-10-gradient2.wgsl', 'type-11-mesh2d.wgsl',
     ]);
     for (const [, code] of composedModules()) expect(code.trim()).not.toBe('');
   });
@@ -44,7 +50,7 @@ describe('composed WGSL modules for external validators', () => {
     const dir = DUMP_DIR!;
     mkdirSync(dir, { recursive: true });
     for (const [file, code] of composedModules()) writeFileSync(join(dir, file), code);
-    expect(composedModules()).toHaveLength(7);
+    expect(composedModules()).toHaveLength(12);
   });
 });
 

@@ -406,7 +406,7 @@ describe('packed index 0: white in every tier-sampling primitive, no light in li
     for (const name of ['quad', 'bezier'] as PrimitiveLibraryName[]) {
       expect(body(moduleOf(name), fnOf(name, 'vs'))).toMatch(/unitQuadVertex\(position, entityIdx, position\.xy \+ 0\.5\)/);
     }
-    expect(body(moduleOf('line'), fnOf('line', 'vs'))).toMatch(/finishVertex\(clipPosition, vec2f\(along, across \+ 0\.5\), entityIdx\)/);
+    expect(body(moduleOf('line'), fnOf('line', 'vs'))).toMatch(/finishVertex\(clipPosition, vec2f\(alongUv, across \+ 0\.5\), entityIdx\)/);
     expect(body(moduleOf('msdf-text'), fnOf('msdf-text', 'vs'))).toMatch(/mix\(atlasV0, atlasV1, localUV\.y\)/);
     expect(body(moduleOf('msdf-text'), fnOf('msdf-text', 'shade'))).toMatch(/let msdf = sampleTier\(in\);/);
   });
@@ -475,7 +475,6 @@ describe('packed index 0: white in every tier-sampling primitive, no light in li
     const readers = [...callGraph(light)].filter(([, refs]) => TIERS.some((t) => refs.has(t))).map(([name]) => name);
     expect(readers).toEqual(['sampleTierLod', 'cookieLayers']);
     expect(body(light, 'cookieLayers')).not.toMatch(/textureSample/);
-    expect(reachableFrom(light, 'fs_main').has('sampleTier')).toBe(true);
     expect(reachableFrom(light, 'fs_main').has('sampleTierLod')).toBe(true);
     expect(reachableFrom(light, 'fs_main').has('cookieLayers')).toBe(true);
     expect(reachableFrom(light, 'vs_main').has('sampleTierLod')).toBe(false);
@@ -528,7 +527,7 @@ describe('line: pixel widths, anti-aliasing, the half-open stroke', () => {
       expect(shade).not.toMatch(/fwidth\(\s*edge\s*\)/);
       // Centred: alpha is 0.5 exactly at the edge, so every fragment inside the
       // quad keeps alpha >= 0.5 and the occluder seed covers the whole stroke.
-      expect(shade).toMatch(/smoothstep\(1\.0 - edgeAA \* 0\.5, 1\.0 \+ edgeAA \* 0\.5, edge\)/);
+      expect(shade).toMatch(/smoothstep\(1\.0 - edgeAA \* 0\.5, 1\.0 \+ edgeAA \* 0\.5, (?:edge|capEdge)\)/);
     }
   });
 
@@ -553,7 +552,7 @@ describe('line: pixel widths, anti-aliasing, the half-open stroke', () => {
       expect(body(src, fnOf('line', 'fs'))).toMatch(new RegExp(`if \\(in\\.transparent == 0u && !${inside}\\(in\\)\\) \\{\\s*discard;`));
       // The seed is exactly the opaque stroke: same half-open test. A texel
       // with no alpha (a textured line) casts nothing either.
-      expect(body(src, fnOf('line', 'occluder'))).toMatch(new RegExp(`if \\(color\\.a <= 0\\.0 \\|\\| !${inside}\\(in\\)\\) \\{\\s*discard;`));
+      expect(body(src, fnOf('line', 'occluder'))).toMatch(new RegExp(`if \\((?:!line_dashVisible\\(in, 0\\.0\\) \\|\\| )?color\\.a <= 0\\.0 \\|\\| !${inside}\\(in\\)\\) \\{\\s*discard;`));
     }
   });
 
@@ -634,7 +633,8 @@ describe('lit primitives: group 2 is reached from fs_main of the lit types only'
     const fn = body(prelude, 'lightGroupOf');
     expect(fn).toMatch(/firstTrailingBit\(mask\)/);
     expect(fn).toMatch(/0xFu/);
-    expect(body(prelude, 'applyLighting')).toMatch(/textureSampleLevel\(lightBuffer, lightSampler, in\.screenUV, lightGroupOf\(/);
+    expect(body(prelude, 'applyLighting')).toMatch(/let group = lightGroupOf\(/);
+    expect(body(prelude, 'applyLighting')).toMatch(/textureSampleLevel\(lightBuffer, lightSampler, in\.screenUV, group, 0\.0\)/);
   });
 
   it('RECEIVES_LIGHT_BIT matches protocol RENDER_META_RECEIVES_LIGHT_BIT', () => {
@@ -1013,7 +1013,7 @@ describe('ForwardPass C4.1: blend modes, depth-stencil, scissor, alphaMask & ent
     const additivePipe = pipelines.find((p) => p.desc.depthStencil?.stencilFront?.compare === 'equal');
     expect(additivePipe).toBeDefined();
     expect([...additivePipe!.desc.fragment!.targets][0]!.blend?.color.dstFactor).toBe('one');
-    expect(writes.some((w) => w.data.byteLength === 32 && Math.abs(new Float32Array(w.data)[4] - 0.4) < 1e-5)).toBe(true);
+    expect(writes.some((w) => w.data.byteLength === 64 && Math.abs(new Float32Array(w.data)[8] - 0.4) < 1e-5)).toBe(true);
   });
 
   it('supports clearColor, multi-camera viewports with 256B camera slices, and executeOffscreen with excludeTexHandle (C4.2)', () => {
@@ -1268,5 +1268,99 @@ describe('ForwardPass C4.1: blend modes, depth-stencil, scissor, alphaMask & ent
     pass.execute(encoder, customFrame, pool);
     expect(indirectOffsets).toHaveLength(0);
     expect(directDraws).toEqual([1]);
+  });
+
+  it('draws Mesh2D (prim 11) with custom 32 B vertex layout, mesh indexCount, and stride-2 entityExt (C5.1)', async () => {
+    const { MeshManager } = await import('../mesh-manager');
+    const pipelines: GPURenderPipelineDescriptor[] = [];
+    const drawIndexedCalls: Array<{ indexCount: number; instanceCount: number }> = [];
+    const extWrites: number[] = [];
+    const vbSet: unknown[] = [];
+
+    const extBufs = new Set<unknown>();
+    const device = {
+      createBuffer: (d: GPUBufferDescriptor) => {
+        const b = { size: d.size, usage: d.usage, destroy() {} };
+        if (d.size === 64 * 32 && (d.usage & GPUBufferUsage.STORAGE) !== 0) extBufs.add(b);
+        return b;
+      },
+      createShaderModule: (d: GPUShaderModuleDescriptor) => ({ code: d.code }),
+      createSampler: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: (d: GPUPipelineLayoutDescriptor) => ({ groups: [...d.bindGroupLayouts] }),
+      createRenderPipeline: (desc: GPURenderPipelineDescriptor) => {
+        pipelines.push(desc);
+        return { desc };
+      },
+      createBindGroup: (d: GPUBindGroupDescriptor) => ({ layout: d.layout, entries: [...d.entries] }),
+      createTexture: () => ({ createView: () => ({}), destroy() {} }),
+      queue: {
+        writeBuffer: (buf: unknown, _off: number, _data: unknown, _dataOff?: number, size?: number) => {
+          if (extBufs.has(buf) && size !== undefined) extWrites.push(size);
+        },
+        writeTexture() {},
+      },
+    } as unknown as GPUDevice;
+
+    const { pass, pool } = setUpOnPool({}, device, { 0: 'quad' }, 'uber');
+    const meshManager = new MeshManager();
+    meshManager.attachDevice(device);
+    pass.setMeshManager(meshManager);
+    pass.configureCustomSources(
+      '@group(0) @binding(0) var<uniform> cam: mat4x4f;',
+      '',
+    );
+    const meshHandle = meshManager.create({
+      vertices: new Float32Array(4 * 8),
+      indices: new Uint16Array([0, 1, 2, 2, 3, 0, 0, 2, 1]),
+    });
+
+    const ers = new EntityRenderState();
+    ers.setCustomPrimType(1, 11);
+    ers.setMeshHandle(1, meshHandle);
+    ers.setExtraParams(1, 2.5, 4.5);
+
+    const frame: FrameState = {
+      entityCount: 1,
+      transforms: new Float32Array(16),
+      bounds: new Float32Array(4),
+      renderMeta: new Uint32Array([0, 11]),
+      texIndices: new Uint32Array([0]),
+      primParams: new Float32Array(8),
+      entityIds: new Uint32Array([1]),
+      cameraViewProjection: new Float32Array(16),
+      canvasWidth: 320,
+      canvasHeight: 240,
+      deltaTime: 0.016,
+      transparentCount: 0,
+      frameStamp: 1,
+      entityRenderState: ers,
+    };
+
+    const encoder = {
+      beginRenderPass: () => ({
+        setPipeline() {},
+        setVertexBuffer: (_slot: number, buf: unknown) => vbSet.push(buf),
+        setIndexBuffer() {},
+        setBindGroup() {},
+        setScissorRect() {},
+        setStencilReference() {},
+        drawIndexed: (indexCount: number, instanceCount: number) => drawIndexedCalls.push({ indexCount, instanceCount }),
+        drawIndexedIndirect() {},
+        end() {},
+      }),
+    } as unknown as GPUCommandEncoder;
+
+    pass.prepare(device, frame);
+    pass.execute(encoder, frame, pool);
+
+    expect(extWrites).toEqual([8]); // 1 entity * 8 f32 stride-2
+    expect(drawIndexedCalls).toEqual([{ indexCount: 9, instanceCount: 1 }]);
+    expect(vbSet).toEqual([meshManager.get(meshHandle)!.vertexBuffer]);
+    const meshPipeline = pipelines.find((p) => {
+      const bufs = p.vertex.buffers as GPUVertexBufferLayout[] | undefined;
+      return bufs?.[0]?.arrayStride === 32;
+    });
+    expect(meshPipeline).toBeDefined();
   });
 });

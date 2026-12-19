@@ -70,6 +70,7 @@ export class LightGroupsPass implements RenderPass {
   private bView: GPUTextureView | null = null;
   private lightBuffer: GPUTexture | null = null;
   private layerViews: GPUTextureView[] = [];
+  private dirLayerViews: GPUTextureView[] = [];
   private noOccluder: GPUTexture | null = null;
   private noOccluderView: GPUTextureView | null = null;
   private bufWidth = 0;
@@ -105,12 +106,14 @@ export class LightGroupsPass implements RenderPass {
   }
 
   private sdfRectFor(frame: FrameState): SdfRect {
+    const lodScale = Math.min(1, Math.max(0.25, frame.sdfLodScale ?? 1));
+    const baseScale = (frame.bufferScale ?? 0.5) * lodScale;
     return computeSdfRect(
       frame.canvasWidth,
       frame.canvasHeight,
       frame.sdfOversize ?? 1,
       frame.maxTextureDimension2D ?? this.device?.limits?.maxTextureDimension2D ?? DEFAULT_MAX_TEXTURE_DIM,
-      frame.bufferScale,
+      frame.sdfLodScale !== undefined ? baseScale : frame.bufferScale,
     );
   }
 
@@ -127,22 +130,32 @@ export class LightGroupsPass implements RenderPass {
     this.ensureTargets(frame, resources, lg.groups.length);
     if (!this.seedView || !this.aView || !this.bView || !this.noOccluderView) return;
 
+    let primarySdf: GPUTextureView | null = null;
     for (let s = 0; s < lg.sdfSets.length; s++) {
       stage?.('seed');
       this.seed.encode(encoder, s, this.seedView, resources);
       stage?.('sdf');
       const sdf = this.chain.encode(encoder, this.seedView, this.aView, this.bView);
+      primarySdf = sdf;
       stage?.('accum');
       // Before the next set's seed overwrites the shared textures.
       lg.groups.forEach((group, g) => {
-        if (group.sdfSet === s) this.accum.encode(encoder, g, this.layerViews[g], sdf, frame, resources);
+        if (group.sdfSet === s) {
+          this.accum.encode(encoder, g, this.layerViews[g], sdf, frame, resources, this.dirLayerViews[g]);
+        }
       });
     }
     if (lg.groups.some((group) => group.sdfSet < 0)) {
       stage?.('accum');
       lg.groups.forEach((group, g) => {
-        if (group.sdfSet < 0) this.accum.encode(encoder, g, this.layerViews[g], this.noOccluderView!, frame, resources);
+        if (group.sdfSet < 0) {
+          this.accum.encode(encoder, g, this.layerViews[g], this.noOccluderView!, frame, resources, this.dirLayerViews[g]);
+        }
       });
+    }
+    resources.setTextureView('light-sdf-primary', primarySdf ?? this.noOccluderView);
+    if (this.layerViews[0]) {
+      resources.setTextureView('light-buffer-layer-0', this.layerViews[0]);
     }
   }
 
@@ -171,8 +184,9 @@ export class LightGroupsPass implements RenderPass {
     if (bufResized || !this.lightBuffer || layers > this.layers) {
       this.lightBuffer?.destroy();
       const count = Math.max(layers, bufResized ? 0 : this.layers);
+      // C5.3: 2 * count layers — [0..count-1] diffuse irradiance, [count..2*count-1] dominant light direction MRT.
       this.lightBuffer = this.device.createTexture({
-        size: { width: bufWidth, height: bufHeight, depthOrArrayLayers: count },
+        size: { width: bufWidth, height: bufHeight, depthOrArrayLayers: count * 2 },
         format: SCENE_HDR_FORMAT,
         usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
         textureBindingViewDimension: '2d-array',
@@ -180,6 +194,8 @@ export class LightGroupsPass implements RenderPass {
       });
       this.layerViews = Array.from({ length: count }, (_, g) =>
         this.lightBuffer!.createView({ dimension: '2d', baseArrayLayer: g, arrayLayerCount: 1 }));
+      this.dirLayerViews = Array.from({ length: count }, (_, g) =>
+        this.lightBuffer!.createView({ dimension: '2d', baseArrayLayer: count + g, arrayLayerCount: 1 }));
       resources.setTextureView('light-buffer', this.lightBuffer.createView({ dimension: '2d-array' }));
       this.layers = count;
     }
@@ -201,6 +217,7 @@ export class LightGroupsPass implements RenderPass {
     this.seedTex = this.sdfA = this.sdfB = this.lightBuffer = this.noOccluder = null;
     this.seedView = this.aView = this.bView = this.noOccluderView = null;
     this.layerViews = [];
+    this.dirLayerViews = [];
     this.bufWidth = this.bufHeight = this.sdfWidth = this.sdfHeight = this.layers = 0;
     this.device = null;
   }

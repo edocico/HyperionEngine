@@ -111,7 +111,7 @@ describe('protocol SSOT generator & schema contracts (P5)', () => {
     // 2. Mutate WGSL fenced constant
     const mutatedWgsl: Record<string, string> = {
       ...files,
-      'ts/src/shaders/cull.wgsl': files['ts/src/shaders/cull.wgsl'].replace('const NUM_PRIM_TYPES: u32 = 7u;', 'const NUM_PRIM_TYPES: u32 = 8u;'),
+      'ts/src/shaders/cull.wgsl': files['ts/src/shaders/cull.wgsl'].replace('const NUM_PRIM_TYPES: u32 = 12u;', 'const NUM_PRIM_TYPES: u32 = 13u;'),
     };
     const r2 = verifyProtocol(REPO_ROOT, { schema, readFile: (rel: string) => mutatedWgsl[rel] });
     expect(r2.ok).toBe(false);

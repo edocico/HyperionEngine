@@ -183,6 +183,21 @@ export type RenderWorkerInMessage =
       readonly config: ParticleEmitterConfig;
       readonly entityId?: number;
     }
+  | {
+      readonly type: 'particle-update';
+      readonly remoteHandle: number;
+      readonly config: Partial<ParticleEmitterConfig>;
+    }
+  | {
+      readonly type: 'particle-burst';
+      readonly remoteHandle: number;
+      readonly count: number;
+    }
+  | {
+      readonly type: 'particle-control';
+      readonly remoteHandle: number;
+      readonly action: 'pause' | 'resume' | 'stop';
+    }
   | { readonly type: 'particle-destroy'; readonly remoteHandle: number }
   | { readonly type: 'particle-forget-entity'; readonly entityId: number }
   | {
@@ -205,6 +220,9 @@ export type RenderWorkerInMessage =
   | { readonly type: 'register-worker-pass'; readonly name: string; readonly moduleUrl: string; readonly params?: Record<string, unknown> }
   | { readonly type: 'update-worker-pass'; readonly name: string; readonly params: Record<string, unknown> }
   | { readonly type: 'unregister-worker-pass'; readonly name: string }
+  | { readonly type: 'create-mesh'; readonly handle: number; readonly vertices: ArrayBuffer; readonly indices: ArrayBuffer; readonly indexFormat: 'uint16' | 'uint32' }
+  | { readonly type: 'update-mesh'; readonly handle: number; readonly vertices: ArrayBuffer; readonly indices: ArrayBuffer; readonly indexFormat: 'uint16' | 'uint32' }
+  | { readonly type: 'destroy-mesh'; readonly handle: number }
   | { readonly type: 'set-paused'; readonly paused: boolean }
   | { readonly type: 'set-render-mode'; readonly mode: RenderMode }
   | { readonly type: 'request-render' }

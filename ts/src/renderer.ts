@@ -16,6 +16,7 @@ import { ScatterPass } from './render/passes/scatter-pass';
 import { TransparentSortPass } from './render/passes/transparent-sort-pass';
 import { HEADER_BYTES as SORT_HEADER_BYTES } from './render/passes/transparent-sort-constants';
 import { LightGroupsPass } from './render/passes/light-groups-pass';
+import { RadianceCascadesPass } from './render/passes/radiance-cascades-pass';
 import { deriveLightGroups } from './render/light-groups';
 import { followLightingBackend, unsupportedLightingQuality } from './render/lighting-backend';
 import { computeSdfRect } from './render/sdf-geometry';
@@ -26,6 +27,7 @@ import {
   selectDeviceFeatures, retryDeviceFeatures, indirectFirstInstanceWarning, subgroupCullSupported,
 } from './capabilities';
 import { ParticleSystem, type ParticlePipelines } from './particle-system';
+import { ParticlePass } from './render/passes/particle-pass';
 import type { FrameState, RenderPass } from './render/render-pass';
 import type { GraphMode, GraphPassFactories } from './render/graph-assembly';
 import { RenderGraphHost, createGpuValidation } from './render/graph-host';
@@ -39,10 +41,11 @@ import {
   normalizeTransparentCount, nextFrameStamp, uploadEntityIds, missingSortInputs, overCapacityWarning,
   persistentWarning, untexturedSpriteKeys, untexturedSpriteMessage, UNTEXTURED_SPRITE_MS, textureLayerCounts,
 } from './render/frame-inputs';
-import { MAX_GPU_ENTITIES, WebGpuUnavailableError, type CameraViewport, type CanvasAlphaMode, type OutlineStyleOptions, type PostProcessingOptions, type RenderTargetHandle, type RenderTargetOptions } from './types';
+import { MAX_GPU_ENTITIES, WebGpuUnavailableError, type CameraViewport, type CanvasAlphaMode, type MeshData, type MeshHandle, type OutlineStyleOptions, type PostProcessingOptions, type RenderTargetHandle, type RenderTargetOptions } from './types';
 import type { EntityRenderState } from './render/entity-render-state';
 import { RenderTargetManager } from './render/render-target';
 import { MaterialRegistry, type MaterialDescriptor } from './render/material-registry';
+import { MeshManager } from './render/mesh-manager';
 import { CustomPostProcessPass } from './render/passes/custom-post-pass';
 import { STAGING_STRIDE } from './protocol.generated';
 import pixelProbeShaderCode from './shaders/pixel-probe.wgsl?raw';
@@ -292,6 +295,9 @@ export interface Renderer {
   updateMaterialUniforms?(id: number, uniforms: Float32Array | readonly number[]): boolean;
   unregisterMaterial?(id: number): boolean;
   registerPrimitiveType?(typeId: number, wgslSource: string): void;
+  createMesh?(data: MeshData, explicitHandle?: number): MeshHandle;
+  updateMesh?(handle: number, data: MeshData): boolean;
+  destroyMesh?(handle: number): boolean;
   addPostProcessPass?(name: string, wgslSource: string, uniforms?: Float32Array | readonly number[]): void;
   updatePostProcessUniforms?(name: string, uniforms: Float32Array | readonly number[]): boolean;
   removePostProcessPass?(name: string): boolean;
@@ -714,7 +720,7 @@ export async function createRenderer(
 
   // --- 7b. Create GPU particle system (standalone, outside RenderGraph) ---
   const particleSystem = new ParticleSystem(device);
-  particleSystem.setupPipelines(shaders.particleSimulate, shaders.particleRender, format);
+  particleSystem.setupPipelines(shaders.particleSimulate, shaders.particleRender, SCENE_HDR_FORMAT);
 
   // --- 8a. Bloom & Outline state ---
   // BloomPass and OutlinePass manage their own intermediate textures per-pass.
@@ -769,6 +775,8 @@ export async function createRenderer(
   let activeMsaa: 1 | 4 = msaa === 4 ? 4 : 1;
   const renderTargetManager = new RenderTargetManager(device, textureManager);
   const materialRegistry = new MaterialRegistry();
+  const meshManager = new MeshManager();
+  meshManager.attachDevice(device);
   materialRegistry.configureSources(shaders.primitivePieces.prelude, shaders.primitivePieces.libraries[0] ?? '');
   const customPrimitiveSources = new Map<number, string>();
   const customPostPasses = new Map<string, CustomPostProcessPass>();
@@ -815,13 +823,17 @@ export async function createRenderer(
       pass.setPreserveAlpha(resolvedAlphaMode === 'premultiplied');
       return pass;
     },
-    // Seed, SDF and accumulation of every light group, in one node. The
-    // primitives' own modules cast shadows, through fs_occluder.
-    lighting: () => [makeLightGroupsPass()],
+    // Seed, SDF and accumulation of every light group, in one node. Backend 'gi' adds RadianceCascadesPass.
+    lighting: (mode) => mode?.gi
+      ? [makeLightGroupsPass(), new RadianceCascadesPass(shaders.radianceCascades)]
+      : [makeLightGroupsPass()],
+    // C5.4: GPU particles run on linear scene-hdr before bloom/outline/fxaa-tonemap.
+    particles: () => new ParticlePass(particleSystem),
   };
 
   const syncForwardExtensions = (fwd: ForwardPass | null): void => {
     if (!fwd) return;
+    fwd.setMeshManager(meshManager);
     fwd.configureCustomSources(shaders.primitivePieces.prelude, shaders.primitivePieces.libraries[0] ?? '');
     const g3 = fwd.getGroup3Resources();
     if (g3) {
@@ -1003,11 +1015,11 @@ export async function createRenderer(
 
   // The lighting backend lives in WASM and arrives with every frame's state.
   // A throw here would escape render() and stop the RAF loop for good.
-  const followBackend = followLightingBackend((lit) => {
+  const followBackend = followLightingBackend((lit, gi = false) => {
     try {
-      requests.setLighting(lit);
+      requests.setLighting(lit, gi);
     } catch (err) {
-      console.error(`[Hyperion] Lighting could not be ${lit ? 'enabled' : 'disabled'}:`, err);
+      console.error(`[Hyperion] Lighting could not be ${lit ? (gi ? 'enabled (gi)' : 'enabled') : 'disabled'}:`, err);
     }
   }, (message) => console.warn(message));
 
@@ -1025,7 +1037,7 @@ export async function createRenderer(
       verdict = gpuValidation.run(() => {
         built = stage === 'simulate'
           ? particleSystem.buildSimulate(code)
-          : particleSystem.buildRender(code, format);
+          : particleSystem.buildRender(code, SCENE_HDR_FORMAT);
       });
     } catch (err) {
       console.error(`[Hyperion] Shader "particle-${stage}" did not compile — keeping the previous source:`, err);
@@ -1106,6 +1118,18 @@ export async function createRenderer(
       }
       customPrimitiveSources.set(typeId, wgslSource);
       forwardPass?.registerPrimitiveType(typeId, wgslSource, (msg) => console.error(msg));
+    },
+
+    createMesh(data: MeshData, explicitHandle?: number): MeshHandle {
+      return meshManager.create(data, explicitHandle);
+    },
+
+    updateMesh(handle: number, data: MeshData): boolean {
+      return meshManager.update(handle, data);
+    },
+
+    destroyMesh(handle: number): boolean {
+      return meshManager.destroy(handle);
     },
 
     addPostProcessPass(name: string, wgslSource: string, uniforms?: Float32Array | readonly number[]): void {
@@ -1438,6 +1462,9 @@ export async function createRenderer(
         shadowSteps: lightingQuality.shadowSteps,
         sdfOversize: lightingQuality.sdfOversize,
         bufferScale: lightingQuality.bufferScale,
+        sdfLodScale: lightingQuality.sdfLodScale,
+        giCascades: lightingQuality.cascades,
+        giDeterministic: lightingQuality.deterministic,
         maxTextureDimension2D: device.limits?.maxTextureDimension2D,
         transparentCount: normalizedTransparentCount,
         selectedCount: selectionManager.count,
@@ -1449,6 +1476,7 @@ export async function createRenderer(
         ...(activeEntityRenderState ? { entityRenderState: activeEntityRenderState } : {}),
         ...(activeClearColor ? { clearColor: activeClearColor } : {}),
         ...(activeViewports && activeViewports.length > 0 ? { viewports: activeViewports } : {}),
+        maxSdfSets: lightingQuality.maxSdfSets,
         resolveMaterialBindGroup: (id, ext) => materialRegistry.getBindGroup(id, ext),
         resolveMaterialModule: (id) => materialRegistry.getModule(id),
       };
@@ -1509,6 +1537,11 @@ export async function createRenderer(
         device.queue.submit([rtEncoder.finish()]);
       }
 
+      // C5.4: sync tracked emitter positions before ParticlePass runs inside RenderGraph.
+      if (particleSystem.emitterCount > 0 && state.entityIds) {
+        particleSystem.syncEntityPositions(state.entityIds, state.transforms, safeCount);
+      }
+
       const sortReadback = sortProbe?.hasPending === true;
       let frameErrors: Promise<string[]> | null = null;
       try {
@@ -1536,23 +1569,6 @@ export async function createRenderer(
         renderMeta: state.renderMeta,
         texIndices: state.texIndices,
       } : null, frameErrors);
-
-      // --- Particle system: simulate + render AFTER the scene graph ---
-      if (particleSystem.emitterCount > 0) {
-        if (state.entityIds) {
-          particleSystem.syncEntityPositions(state.entityIds, state.transforms, safeCount);
-        }
-
-        const swapchainView = resources.getTextureView('swapchain')!;
-        const particleEncoder = device.createCommandEncoder();
-        particleSystem.update(
-          particleEncoder,
-          swapchainView,
-          camera.viewProjection,
-          dt ?? 0,
-        );
-        device.queue.submit([particleEncoder.finish()]);
-      }
 
       // Last: the probe must see the final swapchain, before it is presented.
       debugProbe?.serve(resources, frameState, {
@@ -1624,6 +1640,7 @@ export async function createRenderer(
       }
       customPostPasses.clear();
       materialRegistry.destroy();
+      meshManager.destroyAll();
       renderTargetManager.destroy();
       particleSystem.destroy();
       sceneHdrTexture.destroy();

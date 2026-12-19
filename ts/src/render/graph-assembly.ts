@@ -6,10 +6,12 @@ export interface GraphMode {
   outlines: boolean;
   bloom: boolean;
   /**
-   * Lighting backend 'lit' (Phase 17). Orthogonal to post-processing: it adds
-   * the light chain before ForwardPass and makes ForwardPass read its output.
+   * Lighting backend 'lit' or 'gi' (Phase 17 / C5.3). Orthogonal to post-processing:
+   * it adds the light chain before ForwardPass and makes ForwardPass read its output.
    */
   lighting: boolean;
+  /** True when backend `'gi'` (2D Radiance Cascades) runs after LightGroupsPass (C5.3). */
+  gi?: boolean;
 }
 
 /**
@@ -22,7 +24,9 @@ export interface GraphPassFactories {
   outline(): RenderPass[];
   bloom(): RenderPass;
   fxaaTonemap(): RenderPass;
-  lighting(): RenderPass[];
+  lighting(mode?: GraphMode): RenderPass[];
+  /** C5.4: optional GPU particles pass on `scene-hdr`, before bloom/outline/fxaa-tonemap. */
+  particles?: () => RenderPass;
 }
 
 export interface ComposedGraph {
@@ -47,7 +51,8 @@ export function composeRenderGraph(
   external: Iterable<RenderPass>,
 ): ComposedGraph {
   const owned: RenderPass[] = [...factories.scene(mode)];
-  if (mode.lighting) owned.push(...factories.lighting());
+  if (mode.lighting) owned.push(...factories.lighting(mode));
+  if (factories.particles) owned.push(factories.particles());
   if (mode.bloom) owned.push(factories.bloom());
   if (mode.outlines) owned.push(...factories.outline());
   owned.push(factories.fxaaTonemap());

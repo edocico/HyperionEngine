@@ -2,6 +2,8 @@
 // PrimParams layout for BoxShadow:
 //   [0]=rectW, [1]=rectH, [2]=cornerRadius, [3]=blur
 //   [4]=colorR, [5]=colorG, [6]=colorB, [7]=colorA
+// Extended params (entityExt0):
+//   ext0.z = spread (default 0.0), ext0.w = inset (> 0.5 = inset shadow)
 // A library of the primitive modules: see prelude.wgsl.
 
 fn boxshadow_vs(position: vec3f, entityIdx: u32) -> VertexOutput {
@@ -66,7 +68,9 @@ fn boxshadow_box2d(uv: vec2f, rectSize: vec2f, cornerRadius: f32, blur: f32) -> 
 
 // The box shadow's colour and coverage. Shared by both entry points: a box
 // shadow casts the shadow of exactly the pixels it draws.
-fn boxshadow_shade(in: VertexOutput) -> vec4f {
+// `spread` and `inset` are passed from `boxshadow_fs` so `boxshadow_occluder`
+// stays within groups 0-1 (never touches group 3 `entityExt`).
+fn boxshadow_shade_ext(in: VertexOutput, spread: f32, inset: bool) -> vec4f {
     let base = in.entityIdx * 8u;
     let rectW = primParams[base + 0u];
     let rectH = primParams[base + 1u];
@@ -77,15 +81,38 @@ fn boxshadow_shade(in: VertexOutput) -> vec4f {
     let colorB = primParams[base + 6u];
     let colorA = primParams[base + 7u];
 
-    let localPos = (in.uv - 0.5) * vec2f(rectW + blur * 4.0, rectH + blur * 4.0);
-    let alpha = boxshadow_box2d(localPos, vec2f(rectW, rectH), cornerRadius, blur);
+    let pad = max(spread, 0.0) * 2.0;
+
+    let localPos = (in.uv - 0.5) * vec2f(rectW + blur * 4.0 + pad, rectH + blur * 4.0 + pad);
+    let outerSize = vec2f(rectW, rectH);
+    let rOuter = clamp(cornerRadius, 0.0, min(outerSize.x, outerSize.y) * 0.5);
+    let qOuter = abs(localPos) - outerSize * 0.5 + rOuter;
+    let dOuter = length(max(qOuter, vec2f(0.0))) + min(max(qOuter.x, qOuter.y), 0.0) - rOuter;
+    let aaOuter = max(fwidth(dOuter) * 0.5, 1e-4);
+    let outerMask = 1.0 - smoothstep(-aaOuter, aaOuter, dOuter);
+    let effSize = select(
+        max(vec2f(0.0), outerSize + vec2f(spread * 2.0)),
+        max(vec2f(0.0), outerSize - vec2f(spread * 2.0)),
+        inset,
+    );
+    let effR = select(max(0.0, cornerRadius + spread), max(0.0, cornerRadius - spread), inset);
+    let cov = boxshadow_box2d(localPos, effSize, effR, blur);
+    let alpha = select(cov, outerMask * (1.0 - cov), inset);
     let linRgb = srgbToLinear(vec3f(colorR, colorG, colorB));
     let outAlpha = colorA * alpha * entityAlpha(in.entityIdx);
     return vec4f(linRgb * select(1.0, outAlpha, in.transparent != 0u), outAlpha);
 }
 
+fn boxshadow_shade(in: VertexOutput) -> vec4f {
+    return boxshadow_shade_ext(in, 0.0, false);
+}
+
 fn boxshadow_fs(in: VertexOutput) -> vec4f {
-    return applyEntityCutoutAndMask(in, boxshadow_shade(in));
+    let baseColor = boxshadow_shade(in);
+    let ext = entityExt0(in.entityIdx);
+    let extColor = boxshadow_shade_ext(in, ext.z, ext.w > 0.5);
+    let color = select(baseColor, extColor, ext.z != 0.0 || ext.w > 0.5);
+    return applyLighting(in, applyEntityCutoutAndMask(in, color));
 }
 
 // A seed wherever the box shadow is at least half covered.

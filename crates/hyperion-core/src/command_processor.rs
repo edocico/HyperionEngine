@@ -725,6 +725,16 @@ mod tests {
         process_commands(&[spawn(1, true)], &mut s);
         let slot = s.slot_of(1).unwrap();
 
+        let mut p7 = [0u8; 16];
+        p7[0] = 7;
+        process_commands(&[cmd(CommandType::SetRenderPrimitive, 1, p7)], &mut s);
+        assert_eq!(s.render_primitive(slot), 7);
+
+        let mut p11 = [0u8; 16];
+        p11[0] = 11;
+        process_commands(&[cmd(CommandType::SetRenderPrimitive, 1, p11)], &mut s);
+        assert_eq!(s.render_primitive(slot), 11);
+
         let mut p64 = [0u8; 16];
         p64[0] = 64;
         process_commands(&[cmd(CommandType::SetRenderPrimitive, 1, p64)], &mut s);
@@ -735,13 +745,13 @@ mod tests {
         process_commands(&[cmd(CommandType::SetRenderPrimitive, 1, p127)], &mut s);
         assert_eq!(s.render_primitive(slot), 127);
 
-        let mut p7 = [0u8; 16];
-        p7[0] = 7;
+        let mut p12 = [0u8; 16];
+        p12[0] = 12;
         let mut p128 = [0u8; 16];
         p128[0] = 128;
         process_commands(
             &[
-                cmd(CommandType::SetRenderPrimitive, 1, p7),
+                cmd(CommandType::SetRenderPrimitive, 1, p12),
                 cmd(CommandType::SetRenderPrimitive, 1, p128),
             ],
             &mut s,

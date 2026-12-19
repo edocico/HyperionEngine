@@ -10,6 +10,7 @@ import { checkDirectional } from './lighting-directional';
 import { checkMix } from './lighting-mix';
 import { checkSprite } from './lighting-sprite';
 import { checkOversize } from './lighting-oversize';
+import { runC5LightingChecks } from './c5-lighting-checks';
 
 const entities: EntityHandle[] = [];
 const hooks: HookFn[] = [];
@@ -245,6 +246,10 @@ const section: DemoSection = {
 
     // ── 10. Line occluder in left half-plane (screenUV.x <= 0.5) ────────
     await checkLineOccluder(engine, reporter, floor, () => fitView(engine, 0, 0, SCENE_HALF_WIDTH));
+
+    // ── 11. C5 Lighting 2.0 checks (normal/specular/emissive, masks, GI) ─
+    await runC5LightingChecks(engine, reporter);
+    fitView(engine, 0, 0, SCENE_HALF_WIDTH);
 
     // ── Motion: the point light circles, the spot sweeps ──────────────
     let t = 0;

@@ -350,10 +350,15 @@ export const RenderPrimitiveType = {
   Gradient: 4,
   BoxShadow: 5,
   Light2D: 6,
+  RoundedRect: 7,
+  CircleArc: 8,
+  NineSlice: 9,
+  Gradient2: 10,
+  Mesh2D: 11,
 } as const;
 export type RenderPrimitiveType = (typeof RenderPrimitiveType)[keyof typeof RenderPrimitiveType];
 
-export const NUM_PRIM_TYPES = 7;
+export const NUM_PRIM_TYPES = 12;
 export const DRAWABLE_PRIM_TYPES = 6;
 export const PLUGIN_PRIM_TYPE_MIN = 64;
 export const PLUGIN_PRIM_TYPE_MAX = 127;
@@ -597,6 +602,9 @@ export const RENDER_WORKER_COMMANDS = [
   'set-clear-color',
   'set-msaa',
   'particle-create',
+  'particle-update',
+  'particle-burst',
+  'particle-control',
   'particle-destroy',
   'particle-forget-entity',
   'immediate-patch',
@@ -616,6 +624,9 @@ export const RENDER_WORKER_COMMANDS = [
   'register-worker-pass',
   'update-worker-pass',
   'unregister-worker-pass',
+  'create-mesh',
+  'update-mesh',
+  'destroy-mesh',
   'set-paused',
   'set-render-mode',
   'request-render',

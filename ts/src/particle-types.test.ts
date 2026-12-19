@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { DEFAULT_PARTICLE_CONFIG, type ParticleEmitterConfig, type ParticleHandle } from './particle-types';
+import { DEFAULT_PARTICLE_CONFIG, PARTICLE_STRIDE_BYTES, PARTICLE_STRIDE_FLOATS, type ParticleEmitterConfig, type ParticleHandle } from './particle-types';
 
 describe('Particle Types', () => {
   it('DEFAULT_PARTICLE_CONFIG has sensible defaults', () => {
@@ -8,6 +8,8 @@ describe('Particle Types', () => {
     expect(cfg.emissionRate).toBe(100);
     expect(cfg.lifetime).toEqual([0.5, 2.0]);
     expect(cfg.gravity).toEqual([0, 0]);
+    expect(PARTICLE_STRIDE_FLOATS).toBe(16);
+    expect(PARTICLE_STRIDE_BYTES).toBe(64);
   });
 
   it('ParticleEmitterConfig is structurally typed', () => {
