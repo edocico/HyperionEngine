@@ -40,7 +40,8 @@ export type PhysicsWasmEngine = WasmEngine;
 export type EngineWorkerInMessage =
   | {
       readonly type: 'init';
-      readonly commandBuffer: SharedArrayBuffer;
+      readonly commandBuffer?: SharedArrayBuffer | null;
+      readonly transport?: 'sab' | 'transferable';
       readonly build?: WasmBuild;
       readonly physicsConfig?: ResolvedPhysicsConfig;
       readonly scatterThreshold?: number;
@@ -60,6 +61,8 @@ export type EngineWorkerInMessage =
       readonly dt: number;
       readonly seq?: number;
       readonly head?: number;
+      readonly commandBytes?: ArrayBuffer;
+      readonly commandByteLength?: number;
     }
   | {
       readonly type: 'loop-config';
@@ -70,6 +73,8 @@ export type EngineWorkerInMessage =
       readonly ticks: number;
       readonly seq?: number;
       readonly head?: number;
+      readonly commandBytes?: ArrayBuffer;
+      readonly commandByteLength?: number;
     }
   | {
       readonly type: 'physics-query';
@@ -89,6 +94,8 @@ export type EngineWorkerInMessage =
       readonly type: 'reset';
       readonly requestId: number;
       readonly head?: number;
+      readonly commandBytes?: ArrayBuffer;
+      readonly commandByteLength?: number;
     }
   | {
       readonly type: 'snapshot-create';
@@ -99,6 +106,8 @@ export type EngineWorkerInMessage =
       readonly requestId: number;
       readonly data: ArrayBuffer;
       readonly head?: number;
+      readonly commandBytes?: ArrayBuffer;
+      readonly commandByteLength?: number;
     };
 
 /** Canonical outbound messages posted by the Engine Worker runtime (P12). */
@@ -135,11 +144,10 @@ export type EngineWorkerOutMessage =
       /** Debug-only Rapier wireframes for main-thread inspection if requested in Mode A. */
       readonly physicsDebugLines?: ArrayBuffer;
       readonly physicsDebugLinesLen?: number;
-      /**
-       * Main-thread-only physics frame shipped BESIDE `renderState` (never inside
-       * it, so Mode A's render-worker forward never touches frame buffers).
-       */
+      /** Main-thread-only physics frame shipped BESIDE `renderState`. */
       readonly physics?: PhysicsFrame;
+      /** Non-SAB transferable command buffers returned for reuse on the main thread. */
+      readonly recycledCommandBuffers?: readonly ArrayBuffer[];
     }
   | {
       readonly type: 'physics-query-result';
@@ -165,6 +173,7 @@ export type EngineWorkerOutMessage =
       readonly renderState?: WorkerRenderState;
       readonly sharedStateSab?: SharedArrayBuffer;
       readonly sharedStateCapacity?: number;
+      readonly recycledCommandBuffers?: readonly ArrayBuffer[];
     }
   | {
       readonly type: 'snapshot-create-result';
@@ -183,6 +192,7 @@ export type EngineWorkerOutMessage =
       readonly renderState?: WorkerRenderState;
       readonly sharedStateSab?: SharedArrayBuffer;
       readonly sharedStateCapacity?: number;
+      readonly recycledCommandBuffers?: readonly ArrayBuffer[];
     };
 
 export interface EngineWorkerRuntimeDeps {
@@ -201,6 +211,7 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
   let wasm: PhysicsWasmEngine | null = null;
   let features: WasmFeatures = EMPTY_WASM_FEATURES;
   let loadedBuild: WasmBuild = 'core';
+  let transportMode: 'sab' | 'transferable' = 'sab';
   let commandBuffer: SharedArrayBuffer | ArrayBuffer | null = null;
   let ringReader: RingBufferReader | null = null;
   let commandHeader: Int32Array | null = null;
@@ -227,12 +238,18 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
     return Array.from(new Uint32Array(instance.memory.buffer, ptr, count));
   }
 
-  function emitTickOutputs(dt: number, seq: number | undefined): void {
-    if (!wasm || !commandHeader) return;
-    if (commandBufferShared) {
-      Atomics.add(commandHeader, HEARTBEAT_W1_OFFSET, 1);
-    } else {
-      commandHeader[HEARTBEAT_W1_OFFSET] = (commandHeader[HEARTBEAT_W1_OFFSET] + 1) | 0;
+  function emitTickOutputs(
+    dt: number,
+    seq: number | undefined,
+    recycledCmdBuf?: ArrayBuffer,
+  ): void {
+    if (!wasm) return;
+    if (commandHeader) {
+      if (commandBufferShared) {
+        Atomics.add(commandHeader, HEARTBEAT_W1_OFFSET, 1);
+      } else {
+        commandHeader[HEARTBEAT_W1_OFFSET] = (commandHeader[HEARTBEAT_W1_OFFSET] + 1) | 0;
+      }
     }
 
     const tickCount = Number(wasm.engine_tick_count());
@@ -308,9 +325,13 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
         mainTransfer,
       );
     } else {
-      const allTransfer = mainTransfer.length === 0
-        ? (transfer.length === 0 ? EMPTY_TRANSFER : transfer)
-        : (transfer.length === 0 ? mainTransfer : [...transfer, ...mainTransfer]);
+      const recycled = recycledCmdBuf ? [recycledCmdBuf] : undefined;
+      const allTransfer = (
+        mainTransfer.length === 0
+          ? (transfer.length === 0 ? [] : [...transfer])
+          : (transfer.length === 0 ? [...mainTransfer] : [...transfer, ...mainTransfer])
+      );
+      if (recycledCmdBuf) allTransfer.push(recycledCmdBuf);
       deps.post(
         {
           type: 'tick-done',
@@ -324,8 +345,9 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
           ...(droppedCommandBytes !== undefined ? { droppedCommandBytes } : {}),
           renderState,
           ...(physics ? { physics } : {}),
+          ...(recycled ? { recycledCommandBuffers: recycled } : {}),
         },
-        allTransfer,
+        allTransfer.length > 0 ? allTransfer : EMPTY_TRANSFER,
       );
     }
   }
@@ -364,7 +386,8 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
 
             wasm = instance;
             features = detected;
-            commandBuffer = msg.commandBuffer;
+            transportMode = msg.transport === 'transferable' || !msg.commandBuffer ? 'transferable' : 'sab';
+            commandBuffer = msg.commandBuffer ?? null;
             ringReader = commandBuffer ? new RingBufferReader(commandBuffer) : null;
             commandHeader = commandBuffer ? new Int32Array(commandBuffer, 0, 8) : null;
             commandBufferShared = Boolean(
@@ -470,14 +493,29 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
         }
 
         case 'step-ticks': {
-          if (!wasm || !commandBuffer || !ringReader || !commandHeader) return;
+          if (!wasm) return;
+          if (transportMode === 'sab' && (!commandBuffer || !ringReader || !commandHeader)) return;
           try {
-            const { bytes } = ringReader.extractUnread(msg.head);
-            if (bytes.length > 0) {
-              wasm.engine_push_commands(bytes);
+            let recycledCmdBuf: ArrayBuffer | undefined;
+            if (transportMode === 'transferable') {
+              if (msg.commandBytes instanceof ArrayBuffer) {
+                const len = Math.min(
+                  msg.commandBytes.byteLength,
+                  msg.commandByteLength ?? msg.commandBytes.byteLength,
+                );
+                if (len > 0) {
+                  wasm.engine_push_commands(new Uint8Array(msg.commandBytes, 0, len));
+                }
+                recycledCmdBuf = msg.commandBytes;
+              }
+            } else {
+              const { bytes } = ringReader!.extractUnread(msg.head);
+              if (bytes.length > 0) {
+                wasm.engine_push_commands(bytes);
+              }
             }
             wasm.engine_step_ticks?.(msg.ticks);
-            emitTickOutputs(0, msg.seq);
+            emitTickOutputs(0, msg.seq, recycledCmdBuf);
           } catch (e) {
             deps.post({ type: 'error', error: e instanceof Error ? e.message : String(e) });
           }
@@ -485,14 +523,29 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
         }
 
         case 'tick': {
-          if (!wasm || !commandBuffer || !ringReader || !commandHeader) return;
+          if (!wasm) return;
+          if (transportMode === 'sab' && (!commandBuffer || !ringReader || !commandHeader)) return;
           try {
-            const { bytes } = ringReader.extractUnread(msg.head);
-            if (bytes.length > 0) {
-              wasm.engine_push_commands(bytes);
+            let recycledCmdBuf: ArrayBuffer | undefined;
+            if (transportMode === 'transferable') {
+              if (msg.commandBytes instanceof ArrayBuffer) {
+                const len = Math.min(
+                  msg.commandBytes.byteLength,
+                  msg.commandByteLength ?? msg.commandBytes.byteLength,
+                );
+                if (len > 0) {
+                  wasm.engine_push_commands(new Uint8Array(msg.commandBytes, 0, len));
+                }
+                recycledCmdBuf = msg.commandBytes;
+              }
+            } else {
+              const { bytes } = ringReader!.extractUnread(msg.head);
+              if (bytes.length > 0) {
+                wasm.engine_push_commands(bytes);
+              }
             }
             wasm.engine_update(msg.dt);
-            emitTickOutputs(msg.dt, msg.seq);
+            emitTickOutputs(msg.dt, msg.seq, recycledCmdBuf);
           } catch (e) {
             deps.post({ type: 'error', error: e instanceof Error ? e.message : String(e) });
           }
@@ -543,6 +596,7 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
             if (typeof msg.head === 'number') {
               ringReader?.extractUnread(msg.head);
             }
+            const recycledCmdBuf = msg.commandBytes instanceof ArrayBuffer ? msg.commandBytes : undefined;
             wasm.engine_reset?.();
             deltaTracker.reset();
             const tickCount = Number(wasm.engine_tick_count());
@@ -564,8 +618,10 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
                 wasmHeapBytes: wasm.memory.buffer.byteLength,
                 ...(entityMapCapacity !== undefined ? { entityMapCapacity } : {}),
                 ...(resized ? { sharedStateSab: resized.resizedSab, sharedStateCapacity: resized.capacity } : {}),
-              });
+                ...(recycledCmdBuf ? { recycledCommandBuffers: [recycledCmdBuf] } : {}),
+              }, recycledCmdBuf ? [recycledCmdBuf] : EMPTY_TRANSFER);
             } else {
+              const allTransfer = recycledCmdBuf ? [...transfer, recycledCmdBuf] : transfer;
               deps.post(
                 {
                   type: 'reset-done',
@@ -573,8 +629,9 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
                   wasmHeapBytes: wasm.memory.buffer.byteLength,
                   ...(entityMapCapacity !== undefined ? { entityMapCapacity } : {}),
                   renderState,
+                  ...(recycledCmdBuf ? { recycledCommandBuffers: [recycledCmdBuf] } : {}),
                 },
-                transfer.length > 0 ? transfer : EMPTY_TRANSFER,
+                allTransfer.length > 0 ? allTransfer : EMPTY_TRANSFER,
               );
             }
           } catch (e) {
@@ -635,6 +692,7 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
             if (typeof msg.head === 'number') {
               ringReader?.extractUnread(msg.head);
             }
+            const recycledCmdBuf = msg.commandBytes instanceof ArrayBuffer ? msg.commandBytes : undefined;
             const bytes = new Uint8Array(msg.data);
             let ok = false;
             if (typeof wasm.snapshotRestore === 'function') {
@@ -656,7 +714,8 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
                 entityIds,
                 wasmHeapBytes: wasm.memory.buffer.byteLength,
                 ...(entityMapCapacity !== undefined ? { entityMapCapacity } : {}),
-              });
+                ...(recycledCmdBuf ? { recycledCommandBuffers: [recycledCmdBuf] } : {}),
+              }, recycledCmdBuf ? [recycledCmdBuf] : EMPTY_TRANSFER);
               return;
             }
             deltaTracker.reset();
@@ -679,8 +738,10 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
                 wasmHeapBytes: wasm.memory.buffer.byteLength,
                 ...(entityMapCapacity !== undefined ? { entityMapCapacity } : {}),
                 ...(resized ? { sharedStateSab: resized.resizedSab, sharedStateCapacity: resized.capacity } : {}),
-              });
+                ...(recycledCmdBuf ? { recycledCommandBuffers: [recycledCmdBuf] } : {}),
+              }, recycledCmdBuf ? [recycledCmdBuf] : EMPTY_TRANSFER);
             } else {
+              const allTransfer = recycledCmdBuf ? [...transfer, recycledCmdBuf] : transfer;
               deps.post(
                 {
                   type: 'snapshot-restore-result',
@@ -690,8 +751,9 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
                   wasmHeapBytes: wasm.memory.buffer.byteLength,
                   ...(entityMapCapacity !== undefined ? { entityMapCapacity } : {}),
                   renderState,
+                  ...(recycledCmdBuf ? { recycledCommandBuffers: [recycledCmdBuf] } : {}),
                 },
-                transfer.length > 0 ? transfer : EMPTY_TRANSFER,
+                allTransfer.length > 0 ? allTransfer : EMPTY_TRANSFER,
               );
             }
           } catch (e) {

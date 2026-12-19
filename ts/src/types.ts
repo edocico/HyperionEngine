@@ -271,6 +271,12 @@ export interface LoopConfigUpdate {
   readonly interpolation?: boolean;
 }
 
+/** Preferred Worker command transport mode (`'auto'` uses SAB when isolated, else `'transferable'`). */
+export type WorkerTransport = 'auto' | 'sab' | 'transferable';
+
+/** Active command transport backing the engine bridge. */
+export type ActiveTransport = 'sab' | 'transferable' | 'direct';
+
 /** Configuration for Hyperion.create(). */
 export interface HyperionConfig {
   canvas: HTMLCanvasElement;
@@ -278,6 +284,8 @@ export interface HyperionConfig {
   commandBufferSize?: number;
   backpressure?: BackpressureMode;
   preferredMode?: 'auto' | 'A' | 'B' | 'C';
+  /** Preferred Worker transport (`'auto'`, `'sab'`, or `'transferable'` for non-COOP/COEP environments). */
+  workerTransport?: WorkerTransport;
   onModeChange?: (from: string, to: string, reason: string) => void;
   /** Called on any flush that overflows the ring buffer, with `droppedCount + pendingCount`. */
   onOverflow?: (count: number) => void;
@@ -362,6 +370,7 @@ export interface ResolvedConfig {
   commandBufferSize: number;
   backpressure: BackpressureMode;
   preferredMode: 'auto' | 'A' | 'B' | 'C';
+  workerTransport?: WorkerTransport;
   onModeChange?: (from: string, to: string, reason: string) => void;
   onOverflow?: (count: number) => void;
   onDeviceLost?: (reason: string) => void;
@@ -543,12 +552,24 @@ export function validateConfig(config: HyperionConfig): ResolvedConfig {
   if (msaa !== 1 && msaa !== 4) {
     throw new Error(`Invalid msaa '${String(msaa)}': expected 1 or 4`);
   }
+  const workerTransport = config.workerTransport;
+  if (
+    workerTransport !== undefined
+    && workerTransport !== 'auto'
+    && workerTransport !== 'sab'
+    && workerTransport !== 'transferable'
+  ) {
+    throw new Error(
+      `Invalid workerTransport '${String(workerTransport)}': expected 'auto', 'sab', or 'transferable'`,
+    );
+  }
   return {
     canvas: config.canvas,
     maxEntities,
     commandBufferSize,
     backpressure,
     preferredMode,
+    ...(workerTransport !== undefined ? { workerTransport } : {}),
     onModeChange: config.onModeChange,
     onOverflow: config.onOverflow,
     onDeviceLost: config.onDeviceLost,

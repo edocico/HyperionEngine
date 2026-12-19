@@ -1,7 +1,9 @@
 import {
   detectCapabilities,
+  diagnoseCrossOriginIsolation,
   selectExecutionMode,
   ExecutionMode,
+  type CrossOriginDiagnostics,
 } from './capabilities';
 import type { EngineBridge, BridgeOptions, GPURenderState } from './worker-bridge';
 import {
@@ -28,6 +30,7 @@ import { createRenderer } from './renderer';
 import { SelectionManager } from './selection';
 import { TextManager, type GlyphEntityAdapter } from './text/text-manager';
 import type {
+  ActiveTransport,
   ResolvedConfig, HyperionConfig, TextureHandle, HyperionStats, MemoryStats,
   CompactOptions, SpawnOptions, LoadTextureOptions, TextureInfo,
   TiledTexture, StandaloneTexture, KTX2Variants, PostProcessingOptions,
@@ -448,7 +451,9 @@ export class Hyperion implements Disposable {
     };
     const preferredMode = config.preferredMode === 'auto'
       ? (config.headless
-          ? (caps.sharedArrayBuffer ? ExecutionMode.PartialIsolation : ExecutionMode.SingleThread)
+          ? ((caps.sharedArrayBuffer || (caps.webWorker === true && config.workerTransport !== 'sab'))
+              ? ExecutionMode.PartialIsolation
+              : ExecutionMode.SingleThread)
           : selectExecutionMode(caps))
       : modeMap[config.preferredMode] ?? selectExecutionMode(caps);
 
@@ -521,12 +526,18 @@ export class Hyperion implements Disposable {
           });
           rendererOnMain = false;
         } else if (mode === ExecutionMode.PartialIsolation) {
-          if (!caps.sharedArrayBuffer) {
+          const canTransferable = caps.webWorker === true && config.workerTransport !== 'sab';
+          if (!caps.sharedArrayBuffer && !canTransferable) {
             degradeReasons.push('SharedArrayBuffer unavailable for Mode B');
             console.warn('[Hyperion] SharedArrayBuffer unavailable, skipping Mode B');
             continue;
           }
-          bridge = createWorkerBridge(bridgeOptions);
+          const modeBOpts = config.workerTransport !== undefined
+            ? { ...bridgeOptions, workerTransport: config.workerTransport }
+            : (!caps.sharedArrayBuffer
+                ? { ...bridgeOptions, workerTransport: 'transferable' as const }
+                : bridgeOptions);
+          bridge = createWorkerBridge(modeBOpts);
           rendererOnMain = true;
         } else {
           bridge = await createDirectBridge(undefined, bridgeOptions);
@@ -630,6 +641,17 @@ export class Hyperion implements Disposable {
   /** The execution mode label (e.g., "A", "B", "C"). */
   get mode(): string {
     return this.bridge.mode;
+  }
+
+  /** Active command transport backing this engine (`'sab'`, `'transferable'`, or `'direct'`). */
+  get transport(): ActiveTransport {
+    if (this.bridge.transport) return this.bridge.transport;
+    return this.bridge.mode === ExecutionMode.SingleThread ? 'direct' : 'sab';
+  }
+
+  /** Cross-origin isolation / COEP diagnostics and transport recommendation (C9.1). */
+  get crossOriginDiagnostics(): CrossOriginDiagnostics {
+    return diagnoseCrossOriginIsolation(detectCapabilities());
   }
 
   /**

@@ -30,7 +30,13 @@ export type {
   EntityIdReusePolicy,
   SnapshotTextureRecord,
   HyperionSnapshot,
+  WorkerTransport,
+  ActiveTransport,
 } from './types';
+export {
+  diagnoseCrossOriginIsolation,
+} from './capabilities';
+export type { CrossOriginDiagnostics } from './capabilities';
 export {
   WebGpuUnavailableError,
   tonemapModeToIndex,

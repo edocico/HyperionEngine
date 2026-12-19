@@ -5,6 +5,7 @@ import type { ParticleEmitterConfig, ParticleHandle } from "./particle-types";
 import { tileGridLayout } from "./sprite-atlas";
 import { computeBitmapTargetSpec, NUM_TIERS, TIER_SIZES } from "./texture-manager";
 import type {
+  ActiveTransport,
   CameraViewport,
   CanvasAlphaMode,
   DynamicTextureSource,
@@ -20,6 +21,7 @@ import type {
   TextureInfo,
   TextureRegion,
   TiledTexture,
+  WorkerTransport,
 } from "./types";
 import { FIXED_TIMESTEP, MAX_GPU_ENTITIES, RING_DEFAULT_CAPACITY, STAGING_STRIDE, type DirectWasmEngine } from "./protocol.generated";
 import { RenderStateShadow } from "./render-state-shadow";
@@ -112,6 +114,8 @@ export interface BridgeOptions {
   readonly alphaMode?: CanvasAlphaMode;
   readonly clearColor?: readonly [number, number, number, number];
   readonly msaa?: 1 | 4;
+  /** Worker command transport (`'auto'`, `'sab'`, or `'transferable'`). */
+  readonly workerTransport?: WorkerTransport;
 }
 
 export interface GpuUploadPlan {
@@ -184,6 +188,8 @@ export interface GPURenderState {
  */
 export interface EngineBridge {
   mode: ExecutionMode;
+  /** Active command transport backing this bridge (`'sab'`, `'transferable'`, or `'direct'`). */
+  readonly transport?: ActiveTransport;
   commandBuffer: BackpressuredProducer;
   /** Compile-time WASM features detected once the build is ready. */
   readonly wasmFeatures?: WasmFeatures;
@@ -377,17 +383,66 @@ export function createWorkerBridge(
   options: BridgeOptions = {},
 ): EngineBridge {
   const build: WasmBuild = options.build ?? "core";
-  const sab = createRingBuffer(options.commandBufferSize ?? RING_DEFAULT_CAPACITY) as SharedArrayBuffer;
-  const producer = new RingBufferProducer(sab);
+  const ringCapacity = options.commandBufferSize ?? RING_DEFAULT_CAPACITY;
+  const hasSab =
+    typeof SharedArrayBuffer !== "undefined"
+    && typeof crossOriginIsolated !== "undefined"
+    && crossOriginIsolated;
+  const useTransferable =
+    options.workerTransport === "transferable"
+    || (options.workerTransport !== "sab" && !hasSab);
+
+  const ringBacking: SharedArrayBuffer | ArrayBuffer = useTransferable
+    ? new ArrayBuffer(32 + ringCapacity)
+    : createRingBuffer(ringCapacity);
+  const supervisorHeader: SharedArrayBuffer | ArrayBuffer = useTransferable
+    ? new ArrayBuffer(32)
+    : ringBacking;
+  const localReader = useTransferable ? new RingBufferReader(ringBacking) : null;
+  const commandSlabPool: ArrayBuffer[] = [];
+  const MAX_COMMAND_SLAB_POOL = 8;
+
+  const producer = new RingBufferProducer(ringBacking);
   const commandBuffer = new BackpressuredProducer(producer, {
     mode: options.backpressure,
     onOverflow: options.onOverflow,
   });
 
+  function drainTransferableCommands(): { commandBytes: ArrayBuffer; commandByteLength: number } | null {
+    if (!useTransferable || !localReader) return null;
+    commandBuffer.flush();
+    const { bytes } = localReader.extractUnread(producer.writeHead);
+    if (bytes.byteLength === 0) return null;
+    let buf: ArrayBuffer | undefined;
+    while (commandSlabPool.length > 0) {
+      const candidate = commandSlabPool.pop()!;
+      if (candidate.byteLength >= bytes.byteLength) {
+        buf = candidate;
+        break;
+      }
+    }
+    if (!buf) {
+      let nextCap = 4096;
+      while (nextCap < bytes.byteLength) nextCap *= 2;
+      buf = new ArrayBuffer(nextCap);
+    }
+    new Uint8Array(buf, 0, bytes.byteLength).set(bytes);
+    return { commandBytes: buf, commandByteLength: bytes.byteLength };
+  }
+
+  function recycleCommandBuffers(buffers: readonly ArrayBuffer[] | undefined): void {
+    if (!useTransferable || !Array.isArray(buffers)) return;
+    for (const buf of buffers) {
+      if (buf instanceof ArrayBuffer && buf.byteLength > 0 && commandSlabPool.length < MAX_COMMAND_SLAB_POOL) {
+        commandSlabPool.push(buf);
+      }
+    }
+  }
+
   let w1TicksSinceCheckB = 0;
   const maxInFlightTicks = Math.max(1, Math.floor(options.maxInFlightTicks ?? 2));
   const ticks = new TickSequencer();
-  const supervisor = new WorkerSupervisor(sab, {
+  const supervisor = new WorkerSupervisor(supervisorHeader, {
     onTimeout: (workerId) => {
       if (options.onWorkerTimeout) options.onWorkerTimeout(workerId);
       else console.warn(`[Hyperion] Worker ${workerId} heartbeat timeout`);
@@ -452,6 +507,10 @@ export function createWorkerBridge(
   worker.onmessage = (event) => {
     if (destroyed) return;
     const msg = event.data;
+    if (useTransferable) {
+      supervisor.incrementHeartbeat(1);
+      recycleCommandBuffers(msg.recycledCommandBuffers as readonly ArrayBuffer[] | undefined);
+    }
     if (msg.type === "tick-done") {
       ticks.ack(msg.seq, msg.tickCount);
       if (typeof msg.interpolationAlpha === "number") interpolationAlphaB = msg.interpolationAlpha;
@@ -543,7 +602,8 @@ export function createWorkerBridge(
 
   worker.postMessage({
     type: "init",
-    commandBuffer: sab,
+    transport: useTransferable ? "transferable" : "sab",
+    commandBuffer: useTransferable ? null : ringBacking,
     build,
     physicsConfig: options.physicsConfig,
     ...(options.scatterThreshold !== undefined ? { scatterThreshold: options.scatterThreshold } : {}),
@@ -552,6 +612,7 @@ export function createWorkerBridge(
 
   return {
     mode: ExecutionMode.PartialIsolation,
+    transport: useTransferable ? "transferable" : "sab",
     commandBuffer,
     get wasmFeatures() {
       return wasmFeatures;
@@ -563,6 +624,18 @@ export function createWorkerBridge(
       if ((ticks.nextSeq - 1) - ticks.processed.seq >= maxInFlightTicks) return;
       w1TicksSinceCheckB++;
       queryBatcher.flush();
+      if (useTransferable) {
+        const drained = drainTransferableCommands();
+        if (drained) {
+          worker.postMessage(
+            { type: "tick", dt, seq: ticks.send(), ...drained },
+            [drained.commandBytes],
+          );
+        } else {
+          worker.postMessage({ type: "tick", dt, seq: ticks.send() });
+        }
+        return;
+      }
       commandBuffer.flush();
       const head = producer.writeHead;
       worker.postMessage({ type: "tick", dt, seq: ticks.send(), head });
@@ -575,6 +648,18 @@ export function createWorkerBridge(
       if (destroyed) return;
       w1TicksSinceCheckB++;
       queryBatcher.flush();
+      if (useTransferable) {
+        const drained = drainTransferableCommands();
+        if (drained) {
+          worker.postMessage(
+            { type: "step-ticks", ticks: n, seq: ticks.send(), ...drained },
+            [drained.commandBytes],
+          );
+        } else {
+          worker.postMessage({ type: "step-ticks", ticks: n, seq: ticks.send() });
+        }
+        return;
+      }
       commandBuffer.flush();
       const head = producer.writeHead;
       worker.postMessage({ type: "step-ticks", ticks: n, seq: ticks.send(), head });
@@ -650,8 +735,17 @@ export function createWorkerBridge(
       const { id, promise } = pending.addLifecycle<void>();
       if (!pending.isClosed) {
         queryBatcher.clear();
-        commandBuffer.flush();
-        worker.postMessage({ type: "reset", requestId: id, head: producer.writeHead });
+        if (useTransferable) {
+          const drained = drainTransferableCommands();
+          if (drained) {
+            worker.postMessage({ type: "reset", requestId: id, ...drained }, [drained.commandBytes]);
+          } else {
+            worker.postMessage({ type: "reset", requestId: id });
+          }
+        } else {
+          commandBuffer.flush();
+          worker.postMessage({ type: "reset", requestId: id, head: producer.writeHead });
+        }
       }
       return promise;
     },
@@ -666,13 +760,28 @@ export function createWorkerBridge(
       const { id, promise } = pending.addLifecycle<{ ok: boolean; entityIds: number[] }>();
       if (!pending.isClosed) {
         queryBatcher.clear();
-        commandBuffer.flush();
         const copy = new Uint8Array(wasmBytes.byteLength);
         copy.set(wasmBytes);
-        worker.postMessage(
-          { type: "snapshot-restore", requestId: id, data: copy.buffer, head: producer.writeHead },
-          [copy.buffer],
-        );
+        if (useTransferable) {
+          const drained = drainTransferableCommands();
+          if (drained) {
+            worker.postMessage(
+              { type: "snapshot-restore", requestId: id, data: copy.buffer, ...drained },
+              [copy.buffer, drained.commandBytes],
+            );
+          } else {
+            worker.postMessage(
+              { type: "snapshot-restore", requestId: id, data: copy.buffer },
+              [copy.buffer],
+            );
+          }
+        } else {
+          commandBuffer.flush();
+          worker.postMessage(
+            { type: "snapshot-restore", requestId: id, data: copy.buffer, head: producer.writeHead },
+            [copy.buffer],
+          );
+        }
       }
       return promise;
     },
@@ -1401,6 +1510,7 @@ export function createFullIsolationBridge(
 
   const bridge: EngineBridge = {
     mode: ExecutionMode.FullIsolation,
+    transport: "sab",
     hasRemoteRenderer: true,
     commandBuffer,
     get wasmFeatures() {
@@ -2174,6 +2284,7 @@ export async function createDirectBridge(
 
   return {
     mode: ExecutionMode.SingleThread,
+    transport: "direct",
     commandBuffer,
     wasmFeatures,
     get interpolationAlpha() {

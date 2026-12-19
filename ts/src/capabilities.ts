@@ -13,6 +13,20 @@ export interface Capabilities {
   offscreenCanvas: boolean;
   webgpu: boolean;
   webgpuInWorker: boolean;
+  /** True when Web Workers are available in this runtime. */
+  webWorker?: boolean;
+  /** True when `globalThis` advertises `COEP: credentialless` support. */
+  coepCredentiallessSupported?: boolean;
+}
+
+export interface CrossOriginDiagnostics {
+  readonly isolated: boolean;
+  readonly sharedArrayBuffer: boolean;
+  readonly webWorker: boolean;
+  readonly coepCredentiallessSupported: boolean;
+  readonly recommendedTransport: 'sab' | 'transferable' | 'direct';
+  readonly recommendedHeaders: readonly string[];
+  readonly message: string;
 }
 
 export function detectCapabilities(): Capabilities {
@@ -25,6 +39,9 @@ export function detectCapabilities(): Capabilities {
     crossOriginIsolated && typeof SharedArrayBuffer !== "undefined";
 
   const offscreenCanvas = typeof OffscreenCanvas !== "undefined";
+  const webWorker = typeof Worker !== "undefined";
+  const coepCredentiallessSupported =
+    typeof globalThis !== "undefined" && "credentialless" in globalThis;
 
   const nav = typeof navigator !== "undefined" ? navigator : undefined;
   const webgpu = Boolean(nav && "gpu" in nav && nav.gpu);
@@ -42,6 +59,8 @@ export function detectCapabilities(): Capabilities {
     offscreenCanvas,
     webgpu,
     webgpuInWorker,
+    webWorker,
+    coepCredentiallessSupported,
   };
 }
 
@@ -52,7 +71,66 @@ export function selectExecutionMode(caps: Capabilities): ExecutionMode {
   if (caps.sharedArrayBuffer && caps.webgpu) {
     return ExecutionMode.PartialIsolation;
   }
+  if (caps.webWorker === true && caps.webgpu) {
+    return ExecutionMode.PartialIsolation;
+  }
   return ExecutionMode.SingleThread;
+}
+
+/**
+ * Diagnose Cross-Origin Isolation / COEP configuration and recommend the best
+ * available Worker transport (`'sab'`, `'transferable'`, or `'direct'`).
+ */
+export function diagnoseCrossOriginIsolation(caps: Capabilities): CrossOriginDiagnostics {
+  const webWorker = caps.webWorker === true;
+  const coepCredentiallessSupported = caps.coepCredentiallessSupported === true;
+
+  if (caps.crossOriginIsolated && caps.sharedArrayBuffer) {
+    return {
+      isolated: true,
+      sharedArrayBuffer: true,
+      webWorker,
+      coepCredentiallessSupported,
+      recommendedTransport: 'sab',
+      recommendedHeaders: [],
+      message: 'Cross-origin isolated: SharedArrayBuffer zero-copy transport active.',
+    };
+  }
+
+  if (webWorker) {
+    const recommendedHeaders = [
+      'Cross-Origin-Opener-Policy: same-origin',
+      'Cross-Origin-Embedder-Policy: credentialless',
+      'Cross-Origin-Embedder-Policy: require-corp',
+    ];
+    return {
+      isolated: caps.crossOriginIsolated,
+      sharedArrayBuffer: caps.sharedArrayBuffer,
+      webWorker,
+      coepCredentiallessSupported,
+      recommendedTransport: 'transferable',
+      recommendedHeaders,
+      message:
+        'SharedArrayBuffer unavailable (not cross-origin isolated). Running Mode B-Transferable ' +
+        'with pooled ArrayBuffer transfers. For zero-copy SAB & Mode A, send ' +
+        'Cross-Origin-Opener-Policy: same-origin with Cross-Origin-Embedder-Policy: credentialless ' +
+        '(portal/iframe friendly) or require-corp.',
+    };
+  }
+
+  return {
+    isolated: caps.crossOriginIsolated,
+    sharedArrayBuffer: caps.sharedArrayBuffer,
+    webWorker,
+    coepCredentiallessSupported,
+    recommendedTransport: 'direct',
+    recommendedHeaders: [
+      'Cross-Origin-Opener-Policy: same-origin',
+      'Cross-Origin-Embedder-Policy: credentialless',
+    ],
+    message:
+      'Neither SharedArrayBuffer nor Web Workers are available. Running Mode C (direct single-thread).',
+  };
 }
 
 export function logCapabilities(caps: Capabilities, mode: ExecutionMode): void {
@@ -65,11 +143,13 @@ export function logCapabilities(caps: Capabilities, mode: ExecutionMode): void {
   console.log("Execution Mode:", mode);
 
   if (!caps.crossOriginIsolated) {
+    const diag = diagnoseCrossOriginIsolation(caps);
     console.warn(
       "COOP/COEP headers not set. SharedArrayBuffer unavailable. " +
-        "Running in single-thread mode. Set these headers for full performance:\n" +
+        `Recommended transport: ${diag.recommendedTransport}.\n` +
+        "For zero-copy SAB & Mode A set:\n" +
         "  Cross-Origin-Opener-Policy: same-origin\n" +
-        "  Cross-Origin-Embedder-Policy: require-corp"
+        "  Cross-Origin-Embedder-Policy: credentialless (or require-corp)"
     );
   }
 
