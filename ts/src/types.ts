@@ -344,6 +344,8 @@ export interface HyperionConfig {
   physicsConfig?: PhysicsConfigOptions;
   /** Which WASM build to load: `false` (core, default), `'lite'` (`ts/wasm-physics/lite`), or `'2d'` (`ts/wasm-physics`). */
   physics?: false | 'lite' | '2d';
+  /** Load the optional `core-dev` WASM build (`--features dev-tools`) for real TLV ECS inspection (C10.2). */
+  devToolsWasm?: boolean;
   /**
    * Opt in to simulation-only execution without a WebGPU renderer
    * (`engine.hasRenderer === false`). Default `false`.
@@ -421,6 +423,7 @@ export interface ResolvedConfig {
   entityIdReusePolicy?: EntityIdReusePolicy;
   physicsConfig: ResolvedPhysicsConfig;
   physics: false | 'lite' | '2d';
+  devToolsWasm?: boolean;
   headless: boolean;
   spatialConfig?: Partial<SpatialConfig>;
   alphaMode?: CanvasAlphaMode;
@@ -636,6 +639,7 @@ export function validateConfig(config: HyperionConfig): ResolvedConfig {
     entityIdReusePolicy,
     physicsConfig: resolvePhysicsConfig(config.physicsConfig),
     physics,
+    ...(config.devToolsWasm ? { devToolsWasm: true } : {}),
     headless,
     alphaMode,
     msaa,

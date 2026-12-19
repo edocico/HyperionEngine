@@ -87,9 +87,11 @@ function inspectModule(wasmPath) {
 
 export function runCli(repoRoot = REPO_ROOT) {
   const corePath = resolve(repoRoot, 'ts/wasm/hyperion_core.wasm');
+  const coreDevPath = resolve(repoRoot, 'ts/wasm-dev/hyperion_core.wasm');
   const physicsPath = resolve(repoRoot, 'ts/wasm-physics/hyperion_core.wasm');
   const litePath = resolve(repoRoot, 'ts/wasm-physics/lite/hyperion_core.wasm');
   const core = inspectModule(corePath);
+  const coreDev = inspectModule(coreDevPath);
   const physics = inspectModule(physicsPath);
   const lite = inspectModule(litePath);
   const res = validateWasmExports({
@@ -130,8 +132,47 @@ export function runCli(repoRoot = REPO_ROOT) {
     }
   };
   checkBackend('ts/wasm (core)', corePath, 0);
+  checkBackend('ts/wasm-dev', coreDevPath, 0);
   checkBackend('ts/wasm-physics/lite', litePath, 1);
   checkBackend('ts/wasm-physics', physicsPath, 2);
+
+  // Validate core-dev WASM binary (zero imports, core exports + dev-tools exports)
+  const coreDevSet = new Set(coreDev.exports);
+  if (coreDev.imports.length > 0) {
+    res.errors.push(`ts/wasm-dev unexpectedly requires WASM imports: ${coreDev.imports.join(', ')}`);
+  }
+  if (!coreDevSet.has('memory')) {
+    res.errors.push("ts/wasm-dev missing native 'memory' export");
+  }
+  for (const { name } of CORE_WASM_EXPORTS) {
+    if (!coreDevSet.has(name)) {
+      res.errors.push(`ts/wasm-dev missing required core export '${name}'`);
+    }
+  }
+  for (const name of [
+    'engine_debug_entity_count',
+    'engine_debug_list_entities',
+    'engine_debug_get_components',
+    'engine_debug_generate_lines',
+  ]) {
+    if (!coreDevSet.has(name)) {
+      res.errors.push(`ts/wasm-dev missing required dev-tools export '${name}'`);
+    }
+  }
+  if (coreDev.imports.length === 0 && coreDevSet.has('engine_create') && coreDevSet.has('engine_debug_entity_count') && coreDevSet.has('engine_destroy')) {
+    const devMod = new WebAssembly.Module(readFileSync(coreDevPath));
+    const devInst = new WebAssembly.Instance(devMod, {});
+    const h = devInst.exports.engine_create();
+    if (!h) {
+      res.errors.push('ts/wasm-dev engine_create() returned 0');
+    } else {
+      const cnt = devInst.exports.engine_debug_entity_count(h);
+      if (cnt !== 0) {
+        res.errors.push(`ts/wasm-dev fresh engine_debug_entity_count(h) expected 0, got ${cnt}`);
+      }
+      devInst.exports.engine_destroy(h);
+    }
+  }
 
   // Validate hyperion-audio DSP WASM binary (zero-import + 18 audio_dsp_* exports + smoke run)
   const audioPath = resolve(repoRoot, 'ts/wasm-audio/hyperion_audio.wasm');
@@ -188,7 +229,7 @@ export function runCli(repoRoot = REPO_ROOT) {
     return res;
   }
   console.log(
-    `PASS: core=${core.exports.length} exports (backend=0, imports=0), physics-lite=${lite.exports.length} exports (backend=1, imports=0), physics=${physics.exports.length} exports (backend=2, imports=0, ${CORE_WASM_EXPORTS.length} core + all ${PHYSICS_EXPORTS.length} wiring, release-only), audio=${audio.exports.length} exports (imports=0)`,
+    `PASS: core=${core.exports.length} exports (backend=0, imports=0), core-dev=${coreDev.exports.length} exports (backend=0, dev-tools, imports=0), physics-lite=${lite.exports.length} exports (backend=1, imports=0), physics=${physics.exports.length} exports (backend=2, imports=0, ${CORE_WASM_EXPORTS.length} core + all ${PHYSICS_EXPORTS.length} wiring, release-only), audio=${audio.exports.length} exports (imports=0)`,
   );
   return res;
 }

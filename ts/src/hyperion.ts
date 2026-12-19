@@ -83,6 +83,7 @@ import type { CommandTape } from './replay/command-tape';
 import { ReplayPlayer } from './replay/replay-player';
 import type { ReplayPlayerOptions } from './replay/replay-player';
 import { SnapshotManager } from './replay/snapshot-manager';
+import { parseTLV, type ParsedComponent } from './debug/tlv-parser';
 import { PhysicsAPI } from './physics-api';
 import { LightingAPI } from './lighting-api';
 import { TIER_SIZES } from './texture-manager';
@@ -290,7 +291,11 @@ export class Hyperion implements Disposable {
     this.physicsApi._initProducer(bridge.commandBuffer);
     const hasPhysics = Boolean(bridge.wasmFeatures?.physics2d);
     const loadedBuild: WasmBuild =
-      config.physics === '2d' ? 'physics' : config.physics === 'lite' ? 'physics-lite' : 'core';
+      config.physics === '2d'
+        ? 'physics'
+        : config.physics === 'lite'
+          ? 'physics-lite'
+          : (config.devToolsWasm ? 'core-dev' : 'core');
     const warnAbsentPhysics = (): void => {
       if (this.warnedAbsentPhysics) return;
       this.warnedAbsentPhysics = true;
@@ -498,7 +503,11 @@ export class Hyperion implements Disposable {
     }
 
     const build: WasmBuild =
-      config.physics === '2d' ? 'physics' : config.physics === 'lite' ? 'physics-lite' : 'core';
+      config.physics === '2d'
+        ? 'physics'
+        : config.physics === 'lite'
+          ? 'physics-lite'
+          : (config.devToolsWasm ? 'core-dev' : 'core');
     let engineRef: Hyperion | null = null;
     const bridgeOptions: BridgeOptions = {
       build,
@@ -1064,6 +1073,17 @@ export class Hyperion implements Disposable {
        */
       stateHash(): Promise<bigint | null> {
         return self.bridge.getStateHash?.() ?? Promise.resolve(null);
+      },
+      /**
+       * Read and decode real WASM TLV components for an entity (`dev-tools` builds only).
+       * Returns `null` when the loaded WASM build lacks `dev-tools`, or `[]` if the entity is unmapped.
+       */
+      async getEntityComponents(entityId: number): Promise<ParsedComponent[] | null> {
+        if (!self.bridge.debugGetComponents) return null;
+        const bytes = await self.bridge.debugGetComponents(entityId >>> 0);
+        if (bytes === null) return null;
+        if (bytes.byteLength === 0) return [];
+        return parseTLV(bytes);
       },
     };
   }

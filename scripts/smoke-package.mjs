@@ -42,6 +42,7 @@ for (const reqPath of [
   resolve(DIST_LIB, 'engine-worker.js'),
   resolve(DIST_LIB, 'render-worker.js'),
   resolve(DIST_LIB, 'wasm/core.wasm'),
+  resolve(DIST_LIB, 'wasm/core-dev.wasm'),
   resolve(DIST_LIB, 'wasm/physics.wasm'),
   resolve(DIST_LIB, 'wasm/physics-lite.wasm'),
   resolve(DIST_LIB, 'wasm/audio.wasm'),
@@ -56,6 +57,7 @@ for (const reqPath of [
 }
 
 const coreWasmBytes = statSync(resolve(TS_ROOT, 'wasm/hyperion_core.wasm')).size;
+const coreDevWasmBytes = statSync(resolve(TS_ROOT, 'wasm-dev/hyperion_core.wasm')).size;
 const physicsLiteWasmBytes = statSync(resolve(TS_ROOT, 'wasm-physics/lite/hyperion_core.wasm')).size;
 const physicsWasmBytes = statSync(resolve(TS_ROOT, 'wasm-physics/hyperion_core.wasm')).size;
 const audioWasmBytes = statSync(resolve(TS_ROOT, 'wasm-audio/hyperion_audio.wasm')).size;
@@ -95,10 +97,12 @@ try {
     'package/dist-lib/engine-worker.js',
     'package/dist-lib/render-worker.js',
     'package/dist-lib/wasm-asset-core.js',
+    'package/dist-lib/wasm-asset-core-dev.js',
     'package/dist-lib/wasm-asset-physics.js',
     'package/dist-lib/wasm-asset-physics-lite.js',
     'package/dist-lib/wasm-asset-audio.js',
     'package/dist-lib/wasm/core.wasm',
+    'package/dist-lib/wasm/core-dev.wasm',
     'package/dist-lib/wasm/physics.wasm',
     'package/dist-lib/wasm/physics-lite.wasm',
     'package/dist-lib/wasm/audio.wasm',
@@ -314,6 +318,15 @@ core.glue.engine_init();
 core.glue.engine_update(1 / 60);
 assert.equal(core.glue.engine_tick_count(), 1n);
 
+const coreDev = await loadEngineGlue('core-dev');
+const coreDevFeatures = featuresOf(coreDev.glue);
+assert.equal(coreDevFeatures.physics2d, false);
+assert.equal(coreDevFeatures.devTools, true);
+coreDev.glue.engine_init();
+assert.equal(typeof coreDev.glue.debugGetComponents, 'function');
+coreDev.glue.engine_update(1 / 60);
+assert.equal(coreDev.glue.engine_tick_count(), 1n);
+
 const physics = await loadEngineGlue('physics');
 const physFeatures = featuresOf(physics.glue);
 assert.equal(physFeatures.physics2d, true);
@@ -397,8 +410,8 @@ console.log('NODE_ESM_CHECK_OK');
   const distWasmSizes = new Set(
     assetFiles.filter((f) => f.endsWith('.wasm')).map((f) => statSync(join(assetsDir, f)).size),
   );
-  if (!distWasmSizes.has(coreWasmBytes) || !distWasmSizes.has(physicsLiteWasmBytes) || !distWasmSizes.has(physicsWasmBytes) || !distWasmSizes.has(audioWasmBytes)) {
-    throw new Error(`Consumer dist/assets missing core (${coreWasmBytes}), physics-lite (${physicsLiteWasmBytes}), physics (${physicsWasmBytes}), or audio (${audioWasmBytes}) wasm: ${assetFiles.join(', ')}`);
+  if (!distWasmSizes.has(coreWasmBytes) || !distWasmSizes.has(coreDevWasmBytes) || !distWasmSizes.has(physicsLiteWasmBytes) || !distWasmSizes.has(physicsWasmBytes) || !distWasmSizes.has(audioWasmBytes)) {
+    throw new Error(`Consumer dist/assets missing core (${coreWasmBytes}), core-dev (${coreDevWasmBytes}), physics-lite (${physicsLiteWasmBytes}), physics (${physicsWasmBytes}), or audio (${audioWasmBytes}) wasm: ${assetFiles.join(', ')}`);
   }
   const hasEngineWorker = assetFiles.some((f) => f.includes('engine-worker') && f.endsWith('.js'));
   const hasRenderWorker = assetFiles.some((f) => f.includes('render-worker') && f.endsWith('.js'));
@@ -412,6 +425,7 @@ console.log('NODE_ESM_CHECK_OK');
     tarballBytes,
     tarballFileCount: entries.length,
     coreWasmBytes,
+    coreDevWasmBytes,
     physicsLiteWasmBytes,
     physicsWasmBytes,
     audioWasmBytes,

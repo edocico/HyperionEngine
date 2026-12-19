@@ -27,6 +27,7 @@ const TS_ROOT = resolve(REPO_ROOT, 'ts');
 const OUT_DIR = resolve(TS_ROOT, 'dist-lib');
 
 const CORE_WASM_SRC = resolve(TS_ROOT, 'wasm/hyperion_core.wasm');
+const CORE_DEV_WASM_SRC = resolve(TS_ROOT, 'wasm-dev/hyperion_core.wasm');
 const PHYSICS_WASM_SRC = resolve(TS_ROOT, 'wasm-physics/hyperion_core.wasm');
 const PHYSICS_LITE_WASM_SRC = resolve(TS_ROOT, 'wasm-physics/lite/hyperion_core.wasm');
 const AUDIO_WASM_SRC = resolve(TS_ROOT, 'wasm-audio/hyperion_audio.wasm');
@@ -35,6 +36,7 @@ const LICENSE_SRC = resolve(REPO_ROOT, 'LICENSE');
 
 for (const [label, path, hint] of [
   ['core WASM', CORE_WASM_SRC, 'fnm exec --using=24 npm --prefix ts run build:wasm:release'],
+  ['core-dev WASM', CORE_DEV_WASM_SRC, 'npm --prefix ts run build:wasm:dev'],
   ['physics WASM', PHYSICS_WASM_SRC, 'fnm exec --using=24 npm --prefix ts run build:wasm:physics:release'],
   ['physics-lite WASM', PHYSICS_LITE_WASM_SRC, 'fnm exec --using=24 npm --prefix ts run build:wasm:physics-lite:release'],
   ['audio WASM', AUDIO_WASM_SRC, 'npm --prefix ts run build:wasm:audio:release'],
@@ -70,7 +72,7 @@ function hyperionLibPlugin() {
         return { contents, loader: 'text' };
       });
 
-      build.onResolve({ filter: /^\.\/wasm-asset-(core|physics|physics-lite|audio)$/ }, (args) => ({
+      build.onResolve({ filter: /^\.\/wasm-asset-(core-dev|core|physics-lite|physics|audio)$/ }, (args) => ({
         path: `${args.path}.js`,
         external: true,
       }));
@@ -151,6 +153,10 @@ writeFileSync(
   'export const wasmUrl = new URL("./wasm/core.wasm", import.meta.url);\n',
 );
 writeFileSync(
+  resolve(OUT_DIR, 'wasm-asset-core-dev.js'),
+  'export const wasmUrl = new URL("./wasm/core-dev.wasm", import.meta.url);\n',
+);
+writeFileSync(
   resolve(OUT_DIR, 'wasm-asset-physics.js'),
   'export const wasmUrl = new URL("./wasm/physics.wasm", import.meta.url);\n',
 );
@@ -166,6 +172,7 @@ writeFileSync(
 const wasmOutDir = resolve(OUT_DIR, 'wasm');
 mkdirSync(wasmOutDir, { recursive: true });
 copyFileSync(CORE_WASM_SRC, resolve(wasmOutDir, 'core.wasm'));
+copyFileSync(CORE_DEV_WASM_SRC, resolve(wasmOutDir, 'core-dev.wasm'));
 copyFileSync(PHYSICS_WASM_SRC, resolve(wasmOutDir, 'physics.wasm'));
 copyFileSync(PHYSICS_LITE_WASM_SRC, resolve(wasmOutDir, 'physics-lite.wasm'));
 copyFileSync(AUDIO_WASM_SRC, resolve(wasmOutDir, 'audio.wasm'));
@@ -195,11 +202,13 @@ for (const entry of readdirSync(OUT_DIR)) {
 }
 
 const coreOutSize = statSync(resolve(wasmOutDir, 'core.wasm')).size;
+const coreDevOutSize = statSync(resolve(wasmOutDir, 'core-dev.wasm')).size;
 const physicsOutSize = statSync(resolve(wasmOutDir, 'physics.wasm')).size;
 const liteOutSize = statSync(resolve(wasmOutDir, 'physics-lite.wasm')).size;
 const audioOutSize = statSync(resolve(wasmOutDir, 'audio.wasm')).size;
 if (
   coreOutSize !== statSync(CORE_WASM_SRC).size
+  || coreDevOutSize !== statSync(CORE_DEV_WASM_SRC).size
   || physicsOutSize !== statSync(PHYSICS_WASM_SRC).size
   || liteOutSize !== statSync(PHYSICS_LITE_WASM_SRC).size
   || audioOutSize !== statSync(AUDIO_WASM_SRC).size
@@ -208,4 +217,4 @@ if (
   process.exit(1);
 }
 
-console.log(`dist-lib built cleanly: core.wasm=${coreOutSize}B, physics.wasm=${physicsOutSize}B, physics-lite.wasm=${liteOutSize}B, audio.wasm=${audioOutSize}B`);
+console.log(`dist-lib built cleanly: core.wasm=${coreOutSize}B, core-dev.wasm=${coreDevOutSize}B, physics.wasm=${physicsOutSize}B, physics-lite.wasm=${liteOutSize}B, audio.wasm=${audioOutSize}B`);

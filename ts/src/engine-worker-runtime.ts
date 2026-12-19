@@ -114,6 +114,11 @@ export type EngineWorkerInMessage =
       readonly requestId: number;
       readonly data: ArrayBuffer;
       readonly ticks: number;
+    }
+  | {
+      readonly type: 'debug-get-components';
+      readonly requestId: number;
+      readonly entityId: number;
     };
 
 /** Canonical outbound messages posted by the Engine Worker runtime (P12). */
@@ -210,6 +215,12 @@ export type EngineWorkerOutMessage =
       readonly renderState?: WorkerRenderState;
       readonly sharedStateSab?: SharedArrayBuffer;
       readonly sharedStateCapacity?: number;
+    }
+  | {
+      readonly type: 'debug-get-components-result';
+      readonly requestId: number;
+      readonly ok: boolean;
+      readonly data: ArrayBuffer | null;
     };
 
 export interface EngineWorkerRuntimeDeps {
@@ -382,7 +393,8 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
             const detected = featuresOf(glue);
             if (
               (build === 'physics' && (!detected.physics2d || detected.physicsBackend === 'lite')) ||
-              (build === 'physics-lite' && (!detected.physics2d || detected.physicsBackend !== 'lite'))
+              (build === 'physics-lite' && (!detected.physics2d || detected.physicsBackend !== 'lite')) ||
+              (build === 'core-dev' && !detected.devTools)
             ) {
               throw new WasmBuildError({
                 build,
@@ -834,6 +846,60 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
                   renderState,
                 },
                 transfer.length > 0 ? transfer : EMPTY_TRANSFER,
+              );
+            }
+          } catch (e) {
+            deps.post({ type: 'error', error: e instanceof Error ? e.message : String(e) });
+          }
+          break;
+        }
+        case 'debug-get-components': {
+          if (!wasm || !features.devTools) {
+            deps.post({
+              type: 'debug-get-components-result',
+              requestId: msg.requestId,
+              ok: false,
+              data: null,
+            });
+            break;
+          }
+          try {
+            const helper = (wasm as unknown as {
+              debugGetComponents?: (entityId: number, minBytes?: number) => Uint8Array;
+            }).debugGetComponents;
+            let bytes: Uint8Array | null = null;
+            if (typeof helper === 'function') {
+              bytes = helper(msg.entityId >>> 0);
+            } else if (
+              typeof wasm.engine_debug_get_components === 'function' &&
+              typeof wasm.engine_cmd_scratch_cap === 'function' &&
+              typeof wasm.engine_cmd_scratch_reserve === 'function' &&
+              typeof wasm.engine_cmd_scratch_ptr === 'function'
+            ) {
+              const cap = wasm.engine_cmd_scratch_cap() >>> 0;
+              const needed = 4096;
+              const ptr = (needed > cap ? wasm.engine_cmd_scratch_reserve(needed) : wasm.engine_cmd_scratch_ptr()) >>> 0;
+              const written = wasm.engine_debug_get_components(msg.entityId >>> 0, ptr, Math.max(cap, needed)) >>> 0;
+              bytes = written > 0 ? new Uint8Array(wasm.memory.buffer, ptr, written).slice() : new Uint8Array(0);
+            }
+            if (!bytes) {
+              deps.post({
+                type: 'debug-get-components-result',
+                requestId: msg.requestId,
+                ok: false,
+                data: null,
+              });
+            } else {
+              const copy = new Uint8Array(bytes.byteLength);
+              copy.set(bytes);
+              deps.post(
+                {
+                  type: 'debug-get-components-result',
+                  requestId: msg.requestId,
+                  ok: true,
+                  data: copy.buffer,
+                },
+                [copy.buffer],
               );
             }
           } catch (e) {

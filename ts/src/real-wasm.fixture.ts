@@ -47,14 +47,18 @@ function buildWasmPath(build: WasmBuild, repoRoot = DEFAULT_REPO_ROOT): string {
       ? new URL('../wasm-physics/hyperion_core.wasm', import.meta.url)
       : build === 'physics-lite'
         ? new URL('../wasm-physics/lite/hyperion_core.wasm', import.meta.url)
-        : new URL('../wasm/hyperion_core.wasm', import.meta.url);
+        : build === 'core-dev'
+          ? new URL('../wasm-dev/hyperion_core.wasm', import.meta.url)
+          : new URL('../wasm/hyperion_core.wasm', import.meta.url);
     return fileURLToPath(wasmUrl);
   }
   const rel = build === 'physics'
     ? 'wasm-physics/hyperion_core.wasm'
     : build === 'physics-lite'
       ? 'wasm-physics/lite/hyperion_core.wasm'
-      : 'wasm/hyperion_core.wasm';
+      : build === 'core-dev'
+        ? 'wasm-dev/hyperion_core.wasm'
+        : 'wasm/hyperion_core.wasm';
   return join(repoRoot, 'ts', rel);
 }
 
@@ -157,6 +161,7 @@ export async function loadNodeRealWasm(
   const wasmUrl = pathToFileURL(wasmPath);
   return loadEngineGlue(build, {
     core: async () => ({ wasmUrl }),
+    'core-dev': async () => ({ wasmUrl }),
     physics: async () => ({ wasmUrl }),
     'physics-lite': async () => ({ wasmUrl }),
   });

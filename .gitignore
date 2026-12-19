@@ -1,6 +1,7 @@
 target/
 ts/node_modules/
 ts/wasm/
+ts/wasm-dev/
 ts/wasm-physics/
 ts/wasm-audio/
 ts/loro-spike-wasm/
