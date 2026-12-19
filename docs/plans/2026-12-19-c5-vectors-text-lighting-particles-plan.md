@@ -38,7 +38,7 @@
 - [x] Test unitari verdi, `scripts/preflight.sh` 10/10 PASS e commit `feat(c5): Particelle GPU 2.0 nel RenderGraph con indirect draw, flipbook, blend additivo, forme, curve e forze`.
 
 ### `C5.5` — Suite Integrazione, 10 Check GPU Live (`Apple Metal-3`), Docs, Merge & Push
-- [ ] `ts/src/c5-vectors-text-lighting-particles.test.ts` + 10 check GPU live (`c5-vector-text-checks.ts`, `c5-lighting-checks.ts`, `c5-particle-checks.ts`).
-- [ ] `caffeinate -dimsu bash scripts/preflight.sh --full` → `16/16` PASS; commit `test(c5): suite integrazione C5 e 10 check GPU live`.
-- [ ] `/gpu-check` su Apple Metal-3 per tutti e 6 gli URL (`?mode=B&bench`, `?mode=C&bench`, `?mode=A&bench`, `?mode=auto&bench`, `?physics&mode=B`, `?physics&mode=A`) + 10 nuovi check `C5:` verdi + report `docs/plans/assets/2026-12-19-c5-vectors-text-lighting-particles/README.md`.
-- [ ] Aggiornare `CLAUDE.md`, `MEMORY.md`, roadmap e questo piano; `scripts/preflight.sh` verde; commit docs, merge `--no-ff` su `master` e push su `origin/master`.
+- [x] `ts/src/c5-vectors-text-lighting-particles.test.ts` + 10 check GPU live (`c5-vector-text-checks.ts`, `c5-lighting-checks.ts`, `c5-particle-checks.ts`).
+- [x] `caffeinate -dimsu bash scripts/preflight.sh --full` → `16/16` PASS; commit `test(c5): suite integrazione C5 e 10 check GPU live`.
+- [x] `/gpu-check` su Apple Metal-3 per tutti e 6 gli URL (`?mode=B&bench`, `?mode=C&bench`, `?mode=A&bench`, `?mode=auto&bench`, `?physics&mode=B`, `?physics&mode=A`) + 10 nuovi check `C5:` verdi + report `docs/plans/assets/2026-12-19-c5-vectors-text-lighting-particles/README.md`.
+- [x] Aggiornare `CLAUDE.md`, `MEMORY.md`, roadmap e questo piano; `scripts/preflight.sh` verde; commit docs, merge `--no-ff` su `master` e push su `origin/master`.

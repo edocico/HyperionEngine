@@ -64,7 +64,7 @@ ONDATA 5 (Ecosistema & Kit)      C12 Prefab/Scene/Assets ──▶ C13 Game Kit 
 | **C2** | 1 | Loop, Interpolazione >60 Hz, ECS Readback & Lifecycle Produzione | Interpolazione, `timeScale`, on-demand render, `spawn` `'2d'` default, `clear()`, cascade despawn, `RawAPI` parità | `[x]` Completato (`feat/c2-loop-interpolation-ecs-readback`) | `C1` |
 | **C3** | 2 | Texture Model 3.0, Color Pipeline sRGB/Lineare & KTX2/Basis | Pipeline sRGB↔lineare, premultiplied alpha, Binding Arrays + Standalone, wrap/aniso, texture dinamiche, KTX2 worker pool | `[x]` Completato (`feat/c3-texture-model-3-color-ktx2`) | `C1` |
 | **C4** | 2 | Blend Modes, Clipping/Masking, RTT, Camera 2.0 & Plugin Mode A | Blend modes, alpha cutout, scissor/stencil, RTT, transparent canvas, MSAA, Bind Group 3, plugin grafici Mode A | `[x]` Completato (`feat/c4-blend-clip-rtt-camera-plugins`) | `C2`, `C3` |
-| **C5** | 2 | Primitive Vettoriali 2D, Testo MSDF 2.0, Lighting 2.0 & Particelle 2.0 | RoundedRect/9-slice/SVG/Line2/Gradient2/BoxShadow2/Mesh, MSDF completo+runtime glyphs, Normal+GI, Particelle RenderGraph | `[/]` In corso (`feat/c5-vectors-text-lighting-particles`) | `C3`, `C4` |
+| **C5** | 2 | Primitive Vettoriali 2D, Testo MSDF 2.0, Lighting 2.0 & Particelle 2.0 | RoundedRect/9-slice/SVG/Line2/Gradient2/BoxShadow2/Mesh, MSDF completo+runtime glyphs, Normal+GI, Particelle RenderGraph | `[x]` Completato (`feat/c5-vectors-text-lighting-particles`) | `C3`, `C4` |
 | **C6** | 3 | Fisica 2D 2.0 (Rapier2D Completo, Performance & `physics-lite`) | Fix O(N²)/O(D×J), LockedAxes/SetVel/Multi-collider/Convex/Polyline/One-Way/CastShape/Dettagli eventi, `physics: 'lite'` | `[ ]` Da iniziare | `C1`, `C2` |
 | **C7** | 3 | Input 2.0 & Picking/Interaction 2.0 | Edge triggers, multi-touch, Gamepad, IME, Action Mapping, `SpatialGrid` cablato, picking analitico + Color-ID, `queryRect` | `[ ]` Da iniziare | `C0`, `C4` |
 | **C8** | 3 | Audio 2.0 | Streaming musica, Bus/Mixer, fade/crossfade, pause/seek/loop points, polyphony cap, DSP, HRTF/doppler | `[ ]` Da iniziare | `C0` |
@@ -142,7 +142,7 @@ ONDATA 5 (Ecosistema & Kit)      C12 Prefab/Scene/Assets ──▶ C13 Game Kit 
 ---
 
 ### `C5` — Primitive Vettoriali 2D, Testo MSDF 2.0, Lighting 2.0 & Particelle GPU 2.0 *(Ondata 2)*
-- [/] **Stato:** In corso (`feat/c5-vectors-text-lighting-particles`) — piano esecutivo in [`docs/plans/2026-12-19-c5-vectors-text-lighting-particles-plan.md`](2026-12-19-c5-vectors-text-lighting-particles-plan.md)
+- [x] **Stato:** Completato (`feat/c5-vectors-text-lighting-particles`) — piano esecutivo in [`docs/plans/2026-12-19-c5-vectors-text-lighting-particles-plan.md`](2026-12-19-c5-vectors-text-lighting-particles-plan.md), evidenza GPU in [`docs/plans/assets/2026-12-19-c5-vectors-text-lighting-particles/README.md`](assets/2026-12-19-c5-vectors-text-lighting-particles/README.md)
 - **Prerequisiti:** `C3`, `C4`.
 - **Ambito:**
   - *Primitive Vettoriali 2D:* **Rounded Rect** (fill + stroke, 4 raggi), **Circle / Ellipse / Arc / Sector**, **9-Slice / 9-Patch**, **Line 2.0** (colore/tint, caps `round`/`square`/`butt`, joins `miter`/`round`/`bevel` per polilinee, `dashLen`/`gapLen`/`dashOffset` su `EntityHandle`), **Gradient 2.0** (multi-stop ≥8 stop, interpolazione lineare/OkLab, fuoco/ellisse radiale, clip su forma), **BoxShadow 2.0** (`spread`, `inset`), **Bézier cubiche, Poligoni/Path con fori & SVG Path**, **`MeshHandle` reale** per mesh 2D custom/deformabili (sfruttando i payload variabili di `C1`).
