@@ -38,6 +38,6 @@
 - [x] `caffeinate -dimsu bash scripts/preflight.sh --full` verde e commit `test(c6): suite integrazione fisica 2.0/lite e 4 check GPU live`.
 
 ### `C6.5` — `/gpu-check` Apple Metal-3, Docs, Merge & Push
-- [ ] `/gpu-check` su Apple Metal-3 per tutti e 6 gli URL (`?mode=B&bench`, `?mode=C&bench`, `?mode=A&bench`, `?mode=auto&bench`, `?physics&mode=B`, `?physics&mode=A`) + 4 check `C6:` verdi.
-- [ ] Report `docs/plans/assets/2026-12-19-c6-physics-2-lite/README.md`, aggiornamento `CLAUDE.md`, `MEMORY.md`, roadmap e questo piano.
-- [ ] `scripts/preflight.sh` finale verde, commit docs, merge `--no-ff` su `master` e push su `origin/master`.
+- [x] `/gpu-check` su Apple Metal-3 per tutti e 6 gli URL (`?mode=B&bench`, `?mode=C&bench`, `?mode=A&bench`, `?mode=auto&bench`, `?physics&mode=B`, `?physics&mode=A`) + 4 check `C6:` verdi.
+- [x] Report `docs/plans/assets/2026-12-19-c6-physics-2-lite/README.md`, aggiornamento `CLAUDE.md`, `MEMORY.md`, roadmap e questo piano.
+- [x] `scripts/preflight.sh` finale verde, commit docs, merge `--no-ff` su `master` e push su `origin/master`.
