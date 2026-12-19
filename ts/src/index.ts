@@ -65,12 +65,72 @@ export { RawAPI } from './raw-api';
 export { CameraAPI } from './camera-api';
 export { perspective, type ProjectionMode } from './camera';
 export { SelectionManager } from './selection';
+export type { SelectionChangeEvent, SelectionChangeCallback, SelectionBounds } from './selection';
 export type { OutlineOptions } from './renderer';
 export { RenderPrimitiveType } from './entity-handle';
 export { InputManager } from './input-manager';
-export type { AttachOptions, KeyCallback, ClickCallback, PointerMoveCallback, ScrollCallback, Unsubscribe } from './input-manager';
-export { hitTestRay } from './hit-tester';
-export type { Ray } from './hit-tester';
+export type {
+  AttachOptions,
+  KeyCallback,
+  KeyEventCallback,
+  KeyEventRecord,
+  ClickCallback,
+  ContextMenuCallback,
+  PointerMoveCallback,
+  PointerButtonCallback,
+  PointerEventInfo,
+  PointerLockCallback,
+  ScrollCallback,
+  DragCallback,
+  DragEventRecord,
+  GestureCallback,
+  ModifierState,
+  ActivePointer,
+  GestureState,
+  Unsubscribe,
+} from './input-manager';
+export { TextInputController } from './input-ime';
+export type {
+  TextInputUnsubscribe,
+  TextInputEvent,
+  CompositionUpdateEvent,
+  BeforeInputEvent,
+  TextInputOptions,
+} from './input-ime';
+export { GamepadManager, applyAxialDeadzone, applyRadialDeadzone } from './gamepad';
+export type {
+  GamepadUnsubscribe,
+  GamepadButtonLike,
+  GamepadHapticActuatorLike,
+  GamepadLike,
+  GamepadSnapshot,
+  VibrateOptions,
+  GamepadManagerOptions,
+  GamepadEventCallback,
+} from './gamepad';
+export { ActionMap } from './action-map';
+export type {
+  InputBinding,
+  Axis1DSpec,
+  Axis2DSpec,
+  ActionContextOptions,
+  SerializedActionMap,
+  ActionInputSource,
+} from './action-map';
+export { hitTestRay, hitTestEntityAnalytic, worldToEntityLocal } from './hit-tester';
+export type { Ray, AnalyticHitOptions } from './hit-tester';
+export { PickingSystem } from './picking-system';
+export type {
+  PickHit,
+  PickOptions,
+  PickQueryOptions,
+  GpuPickOptions,
+  EntityPointerEvent,
+  EntityPointerCallback,
+  PointerEventType,
+} from './picking-system';
+export { GpuPicker, alignBytesPerRow, decodePickReadback } from './render/gpu-picker';
+export type { GpuPickRequest, GpuPickFrame } from './render/gpu-picker';
 export { ImmediateState } from './immediate-state';
 export type { ImmediateTransformOptions, ImmediateOverrideRecord } from './immediate-state';
 export { CameraSyncRing } from './camera-sync-ring';

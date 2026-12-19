@@ -4,6 +4,7 @@ import type { ImmediateOverrideRecord } from './immediate-state';
 import type { ParticleEmitterConfig } from './particle-types';
 import type { RenderWorkerCommandType, RenderWorkerEventType } from './protocol.generated';
 import type { PixelProbeRequest, PixelProbeResult, TransformsProbeResult } from './render/debug-probe';
+import type { GpuPickRequest } from './render/gpu-picker';
 import type { GpuFrameTiming, PassTiming } from './render/gpu-profiler';
 import type { BloomConfig } from './render/passes/bloom-pass';
 import type { TransparentSortReadback } from './render/transparent-sort-probe';
@@ -226,6 +227,7 @@ export type RenderWorkerInMessage =
   | { readonly type: 'set-paused'; readonly paused: boolean }
   | { readonly type: 'set-render-mode'; readonly mode: RenderMode }
   | { readonly type: 'request-render' }
+  | { readonly type: 'gpu-pick'; readonly requestId: number; readonly request: GpuPickRequest }
   | { readonly type: 'shutdown' };
 
 /** Outbound event channel messages (Render Worker -> Main Thread). */
@@ -357,6 +359,8 @@ export type RenderWorkerOutMessage =
     }
   | { readonly type: 'gpu-uncaptured-error'; readonly message: string }
   | { readonly type: 'device-lost'; readonly reason: string }
+  | { readonly type: 'gpu-pick-result'; readonly requestId: number; readonly ok: true; readonly ids: number[] }
+  | { readonly type: 'gpu-pick-result'; readonly requestId: number; readonly ok: false; readonly error: string }
   | { readonly type: 'error'; readonly error: string };
 
 // Compile-time SSOT exhaustiveness checks against protocol/protocol.json.

@@ -4,7 +4,7 @@
 - **Roadmap:** [`docs/plans/2026-12-15-competitive-readiness-roadmap.md`](2026-12-15-competitive-readiness-roadmap.md)
 - **Data:** 2026-12-19
 - **Prerequisiti completati:** `C0`–`C6`
-- **Vincoli invariati:** zero dipendenze runtime npm, zero modifiche ABI Rust/WASM (`MAX_COMMAND_TYPE = 149`, dimensioni WASM invariate), zero campi statici mutabili nei pass GPU, piena retrocompatibilità API esistenti. Unica aggiunta protocollo: `gpu-pick` / `gpu-pick-result` in `renderWorkerProtocol` (`54` comandi, `14` eventi).
+- **Vincoli invariati:** zero dipendenze runtime npm, zero modifiche ABI Rust/WASM (`MAX_COMMAND_TYPE = 149`, dimensioni WASM invariate), zero campi statici mutabili nei pass GPU, piena retrocompatibilità API esistenti. Unica aggiunta protocollo: `gpu-pick` / `gpu-pick-result` in `renderWorkerProtocol` (`54` comandi, `15` eventi).
 
 ---
 
@@ -30,11 +30,11 @@
 - [x] `ts/src/picking-interaction.test.ts`, `scripts/preflight.sh` verde e commit `feat(c7): Picking 2.0 analitico con SpatialGrid, queryRect/Circle, bubbling scene-graph e SelectionManager 2.0`.
 
 ### `C7.4` — GPU Color-ID / Alpha-Aware Picking (`pick-id.wgsl`, `GpuPicker`, Parità Mode A/B/C)
-- [ ] `protocol/protocol.json`: `gpu-pick` (`54`) e `gpu-pick-result` (`14`) + `gen:protocol` + `render-worker-protocol.ts`.
-- [ ] `ts/src/shaders/pick-id.wgsl` (`r32uint` + `depth24plus`, `entityId + 1u`, alpha-aware per Quad/RoundedRect/CircleArc, skip Hidden/Light2D).
-- [ ] `ts/src/render/gpu-picker.ts`: `GpuPicker` lazy per-renderer (zero statici, `bytesPerRow` allineato a `256 B`, `pick`/`pickRect`, error scope).
-- [ ] Wiring in `renderer.ts`, `render-worker-runtime.ts`, `worker-bridge.ts`, `hyperion.ts`, `ts/src/index.ts`.
-- [ ] `ts/src/render/gpu-picker.test.ts` + test RPC Mode A, `caffeinate -dimsu bash scripts/preflight.sh --full` verde e commit `feat(c7): GPU Color-ID alpha-aware picking (pick-id.wgsl, GpuPicker) con parita Mode A/B/C`.
+- [x] `protocol/protocol.json`: `gpu-pick` (`54`) e `gpu-pick-result` (`15`) + `gen:protocol` + `render-worker-protocol.ts`.
+- [x] `ts/src/shaders/pick-id.wgsl` (`r32uint` + `depth24plus`, `entityId + 1u`, alpha-aware per Quad/RoundedRect/CircleArc, skip Hidden/Light2D).
+- [x] `ts/src/render/gpu-picker.ts`: `GpuPicker` lazy per-renderer (zero statici, `bytesPerRow` allineato a `256 B`, `pick`/`pickRect`, error scope).
+- [x] Wiring in `renderer.ts`, `render-worker-runtime.ts`, `worker-bridge.ts`, `hyperion.ts`, `ts/src/index.ts`.
+- [x] `ts/src/render/gpu-picker.test.ts` + test RPC Mode A, `caffeinate -dimsu bash scripts/preflight.sh --full` verde e commit `feat(c7): GPU Color-ID alpha-aware picking (pick-id.wgsl, GpuPicker) con parita Mode A/B/C`.
 
 ### `C7.5` — Check GPU Live (`c7-checks.ts`), `/gpu-check` Apple Metal-3, Docs, Merge & Push
 - [ ] `ts/src/demo/c7-checks.ts`: 5 check live `C7:` collegati in `ts/src/demo/input.ts` (senza toccare i 6 esistenti).

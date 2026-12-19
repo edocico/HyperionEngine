@@ -51,6 +51,7 @@ import type { HookPhase, HookFn } from './game-loop';
 import { InputManager } from './input-manager';
 import { ImmediateState } from './immediate-state';
 import { PickingSystem } from './picking-system';
+import type { GpuPickRequest } from './render/gpu-picker';
 import type { SelectionBounds } from './selection';
 import { AudioManager } from './audio-manager';
 import { ProfilerOverlay } from './profiler';
@@ -351,6 +352,22 @@ export class Hyperion implements Disposable {
         return [hasCssSize ? canvas.clientWidth : vw, hasCssSize ? canvas.clientHeight : vh];
       },
       getParentId: (entityId) => this.parentOf.get(entityId),
+      gpuPick: (cssX, cssY, opts) => {
+        if (!this.renderer?.gpuPickRect && !this.bridge.gpuPickRect) {
+          return Promise.resolve(this.pickingSystem.hitTest(cssX, cssY));
+        }
+        const req = this.cssRectToGpuPick(cssX, cssY, cssX + 1, cssY + 1, opts?.alphaThreshold, true);
+        if (!req) return Promise.resolve(null);
+        return this.dispatchGpuPickRect(req).then((ids) => (ids.length > 0 ? ids[0] : null));
+      },
+      gpuPickRect: (x0, y0, x1, y1, opts) => {
+        if (!this.renderer?.gpuPickRect && !this.bridge.gpuPickRect) {
+          return Promise.resolve(this.pickingSystem.queryScreenRect(x0, y0, x1, y1));
+        }
+        const req = this.cssRectToGpuPick(x0, y0, x1, y1, opts?.alphaThreshold, false);
+        if (!req) return Promise.resolve([]);
+        return this.dispatchGpuPickRect(req);
+      },
     });
     // Poll gamepads and update ActionMap input buffering BEFORE user preTick hooks.
     this.loop.addHook('preTick', () => {
@@ -815,6 +832,52 @@ export class Hyperion implements Disposable {
   get picking(): PickingSystem {
     this.checkDestroyed();
     return this.pickingSystem;
+  }
+
+  private cssRectToGpuPick(
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    alphaThreshold: number | undefined,
+    singlePixel: boolean,
+  ): GpuPickRequest | null {
+    const [devW, devH] = this.viewportSize;
+    const canvas = this.config.canvas;
+    const hasCssSize = Boolean(canvas && canvas.clientWidth > 0 && canvas.clientHeight > 0);
+    const cssW = hasCssSize ? canvas.clientWidth : devW;
+    const cssH = hasCssSize ? canvas.clientHeight : devH;
+    if (devW <= 0 || devH <= 0 || cssW <= 0 || cssH <= 0) return null;
+    const scaleX = devW / cssW;
+    const scaleY = devH / cssH;
+    if (singlePixel) {
+      const px = Math.floor(x0 * scaleX);
+      const py = Math.floor(y0 * scaleY);
+      if (px < 0 || py < 0 || px >= devW || py >= devH) return null;
+      return { x: px, y: py, width: 1, height: 1, alphaThreshold };
+    }
+    const cx0 = Math.max(0, Math.min(devW, Math.floor(Math.min(x0, x1) * scaleX)));
+    const cy0 = Math.max(0, Math.min(devH, Math.floor(Math.min(y0, y1) * scaleY)));
+    const cx1 = Math.max(0, Math.min(devW, Math.ceil(Math.max(x0, x1) * scaleX)));
+    const cy1 = Math.max(0, Math.min(devH, Math.ceil(Math.max(y0, y1) * scaleY)));
+    if (cx1 <= cx0 || cy1 <= cy0) return null;
+    return { x: cx0, y: cy0, width: cx1 - cx0, height: cy1 - cy0, alphaThreshold };
+  }
+
+  private dispatchGpuPickRect(req: GpuPickRequest): Promise<number[]> {
+    if (this.renderer?.gpuPickRect) {
+      const p = this.renderer.gpuPickRect(req);
+      if (this.loop.paused && this.bridge.latestRenderState) {
+        this.renderer.render(this.bridge.latestRenderState, this.camera, 0);
+      } else if (this.loop.renderMode === 'on-demand') {
+        this.requestRender();
+      }
+      return p;
+    }
+    if (this.bridge.gpuPickRect) {
+      return this.bridge.gpuPickRect(req);
+    }
+    return Promise.resolve([]);
   }
 
   /** World-space bounding box of all currently selected live entities (`null` if none). */

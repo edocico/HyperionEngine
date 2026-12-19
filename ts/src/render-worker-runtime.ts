@@ -519,6 +519,41 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
     }
   }
 
+  async function handleGpuPick(
+    msg: Extract<RenderWorkerInMessage, { type: 'gpu-pick' }>,
+  ): Promise<void> {
+    if (!renderer && !shutDown) await queue.catch(() => {});
+    const replyError = (error: string) => {
+      deps.post({ type: 'gpu-pick-result', requestId: msg.requestId, ok: false, error });
+    };
+    if (shutDown || deviceLost) {
+      replyError(shutDown ? 'Renderer shut down' : 'Device lost');
+      return;
+    }
+    if (!renderer?.gpuPickRect) {
+      replyError('GPU picking is not available on this renderer');
+      return;
+    }
+    const probeKey = `gpu-pick:${msg.requestId}`;
+    inFlightProbes.set(probeKey, replyError);
+    try {
+      const pickPromise = renderer.gpuPickRect(msg.request);
+      if (paused && shadow.hasReceivedFrame) {
+        drawFrame(0);
+      } else if (renderMode === 'on-demand' && loopStarted && !paused) {
+        scheduleNextFrame();
+      }
+      const ids = await pickPromise;
+      if (!inFlightProbes.has(probeKey)) return;
+      deps.post({ type: 'gpu-pick-result', requestId: msg.requestId, ok: true, ids });
+    } catch (err) {
+      if (!inFlightProbes.has(probeKey)) return;
+      replyError(err instanceof Error ? err.message : String(err));
+    } finally {
+      inFlightProbes.delete(probeKey);
+    }
+  }
+
   async function handleProbe(
     msg:
       | Extract<RenderWorkerInMessage, { type: 'debug-probe-pixels' }>
@@ -1247,6 +1282,8 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
           }
           return Promise.resolve();
         }
+        case 'gpu-pick':
+          return handleGpuPick(msg);
         case 'request-render': {
           if (paused && !deviceLost && !shutDown && renderer && shadow.hasReceivedFrame) {
             drawFrame(0);

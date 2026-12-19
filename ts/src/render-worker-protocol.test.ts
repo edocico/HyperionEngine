@@ -91,9 +91,11 @@ describe('render-worker-protocol (P8b)', () => {
     expect(RENDER_WORKER_COMMANDS).toContain('particle-update');
     expect(RENDER_WORKER_COMMANDS).toContain('particle-burst');
     expect(RENDER_WORKER_COMMANDS).toContain('particle-control');
+    expect(RENDER_WORKER_COMMANDS).toContain('gpu-pick');
     expect(RENDER_WORKER_COMMANDS).not.toContain('set-debug-overlay');
-    expect(RENDER_WORKER_COMMANDS).toHaveLength(53);
+    expect(RENDER_WORKER_COMMANDS).toHaveLength(54);
     expect(RENDER_WORKER_EVENTS).toContain('render-target-result');
-    expect(RENDER_WORKER_EVENTS).toHaveLength(14);
+    expect(RENDER_WORKER_EVENTS).toContain('gpu-pick-result');
+    expect(RENDER_WORKER_EVENTS).toHaveLength(15);
   });
 });

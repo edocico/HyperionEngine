@@ -713,6 +713,7 @@ export const RENDER_WORKER_COMMANDS = [
   'set-paused',
   'set-render-mode',
   'request-render',
+  'gpu-pick',
   'shutdown',
 ] as const;
 export type RenderWorkerCommandType = (typeof RENDER_WORKER_COMMANDS)[number];
@@ -731,6 +732,7 @@ export const RENDER_WORKER_EVENTS = [
   'debug-probe-sort-result',
   'gpu-uncaptured-error',
   'device-lost',
+  'gpu-pick-result',
   'error',
 ] as const;
 export type RenderWorkerEventType = (typeof RENDER_WORKER_EVENTS)[number];
