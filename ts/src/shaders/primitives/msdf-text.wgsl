@@ -112,7 +112,7 @@ fn msdf_fs(in: VertexOutput) -> vec4f {
     if (outColor.a < 0.01) {
         discard;
     }
-    return applyEntityCutoutAndMask(in, outColor);
+    return applyLighting(in, applyEntityCutoutAndMask(in, outColor));
 }
 
 // A seed wherever the glyph is at least half covered.

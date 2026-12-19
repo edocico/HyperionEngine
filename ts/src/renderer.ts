@@ -16,6 +16,7 @@ import { ScatterPass } from './render/passes/scatter-pass';
 import { TransparentSortPass } from './render/passes/transparent-sort-pass';
 import { HEADER_BYTES as SORT_HEADER_BYTES } from './render/passes/transparent-sort-constants';
 import { LightGroupsPass } from './render/passes/light-groups-pass';
+import { RadianceCascadesPass } from './render/passes/radiance-cascades-pass';
 import { deriveLightGroups } from './render/light-groups';
 import { followLightingBackend, unsupportedLightingQuality } from './render/lighting-backend';
 import { computeSdfRect } from './render/sdf-geometry';
@@ -821,9 +822,10 @@ export async function createRenderer(
       pass.setPreserveAlpha(resolvedAlphaMode === 'premultiplied');
       return pass;
     },
-    // Seed, SDF and accumulation of every light group, in one node. The
-    // primitives' own modules cast shadows, through fs_occluder.
-    lighting: () => [makeLightGroupsPass()],
+    // Seed, SDF and accumulation of every light group, in one node. Backend 'gi' adds RadianceCascadesPass.
+    lighting: (mode) => mode?.gi
+      ? [makeLightGroupsPass(), new RadianceCascadesPass(shaders.radianceCascades)]
+      : [makeLightGroupsPass()],
   };
 
   const syncForwardExtensions = (fwd: ForwardPass | null): void => {
@@ -1010,11 +1012,11 @@ export async function createRenderer(
 
   // The lighting backend lives in WASM and arrives with every frame's state.
   // A throw here would escape render() and stop the RAF loop for good.
-  const followBackend = followLightingBackend((lit) => {
+  const followBackend = followLightingBackend((lit, gi = false) => {
     try {
-      requests.setLighting(lit);
+      requests.setLighting(lit, gi);
     } catch (err) {
-      console.error(`[Hyperion] Lighting could not be ${lit ? 'enabled' : 'disabled'}:`, err);
+      console.error(`[Hyperion] Lighting could not be ${lit ? (gi ? 'enabled (gi)' : 'enabled') : 'disabled'}:`, err);
     }
   }, (message) => console.warn(message));
 
@@ -1457,6 +1459,9 @@ export async function createRenderer(
         shadowSteps: lightingQuality.shadowSteps,
         sdfOversize: lightingQuality.sdfOversize,
         bufferScale: lightingQuality.bufferScale,
+        sdfLodScale: lightingQuality.sdfLodScale,
+        giCascades: lightingQuality.cascades,
+        giDeterministic: lightingQuality.deterministic,
         maxTextureDimension2D: device.limits?.maxTextureDimension2D,
         transparentCount: normalizedTransparentCount,
         selectedCount: selectionManager.count,
@@ -1468,6 +1473,7 @@ export async function createRenderer(
         ...(activeEntityRenderState ? { entityRenderState: activeEntityRenderState } : {}),
         ...(activeClearColor ? { clearColor: activeClearColor } : {}),
         ...(activeViewports && activeViewports.length > 0 ? { viewports: activeViewports } : {}),
+        maxSdfSets: lightingQuality.maxSdfSets,
         resolveMaterialBindGroup: (id, ext) => materialRegistry.getBindGroup(id, ext),
         resolveMaterialModule: (id) => materialRegistry.getModule(id),
       };

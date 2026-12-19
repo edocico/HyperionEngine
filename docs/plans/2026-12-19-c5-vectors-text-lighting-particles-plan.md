@@ -25,11 +25,11 @@
 - [x] Test unitari verdi, `scripts/preflight.sh` 10/10 PASS e commit `feat(c5): Testo MSDF 2.0, TextManager, rich layout, hit-test e atlas glifi dinamici runtime`.
 
 ### `C5.3` — Lighting 2D 2.0 (Normal/Specular/Emissive, Opt-in Primitives, GI Radiance Cascades)
-- [ ] `applyLighting` opt-in su `line`, `msdf-text`, `bezier`, `box-shadow` e primitive vettoriali `7..11` (default unlit invariato).
-- [ ] `light-buffer` a `2 * groupCount` layer (irradianza diffusa + direzione luce dominante MRT) + normal map, Blinn-Phong specular ed emissive HDR via `ext1` dentro il limite 16 sampled texture; API `normalMap`, `emissiveMap`, `specular`.
-- [ ] `sourceAngle`/`shadowHardness` per luce (`lightExtra` storage buffer), maschere separate `receiverLayers`/`occluderLayers`, `maxSdfSets`/`sdfLodScale` in `LightingQuality`, mipmap dinamici sui cookie sprite.
-- [ ] Backend reale `'gi'` (2D Radiance Cascades: `RadianceCascadesPass` + `radiance-cascades.wgsl` + aggiornamento `storage-budget.test.ts` `16 -> 17`).
-- [ ] Test unitari verdi, `scripts/preflight.sh` 10/10 PASS e commit `feat(c5): Lighting 2.0 con normal/specular/emissive, GI Radiance Cascades, maschere separate e cookie mipmaps`.
+- [x] `applyLighting` opt-in su `line`, `msdf-text`, `bezier`, `box-shadow` e primitive vettoriali `7..11` (default unlit invariato).
+- [x] `light-buffer` a `2 * groupCount` layer (irradianza diffusa + direzione luce dominante MRT) + normal map, Blinn-Phong specular ed emissive HDR via `ext1` dentro il limite 16 sampled texture; API `normalMap`, `emissiveMap`, `specular`.
+- [x] `sourceAngle`/`shadowHardness` per luce (`lightExtra` storage buffer), maschere separate `receiverLayers`/`occluderLayers`, `maxSdfSets`/`sdfLodScale` in `LightingQuality`, mipmap dinamici sui cookie sprite.
+- [x] Backend reale `'gi'` (2D Radiance Cascades: `RadianceCascadesPass` + `radiance-cascades.wgsl` + aggiornamento `storage-budget.test.ts` `16 -> 17`).
+- [x] Test unitari verdi, `scripts/preflight.sh` 10/10 PASS e commit `feat(c5): Lighting 2.0 con normal/specular/emissive, GI Radiance Cascades, maschere separate e cookie mipmaps`.
 
 ### `C5.4` — Particelle GPU 2.0 Integrate nel `RenderGraph`
 - [ ] Struct `Particle` 64 B (`16 f32`) ed estensione retrocompatibile `ParticleEmitterConfig` (posizione statica, depth, space `world`/`local`, blend `alpha`/`additive`, `receivesLight`, texture/flipbook, rotazione/velocità angolare/`alignToVelocity`, forme `point`/`circle`/`ring`/`box`/`cone`, `oneShot`/`bursts`, curve multi-stop colore/size, drag/turbolenza/attrattori).

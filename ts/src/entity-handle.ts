@@ -252,6 +252,10 @@ export interface LightOptions {
    * {@link EntityHandle.shadows}.
    */
   shadowIntensity?: number;
+  /** Optional per-light penumbra source angle / fraction override (C5.3). */
+  sourceAngle?: number;
+  /** Optional per-light shadow hardness override (C5.3). */
+  shadowHardness?: number;
   /**
    * How the light combines into its layers' light buffer, and when it is
    * drawn: see {@link LightBlendMode}. Default `'add'`.
@@ -308,6 +312,12 @@ export interface EntityHierarchyHooks {
   readonly onSetCustomPrimType?: (id: number, primType: number) => void;
   readonly onSetExtraParams?: (id: number, extraZ: number, extraW: number) => void;
   readonly onSetMeshHandle?: (id: number, meshHandle: number) => void;
+  readonly onSetNormalMap?: (id: number, texHandle: number) => void;
+  readonly onSetEmissiveMap?: (id: number, texHandle: number, intensity?: number) => void;
+  readonly onSetSpecular?: (id: number, specularPacked: number) => void;
+  readonly onSetReceiverLayers?: (id: number, mask: number | undefined) => void;
+  readonly onSetOccluderLayers?: (id: number, mask: number | undefined) => void;
+  readonly onSetLightShadowParams?: (id: number, sourceAngle: number, shadowHardness: number) => void;
   readonly onCreateMesh?: (data: MeshData) => MeshHandle | null;
   readonly onDestroyMesh?: (handle: number) => void;
   readonly onUploadGradientLut?: (bytes: Uint8Array, width: number, onAsyncReady?: (handle: TextureHandle) => void) => TextureHandle | null;
@@ -1799,6 +1809,50 @@ export class EntityHandle implements Disposable {
   light(options: LightOptions): this {
     this.check();
     this._lightCone = applyLightCommand(this._producer!, this._id, options);
+    if (options.sourceAngle !== undefined || options.shadowHardness !== undefined) {
+      this._hierarchyHooks?.onSetLightShadowParams?.(
+        this._id,
+        options.sourceAngle ?? 0,
+        options.shadowHardness ?? 0,
+      );
+    }
+    return this;
+  }
+
+  /** Attach a tangent-space normal map texture handle for 2D lighting (C5.3). */
+  normalMap(texHandle: TextureHandle | 0): this {
+    this.check();
+    this._hierarchyHooks?.onSetNormalMap?.(this._id, texHandle >>> 0);
+    return this;
+  }
+
+  /** Attach an HDR emissive map texture handle and optional intensity multiplier (C5.3). */
+  emissiveMap(texHandle: TextureHandle | 0, intensity = 1): this {
+    this.check();
+    this._hierarchyHooks?.onSetEmissiveMap?.(this._id, texHandle >>> 0, intensity);
+    return this;
+  }
+
+  /** Set Blinn-Phong specular strength `[0..1]` and shininess `[1..255]` (C5.3). */
+  specular(intensity: number, shininess = 32): this {
+    this.check();
+    const s = Math.min(255, Math.max(0, Math.round(intensity * 255)));
+    const p = Math.min(255, Math.max(1, Math.round(shininess)));
+    this._hierarchyHooks?.onSetSpecular?.(this._id, (s | (p << 8)) >>> 0);
+    return this;
+  }
+
+  /** Override receiver light layer mask independently from occluder layers (C5.3). */
+  receiverLayers(mask: number | undefined): this {
+    this.check();
+    this._hierarchyHooks?.onSetReceiverLayers?.(this._id, mask);
+    return this;
+  }
+
+  /** Override shadow-caster occluder layer mask independently from receiver layers (C5.3). */
+  occluderLayers(mask: number | undefined): this {
+    this.check();
+    this._hierarchyHooks?.onSetOccluderLayers?.(this._id, mask);
     return this;
   }
 

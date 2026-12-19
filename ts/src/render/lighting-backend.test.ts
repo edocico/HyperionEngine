@@ -27,24 +27,23 @@ describe('followLightingBackend', () => {
     follow(1);
     follow(1);
     follow(1);
-    expect(apply.mock.calls).toEqual([[true]]);
+    expect(apply.mock.calls).toEqual([[true, false]]);
   });
 
   it('asks for the unlit graph when the backend goes back to off', () => {
     const { apply, follow } = setUp();
     follow(1);
     follow(0);
-    expect(apply.mock.calls).toEqual([[true], [false]]);
+    expect(apply.mock.calls).toEqual([[true, false], [false, false]]);
   });
 
-  it('treats gi as off, and says once that it is not implemented', () => {
+  it('activates the gi graph without warning when backend becomes 2', () => {
     const { apply, warn, follow } = setUp();
     follow(1);
     follow(2);
     follow(2);
-    expect(apply.mock.calls).toEqual([[true], [false]]);
-    expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/gi.*not implemented/));
+    expect(apply.mock.calls).toEqual([[true, false], [true, true]]);
+    expect(warn).not.toHaveBeenCalled();
   });
 });
 

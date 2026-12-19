@@ -19,6 +19,7 @@ import transparentGatherShaderCode from '../shaders/transparent-gather.wgsl?raw'
 import transparentSortShaderCode from '../shaders/transparent-sort.wgsl?raw';
 import sdfJfaShaderCode from '../shaders/sdf-jfa.wgsl?raw';
 import lightAccumShaderCode from '../shaders/light-accum.wgsl?raw';
+import radianceCascadesShaderCode from '../shaders/radiance-cascades.wgsl?raw';
 import { composeTypeModules, composeUberModule, type PrimitivePieces } from './primitive-shaders';
 import { prepareShaderSource } from './passes/cull-pass';
 import { dispatchHmrPiece, dispatchHmrPass } from './hmr-registry';
@@ -56,6 +57,7 @@ export interface ShaderRegistry extends ForwardShaderSources {
   outlineComposite: string;
   sdfJfa: string;
   lightAccum: string;
+  radianceCascades: string;
   debugLine: string;
   particleSimulate: string;
   particleRender: string;
@@ -105,6 +107,7 @@ export function createShaderRegistry(options: CreateShaderRegistryOptions = {}):
     outlineComposite: outlineCompositeShaderCode,
     sdfJfa: sdfJfaShaderCode,
     lightAccum: lightAccumShaderCode,
+    radianceCascades: radianceCascadesShaderCode,
     debugLine: debugLineShaderCode,
     particleSimulate: particleSimulateCode,
     particleRender: particleRenderCode,

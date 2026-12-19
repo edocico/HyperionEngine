@@ -1016,6 +1016,15 @@ export class Hyperion implements Disposable {
       onSetCustomPrimType: (id, pt) => this.entityRenderState.setCustomPrimType(id, pt),
       onSetExtraParams: (id, z, w) => this.entityRenderState.setExtraParams(id, z, w),
       onSetMeshHandle: (id, mh) => this.entityRenderState.setMeshHandle(id, mh),
+      onSetNormalMap: (id, tex) => this.entityRenderState.setNormalMap(id, tex),
+      onSetEmissiveMap: (id, tex, intensity) => {
+        this.entityRenderState.setEmissiveMap(id, tex);
+        if (intensity !== undefined) this.entityRenderState.setEmissiveIntensity(id, intensity);
+      },
+      onSetSpecular: (id, packed) => this.entityRenderState.setSpecular(id, packed),
+      onSetReceiverLayers: (id, mask) => this.entityRenderState.setReceiverLayers(id, mask),
+      onSetOccluderLayers: (id, mask) => this.entityRenderState.setOccluderLayers(id, mask),
+      onSetLightShadowParams: (id, sa, sh) => this.entityRenderState.setLightShadowParams(id, sa, sh),
       onCreateMesh: (data) => (this.renderer || this.bridge.createMesh ? this.createMesh(data) : null),
       onDestroyMesh: (mh) => { this.destroyMesh(mh as MeshHandle); },
       onSetText: (id, content, opts) => { this.textManager.setText(id, content, opts); },

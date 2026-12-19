@@ -115,7 +115,7 @@ fn roundedrect_fs(in: VertexOutput) -> vec4f {
     if (finalA < 0.001) {
         discard;
     }
-    return applyEntityCutoutAndMask(in, vec_premul(straightRgb, finalA, in.transparent));
+    return applyLighting(in, applyEntityCutoutAndMask(in, vec_premul(straightRgb, finalA, in.transparent)));
 }
 `;
 
@@ -199,7 +199,7 @@ fn circlearc_fs(in: VertexOutput) -> vec4f {
     if (finalA < 0.001) {
         discard;
     }
-    return applyEntityCutoutAndMask(in, vec_premul(straightRgb, finalA, in.transparent));
+    return applyLighting(in, applyEntityCutoutAndMask(in, vec_premul(straightRgb, finalA, in.transparent)));
 }
 `;
 
@@ -249,7 +249,7 @@ fn nineslice_fs(in: VertexOutput) -> vec4f {
     }
     let tintA = select(ext.w, 1.0, ext.z <= 0.5 && ext.w == 0.0);
     let outA = color.a * tintA * entityAlpha(in.entityIdx);
-    return applyEntityCutoutAndMask(in, vec_premul(color.rgb, outA, in.transparent));
+    return applyLighting(in, applyEntityCutoutAndMask(in, vec_premul(color.rgb, outA, in.transparent)));
 }
 `;
 
@@ -312,7 +312,7 @@ fn gradient2_fs(in: VertexOutput) -> vec4f {
     if (outA < 0.001) {
         discard;
     }
-    return applyEntityCutoutAndMask(in, vec_premul(sampled.rgb, outA, in.transparent));
+    return applyLighting(in, applyEntityCutoutAndMask(in, vec_premul(sampled.rgb, outA, in.transparent)));
 }
 `;
 
@@ -383,7 +383,7 @@ fn fs_main(in: Mesh2DVertexOutput) -> @location(0) vec4f {
     if (outA < 0.001) {
         discard;
     }
-    return applyEntityCutoutAndMask(v, vec_premul(outRgb, outA, in.transparent));
+    return applyLighting(v, applyEntityCutoutAndMask(v, vec_premul(outRgb, outA, in.transparent)));
 }
 `;
 

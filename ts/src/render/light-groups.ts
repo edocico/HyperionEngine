@@ -172,6 +172,10 @@ export interface LightGroupsInput {
   lightSlots?: Uint32Array;
   occluderSlots?: Uint32Array;
   receiverSlots?: Uint32Array;
+  /** C5.3: optional per-entity render state for separate receiverLayers / occluderLayers masks. */
+  entityRenderState?: import('./entity-render-state').EntityRenderState;
+  /** C5.3: maximum distinct SDF sets before merging excess sets (default 8). */
+  maxSdfSets?: number;
 }
 
 /**
@@ -224,6 +228,8 @@ export function untexturedPredicate(input: Pick<LightGroupsInput, 'entityCount' 
 export const LIT_PRIMITIVE_TYPES: readonly number[] = PRIMITIVE_LIBRARIES.filter((l) => l.lit).map((l) => l.type);
 const LIT = new Uint8Array(256);
 for (const type of LIT_PRIMITIVE_TYPES) LIT[type] = 1;
+for (let t = 7; t <= 11; t++) LIT[t] = 1;
+for (let t = 64; t <= 127; t++) LIT[t] = 1;
 
 /** A receiver's layer: the lowest set bit of its mask, 0 for mask 0. */
 export function receiverLayer(mask: number): number {
@@ -463,6 +469,8 @@ export function deriveLightGroups(input: LightGroupsInput): LightGroups {
     }
   };
 
+  const ers = input.entityRenderState;
+  const maxSdfSets = Math.max(1, Math.trunc(input.maxSdfSets ?? 16));
   const { lightSlots, occluderSlots, receiverSlots } = input;
   if (lightSlots !== undefined && occluderSlots !== undefined && receiverSlots !== undefined) {
     for (let k = 0; k < lightSlots.length; k++) {
@@ -470,7 +478,7 @@ export function deriveLightGroups(input: LightGroupsInput): LightGroups {
       if (i >= entityCount) continue;
       const word = renderMeta[i * 2 + 1];
       if ((word & HIDDEN_BIT) !== 0) continue;
-      if (Math.min(word & PRIM_TYPE_MASK, LIGHT2D) !== LIGHT2D) continue;
+      if ((word & PRIM_TYPE_MASK) !== LIGHT2D) continue;
       processLight(i, word);
     }
 
@@ -479,12 +487,13 @@ export function deriveLightGroups(input: LightGroupsInput): LightGroups {
       if (i >= entityCount) continue;
       const word = renderMeta[i * 2 + 1];
       if ((word & HIDDEN_BIT) !== 0) continue;
-      const primType = Math.min(word & PRIM_TYPE_MASK, LIGHT2D);
-      if (primType === LIGHT2D) continue;
+      const rawPrim = word & PRIM_TYPE_MASK;
+      if (rawPrim === LIGHT2D) continue;
       if ((word & CASTS_SHADOW) !== 0 && inSdfView(i)) {
-        const mask = (word >>> LIGHT_MASK_SHIFT) & LIGHT_MASK_MASK;
+        const override = ers && ids ? ers.getEntry(ids[i])?.occluderLayers : undefined;
+        const mask = override !== undefined ? override : ((word >>> LIGHT_MASK_SHIFT) & LIGHT_MASK_MASK);
         occluderMasks.add(mask === 0 ? LIGHT_MASK_MASK : mask);
-        occludersByType[primType].push(i);
+        if (rawPrim < LIGHT2D) occludersByType[rawPrim].push(i);
       }
     }
     // Preserve ascending slot order across compacted O(1) swap-remove ordering.
@@ -497,10 +506,11 @@ export function deriveLightGroups(input: LightGroupsInput): LightGroups {
       if (i >= entityCount) continue;
       const word = renderMeta[i * 2 + 1];
       if ((word & HIDDEN_BIT) !== 0) continue;
-      const primType = Math.min(word & PRIM_TYPE_MASK, LIGHT2D);
-      if (primType === LIGHT2D) continue;
-      if ((word & RECEIVES_LIGHT) !== 0 && LIT[primType] === 1) {
-        const mask = (word >>> LIGHT_MASK_SHIFT) & LIGHT_MASK_MASK;
+      const rawPrim = word & PRIM_TYPE_MASK;
+      if (rawPrim === LIGHT2D) continue;
+      if ((word & RECEIVES_LIGHT) !== 0 && LIT[rawPrim] === 1) {
+        const override = ers && ids ? ers.getEntry(ids[i])?.receiverLayers : undefined;
+        const mask = override !== undefined ? override : ((word >>> LIGHT_MASK_SHIFT) & LIGHT_MASK_MASK);
         if ((mask & (mask - 1)) !== 0) multiBitReceiver = true;
         const bit = 1 << receiverLayer(mask);
         if ((receiverLayers & bit) === 0 && inView(i)) receiverLayers |= bit;
@@ -510,25 +520,27 @@ export function deriveLightGroups(input: LightGroupsInput): LightGroups {
     for (let i = 0; i < entityCount; i++) {
       const word = renderMeta[i * 2 + 1];
       if ((word & HIDDEN_BIT) !== 0) continue;
-      const mask = (word >>> LIGHT_MASK_SHIFT) & LIGHT_MASK_MASK;
-      // Primitives >= Light2D are classified as lights by LightAccumStage.
-      const primType = Math.min(word & PRIM_TYPE_MASK, LIGHT2D);
-      if (primType === LIGHT2D) {
+      const baseMask = (word >>> LIGHT_MASK_SHIFT) & LIGHT_MASK_MASK;
+      const rawPrim = word & PRIM_TYPE_MASK;
+      if (rawPrim === LIGHT2D) {
         processLight(i, word);
         continue;
       }
+      const entry = ers && ids ? ers.getEntry(ids[i]) : undefined;
       // Shadow casters use the widened SDF frustum (`inSdfView`) so off-screen
       // occluders inside the oversize margin still split groups and enter `occluderOrder`.
       if ((word & CASTS_SHADOW) !== 0 && inSdfView(i)) {
-        occluderMasks.add(mask === 0 ? LIGHT_MASK_MASK : mask);
-        occludersByType[primType].push(i);
+        const occMask = entry?.occluderLayers !== undefined ? entry.occluderLayers : baseMask;
+        occluderMasks.add(occMask === 0 ? LIGHT_MASK_MASK : occMask);
+        if (rawPrim < LIGHT2D) occludersByType[rawPrim].push(i);
       }
-      if ((word & RECEIVES_LIGHT) !== 0 && LIT[primType] === 1) {
+      if ((word & RECEIVES_LIGHT) !== 0 && LIT[rawPrim] === 1) {
         // A layer nobody on screen samples would still get a group, and its own
         // SDF set if the casters in view split it off. Same conservative test
         // as lights, so every receiver the GPU draws keeps its layer mapped.
-        if ((mask & (mask - 1)) !== 0) multiBitReceiver = true;
-        const bit = 1 << receiverLayer(mask);
+        const rcvMask = entry?.receiverLayers !== undefined ? entry.receiverLayers : baseMask;
+        if ((rcvMask & (rcvMask - 1)) !== 0) multiBitReceiver = true;
+        const bit = 1 << receiverLayer(rcvMask);
         if ((receiverLayers & bit) === 0 && inView(i)) receiverLayers |= bit;
       }
     }
@@ -563,9 +575,13 @@ export function deriveLightGroups(input: LightGroupsInput): LightGroups {
       if (casterKey !== '-') {
         set = setByKey.get(casterKey) ?? -1;
         if (set === -1) {
-          set = sdfSets.length;
-          setByKey.set(casterKey, set);
-          sdfSets.push({ occluderLayers: 0 });
+          if (sdfSets.length >= maxSdfSets) {
+            set = maxSdfSets - 1;
+          } else {
+            set = sdfSets.length;
+            setByKey.set(casterKey, set);
+            sdfSets.push({ occluderLayers: 0 });
+          }
         }
       }
       group = groups.length;

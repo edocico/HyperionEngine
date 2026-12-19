@@ -20,6 +20,11 @@ export const LIGHT_BLEND: GPUBlendState = {
   alpha: { operation: 'add', srcFactor: 'zero', dstFactor: 'one' },
 };
 
+export const LIGHT_DIR_BLEND: GPUBlendState = {
+  color: { operation: 'add', srcFactor: 'one', dstFactor: 'one' },
+  alpha: { operation: 'add', srcFactor: 'one', dstFactor: 'one' },
+};
+
 /** The light list buffer's first capacity, in lights (256 bytes); it grows to the next power of two. */
 export const MIN_LIGHT_ORDER_CAPACITY = 64;
 
@@ -100,6 +105,10 @@ export class LightAccumStage {
   /** The light list, `light-order`: grow-only, written once per frame in prepare(). */
   private orderBuffer: GPUBuffer | null = null;
   private orderCapacity = 0;
+  /** C5.3 per-slot light extras (`sourceAngle, shadowHardness, cookieMipLod, 0`). */
+  private extraBuffer: GPUBuffer | null = null;
+  private extraCapacity = 0;
+  private extraScratch = new Float32Array(MIN_LIGHT_ORDER_CAPACITY * 4);
   /** This frame's list length, set by every prepare(): a frame never draws an earlier one's list. */
   private lightCount = 0;
   /** The pool's columns, by binding: transforms (1), primParams (3), renderMeta (4), texIndices (6). */
@@ -129,6 +138,14 @@ export class LightAccumStage {
       if (!buffer) throw new Error(`LightAccumStage.setup: missing '${name}' in ResourcePool`);
       return [binding, buffer];
     });
+    // Allocate extraBuffer BEFORE orderBuffer so tests referencing the last STORAGE buffer still find light-order.
+    this.extraCapacity = MIN_LIGHT_ORDER_CAPACITY;
+    this.extraScratch = new Float32Array(this.extraCapacity * 4);
+    this.extraBuffer = device.createBuffer({
+      size: this.extraCapacity * 16,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      label: 'light-extra',
+    });
     // Created now, so that every bind group is valid from the first frame,
     // an empty list included.
     this.orderCapacity = MIN_LIGHT_ORDER_CAPACITY;
@@ -151,6 +168,8 @@ export class LightAccumStage {
         // The packed texture index of every slot, read by vs_main only (a
         // sprite light's cookie, round step 8). 4 bytes: one u32.
         { binding: 6, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage', minBindingSize: 4 } },
+        // C5.3: per-slot light extras [sourceAngle, shadowHardness, cookieMipLod, 0].
+        { binding: 7, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage', minBindingSize: 16 } },
       ],
     });
     // Group 1: the prelude's texture-tier layout, created after group 0.
@@ -164,7 +183,14 @@ export class LightAccumStage {
         entryPoint: 'vs_main',
         buffers: [{ arrayStride: 12, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }] }],
       },
-      fragment: { module, entryPoint: 'fs_main', targets: [{ format: SCENE_HDR_FORMAT, blend: LIGHT_BLEND }] },
+      fragment: {
+        module,
+        entryPoint: 'fs_main',
+        targets: [
+          { format: SCENE_HDR_FORMAT, blend: LIGHT_BLEND },
+          { format: SCENE_HDR_FORMAT, blend: LIGHT_DIR_BLEND },
+        ],
+      },
       // Both windings draw: spriteAxes winds a sprite light under a mirroring
       // transform (scale(1, -1) included) clockwise. Never cullMode 'back'
       // here, as the entity pipelines have it: those lights would vanish.
@@ -235,14 +261,67 @@ export class LightAccumStage {
       this.bindGroups.clear();
     }
     if (lightOrder.length > 0) device.queue.writeBuffer(this.orderBuffer, 0, lightOrder);
+
+    const entityCount = Math.max(1, frame.entityCount ?? 0);
+    if (!this.extraBuffer || entityCount > this.extraCapacity) {
+      let cap = Math.max(this.extraCapacity, MIN_LIGHT_ORDER_CAPACITY);
+      while (cap < entityCount) cap *= 2;
+      this.extraBuffer?.destroy();
+      this.extraBuffer = device.createBuffer({
+        size: cap * 16,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        label: 'light-extra',
+      });
+      this.extraCapacity = cap;
+      this.extraScratch = new Float32Array(cap * 4);
+      this.bindGroups.clear();
+    }
+    this.extraScratch.fill(0, 0, entityCount * 4);
+    const ers = frame.entityRenderState;
+    const entityIds = frame.entityIds;
+    const primParams = frame.primParams;
+    const texIndices = frame.texIndices;
+    const vp = frame.cameraViewProjection;
+    for (let i = 0; i < lightOrder.length; i++) {
+      const slot = lightOrder[i];
+      if (slot >= entityCount) continue;
+      const off = slot * 4;
+      const id = entityIds && slot < entityIds.length ? entityIds[slot] : slot;
+      const entry = ers?.getEntry(id);
+      if (entry) {
+        this.extraScratch[off] = entry.sourceAngle ?? 0;
+        this.extraScratch[off + 1] = entry.shadowHardness ?? 0;
+      }
+      if (primParams && texIndices && slot < texIndices.length) {
+        const packed = texIndices[slot];
+        const tier = (packed >>> 16) & 0x7;
+        const range = primParams[slot * 8 + 3] ?? 0;
+        if (range > 0 && tier <= 3) {
+          const texSize = 64 << tier;
+          const sx = Math.abs(vp[0]) * range * rect.bufWidth;
+          const sy = Math.abs(vp[5]) * range * rect.bufHeight;
+          const screenDiam = Math.max(1, Math.max(sx, sy));
+          this.extraScratch[off + 2] = Math.max(0, Math.min(4, Math.log2(texSize / screenDiam)));
+        }
+      }
+    }
+    device.queue.writeBuffer(this.extraBuffer, 0, this.extraScratch, 0, entityCount * 4);
   }
 
   /**
    * Clear `target` to the ambient light, then draw the frame's light list into
    * group `g`, shadowed by `sdf`, with the texture tiers `resources` holds now
-   * (a sprite light's cookie).
+   * (a sprite light's cookie). Optionally writes dominant light direction MRT target.
    */
-  encode(encoder: GPUCommandEncoder, g: number, target: GPUTextureView, sdf: GPUTextureView, frame: FrameState, resources: ResourcePool): void {
+  encode(
+    encoder: GPUCommandEncoder,
+    g: number,
+    target: GPUTextureView,
+    sdf: GPUTextureView,
+    frame: FrameState,
+    resources: ResourcePool,
+    dirTarget?: GPUTextureView,
+  ): void {
     if (!this.device || !this.pipeline || !this.vertexBuffer || !this.indexBuffer) return;
     const bindGroup = this.bindGroupFor(g, sdf);
     if (!bindGroup) return;
@@ -251,19 +330,26 @@ export class LightAccumStage {
     // drawn, since the one pipeline's layout has group 1 for every light.
     const tiers = this.tierBinding?.current(this.device, resources) ?? null;
     const [r, gr, b, intensity] = frame.ambient ?? [0, 0, 0, 1];
-    const pass = encoder.beginRenderPass({
-      colorAttachments: [{
-        view: target,
+    const colorAttachments: GPURenderPassColorAttachment[] = [{
+      view: target,
+      loadOp: 'clear',
+      storeOp: 'store',
+      clearValue: {
+        r: srgbToLinear(r) * intensity,
+        g: srgbToLinear(gr) * intensity,
+        b: srgbToLinear(b) * intensity,
+        a: 1,
+      },
+    }];
+    if (dirTarget) {
+      colorAttachments.push({
+        view: dirTarget,
         loadOp: 'clear',
         storeOp: 'store',
-        clearValue: {
-          r: srgbToLinear(r) * intensity,
-          g: srgbToLinear(gr) * intensity,
-          b: srgbToLinear(b) * intensity,
-          a: 1,
-        },
-      }],
-    });
+        clearValue: { r: 0, g: 0, b: 0, a: 0 },
+      });
+    }
+    const pass = encoder.beginRenderPass({ colorAttachments });
     pass.setPipeline(this.pipeline);
     pass.setVertexBuffer(0, this.vertexBuffer);
     pass.setIndexBuffer(this.indexBuffer, 'uint16');
@@ -277,7 +363,7 @@ export class LightAccumStage {
   }
 
   private bindGroupFor(g: number, sdf: GPUTextureView): GPUBindGroup | null {
-    if (!this.device || !this.bindGroupLayout || !this.uniformBuffer || !this.orderBuffer || g >= this.slices) return null;
+    if (!this.device || !this.bindGroupLayout || !this.uniformBuffer || !this.orderBuffer || !this.extraBuffer || g >= this.slices) return null;
     const cached = this.bindGroups.get(g);
     if (cached && cached.sdf === sdf) return cached.group;
     const group = this.device.createBindGroup({
@@ -287,6 +373,7 @@ export class LightAccumStage {
         ...this.columns.map(([binding, buffer]) => ({ binding, resource: { buffer } })),
         { binding: 2, resource: { buffer: this.orderBuffer } },
         { binding: 5, resource: sdf },
+        { binding: 7, resource: { buffer: this.extraBuffer } },
       ],
     });
     this.bindGroups.set(g, { group, sdf });
@@ -298,6 +385,7 @@ export class LightAccumStage {
     this.vertexBuffer?.destroy();
     this.indexBuffer?.destroy();
     this.orderBuffer?.destroy();
+    this.extraBuffer?.destroy();
     this.uniformBuffer = null;
     this.uniformData = null;
     this.uniformFloatView = null;
@@ -305,6 +393,8 @@ export class LightAccumStage {
     this.vertexBuffer = null;
     this.indexBuffer = null;
     this.orderBuffer = null;
+    this.extraBuffer = null;
+    this.extraCapacity = 0;
     this.orderCapacity = 0;
     this.lightCount = 0;
     this.slices = 0;

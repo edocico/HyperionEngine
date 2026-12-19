@@ -475,7 +475,6 @@ describe('packed index 0: white in every tier-sampling primitive, no light in li
     const readers = [...callGraph(light)].filter(([, refs]) => TIERS.some((t) => refs.has(t))).map(([name]) => name);
     expect(readers).toEqual(['sampleTierLod', 'cookieLayers']);
     expect(body(light, 'cookieLayers')).not.toMatch(/textureSample/);
-    expect(reachableFrom(light, 'fs_main').has('sampleTier')).toBe(true);
     expect(reachableFrom(light, 'fs_main').has('sampleTierLod')).toBe(true);
     expect(reachableFrom(light, 'fs_main').has('cookieLayers')).toBe(true);
     expect(reachableFrom(light, 'vs_main').has('sampleTierLod')).toBe(false);
@@ -634,7 +633,8 @@ describe('lit primitives: group 2 is reached from fs_main of the lit types only'
     const fn = body(prelude, 'lightGroupOf');
     expect(fn).toMatch(/firstTrailingBit\(mask\)/);
     expect(fn).toMatch(/0xFu/);
-    expect(body(prelude, 'applyLighting')).toMatch(/textureSampleLevel\(lightBuffer, lightSampler, in\.screenUV, lightGroupOf\(/);
+    expect(body(prelude, 'applyLighting')).toMatch(/let group = lightGroupOf\(/);
+    expect(body(prelude, 'applyLighting')).toMatch(/textureSampleLevel\(lightBuffer, lightSampler, in\.screenUV, group, 0\.0\)/);
   });
 
   it('RECEIVES_LIGHT_BIT matches protocol RENDER_META_RECEIVES_LIGHT_BIT', () => {

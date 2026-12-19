@@ -373,7 +373,7 @@ describe('LightAccumStage', () => {
 // the pool's tex-indices.
 describe('LightAccumStage: the texture tiers, group 1 (round step 8)', () => {
 
-  it("builds its one pipeline on two groups: its own group 0 (bindings 0-6) and the prelude's texture-tier layout as group 1", () => {
+  it("builds its one pipeline on two groups: its own group 0 (bindings 0-7) and the prelude's texture-tier layout as group 1", () => {
     const { pipelines, pipelineLayouts, layouts } = setUp();
     expect(pipelines).toHaveLength(1);
     expect(pipelineLayouts).toHaveLength(1);
@@ -381,7 +381,7 @@ describe('LightAccumStage: the texture tiers, group 1 (round step 8)', () => {
     const groups = [...pipelineLayouts[0].bindGroupLayouts].map((l) => descOf<GPUBindGroupLayoutDescriptor>(l));
     // Group 0 is created first: the tests above read layouts[0] as group 0.
     expect(groups).toEqual([layouts[0], layouts[1]]);
-    expect([...groups[0].entries].map((e) => e.binding)).toEqual([0, 1, 2, 3, 4, 5, 6]);
+    expect([...groups[0].entries].map((e) => e.binding)).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
     expect([...groups[1].entries]).toEqual(textureTierLayoutEntries());
   });
 
@@ -488,12 +488,12 @@ describe('LightAccumStage: the texture tiers, group 1 (round step 8)', () => {
     expect(bindingOf(g1, 0)).toBe(pool.getTextureView('tier0'));
   });
 
-  it('at most 8 storage buffers per shader stage, counted on the layout entries (an unread one counts too): vertex 5, fragment 4', () => {
+  it('at most 8 storage buffers per shader stage, counted on the layout entries (an unread one counts too): vertex 5, fragment 5', () => {
     const { layouts } = setUp();
     const entries = layouts.flatMap((l) => [...l.entries]);
     const storage = (stage: number) => entries.filter((e) => e.buffer?.type === 'read-only-storage' && (e.visibility & stage) !== 0).length;
     expect(storage(GPUShaderStage.VERTEX)).toBe(5);
-    expect(storage(GPUShaderStage.FRAGMENT)).toBe(4);
+    expect(storage(GPUShaderStage.FRAGMENT)).toBe(5);
     // Sampled textures, of 16 per stage: the SDF, eight tier arrays, and six standalone ext slots (15 <= 16).
     expect(entries.filter((e) => e.texture !== undefined && (e.visibility & GPUShaderStage.FRAGMENT) !== 0)).toHaveLength(15);
   });
@@ -547,8 +547,8 @@ describe('light-accum.wgsl', () => {
     expect(march).toMatch(/let\s+start\s*=\s*t\s*;/);
   });
 
-  it("caps a point, spot or sprite light's apparent size by its real distance: min(1/k, sourceRadius / dist)", () => {
-    expect(body('pointShadow')).toMatch(/min\(\s*1\.0\s*\/\s*u\.shadowHardness\s*,\s*sourceRadius\s*\/\s*dist\s*\)/);
+  it("caps a point, spot or sprite light's apparent size by its real distance: min(1/hardness, sourceRadius / dist)", () => {
+    expect(body('pointShadow')).toMatch(/min\(\s*1\.0\s*\/\s*max\(\s*hardness\s*,\s*1e-4\s*\)\s*,\s*sourceRadius\s*\/\s*dist\s*\)/);
   });
 
   it('the march is shared: shadow(origin, dir, travel, angle, fadeReach, steps), and pointShadow hands it no fade and the plain budget', () => {
@@ -662,12 +662,9 @@ describe('light-accum.wgsl', () => {
     expect(exit).toMatch(/\/\s*select\(\s*vec2f\(\s*1\.0\s*\)\s*,\s*dir\s*,\s*moving\s*\)\s*,\s*moving\s*\)/);
   });
 
-  it('a sun uses the fixed angle u.sourceFraction, not 1/k, fades over its range, and marches 4x the budget', () => {
+  it('a sun uses the caller-supplied sourceAngle (default u.sourceFraction), not 1/k, fades over its range, and marches 4x the budget', () => {
     const sun = body('sunShadow');
-    // Exact text: the angle A/B of docs/plans/assets/2026-09-30-step6-directional-bench.js
-    // patches it (ANGLE_LINE). 4x: an axis-aligned sun's rays graze the faces
-    // parallel to them for their whole length (sub-decision 2 (b)).
-    expect(sun).toMatch(/return shadow\(origin, ray\.xy, travel, u\.sourceFraction, ray\.z, 4u \* u\.shadowSteps\);/);
+    expect(sun).toMatch(/return shadow\(origin, ray\.xy, travel, sourceAngle, ray\.z, 4u \* u\.shadowSteps\);/);
     expect(sun).not.toMatch(/shadowHardness/);
   });
 
@@ -675,7 +672,7 @@ describe('light-accum.wgsl', () => {
     const code = stripComments(lightShaderSource);
     expect(code.match(/primParams\[p \+ 7u\]/g)).toHaveLength(1);
     expect(code).toMatch(/let shadowStrength = select\(0\.0, clamp\(primParams\[p \+ 7u\], 0\.0, 1\.0\), shadowedLightType\(kind\)\);/);
-    expect(body('fs_main')).toMatch(/else if \(kind == DIRECTIONAL && shadowStrength > 0\.0\) \{\s*intensity \*= mix\(1\.0, sunShadow\(in\.screenUV, in\.sunRay\), shadowStrength\);/);
+    expect(body('fs_main')).toMatch(/if \(shadowStrength > 0\.0\) \{\s*intensity \*= mix\(1\.0, sunShadow\(in\.screenUV, in\.sunRay, effSourceAngle\), shadowStrength\);/);
   });
 
   it('LightUniform is 96 bytes (80 + bufWidth/bufHeight/sdfPadX/sdfPadY with zero padding gaps)', () => {
@@ -693,10 +690,12 @@ describe('light-accum.wgsl: the light list and the blend modes (round step 7)', 
     expect(reachableFrom(lightShaderSource, 'fs_main').has('lightOrder')).toBe(false);  // vertex-only, like its layout entry
   });
 
-  it('fs_main returns (c, 0) for add and sub, and (color·w, w) for mix, w its intensity clamped to [0, 1]', () => {
+  it('fs_main returns LightAccumOut with (c, 0) for add and sub, and (color·w, w) for mix, w its intensity clamped to [0, 1]', () => {
     const fs = body('fs_main');
     const returns = [...fs.matchAll(/return\s+([^;]+);/g)].map((m) => m[1].replace(/\s+/g, ''));
-    expect(returns.sort()).toEqual(['vec4f(c,0.0)', 'vec4f(mc,w)']);
+    expect(returns).toEqual(['out', 'out']);
+    expect(fs).toMatch(/out\.color\s*=\s*vec4f\(mc,\s*w\);/);
+    expect(fs).toMatch(/out\.color\s*=\s*vec4f\(c,\s*0\.0\);/);
     expect(fs).toMatch(/let\s+w\s*=\s*clamp\(\s*intensity\s*,\s*0\.0\s*,\s*1\.0\s*\)\s*;/);
     expect(fs).toMatch(/if\s*\(\s*blend\s*==\s*BLEND_MIX\s*\)\s*\{/);
     expect(fs).toMatch(/if\s*\(\s*blend\s*==\s*BLEND_SUB\s*\)\s*\{\s*c\s*=\s*-c\s*;/);
@@ -848,11 +847,11 @@ describe('light-accum.wgsl: the sprite light (round step 8)', () => {
     expect(fs).toMatch(/var color = vec3f\(primParams\[p\], primParams\[p \+ 1u\], primParams\[p \+ 2u\]\);/);
     expect(fs).toMatch(/if \(kind == POINT \|\| kind == SPOT \|\| kind == SPRITE\) \{/);
     const sprite = blockAfter(fs, 'if (kind == SPRITE) {');
-    expect(sprite).toMatch(/let res = resolveTexEntry\(in\.texPacked\);\s*if \(res\.valid == 0u \|\| res\.physLayer >= cookieLayers\(in\)\) \{\s*discard;\s*\}\s*var image = in;\s*image\.uv = vec2f\(in\.uv\.x, 1\.0 - in\.uv\.y\);\s*let cookie = sampleTier\(image\);\s*isSpriteCookie = true;\s*spritePremulRgb = cookie\.rgb;\s*intensity = cookie\.a;/);
+    expect(sprite).toMatch(/let res = resolveTexEntry\(in\.texPacked\);\s*if \(res\.valid == 0u \|\| res\.physLayer >= cookieLayers\(in\)\) \{\s*discard;\s*\}\s*var image = in;\s*image\.uv = vec2f\(in\.uv\.x, 1\.0 - in\.uv\.y\);\s*let cookie = sampleTierLod\(image, cookieMipLod\);\s*isSpriteCookie = true;\s*spritePremulRgb = cookie\.rgb;\s*intensity = cookie\.a;/);
     // The bound's discard is the branch's only one: no range test, no falloff, no cone.
     expect(sprite.match(/\bdiscard\b/g)).toHaveLength(1);
     expect(sprite).not.toMatch(/\b(?:pow|distance|smoothstep|lightFacing)\b/);
-    expect(fs.match(/sampleTier\(/g)).toHaveLength(1);
+    expect(fs.match(/sampleTierLod\(/g)).toHaveLength(1);
     expect(fs.match(/cookieLayers\(/g)).toHaveLength(1);
   });
 
@@ -863,7 +862,7 @@ describe('light-accum.wgsl: the sprite light (round step 8)', () => {
     const flip = /var image = in;\s*image\.uv = [^;]*;/.exec(white!);
     expect(flip, "the prelude's flip").not.toBeNull();
     const sprite = squash(blockAfter(body('fs_main'), 'if (kind == SPRITE) {'));
-    expect(sprite).toContain(`${squash(flip![0])} let cookie = sampleTier(image);`);
+    expect(sprite).toContain(`${squash(flip![0])} let cookie = sampleTierLod(image, cookieMipLod);`);
   });
 
   it('fs_main: falloff, range discard and cone unreachable for a sprite light; the march reachable', () => {
@@ -890,7 +889,7 @@ describe('light-accum.wgsl: the sprite light (round step 8)', () => {
     const p = body('pointShadow');
     expect(p).toMatch(/let origin = toSdfTexel\(fromUV\);\s*let lightPos = toSdfTexel\(toUV\);/);
     expect(p).toMatch(/let dist = distance\(origin, lightPos\);\s*if \(dist < 1\.0\) \{\s*return 1\.0;\s*\}\s*let dir = \(lightPos - origin\) \/ dist;/);
-    expect(p).toMatch(/let angle = min\(1\.0 \/ u\.shadowHardness, sourceRadius \/ dist\);/);
+    expect(p).toMatch(/let angle = min\(1\.0 \/ max\(hardness, 1e-4\), sourceRadius \/ dist\);/);
     expect(p).toMatch(/let travel = min\(dist, exitDistance\(origin, dir, fsize\)\);\s*if \(travel < 1\.0\) \{\s*return 1\.0;\s*\}/);
   });
 
@@ -930,11 +929,11 @@ describe('light-accum.wgsl: the sprite light (round step 8)', () => {
       expect(doc!, `the JSDoc names ${kind.toLowerCase()} lights`).toMatch(new RegExp(`\\b${kind.toLowerCase()}\\b`, 'i'));
     }
 
-    // Verify premise (Step 9 / 5i): pointShadow is the sole function referencing shadowHardness.
+    // C5.3: fs_main picks the per-light hardness override or falls back to u.shadowHardness, passing it into pointShadow.
     const readers = [...lightShaderSource.matchAll(/\bfn\s+([A-Za-z0-9_]+)/g)]
       .map((m) => m[1])
       .filter((name) => /\bshadowHardness\b/.test(body(name)));
-    expect(readers).toEqual(['pointShadow']);
+    expect(readers).toEqual(['fs_main']);
   });
 
   it('fs_main point/spot attenuation guards pow() against falloff <= 0 and t <= 0 to prevent rim NaN (Step 9)', () => {

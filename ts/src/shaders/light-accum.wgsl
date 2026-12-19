@@ -78,6 +78,8 @@ struct LightUniform {
 // overflow bit 31, tier bits 16-18, layer bits 0-15. vs_main reads it for a
 // sprite light's cookie; LightAccumStage's layout makes it vertex-only.
 @group(0) @binding(6) var<storage, read> texLayerIndices: array<u32>;
+// C5.3: per-slot light extras: [sourceAngle, shadowHardness, cookieMipLod, 0].
+@group(0) @binding(7) var<storage, read> lightExtra: array<vec4f>;
 
 // Group 1: the engine's texture tiers, a sprite light's cookie (round step 8).
 // Declared exactly as primitives/prelude.wgsl declares them (bindings, names,
@@ -411,7 +413,7 @@ fn shadow(origin: vec2f, dir: vec2f, travel: f32, angle: f32, fadeReach: f32, st
 // source sourceRadius texels wide, half the size the name says. Tuned and
 // measured that way (2026-09-26); a factor of 2 here would widen every point,
 // spot and sprite penumbra.
-fn pointShadow(fromUV: vec2f, toUV: vec2f, sourceRadius: f32) -> f32 {
+fn pointShadow(fromUV: vec2f, toUV: vec2f, sourceRadius: f32, hardness: f32) -> f32 {
     let fsize = vec2f(textureDimensions(sdf));
     let origin = toSdfTexel(fromUV);
     let lightPos = toSdfTexel(toUV);
@@ -420,7 +422,7 @@ fn pointShadow(fromUV: vec2f, toUV: vec2f, sourceRadius: f32) -> f32 {
         return 1.0;
     }
     let dir = (lightPos - origin) / dist;
-    let angle = min(1.0 / u.shadowHardness, sourceRadius / dist);
+    let angle = min(1.0 / max(hardness, 1e-4), sourceRadius / dist);
     let travel = min(dist, exitDistance(origin, dir, fsize));
     if (travel < 1.0) {
         return 1.0;
@@ -456,14 +458,14 @@ fn exitDistance(origin: vec2f, dir: vec2f, size: vec2f) -> f32 {
 // docs/plans/assets/2026-09-30-step6/penumbra-ab-m2.json). Point, spot and
 // sprite lights keep u.shadowSteps: point and spot pixels are those of before
 // step 6.
-fn sunShadow(fromUV: vec2f, ray: vec3f) -> f32 {
+fn sunShadow(fromUV: vec2f, ray: vec3f, sourceAngle: f32) -> f32 {
     let fsize = vec2f(textureDimensions(sdf));
     let origin = toSdfTexel(fromUV);
     let travel = min(ray.z, exitDistance(origin, ray.xy, fsize));
     if (travel < 1.0) {
         return 1.0;
     }
-    return shadow(origin, ray.xy, travel, u.sourceFraction, ray.z, 4u * u.shadowSteps);
+    return shadow(origin, ray.xy, travel, sourceAngle, ray.z, 4u * u.shadowSteps);
 }
 
 // The light types that cast shadows in the lit backend. A sprite light casts
@@ -756,11 +758,20 @@ fn cookieLayers(in: VertexOutput) -> u32 {
     return layers;
 }
 
+struct LightAccumOut {
+    @location(0) color: vec4f,
+    @location(1) dir: vec4f,
+};
+
 @fragment
-fn fs_main(in: VertexOutput) -> @location(0) vec4f {
+fn fs_main(in: VertexOutput) -> LightAccumOut {
     let e = in.entityIdx;
     let p = e * 8u;
     let kind = lightType(e);
+    let extra = lightExtra[e];
+    let effSourceAngle = select(u.sourceFraction, extra.x, extra.x > 0.0);
+    let effHardness = select(u.shadowHardness, extra.y, extra.y > 0.0);
+    let cookieMipLod = max(extra.z, 0.0);
     var color = vec3f(primParams[p], primParams[p + 1u], primParams[p + 2u]);
     // The one read of shadowIntensity (slot 7), through the type gate.
     let shadowStrength = select(0.0, clamp(primParams[p + 7u], 0.0, 1.0), shadowedLightType(kind));
@@ -768,10 +779,16 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     var intensity = 1.0;
     var isSpriteCookie = false;
     var spritePremulRgb = vec3f(1.0);
+    var lightDir = vec3f(0.0, 0.0, 1.0);
+    var hasDir = false;
     if (kind == POINT || kind == SPOT || kind == SPRITE) {
         let m = transforms[e];
         let center = m[3].xy;
         let range = primParams[p + 3u];
+        let toLight = center - in.world;
+        let dToLight = length(toLight);
+        lightDir = select(vec3f(0.0, 0.0, 1.0), normalize(vec3f(toLight / max(dToLight, 1e-4), 0.55)), dToLight > 1e-4);
+        hasDir = true;
         if (kind == SPRITE) {
             let res = resolveTexEntry(in.texPacked);
             if (res.valid == 0u || res.physLayer >= cookieLayers(in)) {
@@ -779,7 +796,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
             }
             var image = in;
             image.uv = vec2f(in.uv.x, 1.0 - in.uv.y);
-            let cookie = sampleTier(image);
+            let cookie = sampleTierLod(image, cookieMipLod);
             isSpriteCookie = true;
             // Tier arrays store linear premultiplied (rgb * a, a) since C3.1.
             spritePremulRgb = cookie.rgb;
@@ -824,25 +841,37 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
             // buffer scale (invariant to sdfOversize padding).
             let bufSize = vec2f(u.bufWidth, u.bufHeight);
             let edgeUV = toScreenUV(u.viewProjection * vec4f(center + vec2f(range, 0.0), 0.0, 1.0));
-            let sourceRadius = max(1.0, distance(lightUV * bufSize, edgeUV * bufSize) * u.sourceFraction);
-            let shadowFactor = mix(1.0, pointShadow(in.screenUV, lightUV, sourceRadius), shadowStrength);
+            let sourceRadius = max(1.0, distance(lightUV * bufSize, edgeUV * bufSize) * effSourceAngle);
+            let shadowFactor = mix(1.0, pointShadow(in.screenUV, lightUV, sourceRadius, effHardness), shadowStrength);
             intensity *= shadowFactor;
             spritePremulRgb *= shadowFactor;
         }
-    } else if (kind == DIRECTIONAL && shadowStrength > 0.0) {
-        intensity *= mix(1.0, sunShadow(in.screenUV, in.sunRay), shadowStrength);
+    } else if (kind == DIRECTIONAL) {
+        let facing = lightFacing(transforms[e]);
+        lightDir = normalize(vec3f(-facing, 0.55));
+        hasDir = true;
+        if (shadowStrength > 0.0) {
+            intensity *= mix(1.0, sunShadow(in.screenUV, in.sunRay, effSourceAngle), shadowStrength);
+        }
     }
 
     let blend = (renderMeta[e * 2u + 1u] >> LIGHT_BLEND_SHIFT) & LIGHT_BLEND_MASK;
+    var out: LightAccumOut;
     if (blend == BLEND_MIX) {
         let w = clamp(intensity, 0.0, 1.0);
         let mc = select(color * w, color * spritePremulRgb, isSpriteCookie);
-        return vec4f(mc, w);
+        out.color = vec4f(mc, w);
+        let luma = dot(max(mc, vec3f(0.0)), vec3f(0.2126, 0.7152, 0.0722));
+        out.dir = select(vec4f(0.0), vec4f(lightDir * luma, luma), hasDir && luma > 0.0);
+        return out;
     }
     var c = select(color * intensity, color * spritePremulRgb, isSpriteCookie);
     if (blend == BLEND_SUB) {
         c = -c;
     }
     // Alpha 0: the over blend keeps dst whole and adds c, as {one, one} did.
-    return vec4f(c, 0.0);
+    out.color = vec4f(c, 0.0);
+    let luma = dot(max(c, vec3f(0.0)), vec3f(0.2126, 0.7152, 0.0722));
+    out.dir = select(vec4f(0.0), vec4f(lightDir * luma, luma), hasDir && blend != BLEND_SUB && luma > 0.0);
+    return out;
 }

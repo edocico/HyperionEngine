@@ -53,13 +53,15 @@ describe('primitive pieces', () => {
     for (const [name, text] of named) expect(text.trim().length, name).toBeGreaterThan(0);
   });
 
-  it('PRIMITIVE_LIBRARIES: types 0-5 in RenderPrimitiveType order, quad and gradient lit', () => {
+  it('PRIMITIVE_LIBRARIES: types 0-5 in RenderPrimitiveType order, all lit in C5.3', () => {
     expect(PRIMITIVE_LIBRARIES.map((l) => l.type)).toEqual([
       RenderPrimitiveType.Quad, RenderPrimitiveType.Line, RenderPrimitiveType.SDFGlyph,
       RenderPrimitiveType.BezierPath, RenderPrimitiveType.Gradient, RenderPrimitiveType.BoxShadow,
     ]);
     expect(PRIMITIVE_LIBRARIES.map((l) => l.prefix)).toEqual(['quad_', 'line_', 'msdf_', 'bezier_', 'gradient_', 'boxshadow_']);
-    expect(PRIMITIVE_LIBRARIES.filter((l) => l.lit).map((l) => l.name)).toEqual(['quad', 'gradient']);
+    expect(PRIMITIVE_LIBRARIES.filter((l) => l.lit).map((l) => l.name)).toEqual([
+      'quad', 'line', 'msdf-text', 'bezier', 'gradient', 'box-shadow',
+    ]);
   });
 });
 

@@ -17,19 +17,20 @@ const BACKEND_GI = 2;
  * `gi` (Radiance Cascades) is not implemented: it runs unlit, with one warning.
  */
 export function followLightingBackend(
-  apply: (lit: boolean) => void,
-  warn: (message: string) => void,
+  apply: (lit: boolean, gi?: boolean) => void,
+  _warn?: (message: string) => void,
 ): (backend: number) => void {
   let last = 0;
-  let warnedGi = false;
   return (backend) => {
     if (backend === last) return;
     last = backend;
-    if (backend === BACKEND_GI && !warnedGi) {
-      warnedGi = true;
-      warn('[Hyperion] Lighting backend "gi" is not implemented yet: the scene renders unlit.');
+    if (backend === BACKEND_GI) {
+      apply(true, true);
+    } else if (backend === BACKEND_LIT) {
+      apply(true, false);
+    } else {
+      apply(false, false);
     }
-    apply(backend === BACKEND_LIT);
   };
 }
 

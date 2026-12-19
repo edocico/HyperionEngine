@@ -889,7 +889,7 @@ export class ForwardPass implements RenderPass {
       this.lightingData[0] = this.lit ? 1 : 0;
       this.lightingData[1] = lo;
       this.lightingData[2] = hi;
-      this.lightingData[3] = 0;
+      this.lightingData[3] = frame.lightGroups?.groups?.length ?? 0;
       device.queue.writeBuffer(this.lightingBuffer, 0, this.lightingData);
     }
   }

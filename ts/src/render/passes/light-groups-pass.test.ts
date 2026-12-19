@@ -158,7 +158,8 @@ describe('LightGroupsPass', () => {
     const { frame, textures, pool, label, passes } = setUp();
     const events = frame(groups([[1, 0], [2, 0], [4, -1]], [3]));
     const buffer = textures.find((t) => t.desc.label === 'light-buffer')!;
-    expect((buffer.desc.size as GPUExtent3DDict).depthOrArrayLayers).toBe(3);
+    // C5.3: 2D-array carries color layers [0..count-1] and direction layers [count..2*count-1].
+    expect((buffer.desc.size as GPUExtent3DDict).depthOrArrayLayers).toBe(6);
     expect(buffer.desc.textureBindingViewDimension).toBe('2d-array');
     for (const e of passes(events).filter((p) => label(p.target).startsWith('light-buffer'))) {
       expect(e.target.d).toMatchObject({ dimension: '2d', arrayLayerCount: 1 });

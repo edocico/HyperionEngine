@@ -58,7 +58,7 @@ function shaderLabel(entries: ReadonlyArray<{ name: string }>): string {
 }
 
 function sameMode(a: GraphMode, b: GraphMode): boolean {
-  return a.outlines === b.outlines && a.bloom === b.bloom && a.lighting === b.lighting;
+  return a.outlines === b.outlines && a.bloom === b.bloom && a.lighting === b.lighting && Boolean(a.gi) === Boolean(b.gi);
 }
 
 const BASE: GraphMode = { outlines: false, bloom: false, lighting: false };
@@ -161,15 +161,18 @@ export class GraphRequests<O, B> {
     this.disable('bloom', 'Disabling bloom');
   }
 
-  /** Switch the light chain (backend 'lit') on or off, keeping the composite and its options. */
-  setLighting(enabled: boolean): void {
+  /** Switch the light chain (backend 'lit' or 'gi') on or off, keeping the composite and its options. */
+  setLighting(enabled: boolean, gi = false): void {
     if (!enabled) {
       this.disable('lighting', DISABLING.lighting);
       return;
     }
     this.offIntents.delete('lighting');
-    if (this.wanted.mode.lighting) return;
-    void this.requestGraph({ ...this.wanted, mode: { ...this.wanted.mode, lighting: true } }, 'Lighting');
+    if (this.wanted.mode.lighting && Boolean(this.wanted.mode.gi) === gi) return;
+    void this.requestGraph(
+      { ...this.wanted, mode: { ...this.wanted.mode, lighting: true, gi } },
+      gi ? 'GI Lighting' : 'Lighting',
+    );
   }
 
   /**
@@ -464,6 +467,7 @@ export class GraphRequests<O, B> {
    */
   private without(feature: Feature, from: GraphRequest<O, B> = this.wanted): GraphRequest<O, B> {
     const mode = { ...from.mode, [feature]: false };
+    if (feature === 'lighting') mode.gi = false;
     const next: GraphRequest<O, B> = { ...from, mode };
     if (feature === 'outlines') delete next.outlineOptions;
     if (feature === 'bloom') delete next.bloomConfig;

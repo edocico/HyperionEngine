@@ -349,8 +349,8 @@ describe('GraphRequests — lighting', () => {
   it('setLighting(true) requests a lit graph and reports it at once', () => {
     const { graph, host } = setup();
     graph.setLighting(true);
-    expect(host.request).toHaveBeenLastCalledWith(LIT);
-    expect(graph.requested.mode).toEqual(LIT);
+    expect(host.request).toHaveBeenLastCalledWith({ ...LIT, gi: false });
+    expect(graph.requested.mode).toEqual({ ...LIT, gi: false });
   });
 
   it('asking for the state already requested is a no-op', async () => {
@@ -365,19 +365,19 @@ describe('GraphRequests — lighting', () => {
   it('switching the composite keeps lighting on', async () => {
     const { graph, host, requests } = await lit();
     graph.enableBloom('soft');
-    expect(host.request).toHaveBeenLastCalledWith({ ...BLOOM, lighting: true });
+    expect(host.request).toHaveBeenLastCalledWith({ ...BLOOM, lighting: true, gi: false });
     requests[1].settle('swapped');
     await tick();
     graph.enableOutlines('red');
-    expect(host.request).toHaveBeenLastCalledWith({ ...BOTH, lighting: true });
+    expect(host.request).toHaveBeenLastCalledWith({ ...BOTH, lighting: true, gi: false });
     requests[2].settle('swapped');
     await tick();
     graph.disableOutlines();
-    expect(host.request).toHaveBeenLastCalledWith({ ...BLOOM, lighting: true });
+    expect(host.request).toHaveBeenLastCalledWith({ ...BLOOM, lighting: true, gi: false });
     requests[3].settle('swapped');
     await tick();
     graph.disableBloom();
-    expect(host.request).toHaveBeenLastCalledWith(LIT);
+    expect(host.request).toHaveBeenLastCalledWith({ ...LIT, gi: false });
   });
 
   it('switching lighting keeps the composite and its options', async () => {
@@ -387,13 +387,13 @@ describe('GraphRequests — lighting', () => {
     await tick();
 
     graph.setLighting(true);
-    expect(host.request).toHaveBeenLastCalledWith({ ...OUTLINES, lighting: true });
+    expect(host.request).toHaveBeenLastCalledWith({ ...OUTLINES, lighting: true, gi: false });
     expect(graph.requested.outlineOptions).toBe('red');
     requests[1].settle('swapped');
     await tick();
 
     graph.setLighting(false);
-    expect(host.request).toHaveBeenLastCalledWith(OUTLINES);
+    expect(host.request).toHaveBeenLastCalledWith({ ...OUTLINES, gi: false });
     expect(graph.requested.outlineOptions).toBe('red');
   });
 
@@ -411,11 +411,11 @@ describe('GraphRequests — lighting', () => {
     graph.setLighting(false); // pending: unlit
     graph.enableBloom(); // supersedes it, still unlit
     graph.setLighting(false); // no-op on `requested`
-    expect(graph.requested.mode).toEqual(BLOOM);
+    expect(graph.requested.mode).toEqual({ ...BLOOM, gi: false });
     requests[2].settle('rejected', ['broken bloom shader']);
     await tick();
-    expect(host.request).toHaveBeenLastCalledWith(BASE);
-    expect(graph.requested.mode).toEqual(BASE);
+    expect(host.request).toHaveBeenLastCalledWith({ ...BASE, gi: false });
+    expect(graph.requested.mode).toEqual({ ...BASE, gi: false });
   });
 });
 
@@ -436,8 +436,8 @@ describe('GraphRequests — a switch-off survives the rejection of a later reque
     requests[2].settle('rejected', ['broken bloom shader']);
     await tick();
 
-    expect(host.request).toHaveBeenLastCalledWith(BASE);
-    expect(graph.requested.mode).toEqual(BASE);
+    expect(host.request).toHaveBeenLastCalledWith({ ...BASE, gi: false });
+    expect(graph.requested.mode).toEqual({ ...BASE, gi: false });
   });
 
   it('a switch-off the GPU itself rejects is not retried as is: it would fail again', async () => {

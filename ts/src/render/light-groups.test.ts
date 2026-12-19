@@ -205,20 +205,18 @@ describe('deriveLightGroups', () => {
     expect(g.groups).toEqual([{ layers: 0b01, sdfSet: 0 }, { layers: 0b10, sdfSet: -1 }]);
   });
 
-  it('a receiver whose primitive never samples the light buffer occupies no layer', () => {
-    // Review 2026-09-26: a line on layer 1 with receivesLight split a group off
-    // for pixels that never read the light buffer (only quad and gradient do).
+  it('a receiver on any C5.3 lit-capable primitive occupies a layer', () => {
     const LINE = 1, GRADIENT = 4;
     const g = deriveLightGroups(scene([light(0xffff), light(0b10), drawable(RECV, 0b01), drawable(RECV | LINE, 0b110)]));
-    expect(g.groups).toEqual([{ layers: 0b01, sdfSet: -1 }]);
-    expect(g.multiBitReceiver).toBe(false);
+    expect(g.groups).toEqual([{ layers: 0b01, sdfSet: -1 }, { layers: 0b10, sdfSet: -1 }]);
+    expect(g.multiBitReceiver).toBe(true);
     const lit = deriveLightGroups(scene([light(0xffff), light(0b10), drawable(RECV, 0b01), drawable(RECV | GRADIENT, 0b10)]));
     expect(lit.groups).toHaveLength(2);
   });
 
-  it('LIT_PRIMITIVE_TYPES come from PRIMITIVE_LIBRARIES: quad and gradient', () => {
+  it('LIT_PRIMITIVE_TYPES come from PRIMITIVE_LIBRARIES: all 6 core primitives are lit in C5.3', () => {
     expect([...LIT_PRIMITIVE_TYPES]).toEqual(PRIMITIVE_LIBRARIES.filter((l) => l.lit).map((l) => l.type));
-    expect([...LIT_PRIMITIVE_TYPES]).toEqual([0, 4]);
+    expect([...LIT_PRIMITIVE_TYPES]).toEqual([0, 1, 2, 3, 4, 5]);
   });
 
   it('LIT_PRIMITIVE_TYPES are exactly the types whose composed fs_main reaches the light buffer', () => {
@@ -257,13 +255,13 @@ describe('deriveLightGroups', () => {
     expect(registry).not.toMatch(/this\.primitiveSources\s*=(?!=)/);
   });
 
-  it('classifies the primitive type as LightAccumStage does: Light2D (6) and past are dropped from cull.wgsl and grouped as lights', () => {
+  it('classifies primitive types exactly: only LIGHT2D (6) is grouped as a light; 7..11 are drawable vector primitives', () => {
     const cull = readFileSync(new URL('../shaders/cull.wgsl', import.meta.url), 'utf8');
     expect(cull).toMatch(/rawPrimType >= DRAWABLE_PRIM_TYPES/);
-    const PAST_LAST = LIGHT2D + 1;
-    const g = deriveLightGroups(scene([light(0xffff), drawable(RECV, 0b01), drawable(RECV, 0b10), drawable(PAST_LAST | CAST, 0b10)]));
-    expect(g.lightMasks).toContain(0b10);
-    expect(g.occluderMasks).toEqual([]);
+    const ROUNDED_RECT = LIGHT2D + 1;
+    const g = deriveLightGroups(scene([light(0xffff, 1), drawable(RECV, 0b01), drawable(RECV, 0b10), drawable(ROUNDED_RECT | CAST, 0b10)]));
+    expect(g.lightMasks).toEqual([0xffff]);
+    expect(g.occluderMasks).toEqual([0b10]);
     expect(g.groups).toHaveLength(2);
   });
 
@@ -774,12 +772,10 @@ describe('deriveLightGroups: the light list (round step 7)', () => {
     }
   });
 
-  it('lists what the cull draws as a light: a mask-0 light, a sprite light, a type past Light2D; the unclaimed blend 3 sorts with add', () => {
-    // vs_main drops a mask-0 light in every group and a sprite light without
-    // a texture, and cull.wgsl clamps a type past Light2D to Light2D.
-    const PAST_LAST = LIGHT2D + 1;
-    expect(drawn(scene([light(0, 0, { id: 1 }), light(0xffff, 0, { id: 2, type: SPRITE }), drawable(PAST_LAST, 0xffff, { id: 3 }), drawable(RECV, 0, { id: 4 })])))
-      .toEqual([1, 2, 3]);
+  it('lists only LIGHT2D lights (mask-0 light, sprite light); vector primitives (7+) are not lights; unclaimed blend 3 sorts with add', () => {
+    const ROUNDED_RECT = LIGHT2D + 1;
+    expect(drawn(scene([light(0, 0, { id: 1 }), light(0xffff, 0, { id: 2, type: SPRITE }), drawable(ROUNDED_RECT, 0xffff, { id: 3 }), drawable(RECV, 0, { id: 4 })])))
+      .toEqual([1, 2]);
     // Rust stores a 3 (masked, never rejected): light-accum.wgsl draws it like add, so it sorts with add.
     expect(drawn(scene([light(0xffff, 0, { id: 1, blend: MIX }), light(0xffff, 0, { id: 2, blend: 3 })]))).toEqual([2, 1]);
   });
@@ -1117,6 +1113,33 @@ describe('deriveLightGroups — SDF oversize and occluderOrder', () => {
 
       expect(Array.from(res.lightOrder)).toEqual(ref);
       expect(Array.from(res.lightIds)).toEqual(ref.map((s) => entityIds[s]));
+    }
+  });
+
+  it('honors separate receiverLayers/occluderLayers overrides via entityRenderState (C5.3)', () => {
+    const ers = {
+      getEntry: (id: number) => (id === 10 ? { receiverLayers: 0b0010, occluderLayers: 0b0100 } : undefined),
+    };
+    const g = deriveLightGroups({
+      ...scene([
+        light(0b0010, 1, { id: 1 }),
+        light(0b0100, 1, { id: 2 }),
+        drawable(CAST | RECV, 0b0001, { id: 10 }),
+      ]),
+      entityRenderState: ers as never,
+    });
+    expect(g.groups).toEqual([{ layers: 0b0010, sdfSet: -1 }]);
+    expect(g.occluderMasks).toEqual([0b0100]);
+  });
+
+  it('caps derived SDF sets at maxSdfSets (C5.3)', () => {
+    const es: E[] = [];
+    for (let b = 0; b < 6; b++) es.push(drawable(CAST | RECV, 1 << b), light(1 << b, 1));
+    const g = deriveLightGroups({ ...scene(es), maxSdfSets: 2 });
+    expect(g.groups).toHaveLength(6);
+    expect(g.sdfSets).toHaveLength(2);
+    for (const grp of g.groups) {
+      expect(grp.sdfSet).toBeLessThan(2);
     }
   });
 });
