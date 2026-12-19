@@ -347,6 +347,8 @@
       "set-render-mode",
       "request-render",
       "gpu-pick",
+      "rebind-ecs-port",
+      "recover-device",
       "shutdown"
     ],
     "events": [
@@ -363,6 +365,7 @@
       "debug-probe-sort-result",
       "gpu-uncaptured-error",
       "device-lost",
+      "device-recovered",
       "gpu-pick-result",
       "error"
     ]

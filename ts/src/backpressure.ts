@@ -803,7 +803,7 @@ export class PrioritizedCommandQueue {
  * Call flush() once per frame to drain coalesced commands into the ring buffer.
  */
 export class BackpressuredProducer {
-  private readonly inner: RingBufferProducer;
+  private inner: RingBufferProducer;
   private readonly queue: PrioritizedCommandQueue;
   private readonly mode: BackpressureMode;
   private readonly onOverflow?: (count: number) => void;
@@ -844,6 +844,20 @@ export class BackpressuredProducer {
 
   get maxCriticalQueueSize(): number {
     return this.queue.maxCriticalQueueSize;
+  }
+
+  /** Current backing `RingBufferProducer`. */
+  get innerProducer(): RingBufferProducer {
+    return this.inner;
+  }
+
+  /**
+   * Rebind the underlying `RingBufferProducer` during transparent worker restart
+   * or Mode A -> B -> C degradation (C9.2), keeping existing EntityHandles valid.
+   */
+  rebindInner(next: RingBufferProducer): void {
+    this.inner = next;
+    this.deferring = false;
   }
 
   setRecordingTap(tap: ((type: number, entityId: number, payload: Uint8Array, flags?: number) => void) | null): void {

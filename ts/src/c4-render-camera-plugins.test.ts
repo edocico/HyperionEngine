@@ -42,6 +42,11 @@ function defaultConfig(overrides: Partial<ResolvedConfig> = {}): ResolvedConfig 
     physicsConfig: { unitsPerMeter: 1, gravity: { x: 0, y: -9.81 } },
     physics: false,
     headless: false,
+    workerRecovery: true,
+    maxWorkerRestarts: 1,
+    snapshotCheckpointIntervalTicks: 60,
+    deviceLostRecovery: true,
+    maxDeviceRecoveryAttempts: 3,
     ...overrides,
   };
 }

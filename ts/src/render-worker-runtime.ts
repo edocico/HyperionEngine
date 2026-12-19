@@ -618,6 +618,32 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
     }
   }
 
+  function bindEcsPort(port: MessagePort): void {
+    if (activeEcsPort && activeEcsPort !== port) {
+      try { activeEcsPort.onmessage = null; } catch {}
+    }
+    activeEcsPort = port;
+    port.onmessage = (e: MessageEvent) => {
+      if (shutDown) return;
+      if (e.data && 'renderState' in e.data && e.data.renderState) {
+        const rs = e.data.renderState as WorkerRenderState;
+        if (typeof rs.tickSeq === 'number') {
+          latestTickSeq = rs.tickSeq;
+        }
+        shadow.applyWorkerState(rs, rs.tickCount ?? 0);
+        const recyclable = collectRecyclableWorkerBuffers(rs);
+        if (recyclable.length > 0 && typeof port.postMessage === 'function') {
+          port.postMessage({ type: 'recycle', buffers: recyclable }, recyclable);
+        }
+        if (renderMode === 'on-demand' && loopStarted) {
+          scheduleNextFrame();
+        }
+      } else if (e.data && e.data.type === 'compact-shadow') {
+        shadow.compact(e.data.liveCount, e.data.aggressive === true);
+      }
+    };
+  }
+
   const handleLifecycleMessage = async (msg: RenderWorkerInMessage): Promise<void> => {
     switch (msg.type) {
       case 'prepare': {
@@ -781,26 +807,7 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
           const finalHeight = pendingResize?.height ?? height;
           updateOrtho(fallbackCamera, finalWidth, finalHeight);
 
-          activeEcsPort = msg.ecsPort;
-          msg.ecsPort.onmessage = (e: MessageEvent) => {
-            if (shutDown) return;
-            if (e.data && 'renderState' in e.data && e.data.renderState) {
-              const rs = e.data.renderState as WorkerRenderState;
-              if (typeof rs.tickSeq === 'number') {
-                latestTickSeq = rs.tickSeq;
-              }
-              shadow.applyWorkerState(rs, rs.tickCount ?? 0);
-              const recyclable = collectRecyclableWorkerBuffers(rs);
-              if (recyclable.length > 0 && typeof msg.ecsPort.postMessage === 'function') {
-                msg.ecsPort.postMessage({ type: 'recycle', buffers: recyclable }, recyclable);
-              }
-              if (renderMode === 'on-demand' && loopStarted) {
-                scheduleNextFrame();
-              }
-            } else if (e.data && e.data.type === 'compact-shadow') {
-              shadow.compact(e.data.liveCount, e.data.aggressive === true);
-            }
-          };
+          bindEcsPort(msg.ecsPort);
 
           if (!loopStarted) {
             loopStarted = true;
@@ -1280,6 +1287,23 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
           if (renderMode === 'continuous' && loopStarted && !paused && pendingRafId === null) {
             scheduleNextFrame();
           }
+          return Promise.resolve();
+        }
+        case 'rebind-ecs-port': {
+          shadow.reset();
+          latestTickSeq = -1;
+          bindEcsPort(msg.ecsPort);
+          return Promise.resolve();
+        }
+        case 'recover-device': {
+          deps.post({
+            type: 'device-recovered',
+            ok: false,
+            attempt: msg.attempt ?? 1,
+            texturesRestored: 0,
+            textureRemap: [],
+            error: 'Device recovery handler not initialized yet',
+          });
           return Promise.resolve();
         }
         case 'gpu-pick':

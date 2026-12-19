@@ -294,6 +294,28 @@ export interface HyperionConfig {
   onError?: (err: unknown) => void;
   /** Called if Worker 1 (ECS) or Worker 2 (Render) misses `maxMissedBeats` expected heartbeats. */
   onWorkerTimeout?: (workerId: 1 | 2) => void;
+  /** Enable automatic worker restart/degradation A -> B -> C on runtime faults (default `true`, C9.2). */
+  workerRecovery?: boolean;
+  /** Maximum in-mode worker restart attempts before degrading to the next mode (default `1`, C9.2). */
+  maxWorkerRestarts?: number;
+  /** Supervisor heartbeat check interval in ms (default `1000`, C9.2). */
+  supervisorCheckIntervalMs?: number;
+  /** Consecutive missed expected heartbeats before triggering recovery (default `3`, C9.2). */
+  supervisorMaxMissedBeats?: number;
+  /** Periodic automatic snapshot checkpoint interval in ticks (`0` disables, default `120`, C9.2). */
+  snapshotCheckpointIntervalTicks?: number;
+  /** Fired whenever a worker runtime fault is detected (C9.2). */
+  onWorkerError?: (event: import('./resilience').WorkerErrorEvent) => void;
+  /** Fired after a worker restart or mode degradation completes (C9.2). */
+  onWorkerRecovered?: (event: import('./resilience').WorkerRecoveredEvent) => void;
+  /** Enable automatic transparent `device.lost` recovery (default `true`, C9.3). */
+  deviceLostRecovery?: boolean;
+  /** Maximum GPU device recovery attempts (default `3`, C9.3). */
+  maxDeviceRecoveryAttempts?: number;
+  /** Linear backoff base delay in ms between GPU recovery attempts (default `150`, C9.3). */
+  deviceRecoveryDelayMs?: number;
+  /** Fired after `device.lost` recovery succeeds or exhausts attempts (C9.3). */
+  onDeviceRecovered?: (event: import('./resilience').DeviceRecoveredEvent) => void;
   /** WebGPU adapter power preference (`'low-power'` or `'high-performance'`). */
   powerPreference?: GPUPowerPreference;
   /** Dirty ratio threshold for scatter upload vs full upload. Default 0.3 */
@@ -376,6 +398,17 @@ export interface ResolvedConfig {
   onDeviceLost?: (reason: string) => void;
   onError?: (err: unknown) => void;
   onWorkerTimeout?: (workerId: 1 | 2) => void;
+  workerRecovery: boolean;
+  maxWorkerRestarts: number;
+  supervisorCheckIntervalMs?: number;
+  supervisorMaxMissedBeats?: number;
+  snapshotCheckpointIntervalTicks: number;
+  onWorkerError?: (event: import('./resilience').WorkerErrorEvent) => void;
+  onWorkerRecovered?: (event: import('./resilience').WorkerRecoveredEvent) => void;
+  deviceLostRecovery: boolean;
+  maxDeviceRecoveryAttempts: number;
+  deviceRecoveryDelayMs?: number;
+  onDeviceRecovered?: (event: import('./resilience').DeviceRecoveredEvent) => void;
   powerPreference?: GPUPowerPreference;
   scatterThreshold: number;
   maxInFlightTicks?: number;
@@ -563,6 +596,11 @@ export function validateConfig(config: HyperionConfig): ResolvedConfig {
       `Invalid workerTransport '${String(workerTransport)}': expected 'auto', 'sab', or 'transferable'`,
     );
   }
+  const workerRecovery = config.workerRecovery ?? true;
+  const maxWorkerRestarts = Math.max(0, Math.floor(config.maxWorkerRestarts ?? 1));
+  const snapshotCheckpointIntervalTicks = Math.max(0, Math.floor(config.snapshotCheckpointIntervalTicks ?? 120));
+  const deviceLostRecovery = config.deviceLostRecovery ?? true;
+  const maxDeviceRecoveryAttempts = Math.max(0, Math.floor(config.maxDeviceRecoveryAttempts ?? 3));
   return {
     canvas: config.canvas,
     maxEntities,
@@ -575,6 +613,17 @@ export function validateConfig(config: HyperionConfig): ResolvedConfig {
     onDeviceLost: config.onDeviceLost,
     onError: config.onError,
     onWorkerTimeout: config.onWorkerTimeout,
+    workerRecovery,
+    maxWorkerRestarts,
+    snapshotCheckpointIntervalTicks,
+    deviceLostRecovery,
+    maxDeviceRecoveryAttempts,
+    ...(config.supervisorCheckIntervalMs !== undefined ? { supervisorCheckIntervalMs: config.supervisorCheckIntervalMs } : {}),
+    ...(config.supervisorMaxMissedBeats !== undefined ? { supervisorMaxMissedBeats: config.supervisorMaxMissedBeats } : {}),
+    ...(config.onWorkerError ? { onWorkerError: config.onWorkerError } : {}),
+    ...(config.onWorkerRecovered ? { onWorkerRecovered: config.onWorkerRecovered } : {}),
+    ...(config.deviceRecoveryDelayMs !== undefined ? { deviceRecoveryDelayMs: config.deviceRecoveryDelayMs } : {}),
+    ...(config.onDeviceRecovered ? { onDeviceRecovered: config.onDeviceRecovered } : {}),
     powerPreference,
     scatterThreshold,
     maxInFlightTicks,

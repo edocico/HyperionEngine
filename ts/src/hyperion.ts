@@ -57,6 +57,15 @@ import { PickingSystem } from './picking-system';
 import type { GpuPickRequest } from './render/gpu-picker';
 import type { SelectionBounds } from './selection';
 import { AudioManager } from './audio-manager';
+import {
+  GpuStateJournal,
+  cloneCanvasForFallback,
+  reconstructWorldFromShadow,
+  replayGpuJournalToRenderer,
+  type WorkerErrorKind,
+  type WorkerErrorEvent,
+  type WorkerRecoveredEvent,
+} from './resilience';
 import { ProfilerOverlay } from './profiler';
 import type { ProfilerConfig } from './profiler';
 import { DEFAULT_PARTICLE_CONFIG } from './particle-types';
@@ -116,8 +125,8 @@ function classifyWebGpuError(err: unknown): WebGpuUnavailableError {
  */
 export class Hyperion implements Disposable {
   private readonly config: ResolvedConfig;
-  private readonly bridge: EngineBridge;
-  private readonly renderer: Renderer | null;
+  private bridge: EngineBridge;
+  private renderer: Renderer | null;
   private readonly camera: Camera;
   private readonly cameraApi: CameraAPI;
   private readonly loop: GameLoop;
@@ -172,6 +181,12 @@ export class Hyperion implements Disposable {
   private _maxSubSteps: number;
   private _interpolation: boolean;
   private _msaa: 1 | 4;
+  private readonly gpuJournal = new GpuStateJournal();
+  private lastCheckpointBytes: Uint8Array | null = null;
+  private checkpointInFlight = false;
+  private lastCheckpointTick = 0;
+  private workerRestartsUsed = 0;
+  private workerRecoveryQueue: Promise<void> = Promise.resolve();
 
   private constructor(
     config: ResolvedConfig,
@@ -469,6 +484,7 @@ export class Hyperion implements Disposable {
 
     const build: WasmBuild =
       config.physics === '2d' ? 'physics' : config.physics === 'lite' ? 'physics-lite' : 'core';
+    let engineRef: Hyperion | null = null;
     const bridgeOptions: BridgeOptions = {
       build,
       physicsConfig: config.physicsConfig,
@@ -487,6 +503,11 @@ export class Hyperion implements Disposable {
         interpolation: config.interpolation,
       },
       renderMode: config.renderMode,
+      ...(config.supervisorCheckIntervalMs !== undefined ? { supervisorCheckIntervalMs: config.supervisorCheckIntervalMs } : {}),
+      ...(config.supervisorMaxMissedBeats !== undefined ? { supervisorMaxMissedBeats: config.supervisorMaxMissedBeats } : {}),
+      onRuntimeFault: (fault) => {
+        engineRef?.enqueueWorkerFault(fault.workerId, fault.kind, fault.message);
+      },
     };
 
     let bridge: EngineBridge | null = null;
@@ -624,6 +645,7 @@ export class Hyperion implements Disposable {
     }
 
     const instance = new Hyperion(config, bridge, renderer);
+    engineRef = instance;
     instance.inputManager.attach(config.canvas, { autoFocus: false });
     if (config.plugins) {
       for (const plugin of config.plugins) {
@@ -2038,6 +2060,302 @@ export class Hyperion implements Disposable {
     return this.bridge.getStateHash?.() ?? Promise.resolve(null);
   }
 
+  /**
+   * Capture a binary WASM snapshot checkpoint for transparent worker restart/degradation (C9.2).
+   * Returns `false` if snapshotting is unavailable or fails.
+   */
+  async captureCheckpoint(): Promise<boolean> {
+    if (this.destroyed || this.checkpointInFlight || !this.bridge.snapshotCreate) {
+      return false;
+    }
+    this.checkpointInFlight = true;
+    try {
+      const snap = await this.bridge.snapshotCreate();
+      if (!snap || this.destroyed) return false;
+      this.lastCheckpointBytes = snap.wasmBytes.slice();
+      this.lastCheckpointTick = this.bridge.latestRenderState?.tickCount ?? this.lastCheckpointTick;
+      return true;
+    } catch {
+      return false;
+    } finally {
+      this.checkpointInFlight = false;
+    }
+  }
+
+  /**
+   * Trigger a simulated worker fault for resilience testing/verification (C9.2).
+   */
+  forceWorkerFault(workerId: 1 | 2, kind: WorkerErrorKind, message?: string): void {
+    this.checkDestroyed();
+    if (typeof this.bridge.forceFault === 'function') {
+      this.bridge.forceFault(workerId, kind, message);
+      return;
+    }
+    this.enqueueWorkerFault(workerId, kind, message ?? `Forced worker ${workerId} ${kind}`);
+  }
+
+  private enqueueWorkerFault(workerId: 1 | 2, kind: WorkerErrorKind, message: string): void {
+    if (this.destroyed) return;
+    this.workerRecoveryQueue = this.workerRecoveryQueue
+      .then(() => this.handleWorkerFault(workerId, kind, message))
+      .catch((err) => {
+        if (!this.destroyed) this.config.onError?.(err);
+      });
+  }
+
+  private async handleWorkerFault(
+    workerId: 1 | 2,
+    kind: WorkerErrorKind,
+    message: string,
+  ): Promise<void> {
+    if (this.destroyed) return;
+    const fromMode = this.bridge.mode;
+    const canRecover = this.config.workerRecovery && fromMode !== ExecutionMode.SingleThread;
+    const errEvent: WorkerErrorEvent = {
+      workerId,
+      kind,
+      message,
+      mode: fromMode,
+      willRecover: canRecover,
+    };
+    this.config.onWorkerError?.(errEvent);
+    this.eventBus.emit('worker:error', errEvent);
+    if (!canRecover) return;
+
+    const prevState = this.bridge.latestRenderState;
+    const checkpoint = this.lastCheckpointBytes ? this.lastCheckpointBytes.slice() : null;
+    const build: WasmBuild =
+      this.config.physics === '2d' ? 'physics' : this.config.physics === 'lite' ? 'physics-lite' : 'core';
+    const baseBridgeOpts: BridgeOptions = {
+      build,
+      physicsConfig: this.config.physicsConfig,
+      commandBufferSize: this.config.commandBufferSize,
+      backpressure: this.config.backpressure,
+      onOverflow: this.config.onOverflow,
+      onWorkerTimeout: this.config.onWorkerTimeout,
+      powerPreference: this.config.powerPreference,
+      scatterThreshold: this.config.scatterThreshold,
+      maxInFlightTicks: this.config.maxInFlightTicks,
+      maxEntities: this.config.maxEntities,
+      existingCommandBuffer: this.bridge.commandBuffer,
+      loopConfig: {
+        fixedTimestep: this._fixedTimestep,
+        maxSubSteps: this._maxSubSteps,
+        timeScale: this._timeScale,
+        interpolation: this._interpolation,
+      },
+      renderMode: this.config.renderMode,
+      ...(this.config.supervisorCheckIntervalMs !== undefined ? { supervisorCheckIntervalMs: this.config.supervisorCheckIntervalMs } : {}),
+      ...(this.config.supervisorMaxMissedBeats !== undefined ? { supervisorMaxMissedBeats: this.config.supervisorMaxMissedBeats } : {}),
+      onRuntimeFault: (fault) => {
+        this.enqueueWorkerFault(fault.workerId, fault.kind, fault.message);
+      },
+    };
+
+    const restoreIntoBridge = async (target: EngineBridge): Promise<'snapshot' | 'shadow' | 'empty'> => {
+      if (checkpoint && target.snapshotRestore) {
+        try {
+          const res = await target.snapshotRestore(checkpoint);
+          if (res.ok) {
+            this.ids.resyncLive(res.entityIds, 'handle');
+            this.entityCount = res.entityIds.length;
+            return 'snapshot';
+          }
+        } catch {
+          // Fall through to shadow reconstruction
+        }
+      }
+      if (prevState && prevState.entityCount > 0) {
+        reconstructWorldFromShadow(prevState, target.commandBuffer);
+        target.tick(0);
+        return 'shadow';
+      }
+      return 'empty';
+    };
+
+    // Case 1: Worker 1 fault in Mode A with restart budget -> keep Render Worker alive
+    if (
+      fromMode === ExecutionMode.FullIsolation
+      && workerId === 1
+      && this.workerRestartsUsed < this.config.maxWorkerRestarts
+      && typeof this.bridge.restartEcsWorker === 'function'
+    ) {
+      this.workerRestartsUsed++;
+      try {
+        await this.bridge.restartEcsWorker();
+        if (this.destroyed) return;
+        const restoredFrom = await restoreIntoBridge(this.bridge);
+        const recEvent: WorkerRecoveredEvent = {
+          workerId,
+          strategy: 'restart',
+          fromMode,
+          toMode: ExecutionMode.FullIsolation,
+          restoredFrom,
+          attempt: this.workerRestartsUsed,
+        };
+        this.config.onWorkerRecovered?.(recEvent);
+        this.eventBus.emit('worker:recovered', recEvent);
+        return;
+      } catch {
+        // Fall through to degrade A -> B
+      }
+    }
+
+    // Case 2: Worker 1 fault in Mode B with restart budget -> restart Mode B bridge
+    if (
+      fromMode === ExecutionMode.PartialIsolation
+      && workerId === 1
+      && this.workerRestartsUsed < this.config.maxWorkerRestarts
+    ) {
+      this.workerRestartsUsed++;
+      const oldBridge = this.bridge;
+      oldBridge.destroy();
+      try {
+        const nextBridge = createWorkerBridge({
+          ...baseBridgeOpts,
+          ...(oldBridge.transport === 'transferable' ? { workerTransport: 'transferable' as const } : {}),
+        });
+        await nextBridge.ready();
+        if (this.destroyed) {
+          nextBridge.destroy();
+          return;
+        }
+        this.bridge = nextBridge;
+        this.lightingApi._rebindBridge(nextBridge);
+        this.physicsApi._initPort({
+          hasPhysics: Boolean(nextBridge.wasmFeatures?.physics2d),
+          build,
+          query: nextBridge.wasmFeatures?.physics2d && nextBridge.physicsQuery
+            ? (q) => nextBridge.physicsQuery!(q)
+            : undefined,
+        });
+        const restoredFrom = await restoreIntoBridge(nextBridge);
+        const recEvent: WorkerRecoveredEvent = {
+          workerId,
+          strategy: 'restart',
+          fromMode,
+          toMode: ExecutionMode.PartialIsolation,
+          restoredFrom,
+          attempt: this.workerRestartsUsed,
+        };
+        this.config.onWorkerRecovered?.(recEvent);
+        this.eventBus.emit('worker:recovered', recEvent);
+        return;
+      } catch {
+        // Fall through to degrade B -> C
+      }
+    }
+
+    // Case 3: Degradation (A -> B, or B -> C, or A -> C if B fails)
+    const oldBridge = this.bridge;
+    oldBridge.destroy();
+
+    if (fromMode === ExecutionMode.FullIsolation) {
+      // Canvas was transferred irreversibly to Render Worker -> replace DOM canvas clone
+      const oldCanvas = this.config.canvas;
+      const nextCanvas = cloneCanvasForFallback(oldCanvas);
+      if (nextCanvas !== oldCanvas) {
+        this.config.canvas = nextCanvas;
+        this.inputManager.detach();
+        this.inputManager.attach(nextCanvas, { autoFocus: false });
+        if (this.resizeObserver) {
+          try { this.resizeObserver.unobserve(oldCanvas); } catch {}
+          try { this.resizeObserver.observe(nextCanvas); } catch {}
+        }
+      }
+      if (!this.config.headless && !this.renderer) {
+        try {
+          const nextRenderer = await createRenderer(
+            this.config.canvas,
+            (reason) => { this.config.onDeviceLost?.(reason); },
+            this.config.scatterThreshold,
+            undefined,
+            this.config.maxEntities,
+            this.config.powerPreference,
+            this.config.alphaMode,
+            this.config.clearColor,
+            this._msaa,
+          );
+          if (this.destroyed) {
+            nextRenderer.destroy();
+            return;
+          }
+          nextRenderer.setEntityRenderState?.(this.entityRenderState);
+          await replayGpuJournalToRenderer(
+            this.gpuJournal,
+            nextRenderer,
+            this.selection ? Array.from(this.selection.selectedIds) : undefined,
+          );
+          this.renderer = nextRenderer;
+        } catch (err) {
+          this.config.onError?.(err);
+        }
+      }
+      // Try degrading A -> B first
+      try {
+        const nextB = createWorkerBridge(baseBridgeOpts);
+        await nextB.ready();
+        if (this.destroyed) {
+          nextB.destroy();
+          return;
+        }
+        this.bridge = nextB;
+        this.workerRestartsUsed = 0;
+        this.lightingApi._rebindBridge(nextB);
+        this.physicsApi._initPort({
+          hasPhysics: Boolean(nextB.wasmFeatures?.physics2d),
+          build,
+          query: nextB.wasmFeatures?.physics2d && nextB.physicsQuery ? (q) => nextB.physicsQuery!(q) : undefined,
+        });
+        const restoredFrom = await restoreIntoBridge(nextB);
+        this.config.onModeChange?.(fromMode, nextB.mode, message);
+        this.eventBus.emit('mode:changed', { from: fromMode, to: nextB.mode, reason: message });
+        const recEvent: WorkerRecoveredEvent = {
+          workerId,
+          strategy: 'degrade',
+          fromMode,
+          toMode: nextB.mode,
+          restoredFrom,
+          attempt: 1,
+        };
+        this.config.onWorkerRecovered?.(recEvent);
+        this.eventBus.emit('worker:recovered', recEvent);
+        return;
+      } catch {
+        // Fall through to C
+      }
+    }
+
+    // Final degradation target: Mode C (direct single-thread)
+    const nextC = await createDirectBridge(undefined, baseBridgeOpts);
+    await nextC.ready();
+    if (this.destroyed) {
+      nextC.destroy();
+      return;
+    }
+    this.bridge = nextC;
+    this.workerRestartsUsed = 0;
+    this.lightingApi._rebindBridge(nextC);
+    this.physicsApi._initPort({
+      hasPhysics: Boolean(nextC.wasmFeatures?.physics2d),
+      build,
+      query: nextC.wasmFeatures?.physics2d && nextC.physicsQuery ? (q) => nextC.physicsQuery!(q) : undefined,
+    });
+    const restoredFrom = await restoreIntoBridge(nextC);
+    this.config.onModeChange?.(fromMode, nextC.mode, message);
+    this.eventBus.emit('mode:changed', { from: fromMode, to: nextC.mode, reason: message });
+    const recEvent: WorkerRecoveredEvent = {
+      workerId,
+      strategy: 'degrade',
+      fromMode,
+      toMode: nextC.mode,
+      restoredFrom,
+      attempt: 1,
+    };
+    this.config.onWorkerRecovered?.(recEvent);
+    this.eventBus.emit('worker:recovered', recEvent);
+  }
+
   /** Pause the game loop (stops scheduling frames and skips ticks until resumed). */
   pause(): void {
     this.loop.pause();
@@ -2503,6 +2821,20 @@ export class Hyperion implements Disposable {
         );
       }
       this.audioManager._updateSpatial(dt);
+    }
+
+    // Periodic non-blocking snapshot checkpoint for Mode A/B worker recovery (C9.2)
+    if (
+      state
+      && this.config.workerRecovery
+      && this.config.snapshotCheckpointIntervalTicks > 0
+      && this.bridge.mode !== ExecutionMode.SingleThread
+      && this.entityCount > 0
+      && !this.checkpointInFlight
+      && state.tickCount - this.lastCheckpointTick >= this.config.snapshotCheckpointIntervalTicks
+    ) {
+      this.lastCheckpointTick = state.tickCount;
+      void this.captureCheckpoint();
     }
   }
 
