@@ -6,6 +6,11 @@ export interface HyperionEventMap {
   'resize': { readonly width: number; readonly height: number };
   'plugin:installed': { readonly name: string };
   'plugin:uninstalled': { readonly name: string };
+  'selection:changed': {
+    readonly added: readonly number[];
+    readonly removed: readonly number[];
+    readonly selected: readonly number[];
+  };
   [event: string]: unknown;
 }
 

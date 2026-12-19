@@ -4,9 +4,14 @@ import type { GameLoop, HookFn, HookPhase } from './game-loop';
 import type { EventBus, HyperionEventMap } from './event-bus';
 import type { Hyperion } from './hyperion';
 import type {
+  ActivePointer,
   ClickCallback,
+  DragCallback,
+  GestureCallback,
   InputManager,
   KeyCallback,
+  ModifierState,
+  PointerButtonCallback,
   PointerMoveCallback,
   ScrollCallback,
   Unsubscribe,
@@ -35,15 +40,31 @@ export interface PluginEventAPI<TMap extends Record<string, unknown> = HyperionE
 
 export interface PluginInputAPI {
   isKeyDown(code: string): boolean;
+  isKeyJustPressed(code: string): boolean;
+  isKeyJustReleased(code: string): boolean;
   isMouseButtonDown(button: number): boolean;
+  isMouseButtonJustPressed(button: number): boolean;
+  isMouseButtonJustReleased(button: number): boolean;
+  readonly modifiers: ModifierState;
   readonly pointerX: number;
   readonly pointerY: number;
+  readonly pointerDeltaX: number;
+  readonly pointerDeltaY: number;
   readonly scrollDeltaX: number;
   readonly scrollDeltaY: number;
+  readonly activePointers: ReadonlyMap<number, ActivePointer>;
   onKey(code: string, fn: KeyCallback): Unsubscribe;
+  onKeyUp(code: string, fn: KeyCallback): Unsubscribe;
   onClick(fn: ClickCallback): Unsubscribe;
+  onDoubleClick(fn: ClickCallback): Unsubscribe;
+  onPointerDown(fn: PointerButtonCallback): Unsubscribe;
+  onPointerUp(fn: PointerButtonCallback): Unsubscribe;
   onPointerMove(fn: PointerMoveCallback): Unsubscribe;
   onScroll(fn: ScrollCallback): Unsubscribe;
+  onDragStart(fn: DragCallback): Unsubscribe;
+  onDragMove(fn: DragCallback): Unsubscribe;
+  onDragEnd(fn: DragCallback): Unsubscribe;
+  onGesture(fn: GestureCallback): Unsubscribe;
 }
 
 export interface WorkerRenderingBridge {
@@ -288,15 +309,31 @@ export class PluginContext {
     };
     return {
       isKeyDown: (code) => inputManager.isKeyDown(code),
+      isKeyJustPressed: (code) => inputManager.isKeyJustPressed(code),
+      isKeyJustReleased: (code) => inputManager.isKeyJustReleased(code),
       isMouseButtonDown: (button) => inputManager.isPointerDown(button),
+      isMouseButtonJustPressed: (button) => inputManager.isPointerJustPressed(button),
+      isMouseButtonJustReleased: (button) => inputManager.isPointerJustReleased(button),
+      get modifiers() { return inputManager.modifiers; },
       get pointerX() { return inputManager.pointerX; },
       get pointerY() { return inputManager.pointerY; },
+      get pointerDeltaX() { return inputManager.pointerDeltaX; },
+      get pointerDeltaY() { return inputManager.pointerDeltaY; },
       get scrollDeltaX() { return inputManager.scrollDeltaX; },
       get scrollDeltaY() { return inputManager.scrollDeltaY; },
+      get activePointers() { return inputManager.activePointers; },
       onKey: (code, fn) => track(inputManager.onKey(code, fn)),
+      onKeyUp: (code, fn) => track(inputManager.onKeyUp(code, fn)),
       onClick: (fn) => track(inputManager.onClick(fn)),
+      onDoubleClick: (fn) => track(inputManager.onDoubleClick(fn)),
+      onPointerDown: (fn) => track(inputManager.onPointerDown(fn)),
+      onPointerUp: (fn) => track(inputManager.onPointerUp(fn)),
       onPointerMove: (fn) => track(inputManager.onPointerMove(fn)),
       onScroll: (fn) => track(inputManager.onScroll(fn)),
+      onDragStart: (fn) => track(inputManager.onDragStart(fn)),
+      onDragMove: (fn) => track(inputManager.onDragMove(fn)),
+      onDragEnd: (fn) => track(inputManager.onDragEnd(fn)),
+      onGesture: (fn) => track(inputManager.onGesture(fn)),
     };
   }
 

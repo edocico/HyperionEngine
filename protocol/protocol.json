@@ -346,6 +346,7 @@
       "set-paused",
       "set-render-mode",
       "request-render",
+      "gpu-pick",
       "shutdown"
     ],
     "events": [
@@ -362,6 +363,7 @@
       "debug-probe-sort-result",
       "gpu-uncaptured-error",
       "device-lost",
+      "gpu-pick-result",
       "error"
     ]
   }

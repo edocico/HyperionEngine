@@ -50,7 +50,9 @@ import type { MaterialDescriptor } from './render/material-registry';
 import type { HookPhase, HookFn } from './game-loop';
 import { InputManager } from './input-manager';
 import { ImmediateState } from './immediate-state';
-import { hitTestRay } from './hit-tester';
+import { PickingSystem } from './picking-system';
+import type { GpuPickRequest } from './render/gpu-picker';
+import type { SelectionBounds } from './selection';
 import { AudioManager } from './audio-manager';
 import { ProfilerOverlay } from './profiler';
 import type { ProfilerConfig } from './profiler';
@@ -129,7 +131,9 @@ export class Hyperion implements Disposable {
   private readonly lightingApi: LightingAPI;
   private readonly prefabRegistry: PrefabRegistry;
   private readonly remoteSelection: SelectionManager | null;
+  private readonly pickingSystem: PickingSystem;
   private readonly textManager: TextManager;
+  private readonly unsubSelectionChange: (() => void) | null = null;
 
   /** External entity ids, reused under quarantine (not readonly: tests shrink it). */
   private ids: EntityIdAllocator;
@@ -275,6 +279,12 @@ export class Hyperion implements Disposable {
         })
       : null;
     this.prefabRegistry = new PrefabRegistry(this);
+    const activeSelection = this.renderer?.selectionManager ?? this.remoteSelection;
+    if (activeSelection) {
+      this.unsubSelectionChange = activeSelection.onChange((ev) => {
+        this.eventBus.emit('selection:changed', ev);
+      });
+    }
     this.textManager = new TextManager({
       ...(renderer ? { textureManager: renderer.textureManager } : {}),
       createDynamicTexture: (w: number, h: number, cs: 'linear' | 'srgb') => {
@@ -328,6 +338,46 @@ export class Hyperion implements Disposable {
       maxDeltaTime: config.maxDeltaTime,
       renderMode: config.renderMode,
     });
+    this.pickingSystem = new PickingSystem({
+      camera: this.camera,
+      input: this.inputManager,
+      immediateState: this.immediateState,
+      entityRenderState: this.entityRenderState,
+      textManager: this.textManager,
+      getLatestState: () => this.bridge.latestRenderState,
+      getCssSize: () => {
+        const [vw, vh] = this.viewportSize;
+        const canvas = this.config.canvas;
+        const hasCssSize = Boolean(canvas && canvas.clientWidth > 0 && canvas.clientHeight > 0);
+        return [hasCssSize ? canvas.clientWidth : vw, hasCssSize ? canvas.clientHeight : vh];
+      },
+      getParentId: (entityId) => this.parentOf.get(entityId),
+      gpuPick: (cssX, cssY, opts) => {
+        if (!this.renderer?.gpuPickRect && !this.bridge.gpuPickRect) {
+          return Promise.resolve(this.pickingSystem.hitTest(cssX, cssY));
+        }
+        const req = this.cssRectToGpuPick(cssX, cssY, cssX + 1, cssY + 1, opts?.alphaThreshold, true);
+        if (!req) return Promise.resolve(null);
+        return this.dispatchGpuPickRect(req).then((ids) => (ids.length > 0 ? ids[0] : null));
+      },
+      gpuPickRect: (x0, y0, x1, y1, opts) => {
+        if (!this.renderer?.gpuPickRect && !this.bridge.gpuPickRect) {
+          return Promise.resolve(this.pickingSystem.queryScreenRect(x0, y0, x1, y1));
+        }
+        const req = this.cssRectToGpuPick(x0, y0, x1, y1, opts?.alphaThreshold, false);
+        if (!req) return Promise.resolve([]);
+        return this.dispatchGpuPickRect(req);
+      },
+    });
+    // Poll gamepads and update ActionMap input buffering BEFORE user preTick hooks.
+    this.loop.addHook('preTick', () => {
+      this.inputManager.pollFrame();
+    }, Number.NEGATIVE_INFINITY);
+    // Reset per-frame input edge triggers, deltas, scroll, and gesture state AFTER
+    // all user preTick, postTick, and frameEnd hooks have observed them.
+    this.loop.addHook('frameEnd', () => {
+      this.inputManager.resetFrame();
+    }, Number.POSITIVE_INFINITY);
     if (config.autoResize && config.canvas && typeof ResizeObserver !== 'undefined') {
       try {
         const ro = new ResizeObserver((entries) => {
@@ -775,48 +825,68 @@ export class Hyperion implements Disposable {
   }
 
   /**
-   * Picking API for hit-testing CSS pixel coordinates (matching `InputManager`
-   * pointer events) against entity bounding spheres.
-   * Uses Camera.screenToRay() and CPU-side ray-sphere intersection.
+   * Picking & Interaction 2.0 API (C7.3): `hitTest`, `hitTestAll`, `queryRect`,
+   * `queryScreenRect`, `queryCircle`, `pickable`/`interactive`/`hitLayer`,
+   * scene-graph pointer bubbling, and `gpuPick`/`gpuPickRect`.
    */
-  get picking(): { hitTest: (cssX: number, cssY: number) => number | null } {
-    return {
-      hitTest: (cssX: number, cssY: number): number | null => {
-        this.checkDestroyed();
-        const state = this.bridge.latestRenderState;
-        if (!state || state.entityCount === 0 || !state.entityIds) return null;
+  get picking(): PickingSystem {
+    this.checkDestroyed();
+    return this.pickingSystem;
+  }
 
-        const [vw, vh] = this.viewportSize;
-        const canvas = this.config.canvas;
-        const hasCssSize = Boolean(canvas && canvas.clientWidth > 0 && canvas.clientHeight > 0);
-        const cssW = hasCssSize ? canvas.clientWidth : vw;
-        const cssH = hasCssSize ? canvas.clientHeight : vh;
-        const ray = this.camera.screenToRay(
-          cssX, cssY,
-          cssW, cssH,
-        );
+  private cssRectToGpuPick(
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    alphaThreshold: number | undefined,
+    singlePixel: boolean,
+  ): GpuPickRequest | null {
+    const [devW, devH] = this.viewportSize;
+    const canvas = this.config.canvas;
+    const hasCssSize = Boolean(canvas && canvas.clientWidth > 0 && canvas.clientHeight > 0);
+    const cssW = hasCssSize ? canvas.clientWidth : devW;
+    const cssH = hasCssSize ? canvas.clientHeight : devH;
+    if (devW <= 0 || devH <= 0 || cssW <= 0 || cssH <= 0) return null;
+    const scaleX = devW / cssW;
+    const scaleY = devH / cssH;
+    if (singlePixel) {
+      const px = Math.floor(x0 * scaleX);
+      const py = Math.floor(y0 * scaleY);
+      if (px < 0 || py < 0 || px >= devW || py >= devH) return null;
+      return { x: px, y: py, width: 1, height: 1, alphaThreshold };
+    }
+    const cx0 = Math.max(0, Math.min(devW, Math.floor(Math.min(x0, x1) * scaleX)));
+    const cy0 = Math.max(0, Math.min(devH, Math.floor(Math.min(y0, y1) * scaleY)));
+    const cx1 = Math.max(0, Math.min(devW, Math.ceil(Math.max(x0, x1) * scaleX)));
+    const cy1 = Math.max(0, Math.min(devH, Math.ceil(Math.max(y0, y1) * scaleY)));
+    if (cx1 <= cx0 || cy1 <= cy0) return null;
+    return { x: cx0, y: cy0, width: cx1 - cx0, height: cy1 - cy0, alphaThreshold };
+  }
 
-        let patchedImmediate = false;
-        if (this.immediateState.count > 0) {
-          this.immediateState.pruneExpired(state.tickCount);
-          patchedImmediate = this.immediateState.patchAndCapture(
-            state.transforms,
-            state.bounds,
-            state.entityIds,
-            state.entityCount,
-            state.entityIdsGeneration,
-            false,
-          );
-        }
-        try {
-          return hitTestRay(ray, state.bounds, state.entityIds, undefined, state.renderMeta);
-        } finally {
-          if (patchedImmediate) {
-            this.immediateState.restore(state.transforms, state.bounds);
-          }
-        }
-      },
-    };
+  private dispatchGpuPickRect(req: GpuPickRequest): Promise<number[]> {
+    if (this.renderer?.gpuPickRect) {
+      const p = this.renderer.gpuPickRect(req);
+      if (this.loop.paused && this.bridge.latestRenderState) {
+        this.renderer.render(this.bridge.latestRenderState, this.camera, 0);
+      } else if (this.loop.renderMode === 'on-demand') {
+        this.requestRender();
+      }
+      return p;
+    }
+    if (this.bridge.gpuPickRect) {
+      return this.bridge.gpuPickRect(req);
+    }
+    return Promise.resolve([]);
+  }
+
+  /** World-space bounding box of all currently selected live entities (`null` if none). */
+  getSelectionBounds(): SelectionBounds | null {
+    this.checkDestroyed();
+    const sel = this.selection;
+    const state = this.bridge.latestRenderState;
+    if (!sel || !state || state.entityCount === 0 || !state.entityIds) return null;
+    return sel.getBounds(state.transforms, state.bounds, state.entityIds, state.entityCount);
   }
 
   /**
@@ -1073,6 +1143,11 @@ export class Hyperion implements Disposable {
         }
         map.set(id, val);
       },
+      onSetPickable: (id, v) => this.pickingSystem.setPickable(id, v),
+      onSetInteractive: (id, v) => this.pickingSystem.setInteractive(id, v),
+      onSetHitLayer: (id, mask) => this.pickingSystem.setHitLayer(id, mask),
+      onSetCursor: (id, cursor) => this.pickingSystem.setCursor(id, cursor),
+      onEntityPointer: (id, type, fn) => this.pickingSystem.on(id, type, fn),
     };
   }
 
@@ -1181,6 +1256,7 @@ export class Hyperion implements Disposable {
     this.childrenOf.clear();
     this.pendingRecursiveDespawns.clear();
     this.entityRenderState.clear();
+    this.pickingSystem.clear();
     this.slotCache.clear();
     this.slotCacheGen = -1;
     this.slotCacheIdsRef = null;
@@ -1285,6 +1361,7 @@ export class Hyperion implements Disposable {
       map.delete(id);
     }
     this.selection?.deselect(id);
+    this.pickingSystem.forgetEntity(id);
     this.renderer?.particleSystem.forgetEntity(id);
     this.bridge.forgetParticleEntity?.(id);
     this.textManager.destroyText(id);
@@ -1997,6 +2074,8 @@ export class Hyperion implements Disposable {
     this.pluginRegistry.destroyAll();
     this.loop.stop();
     this.inputManager.destroy();
+    this.pickingSystem.destroy();
+    this.unsubSelectionChange?.();
     this.immediateState.clearAll();
     this.eventBus.destroy();
     void this.audioManager.destroy();
@@ -2373,7 +2452,6 @@ export class Hyperion implements Disposable {
     if (this.renderer && state) {
       this.renderFrame(state, dt);
     }
-    this.inputManager.resetFrame();
 
     // Read WASM-extrapolated listener position from render state
     if (state && this.audioManager.isInitialized && this.audioManager.autoFollowCamera) {

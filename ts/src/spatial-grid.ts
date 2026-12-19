@@ -90,6 +90,10 @@ export class SpatialGrid {
   /** Current entity count in grid. */
   private entityCount = 0;
 
+  /** Last bounds buffer passed to `rebuild()` (used by linear fallback on huge `queryRect`/`queryCircle`). */
+  private lastBounds: Float32Array | null = null;
+  private lastRenderMeta: Uint32Array | undefined = undefined;
+
   constructor(maxEntities: number) {
     this.maxCells = nextPowerOf2(maxEntities * 2);
     this.cellMask = this.maxCells - 1;
@@ -117,6 +121,8 @@ export class SpatialGrid {
    */
   rebuild(bounds: Float32Array, entityCount: number, renderMeta?: Uint32Array): void {
     this.entityCount = entityCount;
+    this.lastBounds = bounds;
+    this.lastRenderMeta = renderMeta;
 
     if (entityCount === 0) {
       this.totalEntries = 0;
@@ -277,5 +283,82 @@ export class SpatialGrid {
     }
 
     return { indices: this.queryBuffer, count: unique };
+  }
+
+  /**
+   * Zero-alloc AABB broadphase query returning deduplicated candidate entity indices.
+   * Falls back cleanly to a linear radius-overlap scan when the spanned cell count
+   * exceeds `maxCells` (e.g. giant marquee boxes).
+   */
+  queryRect(minX: number, minY: number, maxX: number, maxY: number): QueryResult {
+    if (this.entityCount === 0 || this.totalEntries === 0) {
+      return { indices: this.queryBuffer, count: 0 };
+    }
+    const loX = Math.min(minX, maxX);
+    const hiX = Math.max(minX, maxX);
+    const loY = Math.min(minY, maxY);
+    const hiY = Math.max(minY, maxY);
+
+    const cellMinX = Math.floor(loX * this.invCellSize);
+    const cellMaxX = Math.floor(hiX * this.invCellSize);
+    const cellMinY = Math.floor(loY * this.invCellSize);
+    const cellMaxY = Math.floor(hiY * this.invCellSize);
+    const spanX = cellMaxX - cellMinX + 1;
+    const spanY = cellMaxY - cellMinY + 1;
+
+    let writePos = 0;
+    if (spanX * spanY > this.maxCells && this.lastBounds) {
+      const bounds = this.lastBounds;
+      const meta = this.lastRenderMeta;
+      for (let i = 0; i < this.entityCount; i++) {
+        if (shouldSkipBoundEntity(bounds, i, meta)) continue;
+        const base = i * 4;
+        const cx = bounds[base];
+        const cy = bounds[base + 1];
+        const r = bounds[base + 3];
+        if (cx + r >= loX && cx - r <= hiX && cy + r >= loY && cy - r <= hiY) {
+          if (writePos < this.queryBuffer.length) {
+            this.queryBuffer[writePos++] = i;
+          }
+        }
+      }
+      return { indices: this.queryBuffer, count: writePos };
+    }
+
+    for (let gx = cellMinX; gx <= cellMaxX; gx++) {
+      for (let gy = cellMinY; gy <= cellMaxY; gy++) {
+        const h = this.hash(gx, gy);
+        const start = this.cellOffsets[h];
+        const count = this.cellCounts[h];
+        for (let k = 0; k < count; k++) {
+          const offset = start + k;
+          if (offset < this.cellEntities.length && writePos < this.queryBuffer.length) {
+            this.queryBuffer[writePos++] = this.cellEntities[offset];
+          }
+        }
+      }
+    }
+
+    if (writePos === 0) {
+      return { indices: this.queryBuffer, count: 0 };
+    }
+
+    const sub = this.queryBuffer.subarray(0, writePos);
+    sub.sort();
+    let unique = 1;
+    for (let i = 1; i < writePos; i++) {
+      if (sub[i] !== sub[i - 1]) {
+        sub[unique++] = sub[i];
+      }
+    }
+    return { indices: this.queryBuffer, count: unique };
+  }
+
+  /**
+   * Zero-alloc circle broadphase query returning deduplicated candidate entity indices.
+   */
+  queryCircle(cx: number, cy: number, radius: number): QueryResult {
+    const r = Math.max(0, radius);
+    return this.queryRect(cx - r, cy - r, cx + r, cy + r);
   }
 }

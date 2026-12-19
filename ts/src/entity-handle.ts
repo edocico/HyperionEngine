@@ -25,6 +25,8 @@ import { buildPolylineMesh } from './vector/polyline';
 import { flattenCubicBezier, buildSvgPathMesh } from './vector/svg-path';
 import type { TextOptions } from './text/text-manager';
 import type { TextSpan } from './text/text-layout';
+import type { EntityPointerCallback, PointerEventType } from './picking-system';
+import type { Unsubscribe } from './input-manager';
 import {
   COMBINE_RULE_IDS,
   type CharacterControllerConfig,
@@ -335,6 +337,11 @@ export interface EntityHierarchyHooks {
   readonly onDestroyText?: (id: number) => void;
   readonly onDataGet?: (id: number, key: string) => unknown;
   readonly onDataSet?: (id: number, key: string, value: unknown) => void;
+  readonly onSetPickable?: (id: number, pickable: boolean) => void;
+  readonly onSetInteractive?: (id: number, interactive: boolean) => void;
+  readonly onSetHitLayer?: (id: number, mask: number) => void;
+  readonly onSetCursor?: (id: number, cursor: string | undefined) => void;
+  readonly onEntityPointer?: (id: number, type: PointerEventType, fn: EntityPointerCallback) => Unsubscribe;
 }
 
 /** Readback context wired by {@link Hyperion} so handles can inspect O(1) slots, scene graph links, and live GPU render state. */
@@ -2359,6 +2366,45 @@ export class EntityHandle implements Disposable {
   /** Disposable protocol — same as `destroy()`. */
   [Symbol.dispose](): void {
     this.destroy();
+  }
+
+  // ── C7.3: Interaction & Picking metadata ─────────────────────────
+
+  /** Control whether picking queries include this entity (default `true`). */
+  pickable(enabled: boolean): this {
+    this.check();
+    this._hierarchyHooks?.onSetPickable?.(this._id, enabled);
+    return this;
+  }
+
+  /** Enable or disable interactive pointer dispatching for this entity. */
+  interactive(enabled = true): this {
+    this.check();
+    this._hierarchyHooks?.onSetInteractive?.(this._id, enabled);
+    return this;
+  }
+
+  /** Set the 32-bit picking layer bitmask (default `1`). */
+  hitLayer(mask: number): this {
+    this.check();
+    this._hierarchyHooks?.onSetHitLayer?.(this._id, mask);
+    return this;
+  }
+
+  /** Set the CSS cursor displayed while hovering this interactive entity. */
+  cursor(name: string | undefined): this {
+    this.check();
+    this._hierarchyHooks?.onSetCursor?.(this._id, name);
+    return this;
+  }
+
+  /** Subscribe to a scene-graph pointer event on this entity (auto-marks it interactive). */
+  onPointer(type: PointerEventType, fn: EntityPointerCallback): Unsubscribe {
+    this.check();
+    if (!this._hierarchyHooks?.onEntityPointer) {
+      return () => {};
+    }
+    return this._hierarchyHooks.onEntityPointer(this._id, type, fn);
   }
 }
 

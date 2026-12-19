@@ -37,6 +37,7 @@ import {
 } from "./render-worker-protocol";
 import type { MaterialDescriptor } from "./render/material-registry";
 import type { PixelProbeRequest, PixelProbeResult, TransformsProbeResult } from "./render/debug-probe";
+import type { GpuPickRequest } from "./render/gpu-picker";
 import type { GpuFrameTiming, PassTiming } from "./render/gpu-profiler";
 import type { BloomConfig } from "./render/passes/bloom-pass";
 import type { TransparentSortReadback } from "./render/transparent-sort-probe";
@@ -257,6 +258,7 @@ export interface EngineBridge {
   debugProbePixels?(request: PixelProbeRequest): Promise<PixelProbeResult>;
   debugProbeTransforms?(): Promise<TransformsProbeResult>;
   debugProbeSort?(): Promise<TransparentSortReadback>;
+  gpuPickRect?(request: GpuPickRequest): Promise<number[]>;
   onGpuUncapturedError?(cb: (message: string) => void): () => void;
   registerMaterial?(id: number, descriptor: MaterialDescriptor): void;
   updateMaterialUniforms?(id: number, uniforms: Float32Array | readonly number[]): void;
@@ -1304,6 +1306,10 @@ export function createFullIsolationBridge(
           latestFrameTimingA = msg.frameTiming;
         }
         break;
+      case "gpu-pick-result":
+        if (msg.ok) resolveRpc(msg.requestId, msg.ids);
+        else rejectRpc(msg.requestId, msg.error);
+        break;
       case "debug-probe-pixels-result":
       case "debug-probe-transforms-result":
       case "debug-probe-sort-result":
@@ -1807,6 +1813,11 @@ export function createFullIsolationBridge(
     debugProbeSort() {
       return startRpc<TransparentSortReadback>("debugProbeSort", (requestId) => {
         renderWorker.postMessage({ type: "debug-probe-sort", requestId });
+      });
+    },
+    gpuPickRect(request: GpuPickRequest) {
+      return startRpc<number[]>("gpuPickRect", (requestId) => {
+        renderWorker.postMessage({ type: "gpu-pick", requestId, request });
       });
     },
     onGpuUncapturedError(cb: (message: string) => void) {

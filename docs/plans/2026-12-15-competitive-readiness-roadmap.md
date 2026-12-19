@@ -66,7 +66,7 @@ ONDATA 5 (Ecosistema & Kit)      C12 Prefab/Scene/Assets ──▶ C13 Game Kit 
 | **C4** | 2 | Blend Modes, Clipping/Masking, RTT, Camera 2.0 & Plugin Mode A | Blend modes, alpha cutout, scissor/stencil, RTT, transparent canvas, MSAA, Bind Group 3, plugin grafici Mode A | `[x]` Completato (`feat/c4-blend-clip-rtt-camera-plugins`) | `C2`, `C3` |
 | **C5** | 2 | Primitive Vettoriali 2D, Testo MSDF 2.0, Lighting 2.0 & Particelle 2.0 | RoundedRect/9-slice/SVG/Line2/Gradient2/BoxShadow2/Mesh, MSDF completo+runtime glyphs, Normal+GI, Particelle RenderGraph | `[x]` Completato (`feat/c5-vectors-text-lighting-particles`) | `C3`, `C4` |
 | **C6** | 3 | Fisica 2D 2.0 (Rapier2D Completo, Performance & `physics-lite`) | Fix O(N²)/O(D×J), LockedAxes/SetVel/Multi-collider/Convex/Polyline/One-Way/CastShape/Dettagli eventi, `physics: 'lite'` | `[x]` Completato (`feat/c6-physics-2-lite`) | `C1`, `C2` |
-| **C7** | 3 | Input 2.0 & Picking/Interaction 2.0 | Edge triggers, multi-touch, Gamepad, IME, Action Mapping, `SpatialGrid` cablato, picking analitico + Color-ID, `queryRect` | `[ ]` Da iniziare | `C0`, `C4` |
+| **C7** | 3 | Input 2.0 & Picking/Interaction 2.0 | Edge triggers, multi-touch, Gamepad, IME, Action Mapping, `SpatialGrid` cablato, picking analitico + Color-ID, `queryRect` | `[/]` In corso (`feat/c7-input-picking-2`) | `C0`, `C4` |
 | **C8** | 3 | Audio 2.0 | Streaming musica, Bus/Mixer, fade/crossfade, pause/seek/loop points, polyphony cap, DSP, HRTF/doppler | `[ ]` Da iniziare | `C0` |
 | **C9** | 4 | Resilienza Runtime Completa & Non-SAB Worker Mode | Worker recovery/degradazione runtime A→B→C, `device.lost` recovery trasparente, Mode B Transferable (no COOP/COEP) | `[ ]` Da iniziare | `C1`, `C2`, `C3` |
 | **C10** | 4 | DevTools, Time-Travel Debugging & HMR 2.0 | Replay/Rewind cablati su `engine.debug`, `ecsInspector` TLV virtualizzato, `ProfilerOverlay 2.0`, `createHotSystem 2.0` | `[ ]` Da iniziare | `C2`, `C4` |
@@ -165,7 +165,7 @@ ONDATA 5 (Ecosistema & Kit)      C12 Prefab/Scene/Assets ──▶ C13 Game Kit 
 ---
 
 ### `C7` — Input 2.0 & Picking/Interaction 2.0 *(Ondata 3)*
-- [ ] **Stato:** Da iniziare
+- [x] **Stato:** Chiusa (2026-12-19, `feat/c7-input-picking-2`, zero nuove deviazioni da `hyperion-masterplan.md`, zero modifiche ABI Rust/WASM). Piano esecutivo: [`docs/plans/2026-12-19-c7-input-picking-2-plan.md`](2026-12-19-c7-input-picking-2-plan.md). Evidenza GPU Apple Metal-3 (6/6 URL verdi, `Input: 7/11 passed · 4 pending`, 5/5 `C7:` `✓`, `Physics: 13/14 passed · 1 skipped`, Naga `32/32 valid`, Vitest `164/164` file `2,892 passed | 7 skipped`): [`docs/plans/assets/2026-12-19-c7-input-picking-2/README.md`](assets/2026-12-19-c7-input-picking-2/README.md).
 - **Prerequisiti:** `C0`, `C4`.
 - **Ambito:**
   - *Input 2.0:* edge triggers (`isKeyJustPressed`/`Released` + pointer), query modificatori, `ke.key` + `ke.code`, `onPointerDown`/`Up`/`onKeyUp`, `pointerDeltaX/Y`, **PointerLock**, double-click, **drag lifecycle**, `setCursor()`, `contextmenu` opt-in; **multi-touch completo** (`pointerId`, `pointerType`, pressione/tilt, `touch-action: none`, pinch/pan/rotate); **Gamepad API** (deadzone, assi, bottoni, haptics); **input testuale & IME** (`composition*`, `beforeinput`, `EditContext`/textarea); **Action Mapping** (contesti prioritari, rebinding, assi virtuali, input buffering).

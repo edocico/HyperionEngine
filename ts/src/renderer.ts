@@ -36,6 +36,7 @@ import type { GPURenderState, GpuUploadPlan } from './worker-bridge';
 import { SCENE_HDR_FORMAT } from './render/formats';
 import { GpuProfiler, type GpuFrameTiming, type PassTiming } from './render/gpu-profiler';
 import { DebugProbe } from './render/debug-probe';
+import { GpuPicker, type GpuPickRequest } from './render/gpu-picker';
 import { TransparentSortProbe } from './render/transparent-sort-probe';
 import {
   normalizeTransparentCount, nextFrameStamp, uploadEntityIds, missingSortInputs, overCapacityWarning,
@@ -49,6 +50,7 @@ import { MeshManager } from './render/mesh-manager';
 import { CustomPostProcessPass } from './render/passes/custom-post-pass';
 import { STAGING_STRIDE } from './protocol.generated';
 import pixelProbeShaderCode from './shaders/pixel-probe.wgsl?raw';
+import pickIdShaderCode from './shaders/pick-id.wgsl?raw';
 
 // 24 draw entries (12 opaque + 12 transparent) x 5 u32 x 4 bytes = 480 bytes
 const INDIRECT_BUFFER_SIZE = TOTAL_DRAW_BUCKETS * 5 * 4;
@@ -404,6 +406,10 @@ export interface Renderer {
    * TransparentSortPass takes one request per frame.
    */
   readonly sortProbe: TransparentSortProbe | null;
+  /** Lazy GPU Color-ID / alpha-aware single-pixel pick (device pixel coordinates, C7.4). */
+  gpuPick?(x: number, y: number, alphaThreshold?: number): Promise<number | null>;
+  /** Lazy GPU Color-ID / alpha-aware rectangle pick (device pixel coordinates, C7.4). */
+  gpuPickRect?(request: GpuPickRequest): Promise<number[]>;
   /** Configured GPU slot capacity (`normalizeMaxEntities(config.maxEntities)`). */
   readonly maxEntities?: number;
   /** Current total GPU buffer bytes allocated for entity SoA, cull, sort, scatter, and selection. */
@@ -570,6 +576,7 @@ export async function createRenderer(
   // Built with the pixel probe, dev only. It must exist before the graph
   // factories below: the scene factory hands it to every TransparentSortPass.
   const sortProbe = debugProbe ? new TransparentSortProbe(device, gpuCap) : null;
+  const gpuPicker = new GpuPicker(device, pickIdShaderCode);
 
   const boundsBuffer = device.createBuffer({
     size: gpuCap * 4 * 4,
@@ -1578,6 +1585,9 @@ export async function createRenderer(
         entityCount: safeCount,
         usedScatter,
       }, swapchainSampled);
+      if (gpuPicker.hasPending) {
+        gpuPicker.serve(resources, frameState);
+      }
     },
 
     get maxEntities() { return gpuCap; },
@@ -1628,9 +1638,24 @@ export async function createRenderer(
     debugProbe,
     sortProbe,
 
+    gpuPick(x: number, y: number, alphaThreshold?: number): Promise<number | null> {
+      if (destroyed || deviceLost) {
+        return Promise.reject(new Error(destroyed ? 'Renderer destroyed' : 'GPU device lost'));
+      }
+      return gpuPicker.pick(x, y, alphaThreshold);
+    },
+
+    gpuPickRect(request: GpuPickRequest): Promise<number[]> {
+      if (destroyed || deviceLost) {
+        return Promise.reject(new Error(destroyed ? 'Renderer destroyed' : 'GPU device lost'));
+      }
+      return gpuPicker.pickRect(request);
+    },
+
     destroy() {
       cancelPieceReloads();
       destroyed = true;
+      gpuPicker.destroy();
       debugProbe?.destroy();
       sortProbe?.destroy();
       gpuProfiler?.destroy();
