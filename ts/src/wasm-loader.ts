@@ -14,16 +14,20 @@ export {
   type PhysicsExportSpec,
 };
 
-export type WasmBuild = 'core' | 'physics';
+export type WasmBuild = 'core' | 'physics' | 'physics-lite';
+
+export type PhysicsBackendKind = 'none' | 'lite' | '2d';
 
 export interface WasmFeatures {
   readonly physics2d: boolean;
+  readonly physicsBackend?: PhysicsBackendKind;
   readonly devTools: boolean;
   readonly physicsDebug: boolean;
 }
 
 export const EMPTY_WASM_FEATURES: WasmFeatures = {
   physics2d: false,
+  physicsBackend: 'none',
   devTools: false,
   physicsDebug: false,
 };
@@ -94,11 +98,16 @@ export type WasmInstantiator = (url: URL) => Promise<InitializedWasm>;
 export const BUILD_META: Record<WasmBuild, { specifier: string; npmScript: string }> = {
   core: { specifier: '../wasm/hyperion_core.wasm', npmScript: 'build:wasm' },
   physics: { specifier: '../wasm-physics/hyperion_core.wasm', npmScript: 'build:wasm:physics' },
+  'physics-lite': {
+    specifier: '../wasm-physics/lite/hyperion_core.wasm',
+    npmScript: 'build:wasm:physics-lite',
+  },
 };
 
 const DEFAULT_IMPORTERS: WasmAssetImporters = {
   core: () => import('./wasm-asset-core'),
   physics: () => import('./wasm-asset-physics'),
+  'physics-lite': () => import('./wasm-asset-physics-lite'),
 };
 
 /**
@@ -114,9 +123,14 @@ export function featuresOf(exportsObj: unknown): WasmFeatures {
     const fn = bag[name];
     return typeof fn === 'function' && (fn as (...args: never[]) => unknown).length === arity;
   });
+  let physicsBackend: PhysicsBackendKind = physics2d ? '2d' : 'none';
+  if (typeof bag.engine_physics_backend_kind === 'function') {
+    const kind = (bag.engine_physics_backend_kind as () => number)() >>> 0;
+    physicsBackend = kind === 1 ? 'lite' : kind === 2 ? '2d' : 'none';
+  }
   const devTools = typeof bag[DEV_TOOLS_EXPORT] === 'function';
   const physicsDebug = typeof bag[PHYSICS_DEBUG_EXPORT] === 'function';
-  return { physics2d, devTools, physicsDebug };
+  return { physics2d, physicsBackend, devTools, physicsDebug };
 }
 
 /**
@@ -271,6 +285,84 @@ function wrapBoundExport(
       ) => {
         try {
           return rawFn(getHandle(), a0, a1, a2, a3, a4, a5, a6, a7);
+        } catch (err) {
+          return rethrowWithPanic(err);
+        }
+      };
+    case 9:
+      return (
+        a0: number,
+        a1: number,
+        a2: number,
+        a3: number,
+        a4: number,
+        a5: number,
+        a6: number,
+        a7: number,
+        a8: number,
+      ) => {
+        try {
+          return rawFn(getHandle(), a0, a1, a2, a3, a4, a5, a6, a7, a8);
+        } catch (err) {
+          return rethrowWithPanic(err);
+        }
+      };
+    case 10:
+      return (
+        a0: number,
+        a1: number,
+        a2: number,
+        a3: number,
+        a4: number,
+        a5: number,
+        a6: number,
+        a7: number,
+        a8: number,
+        a9: number,
+      ) => {
+        try {
+          return rawFn(getHandle(), a0, a1, a2, a3, a4, a5, a6, a7, a8, a9);
+        } catch (err) {
+          return rethrowWithPanic(err);
+        }
+      };
+    case 11:
+      return (
+        a0: number,
+        a1: number,
+        a2: number,
+        a3: number,
+        a4: number,
+        a5: number,
+        a6: number,
+        a7: number,
+        a8: number,
+        a9: number,
+        a10: number,
+      ) => {
+        try {
+          return rawFn(getHandle(), a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10);
+        } catch (err) {
+          return rethrowWithPanic(err);
+        }
+      };
+    case 12:
+      return (
+        a0: number,
+        a1: number,
+        a2: number,
+        a3: number,
+        a4: number,
+        a5: number,
+        a6: number,
+        a7: number,
+        a8: number,
+        a9: number,
+        a10: number,
+        a11: number,
+      ) => {
+        try {
+          return rawFn(getHandle(), a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11);
         } catch (err) {
           return rethrowWithPanic(err);
         }

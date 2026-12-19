@@ -71,6 +71,20 @@ function makePhysicsWorkerGlue(opts: {
       engine_physics_overlap_results_ptr: () => 640,
       engine_character_states_count: () => opts.charCount?.() ?? 0,
       engine_character_states_ptr: () => 0,
+      engine_detailed_contacts_ptr: () => 0,
+      engine_detailed_contacts_count: () => 0,
+      engine_broken_joints_ptr: () => 0,
+      engine_broken_joints_count: () => 0,
+      engine_character_details_ptr: () => 0,
+      engine_character_details_count: () => 0,
+      engine_physics_body_state: (_id: number) => 0,
+      engine_physics_query_buf_ptr: () => 0,
+      engine_physics_raycast_all: (_a: number, _b: number, _c: number, _d: number, _e: number, _f: number, _g: number, _h: number) => 0,
+      engine_physics_cast_shape: (_a: number, _b: number, _c: number, _d: number, _e: number, _f: number, _g: number, _h: number, _i: number, _j: number, _k: number, _l: number) => -1,
+      engine_physics_project_point: (_a: number, _b: number, _c: number, _d: number, _e: number, _f: number) => -1,
+      engine_physics_query_point: (_a: number, _b: number, _c: number, _d: number, _e: number) => 0,
+      engine_physics_distance: (_a: number, _b: number, _c: number, _d: number, _e: number) => -1,
+      engine_physics_overlap_shape: (_a: number, _b: number, _c: number, _d: number, _e: number, _f: number, _g: number, _h: number, _i: number) => 0,
     },
   };
 }
@@ -102,7 +116,7 @@ describe('engine-worker-runtime', () => {
     expect(events).toEqual(['init', 'configure(0,-981,100)', 'post:ready']);
     expect(posted[0]).toEqual({
       type: 'ready',
-      features: { physics2d: true, devTools: false, physicsDebug: false },
+      features: { physics2d: true, physicsBackend: '2d', devTools: false, physicsDebug: false },
     });
   });
 

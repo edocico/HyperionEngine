@@ -927,19 +927,26 @@ export function verifyProtocol(repoRoot = DEFAULT_REPO_ROOT, hooks = {}) {
   try {
     const libRs = readFile(GENERATED_PATHS.rustLib);
     const actualExports = parseRustWasmExports(libRs);
-    const actualMap = new Map(actualExports.map((e) => [e.name, e.arity]));
+    const actualNames = new Set(actualExports.map((e) => e.name));
     const expectedMap = new Map(schema.wasmExports.map((e) => [e.name, e.arity + (e.handleBound ? 1 : 0)]));
 
-    for (const [name, arity] of expectedMap) {
-      if (!actualMap.has(name)) {
+    for (const [name] of expectedMap) {
+      if (!actualNames.has(name)) {
         errors.push(`lib.rs missing declared #[unsafe(no_mangle)] pub extern "C" fn export '${name}'`);
-      } else if (actualMap.get(name) !== arity) {
-        errors.push(`lib.rs export '${name}' has arity ${actualMap.get(name)}, expected ${arity} in protocol.json`);
       }
     }
-    for (const [name, arity] of actualMap) {
+    const reported = new Set();
+    for (const { name, arity } of actualExports) {
       if (!expectedMap.has(name)) {
-        errors.push(`lib.rs declares undeclared #[unsafe(no_mangle)] pub extern "C" fn export '${name}' (arity ${arity}) missing from protocol.json`);
+        if (!reported.has(`extra:${name}:${arity}`)) {
+          reported.add(`extra:${name}:${arity}`);
+          errors.push(`lib.rs declares undeclared #[unsafe(no_mangle)] pub extern "C" fn export '${name}' (arity ${arity}) missing from protocol.json`);
+        }
+      } else if (expectedMap.get(name) !== arity) {
+        if (!reported.has(`arity:${name}:${arity}`)) {
+          reported.add(`arity:${name}:${arity}`);
+          errors.push(`lib.rs export '${name}' has arity ${arity}, expected ${expectedMap.get(name)} in protocol.json`);
+        }
       }
     }
   } catch (err) {

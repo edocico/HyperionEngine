@@ -1044,12 +1044,21 @@ export function createFullIsolationBridge(
     if (msg.type === "ready") {
       wasmFeaturesA = (msg.features as WasmFeatures | undefined) ?? EMPTY_WASM_FEATURES;
       if (typeof msg.entityMapCapacity === "number") entityMapCapacityA = msg.entityMapCapacity;
-      if (build === "physics" && !wasmFeaturesA.physics2d) {
+      if (build === "physics" && (!wasmFeaturesA.physics2d || wasmFeaturesA.physicsBackend === "lite")) {
         failWorkerA(new WasmBuildError({
           build: "physics",
           reason: "missing-feature",
           specifier: BUILD_META.physics.specifier,
           npmScript: BUILD_META.physics.npmScript,
+        }));
+        return;
+      }
+      if (build === "physics-lite" && (!wasmFeaturesA.physics2d || wasmFeaturesA.physicsBackend !== "lite")) {
+        failWorkerA(new WasmBuildError({
+          build: "physics-lite",
+          reason: "missing-feature",
+          specifier: BUILD_META["physics-lite"].specifier,
+          npmScript: BUILD_META["physics-lite"].npmScript,
         }));
         return;
       }

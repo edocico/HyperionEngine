@@ -1,4 +1,10 @@
-import type { RaycastHit } from './physics-api';
+import type {
+  BodyState,
+  DistanceResult,
+  PointProjection,
+  RaycastHit,
+  ShapeCastHit,
+} from './physics-api';
 
 /**
  * Byte size of one `HyperionCollisionEvent` record in WASM linear memory.
@@ -16,9 +22,39 @@ export const CONTACT_FORCE_RECORD_BYTES = 20;
  */
 export const CHARACTER_STATE_RECORD_BYTES = 8;
 
+/** Byte size of one `HyperionDetailedContact` record (`engine_detailed_contacts_ptr`, C6.2). */
+export const DETAILED_CONTACT_RECORD_BYTES = 36;
+
+/** Byte size of one `HyperionBrokenJoint` record (`engine_broken_joints_ptr`, C6.2). */
+export const BROKEN_JOINT_RECORD_BYTES = 16;
+
+/** Byte size of one `HyperionCharacterDetail` record (`engine_character_details_ptr`, C6.2). */
+export const CHARACTER_DETAIL_RECORD_BYTES = 16;
+
 const QUERY_EXCLUDE_SENSORS = 1;
 const QUERY_USE_GROUPS = 2;
 const QUERY_USE_EXCLUDE = 4;
+const QUERY_EXCLUDE_FIXED = 8;
+const QUERY_EXCLUDE_DYNAMIC = 16;
+const QUERY_EXCLUDE_KINEMATIC = 32;
+
+/** Shape discriminants shared with Rust `physics_ext.rs` and `physics_lite.rs`. */
+export const PHYSICS_SHAPE_KIND: Record<string, number> = {
+  circle: 0,
+  box: 1,
+  capsule: 2,
+  capsuleY: 2,
+  segment: 3,
+  capsuleX: 4,
+  roundCuboid: 5,
+  halfSpace: 6,
+  convexPolygon: 7,
+  roundConvexPolygon: 8,
+  polyline: 9,
+  triMesh: 10,
+  heightField: 11,
+  compound: 12,
+};
 
 /**
  * Isolated per-tick physics outputs captured from WASM linear memory after
@@ -29,6 +65,9 @@ export interface PhysicsFrame {
   readonly collisions: ArrayBuffer;
   readonly contactForces: ArrayBuffer;
   readonly characters: ArrayBuffer;
+  readonly detailedContacts?: ArrayBuffer;
+  readonly brokenJoints?: ArrayBuffer;
+  readonly characterDetails?: ArrayBuffer;
 }
 
 /** Shared empty physics frame (never passed directly to transfer lists). */
@@ -36,9 +75,12 @@ export const EMPTY_PHYSICS_FRAME: PhysicsFrame = {
   collisions: new ArrayBuffer(0),
   contactForces: new ArrayBuffer(0),
   characters: new ArrayBuffer(0),
+  detailedContacts: new ArrayBuffer(0),
+  brokenJoints: new ArrayBuffer(0),
+  characterDetails: new ArrayBuffer(0),
 };
 
-/** Optional Rapier query filter parameters supported by raycast / overlap queries. */
+/** Optional query filter parameters supported by raycast / overlap / extended queries. */
 export interface PhysicsQueryOptions {
   /** Include sensor colliders in query hits/overlaps. Default: false. */
   includeSensors?: boolean;
@@ -49,6 +91,14 @@ export interface PhysicsQueryOptions {
   };
   /** Entity ID whose rigid body should be excluded from results. */
   exclude?: number;
+  /** Exclude fixed rigid bodies (and standalone colliders). */
+  excludeFixed?: boolean;
+  /** Exclude dynamic rigid bodies. */
+  excludeDynamic?: boolean;
+  /** Exclude kinematic rigid bodies. */
+  excludeKinematic?: boolean;
+  /** Treat shapes as solid interiors for `projectPoint`. Default: true. */
+  solid?: boolean;
 }
 
 /** Packed wire tuple passed to WASM physics query exports. */
@@ -70,6 +120,15 @@ export type PhysicsQueryRequest =
       readonly options?: PhysicsQueryOptions;
     }
   | {
+      readonly type: 'raycastAll';
+      readonly ox: number;
+      readonly oy: number;
+      readonly dx: number;
+      readonly dy: number;
+      readonly maxToi: number;
+      readonly options?: PhysicsQueryOptions;
+    }
+  | {
       readonly type: 'aabb';
       readonly minX: number;
       readonly minY: number;
@@ -83,12 +142,62 @@ export type PhysicsQueryRequest =
       readonly cy: number;
       readonly radius: number;
       readonly options?: PhysicsQueryOptions;
+    }
+  | {
+      readonly type: 'bodyState';
+      readonly entityId: number;
+    }
+  | {
+      readonly type: 'castShape';
+      readonly shapeKind: number;
+      readonly px: number;
+      readonly py: number;
+      readonly rot: number;
+      readonly p0: number;
+      readonly p1: number;
+      readonly vx: number;
+      readonly vy: number;
+      readonly maxToi: number;
+      readonly options?: PhysicsQueryOptions;
+    }
+  | {
+      readonly type: 'projectPoint';
+      readonly x: number;
+      readonly y: number;
+      readonly options?: PhysicsQueryOptions;
+    }
+  | {
+      readonly type: 'queryPoint';
+      readonly x: number;
+      readonly y: number;
+      readonly options?: PhysicsQueryOptions;
+    }
+  | {
+      readonly type: 'distance';
+      readonly x: number;
+      readonly y: number;
+      readonly options?: PhysicsQueryOptions;
+    }
+  | {
+      readonly type: 'overlapShape';
+      readonly shapeKind: number;
+      readonly px: number;
+      readonly py: number;
+      readonly rot: number;
+      readonly p0: number;
+      readonly p1: number;
+      readonly options?: PhysicsQueryOptions;
     };
 
 /** Response returned by `servePhysicsQuery` and bridge/worker query channels. */
 export type PhysicsQueryResponse =
   | { readonly ok: true; readonly type: 'raycast'; readonly hit: RaycastHit | null }
-  | { readonly ok: true; readonly type: 'aabb' | 'circle'; readonly entities: number[] }
+  | { readonly ok: true; readonly type: 'raycastAll'; readonly hits: RaycastHit[] }
+  | { readonly ok: true; readonly type: 'aabb' | 'circle' | 'queryPoint' | 'overlapShape'; readonly entities: number[] }
+  | { readonly ok: true; readonly type: 'bodyState'; readonly state: BodyState | null }
+  | { readonly ok: true; readonly type: 'castShape'; readonly hit: ShapeCastHit | null }
+  | { readonly ok: true; readonly type: 'projectPoint'; readonly projection: PointProjection | null }
+  | { readonly ok: true; readonly type: 'distance'; readonly result: DistanceResult | null }
   | { readonly ok: false; readonly error: string };
 
 /** One physics query tagged with a bridge request id inside a worker batch. */
@@ -108,7 +217,10 @@ export function isPhysicsFrameEmpty(frame: PhysicsFrame): boolean {
   return (
     frame.collisions.byteLength === 0 &&
     frame.contactForces.byteLength === 0 &&
-    frame.characters.byteLength === 0
+    frame.characters.byteLength === 0 &&
+    (frame.detailedContacts?.byteLength ?? 0) === 0 &&
+    (frame.brokenJoints?.byteLength ?? 0) === 0 &&
+    (frame.characterDetails?.byteLength ?? 0) === 0
   );
 }
 
@@ -117,8 +229,9 @@ import type { PhysicsWireWasm } from './protocol.generated';
 export type { PhysicsWireWasm };
 
 /**
- * Capture collision events, contact force events, and sorted character controller
- * states into isolated `ArrayBuffer` slices.
+ * Capture collision events, contact force events, sorted character controller
+ * states, and C6.2 detailed contact / broken joint / character detail buffers
+ * into isolated `ArrayBuffer` slices.
  *
  * All WASM count/ptr exports run before `memory.buffer` is read once,
  * preventing detached-buffer errors if any export grows linear memory (P4).
@@ -130,8 +243,21 @@ export function capturePhysicsFrame(glue: PhysicsWireWasm): PhysicsFrame {
   const forcePtr = glue.engine_contact_force_events_ptr() >>> 0;
   const charCount = glue.engine_character_states_count() >>> 0;
   const charPtr = glue.engine_character_states_ptr() >>> 0;
+  const detCount = (glue.engine_detailed_contacts_count?.() ?? 0) >>> 0;
+  const detPtr = (glue.engine_detailed_contacts_ptr?.() ?? 0) >>> 0;
+  const brkCount = (glue.engine_broken_joints_count?.() ?? 0) >>> 0;
+  const brkPtr = (glue.engine_broken_joints_ptr?.() ?? 0) >>> 0;
+  const cdetCount = (glue.engine_character_details_count?.() ?? 0) >>> 0;
+  const cdetPtr = (glue.engine_character_details_ptr?.() ?? 0) >>> 0;
 
-  if (colCount === 0 && forceCount === 0 && charCount === 0) {
+  if (
+    colCount === 0 &&
+    forceCount === 0 &&
+    charCount === 0 &&
+    detCount === 0 &&
+    brkCount === 0 &&
+    cdetCount === 0
+  ) {
     return EMPTY_PHYSICS_FRAME;
   }
 
@@ -149,6 +275,18 @@ export function capturePhysicsFrame(glue: PhysicsWireWasm): PhysicsFrame {
       charCount > 0 && charPtr !== 0
         ? buf.slice(charPtr, charPtr + charCount * CHARACTER_STATE_RECORD_BYTES)
         : new ArrayBuffer(0),
+    detailedContacts:
+      detCount > 0 && detPtr !== 0
+        ? buf.slice(detPtr, detPtr + detCount * DETAILED_CONTACT_RECORD_BYTES)
+        : new ArrayBuffer(0),
+    brokenJoints:
+      brkCount > 0 && brkPtr !== 0
+        ? buf.slice(brkPtr, brkPtr + brkCount * BROKEN_JOINT_RECORD_BYTES)
+        : new ArrayBuffer(0),
+    characterDetails:
+      cdetCount > 0 && cdetPtr !== 0
+        ? buf.slice(cdetPtr, cdetPtr + cdetCount * CHARACTER_DETAIL_RECORD_BYTES)
+        : new ArrayBuffer(0),
   };
 }
 
@@ -160,12 +298,15 @@ export function physicsFrameTransferables(frame: PhysicsFrame): Transferable[] {
   if (frame.collisions.byteLength > 0) transfer.push(frame.collisions);
   if (frame.contactForces.byteLength > 0) transfer.push(frame.contactForces);
   if (frame.characters.byteLength > 0) transfer.push(frame.characters);
+  if (frame.detailedContacts && frame.detailedContacts.byteLength > 0) transfer.push(frame.detailedContacts);
+  if (frame.brokenJoints && frame.brokenJoints.byteLength > 0) transfer.push(frame.brokenJoints);
+  if (frame.characterDetails && frame.characterDetails.byteLength > 0) transfer.push(frame.characterDetails);
   return transfer;
 }
 
 /**
  * Encode `PhysicsQueryOptions` into the `(flags, groups, exclude)` ABI tuple
- * decoded by `physics::build_query_filter` in Rust.
+ * decoded by `physics::build_query_filter` and `physics_ext::build_extended_query_filter`.
  */
 export function encodeQueryFilter(options?: PhysicsQueryOptions): EncodedQueryFilter {
   let flags = options?.includeSensors ? 0 : QUERY_EXCLUDE_SENSORS;
@@ -183,6 +324,9 @@ export function encodeQueryFilter(options?: PhysicsQueryOptions): EncodedQueryFi
       exclude = ex;
     }
   }
+  if (options?.excludeFixed) flags |= QUERY_EXCLUDE_FIXED;
+  if (options?.excludeDynamic) flags |= QUERY_EXCLUDE_DYNAMIC;
+  if (options?.excludeKinematic) flags |= QUERY_EXCLUDE_KINEMATIC;
 
   return { flags, groups, exclude };
 }
@@ -196,6 +340,33 @@ export function servePhysicsQuery(
   query: PhysicsQueryRequest,
 ): PhysicsQueryResponse {
   try {
+    if (query.type === 'bodyState') {
+      const ok = glue.engine_physics_body_state(query.entityId) >>> 0;
+      if (ok === 0) return { ok: true, type: 'bodyState', state: null };
+      const ptr = glue.engine_physics_query_buf_ptr() >>> 0;
+      const v = new Float32Array(glue.memory.buffer, ptr, 8);
+      const bodyTypes: readonly BodyState['bodyType'][] = [
+        'dynamic',
+        'fixed',
+        'kinematic',
+        'kinematicVelocity',
+      ];
+      return {
+        ok: true,
+        type: 'bodyState',
+        state: {
+          vx: v[0],
+          vy: v[1],
+          angVel: v[2],
+          mass: v[3],
+          inertia: v[4],
+          sleeping: v[5] !== 0,
+          enabled: v[6] !== 0,
+          bodyType: bodyTypes[v[7] | 0] ?? 'dynamic',
+        },
+      };
+    }
+
     const { flags, groups, exclude } = encodeQueryFilter(query.options);
 
     if (query.type === 'raycast') {
@@ -223,6 +394,135 @@ export function servePhysicsQuery(
           normalX: view[1],
           normalY: view[2],
         },
+      };
+    }
+
+    if (query.type === 'raycastAll') {
+      const count = glue.engine_physics_raycast_all(
+        query.ox,
+        query.oy,
+        query.dx,
+        query.dy,
+        query.maxToi,
+        flags,
+        groups,
+        exclude,
+      ) >>> 0;
+      if (count === 0) return { ok: true, type: 'raycastAll', hits: [] };
+      const ptr = glue.engine_physics_query_buf_ptr() >>> 0;
+      const dv = new DataView(glue.memory.buffer, ptr, count * 16);
+      const hits: RaycastHit[] = new Array(count);
+      for (let i = 0; i < count; i++) {
+        const o = i * 16;
+        hits[i] = {
+          entityId: dv.getUint32(o, true),
+          toi: dv.getFloat32(o + 4, true),
+          normalX: dv.getFloat32(o + 8, true),
+          normalY: dv.getFloat32(o + 12, true),
+        };
+      }
+      return { ok: true, type: 'raycastAll', hits };
+    }
+
+    if (query.type === 'castShape') {
+      const entityId = glue.engine_physics_cast_shape(
+        query.shapeKind,
+        query.px,
+        query.py,
+        query.rot,
+        query.p0,
+        query.p1,
+        query.vx,
+        query.vy,
+        query.maxToi,
+        flags,
+        groups,
+        exclude,
+      );
+      if (entityId < 0) return { ok: true, type: 'castShape', hit: null };
+      const ptr = glue.engine_physics_query_buf_ptr() >>> 0;
+      const v = new Float32Array(glue.memory.buffer, ptr, 7);
+      return {
+        ok: true,
+        type: 'castShape',
+        hit: {
+          entityId,
+          toi: v[0],
+          witness1X: v[1],
+          witness1Y: v[2],
+          witness2X: v[3],
+          witness2Y: v[4],
+          normalX: v[5],
+          normalY: v[6],
+        },
+      };
+    }
+
+    if (query.type === 'projectPoint') {
+      const solid = query.options?.solid === false ? 0 : 1;
+      const entityId = glue.engine_physics_project_point(
+        query.x,
+        query.y,
+        solid,
+        flags,
+        groups,
+        exclude,
+      );
+      if (entityId < 0) return { ok: true, type: 'projectPoint', projection: null };
+      const ptr = glue.engine_physics_query_buf_ptr() >>> 0;
+      const dv = new DataView(glue.memory.buffer, ptr, 16);
+      return {
+        ok: true,
+        type: 'projectPoint',
+        projection: {
+          entityId,
+          pointX: dv.getFloat32(0, true),
+          pointY: dv.getFloat32(4, true),
+          isInside: dv.getUint32(8, true) !== 0,
+          distance: dv.getFloat32(12, true),
+        },
+      };
+    }
+
+    if (query.type === 'distance') {
+      const entityId = glue.engine_physics_distance(query.x, query.y, flags, groups, exclude);
+      if (entityId < 0) return { ok: true, type: 'distance', result: null };
+      const ptr = glue.engine_physics_query_buf_ptr() >>> 0;
+      const dv = new DataView(glue.memory.buffer, ptr, 16);
+      return {
+        ok: true,
+        type: 'distance',
+        result: {
+          entityId,
+          distance: dv.getFloat32(0, true),
+          pointX: dv.getFloat32(4, true),
+          pointY: dv.getFloat32(8, true),
+          isInside: dv.getUint32(12, true) !== 0,
+        },
+      };
+    }
+
+    if (query.type === 'queryPoint' || query.type === 'overlapShape') {
+      const count =
+        query.type === 'queryPoint'
+          ? glue.engine_physics_query_point(query.x, query.y, flags, groups, exclude) >>> 0
+          : glue.engine_physics_overlap_shape(
+              query.shapeKind,
+              query.px,
+              query.py,
+              query.rot,
+              query.p0,
+              query.p1,
+              flags,
+              groups,
+              exclude,
+            ) >>> 0;
+      if (count === 0) return { ok: true, type: query.type, entities: [] };
+      const ptr = glue.engine_physics_query_buf_ptr() >>> 0;
+      return {
+        ok: true,
+        type: query.type,
+        entities: Array.from(new Uint32Array(glue.memory.buffer, ptr, count)),
       };
     }
 

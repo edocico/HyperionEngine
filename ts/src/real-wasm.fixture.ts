@@ -45,11 +45,17 @@ function buildWasmPath(build: WasmBuild, repoRoot = DEFAULT_REPO_ROOT): string {
     // Canonical URL references tracked by wasm-loader.test.ts P9 allowlist.
     const wasmUrl = build === 'physics'
       ? new URL('../wasm-physics/hyperion_core.wasm', import.meta.url)
-      : new URL('../wasm/hyperion_core.wasm', import.meta.url);
+      : build === 'physics-lite'
+        ? new URL('../wasm-physics/lite/hyperion_core.wasm', import.meta.url)
+        : new URL('../wasm/hyperion_core.wasm', import.meta.url);
     return fileURLToPath(wasmUrl);
   }
-  const dir = build === 'physics' ? 'wasm-physics' : 'wasm';
-  return join(repoRoot, 'ts', dir, 'hyperion_core.wasm');
+  const rel = build === 'physics'
+    ? 'wasm-physics/hyperion_core.wasm'
+    : build === 'physics-lite'
+      ? 'wasm-physics/lite/hyperion_core.wasm'
+      : 'wasm/hyperion_core.wasm';
+  return join(repoRoot, 'ts', rel);
 }
 
 function newestRustSourceMtimeMs(repoRoot: string): { mtimeMs: number; newestFile: string } | null {
@@ -80,11 +86,20 @@ function newestRustSourceMtimeMs(repoRoot: string): { mtimeMs: number; newestFil
 
 export function checkRealWasmFreshness(build: WasmBuild, repoRoot = DEFAULT_REPO_ROOT): FreshnessResult {
   const wasmPath = buildWasmPath(build, repoRoot);
-  const npmScript = build === 'physics' ? 'build:wasm:physics' : 'build:wasm';
+  const npmScript = build === 'physics'
+    ? 'build:wasm:physics'
+    : build === 'physics-lite'
+      ? 'build:wasm:physics-lite'
+      : 'build:wasm';
+  const relDir = build === 'physics'
+    ? 'wasm-physics'
+    : build === 'physics-lite'
+      ? 'wasm-physics/lite'
+      : 'wasm';
   if (!existsSync(wasmPath)) {
     return {
       ok: false,
-      reason: `ts/${build === 'physics' ? 'wasm-physics' : 'wasm'} binary is missing; run \`npm --prefix ts run ${npmScript}\``,
+      reason: `ts/${relDir} binary is missing; run \`npm --prefix ts run ${npmScript}\``,
       build,
       wasmPath,
     };
@@ -95,7 +110,7 @@ export function checkRealWasmFreshness(build: WasmBuild, repoRoot = DEFAULT_REPO
     if (newest.mtimeMs > wasmMtime) {
       return {
         ok: false,
-        reason: `ts/${build === 'physics' ? 'wasm-physics' : 'wasm'} is older/stale compared to ${newest.newestFile}; run \`npm --prefix ts run ${npmScript}\``,
+        reason: `ts/${relDir} is older/stale compared to ${newest.newestFile}; run \`npm --prefix ts run ${npmScript}\``,
         build,
         wasmPath,
       };
@@ -143,6 +158,7 @@ export async function loadNodeRealWasm(
   return loadEngineGlue(build, {
     core: async () => ({ wasmUrl }),
     physics: async () => ({ wasmUrl }),
+    'physics-lite': async () => ({ wasmUrl }),
   });
 }
 
@@ -341,12 +357,12 @@ export function destroyTrackedEngines(): void {
 
 export async function createHeadlessRealEngine(opts: {
   mode: 'C' | 'B' | 'A';
-  physics?: false | '2d';
+  physics?: false | 'lite' | '2d';
   physicsConfig?: PhysicsConfigOptions;
   repoRoot?: string;
 }): Promise<{ engine: Hyperion; advance: () => Promise<void>; forwardedRenderStates: WorkerRenderState[] }> {
   const repoRoot = opts.repoRoot ?? DEFAULT_REPO_ROOT;
-  const build: WasmBuild = opts.physics === '2d' ? 'physics' : 'core';
+  const build: WasmBuild = opts.physics === '2d' ? 'physics' : opts.physics === 'lite' ? 'physics-lite' : 'core';
   const canvas = {
     clientWidth: 800,
     clientHeight: 600,

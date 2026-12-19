@@ -221,11 +221,51 @@ export type { SnapshotEntry, SnapshotManagerConfig } from './replay/snapshot-man
 export { createHotSystem } from './hmr/hot-system';
 export type { HotSystemConfig } from './hmr/hot-system';
 
-// Physics API (Phase 15c)
+// Physics API (Phase 15c + C6.2)
 export { PhysicsAPI } from './physics-api';
-export type { CollisionEvent, ContactForceEvent, RaycastHit, JointHandle, CharacterControllerConfig, PhysicsPort } from './physics-api';
-export { drainCollisionEvents, drainContactForceEvents } from './physics-api';
-export { EMPTY_PHYSICS_FRAME } from './physics-wire';
+export type {
+  CollisionEvent,
+  ContactForceEvent,
+  DetailedContactEvent,
+  BrokenJointEvent,
+  CharacterDetail,
+  BodyState,
+  ShapeCastHit,
+  PointProjection,
+  DistanceResult,
+  CombineRule,
+  MotorModel,
+  ExtendedBodyType,
+  IntegrationParamsConfig,
+  ColliderExConfig,
+  CharacterControllerExConfig,
+  RaycastHit,
+  JointHandle,
+  CharacterControllerConfig,
+  PhysicsPort,
+} from './physics-api';
+export {
+  drainCollisionEvents,
+  drainContactForceEvents,
+  drainDetailedContacts,
+  drainBrokenJoints,
+  drainCharacterDetails,
+  DETAILED_FLAG_STARTED,
+  DETAILED_FLAG_STOPPED,
+  DETAILED_FLAG_SENSOR,
+  DETAILED_FLAG_REMOVED,
+  DETAILED_FLAG_FORCE,
+  DETAILED_FLAG_TICK_DELIMITER,
+  COMBINE_RULE_IDS,
+  MOTOR_MODEL_IDS,
+} from './physics-api';
+export {
+  EMPTY_PHYSICS_FRAME,
+  DETAILED_CONTACT_RECORD_BYTES,
+  BROKEN_JOINT_RECORD_BYTES,
+  CHARACTER_DETAIL_RECORD_BYTES,
+  PHYSICS_SHAPE_KIND,
+} from './physics-wire';
 export type { PhysicsFrame, PhysicsQueryOptions, PhysicsQueryRequest, PhysicsQueryResponse } from './physics-wire';
 
 // 2D lighting (Phase 17)

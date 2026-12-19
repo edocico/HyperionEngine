@@ -74,6 +74,17 @@ pub fn for_each_v2_record(
     data: &[u8],
     mut on_record: impl FnMut(Option<Command>, u8),
 ) -> (usize, usize, u32) {
+    for_each_v2_record_with_extra(data, |opt, flags, _extra| {
+        on_record(opt, flags);
+    })
+}
+
+/// Stream v2 records including any variable trailing bytes beyond `cmd_type.payload_size()`.
+/// Returns `(consumed, dropped_bytes, rejected_count)`.
+pub fn for_each_v2_record_with_extra<'a>(
+    data: &'a [u8],
+    mut on_record: impl FnMut(Option<Command>, u8, &'a [u8]),
+) -> (usize, usize, u32) {
     let mut pos = 0usize;
     let mut dropped_bytes = 0usize;
     let mut rejected_count = 0u32;
@@ -98,7 +109,7 @@ pub fn for_each_v2_record(
 
         // Plugin opcodes 64..=127 are cleanly skipped with 0 dropped bytes.
         if (PLUGIN_OPCODE_MIN..=PLUGIN_OPCODE_MAX).contains(&cmd_byte) {
-            on_record(None, flags);
+            on_record(None, flags, &[]);
             pos += msg_size;
             continue;
         }
@@ -120,9 +131,15 @@ pub fn for_each_v2_record(
         }
 
         let mut payload = [0u8; 16];
+        let payload_start = pos + CMD_HEADER_SIZE;
         if expected > 0 {
-            payload[..expected].copy_from_slice(&data[pos + CMD_HEADER_SIZE..pos + CMD_HEADER_SIZE + expected]);
+            payload[..expected].copy_from_slice(&data[payload_start..payload_start + expected]);
         }
+        let extra = if payload_len > expected {
+            &data[payload_start + expected..payload_start + payload_len]
+        } else {
+            &[]
+        };
 
         on_record(
             Some(Command {
@@ -131,6 +148,7 @@ pub fn for_each_v2_record(
                 payload,
             }),
             flags,
+            extra,
         );
         pos += msg_size;
     }
@@ -611,7 +629,7 @@ mod tests {
 
     #[test]
     fn reset_forces_and_add_torque_protocol_entries_match_wire_contract() {
-        assert_eq!(MAX_COMMAND_TYPE, 134);
+        assert_eq!(MAX_COMMAND_TYPE, 149);
         assert_eq!(CommandType::from_u8(60), Some(CommandType::ResetForces));
         assert_eq!(CommandType::ResetForces.payload_size(), 0);
         assert_eq!(CommandType::ResetForces.message_size(), 8);

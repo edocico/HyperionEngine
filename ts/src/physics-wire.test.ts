@@ -60,6 +60,20 @@ describe('physics-wire', () => {
       engine_physics_overlap_aabb: () => 0,
       engine_physics_overlap_circle: () => 0,
       engine_physics_overlap_results_ptr: () => 0,
+      engine_detailed_contacts_count: () => { callOrder.push('detCount'); return 0; },
+      engine_detailed_contacts_ptr: () => { callOrder.push('detPtr'); return 0; },
+      engine_broken_joints_count: () => { callOrder.push('brkCount'); return 0; },
+      engine_broken_joints_ptr: () => { callOrder.push('brkPtr'); return 0; },
+      engine_character_details_count: () => { callOrder.push('cdetCount'); return 0; },
+      engine_character_details_ptr: () => { callOrder.push('cdetPtr'); return 0; },
+      engine_physics_body_state: () => 0,
+      engine_physics_query_buf_ptr: () => 0,
+      engine_physics_raycast_all: () => 0,
+      engine_physics_cast_shape: () => -1,
+      engine_physics_project_point: () => -1,
+      engine_physics_query_point: () => 0,
+      engine_physics_distance: () => -1,
+      engine_physics_overlap_shape: () => 0,
     };
 
     const frame = capturePhysicsFrame(glue);
@@ -71,6 +85,12 @@ describe('physics-wire', () => {
       'forcePtr',
       'charCount',
       'charPtr',
+      'detCount',
+      'detPtr',
+      'brkCount',
+      'brkPtr',
+      'cdetCount',
+      'cdetPtr',
       'memory',
     ]);
     expect(frame.collisions.byteLength).toBe(12);
@@ -143,6 +163,20 @@ describe('physics-wire', () => {
         mem.grow(1);
         return 64;
       },
+      engine_detailed_contacts_count: () => 0,
+      engine_detailed_contacts_ptr: () => 0,
+      engine_broken_joints_count: () => 0,
+      engine_broken_joints_ptr: () => 0,
+      engine_character_details_count: () => 0,
+      engine_character_details_ptr: () => 0,
+      engine_physics_body_state: () => 0,
+      engine_physics_query_buf_ptr: () => 0,
+      engine_physics_raycast_all: () => 0,
+      engine_physics_cast_shape: () => -1,
+      engine_physics_project_point: () => -1,
+      engine_physics_query_point: () => 0,
+      engine_physics_distance: () => -1,
+      engine_physics_overlap_shape: () => 0,
     };
 
     const rayRes = servePhysicsQuery(glue, {

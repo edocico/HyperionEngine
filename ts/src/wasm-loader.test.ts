@@ -29,14 +29,28 @@ function makePhysicsStubs(overrides: Record<string, (...args: never[]) => unknow
     engine_physics_overlap_results_ptr: () => 0,
     engine_character_states_count: () => 0,
     engine_character_states_ptr: () => 0,
+    engine_detailed_contacts_ptr: () => 0,
+    engine_detailed_contacts_count: () => 0,
+    engine_broken_joints_ptr: () => 0,
+    engine_broken_joints_count: () => 0,
+    engine_character_details_ptr: () => 0,
+    engine_character_details_count: () => 0,
+    engine_physics_body_state: (_id: number) => 0,
+    engine_physics_query_buf_ptr: () => 0,
+    engine_physics_raycast_all: (_ox: number, _oy: number, _dx: number, _dy: number, _t: number, _f: number, _g: number, _e: number) => 0,
+    engine_physics_cast_shape: (_k: number, _px: number, _py: number, _r: number, _p0: number, _p1: number, _vx: number, _vy: number, _t: number, _f: number, _g: number, _e: number) => -1,
+    engine_physics_project_point: (_x: number, _y: number, _s: number, _f: number, _g: number, _e: number) => -1,
+    engine_physics_query_point: (_x: number, _y: number, _f: number, _g: number, _e: number) => 0,
+    engine_physics_distance: (_x: number, _y: number, _f: number, _g: number, _e: number) => -1,
+    engine_physics_overlap_shape: (_k: number, _px: number, _py: number, _r: number, _p0: number, _p1: number, _f: number, _g: number, _e: number) => 0,
     ...overrides,
   };
   return fns;
 }
 
 describe('PHYSICS_EXPORTS and featuresOf (step 8b, P4)', () => {
-  it('declares the 12 physics exports with their post-Task-6 arities', () => {
-    expect(PHYSICS_EXPORTS).toHaveLength(12);
+  it('declares the 26 physics exports with their C6.2 arities', () => {
+    expect(PHYSICS_EXPORTS).toHaveLength(26);
     const byName = Object.fromEntries(PHYSICS_EXPORTS.map((s) => [s.name, s.arity]));
     expect(byName).toEqual({
       engine_physics_configure: 3,
@@ -51,12 +65,27 @@ describe('PHYSICS_EXPORTS and featuresOf (step 8b, P4)', () => {
       engine_physics_overlap_results_ptr: 0,
       engine_character_states_count: 0,
       engine_character_states_ptr: 0,
+      engine_detailed_contacts_ptr: 0,
+      engine_detailed_contacts_count: 0,
+      engine_broken_joints_ptr: 0,
+      engine_broken_joints_count: 0,
+      engine_character_details_ptr: 0,
+      engine_character_details_count: 0,
+      engine_physics_body_state: 1,
+      engine_physics_query_buf_ptr: 0,
+      engine_physics_raycast_all: 8,
+      engine_physics_cast_shape: 12,
+      engine_physics_project_point: 6,
+      engine_physics_query_point: 5,
+      engine_physics_distance: 5,
+      engine_physics_overlap_shape: 9,
     });
   });
 
   it('detects core, full physics, stale physics arity, devTools and physicsDebug', () => {
     expect(featuresOf({})).toEqual({
       physics2d: false,
+      physicsBackend: 'none',
       devTools: false,
       physicsDebug: false,
     });
@@ -64,6 +93,7 @@ describe('PHYSICS_EXPORTS and featuresOf (step 8b, P4)', () => {
     const full = makePhysicsStubs();
     expect(featuresOf(full)).toEqual({
       physics2d: true,
+      physicsBackend: '2d',
       devTools: false,
       physicsDebug: false,
     });
@@ -76,14 +106,17 @@ describe('PHYSICS_EXPORTS and featuresOf (step 8b, P4)', () => {
 
     expect(featuresOf({ [DEV_TOOLS_EXPORT]: () => 0n })).toEqual({
       physics2d: false,
+      physicsBackend: 'none',
       devTools: true,
       physicsDebug: false,
     });
     expect(featuresOf({ [PHYSICS_DEBUG_EXPORT]: () => 0 })).toEqual({
       physics2d: false,
+      physicsBackend: 'none',
       devTools: false,
       physicsDebug: true,
     });
+    expect(featuresOf(makePhysicsStubs({ engine_physics_backend_kind: () => 1 })).physicsBackend).toBe('lite');
   });
 });
 
@@ -304,6 +337,7 @@ describe('instantiateWasmUrl and loadEngineGlue (step 8b, P3, P5b, P9)', () => {
       {
         core: async () => ({ wasmUrl: coreUrl }),
         physics: async () => ({ wasmUrl: physicsUrl }),
+        'physics-lite': async () => ({ wasmUrl: new URL('file:///tmp/physics-lite.wasm') }),
       },
       instantiateFn,
     );
@@ -319,6 +353,7 @@ describe('instantiateWasmUrl and loadEngineGlue (step 8b, P3, P5b, P9)', () => {
         {
           core: async () => ({ wasmUrl: new URL('file:///tmp/core.wasm') }),
           physics: async () => { throw boom; },
+          'physics-lite': async () => ({ wasmUrl: new URL('file:///tmp/physics-lite.wasm') }),
         },
         vi.fn(),
       ),
@@ -336,6 +371,7 @@ describe('instantiateWasmUrl and loadEngineGlue (step 8b, P3, P5b, P9)', () => {
         {
           core: async () => ({ wasmUrl: new URL('file:///tmp/core.wasm') }),
           physics: async () => ({ wasmUrl: new URL('file:///tmp/physics.wasm') }),
+          'physics-lite': async () => ({ wasmUrl: new URL('file:///tmp/physics-lite.wasm') }),
         },
         async () => { throw new Error('bad wasm'); },
       ),
@@ -356,7 +392,7 @@ describe('WASM import isolation and worker bundler format (step 8b, P5b, P8, P9)
     expect(existsSync(join(srcRoot, 'wasm-glue-physics.ts'))).toBe(false);
 
     const legacyRe = /hyperion_core\.js|hyperion_core_bg\.wasm/;
-    const wasmAssetRe = /(?:from\s+|import\s+|import\s*\([^)]*|new\s+URL\s*\(\s*)['"](?:\.\.\/)+wasm(?:-physics)?\/hyperion_core\.wasm['"]/;
+    const wasmAssetRe = /(?:from\s+|import\s+|import\s*\([^)]*|new\s+URL\s*\(\s*)['"](?:\.\.\/)+wasm(?:-physics(?:\/lite)?)?\/hyperion_core\.wasm['"]/;
     const legacyOffenders: string[] = [];
     const assetRefs: string[] = [];
 
@@ -382,6 +418,7 @@ describe('WASM import isolation and worker bundler format (step 8b, P5b, P8, P9)
     expect(assetRefs.sort()).toEqual([
       'real-wasm.fixture.ts',
       'wasm-asset-core.ts',
+      'wasm-asset-physics-lite.ts',
       'wasm-asset-physics.ts',
     ]);
   });

@@ -2021,15 +2021,15 @@ fn p54_started_precedes_stopped_in_one_multi_tick_update() {
 }
 
 #[test]
-fn p55_queries_are_blind_until_first_fixed_step_after_creation() {
+fn p55_queries_see_fresh_bodies_on_zero_tick_frames_c61() {
     let mut e = world_of(0.0, 0.0, 1.0);
     e.process_commands(&[spawn2d(1), setpos(1, 0.0, 0.0), body(1, 1), collider(1, 1, 2.0, 2.0)]);
-    e.update(0.0); // 0 fixed steps -> PendingRigidBody/PendingCollider not flushed to Rapier yet!
-    assert_eq!(e.physics_raycast(-5.0, 0.0, 1.0, 0.0, 20.0, 0, 0, 0), -1);
-    assert_eq!(e.physics_overlap_aabb(-2.0, -2.0, 2.0, 2.0, 0, 0, 0), 0);
-    assert_eq!(e.physics_overlap_circle(0.0, 0.0, 3.0, 0, 0, 0), 0);
+    e.update(0.0); // C6.1: ensure_physics_queries_fresh flushes staging & BVH even on 0-tick frames
+    assert_eq!(e.physics_raycast(-5.0, 0.0, 1.0, 0.0, 20.0, 0, 0, 0), 1);
+    assert_eq!(e.physics_overlap_aabb(-2.0, -2.0, 2.0, 2.0, 0, 0, 0), 1);
+    assert_eq!(e.physics_overlap_circle(0.0, 0.0, 3.0, 0, 0, 0), 1);
 
-    e.update(FIXED_DT); // first fixed step creates the Rapier body & collider and updates BroadPhase
+    e.update(FIXED_DT); // Remains consistent after stepping
     assert_eq!(e.physics_raycast(-5.0, 0.0, 1.0, 0.0, 20.0, 0, 0, 0), 1);
     assert_eq!(e.physics_overlap_aabb(-2.0, -2.0, 2.0, 2.0, 0, 0, 0), 1);
     assert_eq!(e.physics_overlap_circle(0.0, 0.0, 3.0, 0, 0, 0), 1);
@@ -2523,4 +2523,643 @@ fn p66_removed_colliders_are_capped_when_stepped_zero_ticks() {
     e.update(FIXED_DT);
     assert!(e.physics.removed_colliders.is_empty());
     assert!(e.physics.collider_to_entity.is_empty());
+}
+
+// ── C6.1: Zero-tick query freshness, O(1) despawn w/ joints, and 10k perf ──
+
+#[test]
+fn c61_zero_tick_query_after_spawn_and_teleport() {
+    let mut e = Engine::new();
+    // Spawn & attach body+collider without calling e.update().
+    e.process_commands(&[
+        spawn2d(42),
+        setpos(42, 5.0, 0.0),
+        body(42, 1),
+        collider(42, 0, 1.0, 0.0),
+    ]);
+
+    // Raycast on 0-tick frame must hit entity 42 immediately.
+    let hit = e.physics_raycast(0.0, 0.0, 1.0, 0.0, 20.0, 0, 0, 0);
+    assert_eq!(hit, 42, "0-tick raycast should see freshly spawned entity");
+    assert_eq!(e.physics_overlap_circle(5.0, 0.0, 0.5, 0, 0, 0), 1);
+
+    // Teleport on 0-tick frame must move collider immediately for queries.
+    let mut tp = [0u8; 16];
+    tp[0..4].copy_from_slice(&12.0f32.to_le_bytes());
+    tp[4..8].copy_from_slice(&0.0f32.to_le_bytes());
+    tp[8..12].copy_from_slice(&0.0f32.to_le_bytes());
+    e.process_commands(&[cmd(CommandType::TeleportBody, 42, tp)]);
+
+    assert_eq!(e.physics_overlap_circle(5.0, 0.0, 0.5, 0, 0, 0), 0);
+    assert_eq!(e.physics_overlap_circle(12.0, 0.0, 0.5, 0, 0, 0), 1);
+    let hit2 = e.physics_raycast(0.0, 0.0, 1.0, 0.0, 20.0, 0, 0, 0);
+    assert_eq!(hit2, 42);
+    assert!((e.physics.raycast_result[0] - 11.0).abs() < 0.05);
+}
+
+#[test]
+fn c61_o1_despawn_with_500_joints() {
+    let mut e = Engine::new();
+    let mut cmds = Vec::with_capacity(501 * 5);
+    cmds.push(spawn2d(1));
+    cmds.push(setpos(1, 0.0, 0.0));
+    cmds.push(body(1, 1));
+    cmds.push(collider(1, 0, 0.5, 0.0));
+
+    for i in 2..=501u32 {
+        cmds.push(spawn2d(i));
+        cmds.push(setpos(i, i as f32 * 2.0, 0.0));
+        cmds.push(body(i, 0));
+        cmds.push(collider(i, 0, 0.5, 0.0));
+        let mut jp = [0u8; 16];
+        jp[0..4].copy_from_slice(&i.to_le_bytes());
+        jp[4..8].copy_from_slice(&i.to_le_bytes());
+        cmds.push(cmd(CommandType::CreateFixedJoint, 1, jp));
+    }
+    e.process_commands(&cmds);
+    e.update(FIXED_DT);
+    assert_eq!(e.physics.joint_map.len(), 500);
+    assert_eq!(e.physics.entity_joints.get(&1).map(Vec::len), Some(500));
+
+    // Despawn hub entity 1: all 500 joints and both endpoint indices must clear cleanly.
+    e.process_commands(&[despawn(1)]);
+    assert!(e.physics.joint_map.is_empty());
+    assert!(e.physics.entity_joints.is_empty());
+    assert!(e.physics.entity_pending_joints.is_empty());
+}
+
+#[test]
+#[ignore]
+fn c61_bench_10k_static_kinematic_awake() {
+    let mut e = Engine::new();
+    const STATIC: u32 = 9000;
+    const KIN: u32 = 500;
+    const DYN: u32 = 500;
+    let mut cmds = Vec::with_capacity((STATIC + KIN + DYN) as usize * 4);
+    for id in 1..=STATIC {
+        cmds.push(spawn2d(id));
+        cmds.push(setpos(id, (id % 100) as f32 * 4.0, (id / 100) as f32 * 4.0));
+        cmds.push(body(id, 1));
+        cmds.push(collider(id, 0, 0.4, 0.0));
+    }
+    for i in 0..KIN {
+        let id = STATIC + 1 + i;
+        cmds.push(spawn2d(id));
+        cmds.push(setpos(id, i as f32 * 3.0, -20.0));
+        cmds.push(body(id, 2));
+        cmds.push(collider(id, 0, 0.4, 0.0));
+    }
+    for i in 0..DYN {
+        let id = STATIC + KIN + 1 + i;
+        cmds.push(spawn2d(id));
+        cmds.push(setpos(id, i as f32 * 3.0, -40.0));
+        cmds.push(body(id, 0));
+        cmds.push(collider(id, 0, 0.4, 0.0));
+    }
+    e.process_commands(&cmds);
+    e.update(FIXED_DT);
+    let t0 = std::time::Instant::now();
+    for _ in 0..20 {
+        e.update(FIXED_DT);
+    }
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    println!(
+        "c61_bench_10k: 20 ticks = {:.2} ms ({:.2} ms/tick), kin={}, bodies={}",
+        elapsed_ms,
+        elapsed_ms / 20.0,
+        e.physics.kinematic_bodies.len(),
+        e.physics.body_count(),
+    );
+    assert_eq!(e.physics.kinematic_bodies.len(), KIN as usize);
+    assert_eq!(e.physics.body_count(), STATIC + KIN + DYN);
+}
+
+// ── C6.2 Rapier2D 2.0 integration tests ─────────────────────────────────────
+
+fn cmd_raw(cmd_type: CommandType, entity_id: u32, payload: [u8; 16]) -> Command {
+    Command {
+        cmd_type,
+        entity_id,
+        payload,
+    }
+}
+
+fn set_gravity(gx: f32, gy: f32) -> Command {
+    let mut p = [0u8; 16];
+    p[0..4].copy_from_slice(&gx.to_le_bytes());
+    p[4..8].copy_from_slice(&gy.to_le_bytes());
+    cmd_raw(CommandType::SetGravity, 0, p)
+}
+
+fn read_f32_le(buf: &[u8], off: usize) -> f32 {
+    f32::from_le_bytes(buf[off..off + 4].try_into().unwrap())
+}
+
+fn read_u32_le(buf: &[u8], off: usize) -> u32 {
+    u32::from_le_bytes(buf[off..off + 4].try_into().unwrap())
+}
+
+fn set_linvel(id: u32, vx: f32, vy: f32) -> Command {
+    let mut p = [0u8; 16];
+    p[0..4].copy_from_slice(&vx.to_le_bytes());
+    p[4..8].copy_from_slice(&vy.to_le_bytes());
+    cmd_raw(CommandType::SetLinearVelocity, id, p)
+}
+
+fn set_angvel(id: u32, av: f32) -> Command {
+    let mut p = [0u8; 16];
+    p[0..4].copy_from_slice(&av.to_le_bytes());
+    cmd_raw(CommandType::SetAngularVelocity, id, p)
+}
+
+fn set_locked_axes(id: u32, bits: u8) -> Command {
+    let mut p = [0u8; 16];
+    p[0] = bits;
+    cmd_raw(CommandType::SetLockedAxes, id, p)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collider_ex_cmd(
+    id: u32,
+    shape_kind: u8,
+    flags: u8,
+    active_events: u8,
+    is_sensor: bool,
+    p0: f32,
+    p1: f32,
+    aux: f32,
+) -> Command {
+    let mut p = [0u8; 16];
+    p[0] = shape_kind;
+    p[1] = flags;
+    p[2] = active_events;
+    p[3] = u8::from(is_sensor);
+    p[4..8].copy_from_slice(&p0.to_le_bytes());
+    p[8..12].copy_from_slice(&p1.to_le_bytes());
+    p[12..16].copy_from_slice(&aux.to_le_bytes());
+    cmd_raw(CommandType::CreateColliderEx, id, p)
+}
+
+fn collider_mat_ex(id: u32, op: u8, b1: u8, col_idx: u16, f0: f32, f1: f32, f2: f32) -> Command {
+    let mut p = [0u8; 16];
+    p[0] = op;
+    p[1] = b1;
+    p[2..4].copy_from_slice(&col_idx.to_le_bytes());
+    p[4..8].copy_from_slice(&f0.to_le_bytes());
+    p[8..12].copy_from_slice(&f1.to_le_bytes());
+    p[12..16].copy_from_slice(&f2.to_le_bytes());
+    cmd_raw(CommandType::SetColliderMaterialEx, id, p)
+}
+
+fn joint_ex_cmd(a: u32, joint_id: u32, b: u32, kind: u8, param0: f32) -> Command {
+    let mut p = [0u8; 16];
+    p[0..4].copy_from_slice(&joint_id.to_le_bytes());
+    p[4..8].copy_from_slice(&b.to_le_bytes());
+    p[8] = kind;
+    p[12..16].copy_from_slice(&param0.to_le_bytes());
+    cmd_raw(CommandType::CreateJointEx, a, p)
+}
+
+fn set_joint_ex_cmd(joint_id: u32, op: u8, b1: u8, b2: u8, f0: f32, f1: f32) -> Command {
+    let mut p = [0u8; 16];
+    p[0..4].copy_from_slice(&joint_id.to_le_bytes());
+    p[4] = op;
+    p[5] = b1;
+    p[6] = b2;
+    p[8..12].copy_from_slice(&f0.to_le_bytes());
+    p[12..16].copy_from_slice(&f1.to_le_bytes());
+    cmd_raw(CommandType::SetJointEx, 0, p)
+}
+
+fn set_groups32(id: u32, membership: u32, filter: u32, solver: bool) -> Command {
+    let mut p = [0u8; 16];
+    p[0..4].copy_from_slice(&membership.to_le_bytes());
+    p[4..8].copy_from_slice(&filter.to_le_bytes());
+    cmd_raw(
+        if solver {
+            CommandType::SetSolverGroups32
+        } else {
+            CommandType::SetCollisionGroups32
+        },
+        id,
+        p,
+    )
+}
+
+#[test]
+fn c62_kinematic_velocity_and_body_state() {
+    let mut e = Engine::new();
+    let mut imp_x = [0u8; 16];
+    imp_x[0..4].copy_from_slice(&50.0f32.to_le_bytes());
+    imp_x[4..8].copy_from_slice(&3.0f32.to_le_bytes());
+
+    e.process_commands(&[
+        spawn2d(1),
+        setpos(1, 0.0, 0.0),
+        body(1, 3), // KinematicVelocityBased
+        collider(1, 0, 0.5, 0.0),
+        set_linvel(1, 10.0, 0.0),
+        set_angvel(1, 2.0),
+        spawn2d(2),
+        setpos(2, 0.0, 5.0),
+        body(2, 0),
+        collider(2, 1, 1.0, 1.0),
+        set_locked_axes(2, 0x01 | 0x04), // lock X and Rotation
+        cmd_raw(CommandType::ApplyImpulse, 2, imp_x),
+    ]);
+    for _ in 0..10 {
+        e.update(FIXED_DT);
+    }
+    assert_eq!(e.physics_body_state(1), 1);
+    assert_eq!(read_f32_le(&e.physics.query_buf, 28), 3.0);
+    assert!((read_f32_le(&e.physics.query_buf, 0) - 10.0).abs() < 1e-3);
+    assert!((read_f32_le(&e.physics.query_buf, 8) - 2.0).abs() < 1e-3);
+    let s1 = e.store.slot_of(1).unwrap();
+    assert!(e.store.pos(s1)[0] > 1.0, "kinematic-vel body should move +X");
+    let s2 = e.store.slot_of(2).unwrap();
+    assert!(e.store.pos(s2)[0].abs() < 1e-4, "locked X should prevent X motion");
+}
+
+#[test]
+fn c62_apply_force_impulse_at_point_and_mass_props_and_body_flags() {
+    let mut e = Engine::new();
+    e.process_commands(&[set_gravity(0.0, 0.0)]);
+    e.process_commands(&[
+        spawn2d(1),
+        setpos(1, 0.0, 0.0),
+        body(1, 0),
+        collider(1, 1, 2.0, 2.0),
+    ]);
+    e.update(FIXED_DT);
+    assert_eq!(e.physics_body_state(1), 1);
+    let base_mass = read_f32_le(&e.physics.query_buf, 12);
+
+    let mut imp = [0u8; 16];
+    imp[0..4].copy_from_slice(&0.0f32.to_le_bytes());
+    imp[4..8].copy_from_slice(&20.0f32.to_le_bytes());
+    imp[8..12].copy_from_slice(&1.0f32.to_le_bytes()); // off-center +X
+    imp[12..16].copy_from_slice(&0.0f32.to_le_bytes());
+
+    let mut mprops = [0u8; 16];
+    mprops[0..4].copy_from_slice(&10.0f32.to_le_bytes()); // +10 mass
+    mprops[12..16].copy_from_slice(&5.0f32.to_le_bytes()); // +5 inertia
+
+    let mut dom = [0u8; 16];
+    dom[0] = 3; // dominanceGroup
+    dom[1] = 4;
+
+    e.process_commands(&[
+        cmd_raw(CommandType::SetAdditionalMassProperties, 1, mprops),
+        cmd_raw(CommandType::ApplyImpulseAtPoint, 1, imp),
+        cmd_raw(CommandType::SetBodyFlags, 1, dom),
+    ]);
+    e.update(FIXED_DT);
+    assert_eq!(e.physics_body_state(1), 1);
+    let new_mass = read_f32_le(&e.physics.query_buf, 12);
+    assert!(new_mass > base_mass + 9.0, "expected added mass, base={base_mass}, new={new_mass}");
+    let angvel = read_f32_le(&e.physics.query_buf, 8);
+    assert!(angvel.abs() > 0.1, "off-center impulse should induce angular velocity: {angvel}");
+
+    // sleep / wakeUp / enabled flags
+    let mut sleep_p = [0u8; 16];
+    sleep_p[0] = 1;
+    sleep_p[1] = 0; // sleep
+    e.process_commands(&[cmd_raw(CommandType::SetBodyFlags, 1, sleep_p)]);
+    e.physics_body_state(1);
+    assert_eq!(read_f32_le(&e.physics.query_buf, 20), 1.0);
+    sleep_p[1] = 1; // wake
+    e.process_commands(&[cmd_raw(CommandType::SetBodyFlags, 1, sleep_p)]);
+    e.physics_body_state(1);
+    assert_eq!(read_f32_le(&e.physics.query_buf, 20), 0.0);
+    let mut dis_p = [0u8; 16];
+    dis_p[0] = 2;
+    dis_p[1] = 0;
+    e.process_commands(&[cmd_raw(CommandType::SetBodyFlags, 1, dis_p)]);
+    e.physics_body_state(1);
+    assert_eq!(read_f32_le(&e.physics.query_buf, 24), 0.0);
+}
+
+#[test]
+fn c62_multi_collider_and_extended_shapes() {
+    use hyperion_core::physics_ext::*;
+    let mut e = Engine::new();
+    let mut poly_extra = Vec::new();
+    for (x, y) in [(-1.0f32, -1.0f32), (1.0, -1.0), (0.0, 1.5)] {
+        poly_extra.extend_from_slice(&x.to_le_bytes());
+        poly_extra.extend_from_slice(&y.to_le_bytes());
+    }
+    let mut hf_extra = Vec::new();
+    for h in [0.0f32, 0.5, 0.0, 0.2] {
+        hf_extra.extend_from_slice(&h.to_le_bytes());
+    }
+    let mut cmp_extra = Vec::new();
+    for ox in [-1.0f32, 1.0f32] {
+        let mut rec = [0u8; 24];
+        rec[0] = SHAPE_CIRCLE;
+        rec[4..8].copy_from_slice(&ox.to_le_bytes());
+        rec[16..20].copy_from_slice(&0.5f32.to_le_bytes());
+        cmp_extra.extend_from_slice(&rec);
+    }
+
+    e.process_commands_with_extra(
+        &[
+            spawn2d(1),
+            body(1, 1),
+            collider_ex_cmd(1, SHAPE_ROUND_CUBOID, 0, 0, false, 2.0, 1.0, 0.0),
+            collider_ex_cmd(1, SHAPE_CONVEX_POLYGON, COLLIDER_EX_APPEND, 0, false, 0.0, 0.0, 0.0),
+            spawn2d(2),
+            setpos(2, 10.0, 0.0),
+            collider_ex_cmd(2, SHAPE_HEIGHT_FIELD, COLLIDER_EX_STANDALONE, 0, false, 4.0, 1.0, 0.0),
+            spawn2d(3),
+            setpos(3, 20.0, 0.0),
+            body(3, 1),
+            collider_ex_cmd(3, SHAPE_COMPOUND, 0, 0, false, 0.0, 0.0, 0.0),
+            spawn2d(4),
+            setpos(4, 30.0, 0.0),
+            body(4, 1),
+            collider_ex_cmd(4, SHAPE_POLYLINE, 0, 0, false, 0.0, 0.0, 0.0),
+        ],
+        &[
+            vec![],
+            vec![],
+            0.1f32.to_le_bytes().to_vec(),
+            poly_extra,
+            vec![],
+            vec![],
+            hf_extra,
+            vec![],
+            vec![],
+            vec![],
+            cmp_extra,
+            vec![],
+            vec![],
+            vec![],
+            [-1.0f32, 0.0, 1.0, 0.0].iter().flat_map(|v| v.to_le_bytes()).collect(),
+        ],
+    );
+    e.update(FIXED_DT);
+    assert_eq!(e.physics.entity_colliders[&1].len(), 2, "entity 1 should have 2 attached colliders");
+    assert_eq!(e.physics.entity_colliders[&2].len(), 1, "standalone heightfield inserted");
+    assert_eq!(e.physics.entity_colliders[&3].len(), 1, "compound collider inserted");
+    assert_eq!(e.physics.entity_colliders[&4].len(), 1, "polyline collider inserted");
+
+    // Despawning standalone collider entity must remove its collider from Rapier.
+    let col_before = e.physics.collider_set.len();
+    e.process_commands(&[despawn(2)]);
+    assert_eq!(e.physics.collider_set.len(), col_before - 1, "standalone collider leaked on despawn");
+}
+
+#[test]
+fn c62_physics_hooks_one_way_and_conveyor() {
+    use hyperion_core::physics_ext::*;
+    // 1. One-way platform: ball moving UP from below passes through, then lands on top coming DOWN.
+    let mut e = Engine::new();
+    e.process_commands(&[set_gravity(0.0, -9.81)]);
+    e.process_commands(&[
+        spawn2d(1),
+        setpos(1, 0.0, 0.0),
+        body(1, 1),
+        collider_ex_cmd(1, SHAPE_BOX, COLLIDER_EX_ONE_WAY, 0, false, 10.0, 0.4, std::f32::consts::FRAC_PI_2),
+        spawn2d(2),
+        setpos(2, 0.0, -1.5),
+        body(2, 0),
+        collider(2, 0, 0.4, 0.0),
+        set_linvel(2, 0.0, 10.0),
+    ]);
+    let mut max_y = -10.0f32;
+    for _ in 0..160 {
+        e.update(FIXED_DT);
+        let s = e.store.slot_of(2).unwrap();
+        max_y = max_y.max(e.store.pos(s)[1]);
+    }
+    let final_y = e.store.pos(e.store.slot_of(2).unwrap())[1];
+    assert!(max_y > 1.5, "ball should pass UP through one-way platform: max_y={max_y}");
+    assert!(final_y > 0.3 && final_y < 1.2, "ball should land on TOP of one-way platform: final_y={final_y}");
+
+    // 2. Conveyor belt works under BOTH spawn orders (conveyor-first and ball-first).
+    for conveyor_first in [true, false] {
+        let mut ce = Engine::new();
+        ce.process_commands(&[set_gravity(0.0, -9.81)]);
+        let conv = vec![
+            spawn2d(10),
+            setpos(10, 0.0, 0.0),
+            body(10, 1),
+            collider_ex_cmd(10, SHAPE_BOX, COLLIDER_EX_CONVEYOR, 0, false, 40.0, 1.0, 5.0),
+            collider_mat_ex(10, 0, 0, 0, 1.0, 0.0, 0.0), // high friction
+        ];
+        let ball = vec![
+            spawn2d(20),
+            setpos(20, 0.0, 1.2),
+            body(20, 0),
+            collider(20, 1, 1.0, 1.0),
+            collider_mat_ex(20, 0, 0, 0, 1.0, 0.0, 0.0),
+        ];
+        if conveyor_first {
+            ce.process_commands(&conv);
+            ce.process_commands(&ball);
+        } else {
+            ce.process_commands(&ball);
+            ce.process_commands(&conv);
+        }
+        for _ in 0..60 {
+            ce.update(FIXED_DT);
+        }
+        let x = ce.store.pos(ce.store.slot_of(20).unwrap())[0];
+        assert!(x > 0.5, "conveyor_first={conveyor_first}: box should move +X, got x={x}");
+    }
+}
+
+#[test]
+fn c62_detailed_contacts_and_32bit_groups() {
+    use hyperion_core::physics_ext::*;
+    let mut e = Engine::new();
+    e.process_commands(&[set_gravity(0.0, -20.0)]);
+    e.process_commands(&[
+        spawn2d(1),
+        setpos(1, 0.0, 0.0),
+        body(1, 1),
+        collider(1, 1, 10.0, 1.0),
+        collider_mat_ex(1, 10, 0x03, 0, 0.0, 0.0, 0.0), // collision + force events
+        spawn2d(2),
+        setpos(2, 0.0, 1.2),
+        body(2, 0),
+        collider(2, 0, 0.5, 0.0),
+        collider_mat_ex(2, 10, 0x03, 0, 0.0, 0.0, 0.0),
+        // High-bit 32-bit group filter (>15) — entities 3 & 4 share bit 20 so collide? Wait: 3 has bit 20, 4 has bit 21 -> no collision.
+        spawn2d(3),
+        setpos(3, 50.0, 0.0),
+        body(3, 1),
+        collider(3, 1, 10.0, 1.0),
+        set_groups32(3, 1 << 20, 1 << 20, false),
+        spawn2d(4),
+        setpos(4, 50.0, 1.2),
+        body(4, 0),
+        collider(4, 0, 0.5, 0.0),
+        set_groups32(4, 1 << 21, 1 << 21, false),
+    ]);
+    let mut saw_contact = false;
+    let mut saw_delim = false;
+    for _ in 0..40 {
+        e.update(FIXED_DT);
+        for c in &e.physics.frame_detailed_contacts {
+            if c.flags & DETAILED_FLAG_TICK_DELIMITER != 0 {
+                saw_delim = true;
+            } else if c.flags & DETAILED_FLAG_STARTED != 0 {
+                saw_contact = true;
+                // World-space contact point must be near (0, 0.5), NOT local (0, 0.5) far away if entity moved.
+                assert!(c.py.abs() < 2.0, "expected world-space contact near floor, got ({}, {})", c.px, c.py);
+            }
+        }
+    }
+    assert!(saw_contact && saw_delim, "expected detailed contact + tick delimiter");
+    let y4 = e.store.pos(e.store.slot_of(4).unwrap())[1];
+    assert!(y4 < 0.0, "entities on disjoint 32-bit groups (>15) should pass through: y4={y4}");
+}
+
+#[test]
+fn c62_extended_queries() {
+    use hyperion_core::physics_ext::*;
+    let mut e = Engine::new();
+    e.process_commands(&[set_gravity(0.0, 0.0)]);
+    e.process_commands(&[
+        spawn2d(1),
+        setpos(1, 10.0, 0.0),
+        body(1, 1), // fixed
+        collider(1, 1, 2.0, 2.0),
+        spawn2d(2),
+        setpos(2, 20.0, 0.0),
+        body(2, 0), // dynamic
+        collider(2, 1, 2.0, 2.0),
+        spawn2d(3),
+        setpos(3, 30.0, 0.0),
+        body(3, 2), // kinematic
+        collider(3, 0, 1.0, 0.0),
+    ]);
+    // 0-tick fresh query!
+    let n = e.physics_raycast_all(0.0, 0.0, 1.0, 0.0, 50.0, 0, 0, 0);
+    assert_eq!(n, 3);
+    let ids = [
+        read_u32_le(&e.physics.query_buf, 0),
+        read_u32_le(&e.physics.query_buf, 16),
+        read_u32_le(&e.physics.query_buf, 32),
+    ];
+    assert_eq!(ids, [1, 2, 3]);
+    assert!(read_f32_le(&e.physics.query_buf, 4) < read_f32_le(&e.physics.query_buf, 20));
+
+    // Exclude fixed + kinematic -> only dynamic (2)
+    let n_dyn = e.physics_raycast_all(
+        0.0, 0.0, 1.0, 0.0, 50.0,
+        QUERY_FLAG_EXCLUDE_FIXED | QUERY_FLAG_EXCLUDE_KINEMATIC,
+        0, 0,
+    );
+    assert_eq!(n_dyn, 1);
+    assert_eq!(read_u32_le(&e.physics.query_buf, 0), 2);
+
+    // cast_shape
+    assert_eq!(e.physics_cast_shape(SHAPE_CIRCLE, 0.0, 0.0, 0.0, 0.5, 0.0, 1.0, 0.0, 20.0, 0, 0, 0), 1);
+
+    // project_point (inside entity 1, solid=true -> dist 0, is_inside=1)
+    assert_eq!(e.physics_project_point(10.0, 0.0, true, 0, 0, 0), 1);
+    assert_eq!(read_u32_le(&e.physics.query_buf, 8), 1);
+    assert_eq!(read_f32_le(&e.physics.query_buf, 12), 0.0);
+
+    // query_point
+    assert_eq!(e.physics_query_point(20.0, 0.0, 0, 0, 0), 1);
+    assert_eq!(read_u32_le(&e.physics.query_buf, 0), 2);
+
+    // distance: outside positive, inside negative
+    assert_eq!(e.physics_distance(10.0, 3.0, 0, 0, 0), 1);
+    assert!((read_f32_le(&e.physics.query_buf, 0) - 2.0).abs() < 0.05);
+    assert_eq!(e.physics_distance(10.0, 0.0, 0, 0, 0), 1);
+    assert!(read_f32_le(&e.physics.query_buf, 0) < 0.0);
+
+    // overlap_shape
+    let ov = e.physics_overlap_shape(SHAPE_BOX, 15.0, 0.0, 0.0, 14.0, 4.0, 0, 0, 0);
+    assert_eq!(ov, 2);
+    assert_eq!(read_u32_le(&e.physics.query_buf, 0), 1);
+    assert_eq!(read_u32_le(&e.physics.query_buf, 4), 2);
+}
+
+#[test]
+fn c62_joints_ex_and_breakable() {
+    use hyperion_core::physics_ext::*;
+    let mut e = Engine::new();
+    e.process_commands(&[set_gravity(0.0, -50.0)]);
+    e.process_commands(&[
+        spawn2d(1),
+        setpos(1, 0.0, 10.0),
+        body(1, 1),
+        collider(1, 0, 0.5, 0.0),
+        spawn2d(2),
+        setpos(2, 0.0, 5.0),
+        body(2, 0),
+        collider(2, 0, 0.5, 0.0),
+        joint_ex_cmd(1, 100, 2, JOINT_KIND_DISTANCE, 5.0),
+        set_joint_ex_cmd(100, 0, 0, 0, 0.0, 0.0), // contactsEnabled = false
+        set_joint_ex_cmd(100, 4, 0, 0, 0.01, 0.0), // tiny break force threshold
+    ]);
+    let mut broke = false;
+    for _ in 0..30 {
+        e.update(FIXED_DT);
+        if !e.physics.frame_broken_joints.is_empty() {
+            assert_eq!(e.physics.frame_broken_joints[0].joint_id, 100);
+            broke = true;
+            break;
+        }
+    }
+    assert!(broke, "breakable distance joint should snap under high impulse");
+    assert!(!e.physics.joint_map.contains_key(&100));
+
+    // PinSlot joint creation + servo motor model
+    e.process_commands(&[
+        spawn2d(3),
+        setpos(3, 10.0, 10.0),
+        body(3, 1),
+        collider(3, 0, 0.5, 0.0),
+        spawn2d(4),
+        setpos(4, 10.0, 10.0),
+        body(4, 0),
+        collider(4, 0, 0.5, 0.0),
+        joint_ex_cmd(3, 101, 4, JOINT_KIND_PIN_SLOT, 0.0),
+        set_joint_ex_cmd(101, 2, 0, 1, 0.0, 0.0), // MotorModel::ForceBased
+        set_joint_ex_cmd(101, 1, 0, 0, 3.0, 200.0), // servo target_pos = 3.0
+    ]);
+    e.update(FIXED_DT);
+    assert!(e.physics.joint_map.contains_key(&101));
+}
+
+#[test]
+fn c62_character_ex_impulses_and_moving_platform() {
+    let mut e = Engine::new();
+    e.process_commands(&[set_gravity(0.0, 0.0)]);
+    let mut cc_ex = [0u8; 16];
+    cc_ex[0] = 0x01 | 0x02 | 0x10; // applyImpulsesToDynamic | followMovingPlatform | hasMass
+    cc_ex[8..12].copy_from_slice(&50.0f32.to_le_bytes());
+
+    let mut mv = [0u8; 16];
+    mv[0..4].copy_from_slice(&0.5f32.to_le_bytes());
+
+    e.process_commands(&[
+        // Character
+        spawn2d(1),
+        setpos(1, 0.0, 0.0),
+        body(1, 2),
+        collider(1, 1, 1.0, 1.0),
+        cmd_raw(CommandType::CreateCharacterController, 1, [0; 16]),
+        cmd_raw(CommandType::SetCharacterConfigEx, 1, cc_ex),
+        // Dynamic box right in front of character
+        spawn2d(2),
+        setpos(2, 1.05, 0.0),
+        body(2, 0),
+        collider(2, 1, 1.0, 1.0),
+    ]);
+    e.update(FIXED_DT);
+    for _ in 0..10 {
+        e.process_commands(&[cmd_raw(CommandType::MoveCharacter, 1, mv)]);
+        e.update(FIXED_DT);
+    }
+    let bx = e.store.pos(e.store.slot_of(2).unwrap())[0];
+    assert!(bx > 1.15, "character should push dynamic box with reaction impulses: bx={bx}");
+    assert!(!e.physics.frame_character_details.is_empty());
+    assert_eq!(e.physics.frame_character_details[0].entity_id, 1);
 }

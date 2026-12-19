@@ -10,6 +10,7 @@ import type { RenderPass, FrameState } from '../render/render-pass';
 import type { DemoSection, TestReporter } from './types';
 import { harnessMode, type PreferredMode } from './preferred-mode';
 import { fitView } from './probe-checks';
+import { checkC6Physics } from './c6-physics-checks';
 
 export const PHYSICS_CHECK_NAMES = [
   'Physics build loaded',
@@ -1051,6 +1052,9 @@ const section: DemoSection = {
   async setup(engine: Hyperion, reporter: TestReporter) {
     const modeArg: PreferredMode = harnessMode(typeof location !== 'undefined' ? location.search : '');
     await checkPhysics(engine, reporter, sectionEntities, { requestedMode: modeArg });
+    if (engine.wasmFeatures.physics2d && engine.wasmFeatures.physicsBackend !== 'lite') {
+      await checkC6Physics(engine, reporter, sectionEntities);
+    }
   },
 
   teardown(engine: Hyperion) {

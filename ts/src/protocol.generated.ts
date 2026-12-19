@@ -102,10 +102,25 @@ export const CommandType = {
   UnparentKeepWorld: 131,
   SetBlendMode: 132,
   SetAlphaTest: 133,
+  SetLinearVelocity: 134,
+  SetAngularVelocity: 135,
+  SetLockedAxes: 136,
+  ApplyForceAtPoint: 137,
+  ApplyImpulseAtPoint: 138,
+  SetAdditionalMassProperties: 139,
+  SetBodyFlags: 140,
+  SetIntegrationParams: 141,
+  CreateColliderEx: 142,
+  SetColliderMaterialEx: 143,
+  SetCollisionGroups32: 144,
+  SetSolverGroups32: 145,
+  CreateJointEx: 146,
+  SetJointEx: 147,
+  SetCharacterConfigEx: 148,
 } as const;
 export type CommandType = (typeof CommandType)[keyof typeof CommandType];
 
-export const MAX_COMMAND_TYPE = 134;
+export const MAX_COMMAND_TYPE = 149;
 
 export const CORE_COMMAND_IDS: readonly number[] = [
   CommandType.Noop,
@@ -178,6 +193,21 @@ export const CORE_COMMAND_IDS: readonly number[] = [
   CommandType.UnparentKeepWorld,
   CommandType.SetBlendMode,
   CommandType.SetAlphaTest,
+  CommandType.SetLinearVelocity,
+  CommandType.SetAngularVelocity,
+  CommandType.SetLockedAxes,
+  CommandType.ApplyForceAtPoint,
+  CommandType.ApplyImpulseAtPoint,
+  CommandType.SetAdditionalMassProperties,
+  CommandType.SetBodyFlags,
+  CommandType.SetIntegrationParams,
+  CommandType.CreateColliderEx,
+  CommandType.SetColliderMaterialEx,
+  CommandType.SetCollisionGroups32,
+  CommandType.SetSolverGroups32,
+  CommandType.CreateJointEx,
+  CommandType.SetJointEx,
+  CommandType.SetCharacterConfigEx,
 ];
 
 export const PAYLOAD_SIZES: Record<CommandType, number> = {
@@ -251,6 +281,21 @@ export const PAYLOAD_SIZES: Record<CommandType, number> = {
   [CommandType.UnparentKeepWorld]: 0,
   [CommandType.SetBlendMode]: 1,
   [CommandType.SetAlphaTest]: 4,
+  [CommandType.SetLinearVelocity]: 8,
+  [CommandType.SetAngularVelocity]: 4,
+  [CommandType.SetLockedAxes]: 1,
+  [CommandType.ApplyForceAtPoint]: 16,
+  [CommandType.ApplyImpulseAtPoint]: 16,
+  [CommandType.SetAdditionalMassProperties]: 16,
+  [CommandType.SetBodyFlags]: 8,
+  [CommandType.SetIntegrationParams]: 16,
+  [CommandType.CreateColliderEx]: 16,
+  [CommandType.SetColliderMaterialEx]: 16,
+  [CommandType.SetCollisionGroups32]: 8,
+  [CommandType.SetSolverGroups32]: 8,
+  [CommandType.CreateJointEx]: 16,
+  [CommandType.SetJointEx]: 16,
+  [CommandType.SetCharacterConfigEx]: 16,
 };
 
 export const ENGINE_LEVEL_COMMANDS: ReadonlySet<number> = new Set<number>([
@@ -259,6 +304,7 @@ export const ENGINE_LEVEL_COMMANDS: ReadonlySet<number> = new Set<number>([
   CommandType.SetAmbientLight,
   CommandType.SetLightingBackend,
   CommandType.SetGravity,
+  CommandType.SetIntegrationParams,
 ]);
 
 export const PHYSICS_ONLY_COMMANDS: ReadonlySet<number> = new Set<number>([
@@ -300,6 +346,21 @@ export const PHYSICS_ONLY_COMMANDS: ReadonlySet<number> = new Set<number>([
   CommandType.CreateSegmentCollider,
   CommandType.ResetForces,
   CommandType.AddTorque,
+  CommandType.SetLinearVelocity,
+  CommandType.SetAngularVelocity,
+  CommandType.SetLockedAxes,
+  CommandType.ApplyForceAtPoint,
+  CommandType.ApplyImpulseAtPoint,
+  CommandType.SetAdditionalMassProperties,
+  CommandType.SetBodyFlags,
+  CommandType.SetIntegrationParams,
+  CommandType.CreateColliderEx,
+  CommandType.SetColliderMaterialEx,
+  CommandType.SetCollisionGroups32,
+  CommandType.SetSolverGroups32,
+  CommandType.CreateJointEx,
+  CommandType.SetJointEx,
+  CommandType.SetCharacterConfigEx,
 ]);
 
 export const NON_COALESCABLE_COMMANDS: ReadonlySet<number> = new Set<number>([
@@ -331,6 +392,13 @@ export const NON_COALESCABLE_COMMANDS: ReadonlySet<number> = new Set<number>([
   CommandType.AddTorque,
   CommandType.DespawnRecursive,
   CommandType.UnparentKeepWorld,
+  CommandType.ApplyForceAtPoint,
+  CommandType.ApplyImpulseAtPoint,
+  CommandType.SetBodyFlags,
+  CommandType.CreateColliderEx,
+  CommandType.SetColliderMaterialEx,
+  CommandType.CreateJointEx,
+  CommandType.SetJointEx,
 ]);
 
 export const PARTIAL_UPDATE_COMMANDS: ReadonlySet<number> = new Set<number>([
@@ -497,6 +565,7 @@ export interface OptionalCoreWasmExports {
   engine_snapshot_alloc?(byteLen: number): number;
   engine_snapshot_restore?(byteLen: number): number;
   engine_state_hash?(): bigint;
+  engine_physics_backend_kind?(): number;
 }
 
 export interface CmdScratchWasmExports {
@@ -534,6 +603,20 @@ export interface PhysicsWireWasm {
   engine_physics_overlap_results_ptr(): number;
   engine_character_states_count(): number;
   engine_character_states_ptr(): number;
+  engine_detailed_contacts_ptr(): number;
+  engine_detailed_contacts_count(): number;
+  engine_broken_joints_ptr(): number;
+  engine_broken_joints_count(): number;
+  engine_character_details_ptr(): number;
+  engine_character_details_count(): number;
+  engine_physics_body_state(entityId: number): number;
+  engine_physics_query_buf_ptr(): number;
+  engine_physics_raycast_all(ox: number, oy: number, dx: number, dy: number, maxToi: number, flags: number, groups: number, exclude: number): number;
+  engine_physics_cast_shape(shapeKind: number, px: number, py: number, rot: number, p0: number, p1: number, vx: number, vy: number, maxToi: number, flags: number, groups: number, exclude: number): number;
+  engine_physics_project_point(x: number, y: number, solid: number, flags: number, groups: number, exclude: number): number;
+  engine_physics_query_point(x: number, y: number, flags: number, groups: number, exclude: number): number;
+  engine_physics_distance(x: number, y: number, flags: number, groups: number, exclude: number): number;
+  engine_physics_overlap_shape(shapeKind: number, px: number, py: number, rot: number, p0: number, p1: number, flags: number, groups: number, exclude: number): number;
 }
 
 export interface PhysicsOptionalWasmExports {

@@ -25,7 +25,16 @@ import { buildPolylineMesh } from './vector/polyline';
 import { flattenCubicBezier, buildSvgPathMesh } from './vector/svg-path';
 import type { TextOptions } from './text/text-manager';
 import type { TextSpan } from './text/text-layout';
-import type { JointHandle, CharacterControllerConfig } from './physics-api';
+import {
+  COMBINE_RULE_IDS,
+  type CharacterControllerConfig,
+  type CharacterControllerExConfig,
+  type ColliderExConfig,
+  type CombineRule,
+  type ExtendedBodyType,
+  type JointHandle,
+} from './physics-api';
+import { PHYSICS_SHAPE_KIND } from './physics-wire';
 import { packRgb24 } from './prim-params-schema';
 import { gridFrameUv, type UvRect } from './sprite-atlas';
 import { srgbRgbToLinear } from './color';
@@ -1682,10 +1691,203 @@ export class EntityHandle implements Disposable {
   // ── Physics ──────────────────────────────────────
 
   /** Create a rigid body for this entity. Returns `this` for chaining. */
-  rigidBody(type: 'dynamic' | 'static' | 'kinematic'): this {
+  rigidBody(type: ExtendedBodyType): this {
     this.check();
-    const bodyTypeMap: Record<string, number> = { dynamic: 0, static: 1, kinematic: 2 };
+    const bodyTypeMap: Record<ExtendedBodyType, number> = {
+      dynamic: 0,
+      static: 1,
+      kinematic: 2,
+      kinematicVelocity: 3,
+    };
     this._producer!.createRigidBody(this._id, bodyTypeMap[type]);
+    return this;
+  }
+
+  // ── C6.2: Rapier2D 2.0 fluent body / collider / joint / character extensions ──
+
+  linearVelocity(vx: number, vy: number): this {
+    this.check();
+    this._producer!.setLinearVelocity(this._id, vx, vy);
+    return this;
+  }
+
+  angularVelocity(av: number): this {
+    this.check();
+    this._producer!.setAngularVelocity(this._id, av);
+    return this;
+  }
+
+  lockedAxes(axes: { x?: boolean; y?: boolean; rotation?: boolean }): this {
+    this.check();
+    const bits = (axes.x ? 1 : 0) | (axes.y ? 2 : 0) | (axes.rotation ? 4 : 0);
+    this._producer!.setLockedAxes(this._id, bits);
+    return this;
+  }
+
+  applyForceAtPoint(fx: number, fy: number, px: number, py: number): this {
+    this.check();
+    this._producer!.applyForceAtPoint(this._id, fx, fy, px, py);
+    return this;
+  }
+
+  applyImpulseAtPoint(ix: number, iy: number, px: number, py: number): this {
+    this.check();
+    this._producer!.applyImpulseAtPoint(this._id, ix, iy, px, py);
+    return this;
+  }
+
+  additionalMassProperties(mass: number, comX = 0, comY = 0, inertia = 0): this {
+    this.check();
+    this._producer!.setAdditionalMassProperties(this._id, mass, comX, comY, inertia);
+    return this;
+  }
+
+  canSleep(enabled: boolean): this {
+    this.check();
+    this._producer!.setBodyFlags(this._id, 0, enabled ? 1 : 0);
+    return this;
+  }
+
+  sleep(): this {
+    this.check();
+    this._producer!.setBodyFlags(this._id, 1, 0);
+    return this;
+  }
+
+  wakeUp(): this {
+    this.check();
+    this._producer!.setBodyFlags(this._id, 1, 1);
+    return this;
+  }
+
+  bodyEnabled(enabled: boolean): this {
+    this.check();
+    this._producer!.setBodyFlags(this._id, 2, enabled ? 1 : 0);
+    return this;
+  }
+
+  dominanceGroup(group: number): this {
+    this.check();
+    this._producer!.setBodyFlags(this._id, 3, group & 0xff);
+    return this;
+  }
+
+  softCcdPrediction(distance: number): this {
+    this.check();
+    this._producer!.setBodyFlags(this._id, 4, 0, distance);
+    return this;
+  }
+
+  bodyType(type: ExtendedBodyType): this {
+    this.check();
+    const map: Record<ExtendedBodyType, number> = {
+      dynamic: 0,
+      static: 1,
+      kinematic: 2,
+      kinematicVelocity: 3,
+    };
+    this._producer!.setBodyFlags(this._id, 5, map[type]);
+    return this;
+  }
+
+  colliderEx(config: ColliderExConfig): this {
+    this.check();
+    const kind = PHYSICS_SHAPE_KIND[config.shape] ?? 0;
+    const flags =
+      (config.append ? 1 : 0) |
+      (config.standalone ? 2 : 0) |
+      (config.oneWay ? 4 : 0) |
+      (config.conveyor ? 8 : 0);
+    const ev = (config.events?.collision ? 1 : 0) | (config.events?.contactForce ? 2 : 0);
+    this._producer!.createColliderEx(
+      this._id,
+      kind,
+      flags,
+      ev,
+      config.sensor ?? false,
+      config.p0 ?? 0,
+      config.p1 ?? 0,
+      config.aux ?? 0,
+      config.extra,
+    );
+    return this;
+  }
+
+  frictionCombineRule(friction: number, rule: CombineRule, colliderIndex = 0): this {
+    this.check();
+    this._producer!.setColliderMaterialEx(this._id, 0, COMBINE_RULE_IDS[rule], colliderIndex, friction);
+    return this;
+  }
+
+  restitutionCombineRule(restitution: number, rule: CombineRule, colliderIndex = 0): this {
+    this.check();
+    this._producer!.setColliderMaterialEx(this._id, 1, COMBINE_RULE_IDS[rule], colliderIndex, restitution);
+    return this;
+  }
+
+  colliderOffset(x: number, y: number, rot = 0, colliderIndex = 0): this {
+    this.check();
+    this._producer!.setColliderMaterialEx(this._id, 4, 0, colliderIndex, x, y, rot);
+    return this;
+  }
+
+  contactForceThreshold(threshold: number, colliderIndex = 0): this {
+    this.check();
+    this._producer!.setColliderMaterialEx(this._id, 5, 0, colliderIndex, threshold);
+    return this;
+  }
+
+  contactSkin(skin: number, colliderIndex = 0): this {
+    this.check();
+    this._producer!.setColliderMaterialEx(this._id, 6, 0, colliderIndex, skin);
+    return this;
+  }
+
+  oneWayPlatform(nx: number, ny: number, enabled = true, colliderIndex = 0): this {
+    this.check();
+    this._producer!.setColliderMaterialEx(this._id, 8, enabled ? 1 : 0, colliderIndex, nx, ny);
+    return this;
+  }
+
+  conveyor(speed: number, colliderIndex = 0): this {
+    this.check();
+    this._producer!.setColliderMaterialEx(this._id, 9, 0, colliderIndex, speed);
+    return this;
+  }
+
+  collisionGroups32(membership: number, filter: number): this {
+    this.check();
+    this._producer!.setCollisionGroups32(this._id, membership, filter);
+    return this;
+  }
+
+  solverGroups32(membership: number, filter: number): this {
+    this.check();
+    this._producer!.setSolverGroups32(this._id, membership, filter);
+    return this;
+  }
+
+  distanceJoint(target: EntityHandle | number, distance: number): JointHandle {
+    this.check();
+    const targetId = typeof target === 'number' ? target : target._id;
+    return this._producer!.createJointEx(this._id, targetId, 5, distance);
+  }
+
+  pinSlotJoint(target: EntityHandle | number, axisAngleRad = 0): JointHandle {
+    this.check();
+    const targetId = typeof target === 'number' ? target : target._id;
+    return this._producer!.createJointEx(this._id, targetId, 6, axisAngleRad);
+  }
+
+  characterConfigEx(config: CharacterControllerExConfig): this {
+    this.check();
+    const flags =
+      (config.applyImpulsesToDynamic ? 1 : 0) |
+      (config.followMovingPlatform ? 2 : 0) |
+      (config.offset !== undefined ? 4 : 0) |
+      (config.offsetRelative ? 8 : 0) |
+      (config.mass !== undefined ? 16 : 0);
+    this._producer!.setCharacterConfigEx(this._id, flags, config.offset ?? 0, config.mass ?? 1);
     return this;
   }
 

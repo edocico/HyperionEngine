@@ -88,16 +88,28 @@ function inspectModule(wasmPath) {
 export function runCli(repoRoot = REPO_ROOT) {
   const corePath = resolve(repoRoot, 'ts/wasm/hyperion_core.wasm');
   const physicsPath = resolve(repoRoot, 'ts/wasm-physics/hyperion_core.wasm');
+  const litePath = resolve(repoRoot, 'ts/wasm-physics/lite/hyperion_core.wasm');
   const core = inspectModule(corePath);
   const physics = inspectModule(physicsPath);
+  const lite = inspectModule(litePath);
   const res = validateWasmExports({
     coreExports: core.exports,
     physicsExports: physics.exports,
     coreImports: core.imports,
     physicsImports: physics.imports,
   });
+  const liteRes = validateWasmExports({
+    coreExports: core.exports,
+    physicsExports: lite.exports,
+    coreImports: core.imports,
+    physicsImports: lite.imports,
+  });
+  for (const err of liteRes.errors) {
+    res.errors.push(err.replaceAll('ts/wasm-physics', 'ts/wasm-physics/lite'));
+  }
   const coreSet = new Set(core.exports);
   const physicsSet = new Set(physics.exports);
+  const liteSet = new Set(lite.exports);
   for (const { name } of CORE_WASM_EXPORTS) {
     if (!coreSet.has(name)) {
       res.errors.push(`ts/wasm (core) missing required core export '${name}'`);
@@ -105,7 +117,21 @@ export function runCli(repoRoot = REPO_ROOT) {
     if (!physicsSet.has(name)) {
       res.errors.push(`ts/wasm-physics missing required core export '${name}'`);
     }
+    if (!liteSet.has(name)) {
+      res.errors.push(`ts/wasm-physics/lite missing required core export '${name}'`);
+    }
   }
+  const checkBackend = (label, wasmPath, expected) => {
+    const mod = new WebAssembly.Module(readFileSync(wasmPath));
+    const inst = new WebAssembly.Instance(mod, {});
+    const kind = inst.exports.engine_physics_backend_kind();
+    if (kind !== expected) {
+      res.errors.push(`${label}: expected engine_physics_backend_kind() === ${expected}, got ${kind}`);
+    }
+  };
+  checkBackend('ts/wasm (core)', corePath, 0);
+  checkBackend('ts/wasm-physics/lite', litePath, 1);
+  checkBackend('ts/wasm-physics', physicsPath, 2);
   res.ok = res.errors.length === 0;
   if (!res.ok) {
     for (const err of res.errors) console.error(`ERROR: ${err}`);
@@ -113,7 +139,7 @@ export function runCli(repoRoot = REPO_ROOT) {
     return res;
   }
   console.log(
-    `PASS: core=${core.exports.length} exports (imports=0, ${CORE_WASM_EXPORTS.length} core, 0 physics wiring), physics=${physics.exports.length} exports (imports=0, ${CORE_WASM_EXPORTS.length} core + all ${PHYSICS_EXPORTS.length} wiring, release-only)`,
+    `PASS: core=${core.exports.length} exports (backend=0, imports=0), physics-lite=${lite.exports.length} exports (backend=1, imports=0), physics=${physics.exports.length} exports (backend=2, imports=0, ${CORE_WASM_EXPORTS.length} core + all ${PHYSICS_EXPORTS.length} wiring, release-only)`,
   );
   return res;
 }

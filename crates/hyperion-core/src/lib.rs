@@ -9,6 +9,9 @@ pub mod engine;
 pub mod entity_map;
 #[cfg(feature = "physics-2d")]
 pub mod physics;
+pub mod physics_ext;
+#[cfg(feature = "physics-lite")]
+pub mod physics_lite;
 /// Re-export of the Rapier2D types the physics API exposes, so integration
 /// tests and downstream crates can name them without adding their own
 /// dependency (and risking a version skew).
@@ -774,6 +777,463 @@ pub extern "C" fn engine_character_states_count(handle: u32) -> u32 {
 pub extern "C" fn engine_character_states_ptr(handle: u32) -> *const u32 {
     with_slot(handle, std::ptr::null(), |slot| {
         slot.engine.physics.frame_character_states.as_ptr()
+    })
+}
+
+/// Active physics backend kind compiled into this WASM module: `0 = none`, `1 = lite`, `2 = 2d`.
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_physics_backend_kind() -> u32 {
+    #[cfg(feature = "physics-2d")]
+    {
+        2
+    }
+    #[cfg(all(feature = "physics-lite", not(feature = "physics-2d")))]
+    {
+        1
+    }
+    #[cfg(all(not(feature = "physics-2d"), not(feature = "physics-lite")))]
+    {
+        0
+    }
+}
+
+/// Pointer to the detailed contacts buffer (`36` bytes per record, C6.2).
+#[cfg(feature = "physics-2d")]
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_detailed_contacts_ptr(handle: u32) -> *const u8 {
+    with_slot(handle, std::ptr::null(), |slot| {
+        slot.engine.physics.frame_detailed_contacts.as_ptr() as *const u8
+    })
+}
+
+/// Number of detailed contact records for the current frame.
+#[cfg(feature = "physics-2d")]
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_detailed_contacts_count(handle: u32) -> u32 {
+    with_slot(handle, 0, |slot| {
+        slot.engine.physics.frame_detailed_contacts.len() as u32
+    })
+}
+
+/// Pointer to the broken joints buffer (`16` bytes per record, C6.2).
+#[cfg(feature = "physics-2d")]
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_broken_joints_ptr(handle: u32) -> *const u8 {
+    with_slot(handle, std::ptr::null(), |slot| {
+        slot.engine.physics.frame_broken_joints.as_ptr() as *const u8
+    })
+}
+
+/// Number of broken joint records for the current frame.
+#[cfg(feature = "physics-2d")]
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_broken_joints_count(handle: u32) -> u32 {
+    with_slot(handle, 0, |slot| {
+        slot.engine.physics.frame_broken_joints.len() as u32
+    })
+}
+
+/// Pointer to the character details buffer (`16` bytes per record, C6.2).
+#[cfg(feature = "physics-2d")]
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_character_details_ptr(handle: u32) -> *const u8 {
+    with_slot(handle, std::ptr::null(), |slot| {
+        slot.engine.physics.frame_character_details.as_ptr() as *const u8
+    })
+}
+
+/// Number of character detail records for the current frame.
+#[cfg(feature = "physics-2d")]
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_character_details_count(handle: u32) -> u32 {
+    with_slot(handle, 0, |slot| {
+        slot.engine.physics.frame_character_details.len() as u32
+    })
+}
+
+/// Read live rigid body state into `query_buf` (32 B). Returns 1 if found, 0 otherwise.
+#[cfg(feature = "physics-2d")]
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_physics_body_state(handle: u32, entity_id: u32) -> u32 {
+    with_slot_mut(handle, 0, |slot| slot.engine.physics_body_state(entity_id))
+}
+
+/// Pointer to the shared extended physics query output buffer.
+#[cfg(feature = "physics-2d")]
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_physics_query_buf_ptr(handle: u32) -> *const u8 {
+    with_slot(handle, std::ptr::null(), |slot| {
+        slot.engine.physics.query_buf.as_ptr()
+    })
+}
+
+/// Cast a ray returning all hits sorted by TOI (16 B per hit in `query_buf`).
+#[cfg(feature = "physics-2d")]
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn engine_physics_raycast_all(
+    handle: u32,
+    ox: f32,
+    oy: f32,
+    dx: f32,
+    dy: f32,
+    max_toi: f32,
+    flags: u32,
+    groups: u32,
+    exclude: u32,
+) -> u32 {
+    with_slot_mut(handle, 0, |slot| {
+        slot.engine
+            .physics_raycast_all(ox, oy, dx, dy, max_toi, flags, groups, exclude)
+    })
+}
+
+/// Sweep a shape along `(vx, vy)` up to `max_toi`. Returns closest hit entity ID or -1.
+#[cfg(feature = "physics-2d")]
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn engine_physics_cast_shape(
+    handle: u32,
+    shape_kind: u32,
+    px: f32,
+    py: f32,
+    rot: f32,
+    p0: f32,
+    p1: f32,
+    vx: f32,
+    vy: f32,
+    max_toi: f32,
+    flags: u32,
+    groups: u32,
+    exclude: u32,
+) -> i32 {
+    with_slot_mut(handle, -1, |slot| {
+        slot.engine.physics_cast_shape(
+            shape_kind as u8,
+            px,
+            py,
+            rot,
+            p0,
+            p1,
+            vx,
+            vy,
+            max_toi,
+            flags,
+            groups,
+            exclude,
+        )
+    })
+}
+
+/// Project `(x, y)` onto the nearest collider. Returns entity ID or -1.
+#[cfg(feature = "physics-2d")]
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn engine_physics_project_point(
+    handle: u32,
+    x: f32,
+    y: f32,
+    solid: u32,
+    flags: u32,
+    groups: u32,
+    exclude: u32,
+) -> i32 {
+    with_slot_mut(handle, -1, |slot| {
+        slot.engine
+            .physics_project_point(x, y, solid != 0, flags, groups, exclude)
+    })
+}
+
+/// Find all entities containing point `(x, y)` (u32 IDs in `query_buf`).
+#[cfg(feature = "physics-2d")]
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_physics_query_point(
+    handle: u32,
+    x: f32,
+    y: f32,
+    flags: u32,
+    groups: u32,
+    exclude: u32,
+) -> u32 {
+    with_slot_mut(handle, 0, |slot| {
+        slot.engine.physics_query_point(x, y, flags, groups, exclude)
+    })
+}
+
+/// Return nearest entity ID to `(x, y)` and signed-aware distance record in `query_buf`.
+#[cfg(feature = "physics-2d")]
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_physics_distance(
+    handle: u32,
+    x: f32,
+    y: f32,
+    flags: u32,
+    groups: u32,
+    exclude: u32,
+) -> i32 {
+    with_slot_mut(handle, -1, |slot| {
+        slot.engine.physics_distance(x, y, flags, groups, exclude)
+    })
+}
+
+/// Find all entities overlapping a shape at `(px, py, rot)` (u32 IDs in `query_buf`).
+#[cfg(feature = "physics-2d")]
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn engine_physics_overlap_shape(
+    handle: u32,
+    shape_kind: u32,
+    px: f32,
+    py: f32,
+    rot: f32,
+    p0: f32,
+    p1: f32,
+    flags: u32,
+    groups: u32,
+    exclude: u32,
+) -> u32 {
+    with_slot_mut(handle, 0, |slot| {
+        slot.engine
+            .physics_overlap_shape(shape_kind as u8, px, py, rot, p0, p1, flags, groups, exclude)
+    })
+}
+
+// ── Physics-lite WASM exports (identical C-ABI surface when physics-lite without physics-2d) ──
+
+#[cfg(all(feature = "physics-lite", not(feature = "physics-2d")))]
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_physics_configure(
+    handle: u32,
+    gravity_x: f32,
+    gravity_y: f32,
+    units_per_meter: f32,
+) -> u32 {
+    with_slot_mut(handle, 0, |slot| {
+        u32::from(slot.engine.configure_physics_lite(physics_lite::LiteConfig {
+            gravity: [gravity_x, gravity_y],
+            units_per_meter,
+        }))
+    })
+}
+
+#[cfg(all(feature = "physics-lite", not(feature = "physics-2d")))]
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_physics_body_count(handle: u32) -> u32 {
+    with_slot(handle, 0, |slot| slot.engine.physics.body_count())
+}
+
+#[cfg(all(feature = "physics-lite", not(feature = "physics-2d")))]
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_collision_events_ptr(handle: u32) -> *const u8 {
+    with_slot(handle, std::ptr::null(), |slot| {
+        slot.engine.physics.frame_collision_events.as_ptr() as *const u8
+    })
+}
+
+#[cfg(all(feature = "physics-lite", not(feature = "physics-2d")))]
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_collision_events_count(handle: u32) -> u32 {
+    with_slot(handle, 0, |slot| slot.engine.physics.frame_collision_events.len() as u32)
+}
+
+#[cfg(all(feature = "physics-lite", not(feature = "physics-2d")))]
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_contact_force_events_ptr(handle: u32) -> *const u8 {
+    with_slot(handle, std::ptr::null(), |slot| {
+        slot.engine.physics.frame_contact_force_events.as_ptr() as *const u8
+    })
+}
+
+#[cfg(all(feature = "physics-lite", not(feature = "physics-2d")))]
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_contact_force_events_count(handle: u32) -> u32 {
+    with_slot(handle, 0, |slot| slot.engine.physics.frame_contact_force_events.len() as u32)
+}
+
+#[cfg(all(feature = "physics-lite", not(feature = "physics-2d")))]
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn engine_physics_raycast(
+    handle: u32, ox: f32, oy: f32, dx: f32, dy: f32, max_toi: f32, flags: u32, groups: u32, exclude: u32,
+) -> i32 {
+    with_slot_mut(handle, -1, |slot| {
+        slot.engine.physics.raycast(ox, oy, dx, dy, max_toi, flags, groups, exclude)
+    })
+}
+
+#[cfg(all(feature = "physics-lite", not(feature = "physics-2d")))]
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_physics_raycast_result_ptr(handle: u32) -> *const f32 {
+    with_slot(handle, std::ptr::null(), |slot| slot.engine.physics.raycast_result.as_ptr())
+}
+
+#[cfg(all(feature = "physics-lite", not(feature = "physics-2d")))]
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn engine_physics_overlap_aabb(
+    handle: u32, min_x: f32, min_y: f32, max_x: f32, max_y: f32, flags: u32, groups: u32, exclude: u32,
+) -> u32 {
+    with_slot_mut(handle, 0, |slot| {
+        slot.engine.physics.overlap_aabb(min_x, min_y, max_x, max_y, flags, groups, exclude)
+    })
+}
+
+#[cfg(all(feature = "physics-lite", not(feature = "physics-2d")))]
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn engine_physics_overlap_circle(
+    handle: u32, cx: f32, cy: f32, radius: f32, flags: u32, groups: u32, exclude: u32,
+) -> u32 {
+    with_slot_mut(handle, 0, |slot| {
+        slot.engine.physics.overlap_circle(cx, cy, radius, flags, groups, exclude)
+    })
+}
+
+#[cfg(all(feature = "physics-lite", not(feature = "physics-2d")))]
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_physics_overlap_results_ptr(handle: u32) -> *const u32 {
+    with_slot(handle, std::ptr::null(), |slot| slot.engine.physics.overlap_results.as_ptr())
+}
+
+#[cfg(all(feature = "physics-lite", not(feature = "physics-2d")))]
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_character_grounded(handle: u32, entity_id: u32) -> u8 {
+    with_slot(handle, 255, |slot| slot.engine.physics.character_grounded(entity_id))
+}
+
+#[cfg(all(feature = "physics-lite", not(feature = "physics-2d")))]
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_character_sliding(handle: u32, entity_id: u32) -> u8 {
+    with_slot(handle, 255, |slot| slot.engine.physics.character_sliding(entity_id))
+}
+
+#[cfg(all(feature = "physics-lite", not(feature = "physics-2d")))]
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_character_states_count(handle: u32) -> u32 {
+    with_slot(handle, 0, |slot| (slot.engine.physics.frame_character_states.len() / 2) as u32)
+}
+
+#[cfg(all(feature = "physics-lite", not(feature = "physics-2d")))]
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_character_states_ptr(handle: u32) -> *const u32 {
+    with_slot(handle, std::ptr::null(), |slot| slot.engine.physics.frame_character_states.as_ptr())
+}
+
+#[cfg(all(feature = "physics-lite", not(feature = "physics-2d")))]
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_detailed_contacts_ptr(handle: u32) -> *const u8 {
+    with_slot(handle, std::ptr::null(), |slot| {
+        slot.engine.physics.frame_detailed_contacts.as_ptr() as *const u8
+    })
+}
+
+#[cfg(all(feature = "physics-lite", not(feature = "physics-2d")))]
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_detailed_contacts_count(handle: u32) -> u32 {
+    with_slot(handle, 0, |slot| slot.engine.physics.frame_detailed_contacts.len() as u32)
+}
+
+#[cfg(all(feature = "physics-lite", not(feature = "physics-2d")))]
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_broken_joints_ptr(handle: u32) -> *const u8 {
+    with_slot(handle, std::ptr::null(), |slot| {
+        slot.engine.physics.frame_broken_joints.as_ptr() as *const u8
+    })
+}
+
+#[cfg(all(feature = "physics-lite", not(feature = "physics-2d")))]
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_broken_joints_count(handle: u32) -> u32 {
+    with_slot(handle, 0, |slot| slot.engine.physics.frame_broken_joints.len() as u32)
+}
+
+#[cfg(all(feature = "physics-lite", not(feature = "physics-2d")))]
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_character_details_ptr(handle: u32) -> *const u8 {
+    with_slot(handle, std::ptr::null(), |slot| {
+        slot.engine.physics.frame_character_details.as_ptr() as *const u8
+    })
+}
+
+#[cfg(all(feature = "physics-lite", not(feature = "physics-2d")))]
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_character_details_count(handle: u32) -> u32 {
+    with_slot(handle, 0, |slot| slot.engine.physics.frame_character_details.len() as u32)
+}
+
+#[cfg(all(feature = "physics-lite", not(feature = "physics-2d")))]
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_physics_body_state(handle: u32, entity_id: u32) -> u32 {
+    with_slot_mut(handle, 0, |slot| slot.engine.physics.body_state(entity_id))
+}
+
+#[cfg(all(feature = "physics-lite", not(feature = "physics-2d")))]
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_physics_query_buf_ptr(handle: u32) -> *const u8 {
+    with_slot(handle, std::ptr::null(), |slot| slot.engine.physics.query_buf.as_ptr())
+}
+
+#[cfg(all(feature = "physics-lite", not(feature = "physics-2d")))]
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn engine_physics_raycast_all(
+    handle: u32, ox: f32, oy: f32, dx: f32, dy: f32, max_toi: f32, flags: u32, groups: u32, exclude: u32,
+) -> u32 {
+    with_slot_mut(handle, 0, |slot| {
+        slot.engine.physics.raycast_all(ox, oy, dx, dy, max_toi, flags, groups, exclude)
+    })
+}
+
+#[cfg(all(feature = "physics-lite", not(feature = "physics-2d")))]
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn engine_physics_cast_shape(
+    handle: u32, shape_kind: u32, px: f32, py: f32, rot: f32, p0: f32, p1: f32,
+    vx: f32, vy: f32, max_toi: f32, flags: u32, groups: u32, exclude: u32,
+) -> i32 {
+    with_slot_mut(handle, -1, |slot| {
+        slot.engine.physics.cast_shape(shape_kind as u8, px, py, rot, p0, p1, vx, vy, max_toi, flags, groups, exclude)
+    })
+}
+
+#[cfg(all(feature = "physics-lite", not(feature = "physics-2d")))]
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_physics_project_point(
+    handle: u32, x: f32, y: f32, solid: u32, flags: u32, groups: u32, exclude: u32,
+) -> i32 {
+    with_slot_mut(handle, -1, |slot| {
+        slot.engine.physics.project_point(x, y, solid != 0, flags, groups, exclude)
+    })
+}
+
+#[cfg(all(feature = "physics-lite", not(feature = "physics-2d")))]
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_physics_query_point(
+    handle: u32, x: f32, y: f32, flags: u32, groups: u32, exclude: u32,
+) -> u32 {
+    with_slot_mut(handle, 0, |slot| {
+        slot.engine.physics.query_point(x, y, flags, groups, exclude)
+    })
+}
+
+#[cfg(all(feature = "physics-lite", not(feature = "physics-2d")))]
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_physics_distance(
+    handle: u32, x: f32, y: f32, flags: u32, groups: u32, exclude: u32,
+) -> i32 {
+    with_slot_mut(handle, -1, |slot| {
+        slot.engine.physics.distance(x, y, flags, groups, exclude)
+    })
+}
+
+#[cfg(all(feature = "physics-lite", not(feature = "physics-2d")))]
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn engine_physics_overlap_shape(
+    handle: u32, shape_kind: u32, px: f32, py: f32, rot: f32, p0: f32, p1: f32, flags: u32, groups: u32, exclude: u32,
+) -> u32 {
+    with_slot_mut(handle, 0, |slot| {
+        slot.engine.physics.overlap_shape(shape_kind as u8, px, py, rot, p0, p1, flags, groups, exclude)
     })
 }
 

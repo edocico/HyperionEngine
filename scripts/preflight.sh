@@ -59,11 +59,14 @@ printf '%sPreflight — branch %s%s%s\n' \
 
 # ── Rust: matrice delle feature ────────────────────────────────
 run "Rust — nessuna feature"        "cargo test -p hyperion-core"
+run "Rust — physics-lite"           "cargo test -p hyperion-core --features physics-lite"
 run "Rust — physics-2d"             "cargo test -p hyperion-core --features physics-2d"
 run "Rust — dev-tools"              "cargo test -p hyperion-core --features dev-tools"
 run "Rust — tutte le feature"       "cargo test -p hyperion-core --all-features"
 
 # ── Lint: zero warning, test inclusi ───────────────────────────
+run "Clippy — physics-lite zero warning" \
+    "cargo clippy -p hyperion-core --features physics-lite --all-targets -- -D warnings"
 run "Clippy — zero warning" \
     "cargo clippy -p hyperion-core --all-features --all-targets -- -D warnings"
 
@@ -71,17 +74,19 @@ run "Clippy — zero warning" \
 if [ "$FULL" = 1 ]; then
   run "WASM — build standard (release)"     "cd ts && npm run build:wasm:release"
   run "WASM — gate dimensione <200KB"       "cd ts && npm run check:wasm-size"
+  run "WASM — build physics-lite (release)" "cd ts && npm run build:wasm:physics-lite:release"
+  run "WASM — gate dimensione physics-lite <95KiB / delta <40KiB" "cd ts && npm run check:wasm-size:physics-lite"
   run "WASM — build fisica (release)"       "cd ts && npm run build:wasm:physics:release"
   run "WASM — gate dimensione fisica <400KiB" "cd ts && npm run check:wasm-size:physics"
-  run "WASM — gate export core vs physics"  "cd ts && npm run check:wasm-exports"
+  run "WASM — gate export core vs lite vs physics"  "cd ts && npm run check:wasm-exports"
 fi
 
 # ── TypeScript ─────────────────────────────────────────────────
 run "TypeScript — type check"       "cd ts && npx tsc --noEmit"
 if [ "$FULL" = 1 ]; then
   run "TypeScript — vitest (L2 obbligatorio)" "cd ts && HYPERION_REQUIRE_REAL_WASM=1 npm test"
-  run "TypeScript — bundle vite build + due .wasm in dist (zero bindgen glue)" \
-      "cd ts && npm run build && node -e \"const fs=require('fs');const files=fs.readdirSync('dist/assets');const w=files.filter(f=>f.endsWith('.wasm'));const glue=files.filter(f=>f.startsWith('wasm-glue-')&&f.endsWith('.js'));const coreSz=fs.statSync('wasm/hyperion_core.wasm').size;const physSz=fs.statSync('wasm-physics/hyperion_core.wasm').size;const sizes=new Set(w.map(f=>fs.statSync('dist/assets/'+f).size));console.log('dist .wasm:',w);if(glue.length>0){console.error('Unexpected wasm-bindgen glue chunks:',glue);process.exit(1)}if(!sizes.has(coreSz)||!sizes.has(physSz)){console.error('Expected both core ('+coreSz+') and physics ('+physSz+') wasm assets in ts/dist/assets');process.exit(1)}\""
+  run "TypeScript — bundle vite build + tre .wasm in dist (zero bindgen glue)" \
+      "cd ts && npm run build && node -e \"const fs=require('fs');const files=fs.readdirSync('dist/assets');const w=files.filter(f=>f.endsWith('.wasm'));const glue=files.filter(f=>f.startsWith('wasm-glue-')&&f.endsWith('.js'));const coreSz=fs.statSync('wasm/hyperion_core.wasm').size;const liteSz=fs.statSync('wasm-physics/lite/hyperion_core.wasm').size;const physSz=fs.statSync('wasm-physics/hyperion_core.wasm').size;const sizes=new Set(w.map(f=>fs.statSync('dist/assets/'+f).size));console.log('dist .wasm:',w);if(glue.length>0){console.error('Unexpected wasm-bindgen glue chunks:',glue);process.exit(1)}if(!sizes.has(coreSz)||!sizes.has(liteSz)||!sizes.has(physSz)){console.error('Expected core ('+coreSz+'), lite ('+liteSz+'), and physics ('+physSz+') wasm assets in ts/dist/assets');process.exit(1)}\""
   run "Packaging — library ESM + .d.ts + consumer smoke test" \
       "cd ts && npm run build:lib && npm run test:pack-smoke"
 else

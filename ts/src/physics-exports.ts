@@ -24,6 +24,20 @@ export const PHYSICS_EXPORTS: readonly PhysicsExportSpec[] = [
   { name: 'engine_physics_overlap_results_ptr', arity: 0 },
   { name: 'engine_character_states_count', arity: 0 },
   { name: 'engine_character_states_ptr', arity: 0 },
+  { name: 'engine_detailed_contacts_ptr', arity: 0 },
+  { name: 'engine_detailed_contacts_count', arity: 0 },
+  { name: 'engine_broken_joints_ptr', arity: 0 },
+  { name: 'engine_broken_joints_count', arity: 0 },
+  { name: 'engine_character_details_ptr', arity: 0 },
+  { name: 'engine_character_details_count', arity: 0 },
+  { name: 'engine_physics_body_state', arity: 1 },
+  { name: 'engine_physics_query_buf_ptr', arity: 0 },
+  { name: 'engine_physics_raycast_all', arity: 8 },
+  { name: 'engine_physics_cast_shape', arity: 12 },
+  { name: 'engine_physics_project_point', arity: 6 },
+  { name: 'engine_physics_query_point', arity: 5 },
+  { name: 'engine_physics_distance', arity: 5 },
+  { name: 'engine_physics_overlap_shape', arity: 9 },
 ];
 
 export const CORE_WASM_EXPORTS: readonly PhysicsExportSpec[] = [
@@ -93,6 +107,7 @@ export const CORE_WASM_EXPORTS: readonly PhysicsExportSpec[] = [
   { name: 'engine_snapshot_alloc', arity: 1 },
   { name: 'engine_snapshot_restore', arity: 1 },
   { name: 'engine_state_hash', arity: 0 },
+  { name: 'engine_physics_backend_kind', arity: 0 },
 ];
 
 export const HANDLE_BOUND_WASM_EXPORTS: readonly PhysicsExportSpec[] = [
@@ -178,6 +193,20 @@ export const HANDLE_BOUND_WASM_EXPORTS: readonly PhysicsExportSpec[] = [
   { name: 'engine_physics_debug_ptr', arity: 0 },
   { name: 'engine_physics_debug_f32_len', arity: 0 },
   { name: 'engine_state_hash', arity: 0 },
+  { name: 'engine_detailed_contacts_ptr', arity: 0 },
+  { name: 'engine_detailed_contacts_count', arity: 0 },
+  { name: 'engine_broken_joints_ptr', arity: 0 },
+  { name: 'engine_broken_joints_count', arity: 0 },
+  { name: 'engine_character_details_ptr', arity: 0 },
+  { name: 'engine_character_details_count', arity: 0 },
+  { name: 'engine_physics_body_state', arity: 1 },
+  { name: 'engine_physics_query_buf_ptr', arity: 0 },
+  { name: 'engine_physics_raycast_all', arity: 8 },
+  { name: 'engine_physics_cast_shape', arity: 12 },
+  { name: 'engine_physics_project_point', arity: 6 },
+  { name: 'engine_physics_query_point', arity: 5 },
+  { name: 'engine_physics_distance', arity: 5 },
+  { name: 'engine_physics_overlap_shape', arity: 9 },
 ];
 
 export const DEV_TOOLS_EXPORT = 'engine_debug_entity_count';

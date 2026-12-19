@@ -2002,7 +2002,7 @@ describe('Hyperion physics wiring (Task 8)', () => {
       // First real physics use: write a PHYSICS_ONLY command -> warns once.
       commandBuffer.writeCommand(CommandType.CreateRigidBody, 1, new Uint8Array([0]));
       expect(warn).toHaveBeenCalledTimes(1);
-      expect(warn.mock.calls[0][0]).toMatch(/core.*physics: '2d'/);
+      expect(warn.mock.calls[0][0]).toMatch(/core.*physics: 'lite' or '2d'/);
 
       // Subsequent physics uses of every kind must warn 0 additional times.
       engine.physics.isGrounded(1);

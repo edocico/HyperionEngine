@@ -65,7 +65,7 @@ ONDATA 5 (Ecosistema & Kit)      C12 Prefab/Scene/Assets ──▶ C13 Game Kit 
 | **C3** | 2 | Texture Model 3.0, Color Pipeline sRGB/Lineare & KTX2/Basis | Pipeline sRGB↔lineare, premultiplied alpha, Binding Arrays + Standalone, wrap/aniso, texture dinamiche, KTX2 worker pool | `[x]` Completato (`feat/c3-texture-model-3-color-ktx2`) | `C1` |
 | **C4** | 2 | Blend Modes, Clipping/Masking, RTT, Camera 2.0 & Plugin Mode A | Blend modes, alpha cutout, scissor/stencil, RTT, transparent canvas, MSAA, Bind Group 3, plugin grafici Mode A | `[x]` Completato (`feat/c4-blend-clip-rtt-camera-plugins`) | `C2`, `C3` |
 | **C5** | 2 | Primitive Vettoriali 2D, Testo MSDF 2.0, Lighting 2.0 & Particelle 2.0 | RoundedRect/9-slice/SVG/Line2/Gradient2/BoxShadow2/Mesh, MSDF completo+runtime glyphs, Normal+GI, Particelle RenderGraph | `[x]` Completato (`feat/c5-vectors-text-lighting-particles`) | `C3`, `C4` |
-| **C6** | 3 | Fisica 2D 2.0 (Rapier2D Completo, Performance & `physics-lite`) | Fix O(N²)/O(D×J), LockedAxes/SetVel/Multi-collider/Convex/Polyline/One-Way/CastShape/Dettagli eventi, `physics: 'lite'` | `[ ]` Da iniziare | `C1`, `C2` |
+| **C6** | 3 | Fisica 2D 2.0 (Rapier2D Completo, Performance & `physics-lite`) | Fix O(N²)/O(D×J), LockedAxes/SetVel/Multi-collider/Convex/Polyline/One-Way/CastShape/Dettagli eventi, `physics: 'lite'` | `[x]` Completato (`feat/c6-physics-2-lite`) | `C1`, `C2` |
 | **C7** | 3 | Input 2.0 & Picking/Interaction 2.0 | Edge triggers, multi-touch, Gamepad, IME, Action Mapping, `SpatialGrid` cablato, picking analitico + Color-ID, `queryRect` | `[ ]` Da iniziare | `C0`, `C4` |
 | **C8** | 3 | Audio 2.0 | Streaming musica, Bus/Mixer, fade/crossfade, pause/seek/loop points, polyphony cap, DSP, HRTF/doppler | `[ ]` Da iniziare | `C0` |
 | **C9** | 4 | Resilienza Runtime Completa & Non-SAB Worker Mode | Worker recovery/degradazione runtime A→B→C, `device.lost` recovery trasparente, Mode B Transferable (no COOP/COEP) | `[ ]` Da iniziare | `C1`, `C2`, `C3` |
@@ -154,7 +154,7 @@ ONDATA 5 (Ecosistema & Kit)      C12 Prefab/Scene/Assets ──▶ C13 Game Kit 
 ---
 
 ### `C6` — Fisica 2D 2.0: Rapier2D Completo, Performance & `physics-lite` *(Ondata 3)*
-- [ ] **Stato:** Da iniziare
+- [x] **Stato:** **Completato** (`feat/c6-physics-2-lite`) — piano esecutivo in [`docs/plans/2026-12-19-c6-physics-2-lite-plan.md`](2026-12-19-c6-physics-2-lite-plan.md), evidenza GPU in [`docs/plans/assets/2026-12-19-c6-physics-2-lite/README.md`](assets/2026-12-19-c6-physics-2-lite/README.md)
 - **Prerequisiti:** `C1`, `C2`.
 - **Ambito (include Decisione 5B):**
   - *Performance Rust:* fast-check `is_physics_controlled` su despawn (via O(D×J)), staging `HashMap`/denso (via O(N²) su teleport/moves/joints), slot densi invece di `BTreeMap`, Pass 3 & `physics_sync_post` solo su kinematic/awake, `EventHandler` zero-alloc (via `mpsc`), `refill_character_states` zero-alloc, coerenza query su 0-tick frame.

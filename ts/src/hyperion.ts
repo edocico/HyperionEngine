@@ -239,13 +239,14 @@ export class Hyperion implements Disposable {
     this.physicsApi = new PhysicsAPI();
     this.physicsApi._initProducer(bridge.commandBuffer);
     const hasPhysics = Boolean(bridge.wasmFeatures?.physics2d);
-    const loadedBuild: WasmBuild = config.physics === '2d' ? 'physics' : 'core';
+    const loadedBuild: WasmBuild =
+      config.physics === '2d' ? 'physics' : config.physics === 'lite' ? 'physics-lite' : 'core';
     const warnAbsentPhysics = (): void => {
       if (this.warnedAbsentPhysics) return;
       this.warnedAbsentPhysics = true;
       if (typeof __DEV__ === 'undefined' || !__DEV__) return;
       console.warn(
-        `[Hyperion] Physics API used on WASM build '${loadedBuild}' without physics-2d. Pass physics: '2d' to Hyperion.create() to enable 2D physics.`,
+        `[Hyperion] Physics API used on WASM build '${loadedBuild}' without physics. Pass physics: 'lite' or '2d' to Hyperion.create() to enable 2D physics.`,
       );
     };
     this.physicsApi._initPort({
@@ -398,7 +399,8 @@ export class Hyperion implements Disposable {
       fallbackChain.push(ExecutionMode.SingleThread);
     }
 
-    const build: WasmBuild = config.physics === '2d' ? 'physics' : 'core';
+    const build: WasmBuild =
+      config.physics === '2d' ? 'physics' : config.physics === 'lite' ? 'physics-lite' : 'core';
     const bridgeOptions: BridgeOptions = {
       build,
       physicsConfig: config.physicsConfig,
@@ -497,18 +499,22 @@ export class Hyperion implements Disposable {
     }
 
     const features = bridge.wasmFeatures ?? EMPTY_WASM_FEATURES;
-    if (config.physics === '2d' && !features.physics2d) {
+    if (
+      (config.physics === '2d' && (!features.physics2d || features.physicsBackend === 'lite')) ||
+      (config.physics === 'lite' && (!features.physics2d || features.physicsBackend !== 'lite'))
+    ) {
       bridge.destroy();
-      const meta = BUILD_META.physics;
+      const targetBuild: WasmBuild = config.physics === 'lite' ? 'physics-lite' : 'physics';
+      const meta = BUILD_META[targetBuild];
       throw new WasmBuildError({
-        build: 'physics',
+        build: targetBuild,
         reason: 'missing-feature',
         specifier: meta.specifier,
         npmScript: meta.npmScript,
       });
     }
     if (config.physics === false && features.physics2d) {
-      console.warn("[Hyperion] Loaded WASM build includes physics-2d even though config.physics is false");
+      console.warn("[Hyperion] Loaded WASM build includes physics even though config.physics is false");
     }
 
     let renderer: Renderer | null = null;

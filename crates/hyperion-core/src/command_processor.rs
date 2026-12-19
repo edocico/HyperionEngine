@@ -448,7 +448,22 @@ pub fn apply_core_command(cmd: &Command, store: &mut HyperionStore) {
         | CommandType::DestroyCharacterController
         | CommandType::SetCharacterConfig
         | CommandType::MoveCharacter
-        | CommandType::SetCharacterUp => {}
+        | CommandType::SetCharacterUp
+        | CommandType::SetLinearVelocity
+        | CommandType::SetAngularVelocity
+        | CommandType::SetLockedAxes
+        | CommandType::ApplyForceAtPoint
+        | CommandType::ApplyImpulseAtPoint
+        | CommandType::SetAdditionalMassProperties
+        | CommandType::SetBodyFlags
+        | CommandType::SetIntegrationParams
+        | CommandType::CreateColliderEx
+        | CommandType::SetColliderMaterialEx
+        | CommandType::SetCollisionGroups32
+        | CommandType::SetSolverGroups32
+        | CommandType::CreateJointEx
+        | CommandType::SetJointEx
+        | CommandType::SetCharacterConfigEx => {}
     }
 }
 
