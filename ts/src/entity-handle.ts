@@ -23,6 +23,8 @@ import { packAlphaPair, rasterizeGradientLut } from './vector/gradient-lut';
 import { buildPolygonMesh } from './vector/triangulate';
 import { buildPolylineMesh } from './vector/polyline';
 import { flattenCubicBezier, buildSvgPathMesh } from './vector/svg-path';
+import type { TextOptions } from './text/text-manager';
+import type { TextSpan } from './text/text-layout';
 import type { JointHandle, CharacterControllerConfig } from './physics-api';
 import { packRgb24 } from './prim-params-schema';
 import { gridFrameUv, type UvRect } from './sprite-atlas';
@@ -310,6 +312,8 @@ export interface EntityHierarchyHooks {
   readonly onDestroyMesh?: (handle: number) => void;
   readonly onUploadGradientLut?: (bytes: Uint8Array, width: number, onAsyncReady?: (handle: TextureHandle) => void) => TextureHandle | null;
   readonly onReleaseOwnedTexture?: (handle: TextureHandle) => void;
+  readonly onSetText?: (id: number, content: string | readonly TextSpan[], opts?: TextOptions) => void;
+  readonly onDestroyText?: (id: number) => void;
   readonly onDataGet?: (id: number, key: string) => unknown;
   readonly onDataSet?: (id: number, key: string, value: unknown) => void;
 }
@@ -1374,6 +1378,7 @@ export class EntityHandle implements Disposable {
 
   private _releaseOwnedVectorResources(): void {
     this._lutGen++;
+    this._hierarchyHooks?.onDestroyText?.(this._id);
     if (this._ownedMeshHandle !== 0) {
       const mh = this._ownedMeshHandle;
       this._ownedMeshHandle = 0;
@@ -1648,6 +1653,13 @@ export class EntityHandle implements Disposable {
       iOff += p.indices.length;
     }
     return this._applyOwnedMesh({ vertices, indices });
+  }
+
+  /** Attach or update managed MSDF/dynamic text rendered as pooled child glyph entities (C5.2). */
+  text(content: string | readonly TextSpan[], opts?: TextOptions): this {
+    this.check();
+    this._hierarchyHooks?.onSetText?.(this._id, content, opts);
+    return this;
   }
 
   /** Parse, triangulate/stroke, and render an owned SVG path string as Mesh2D (C5.1). */

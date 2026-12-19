@@ -17,12 +17,12 @@
 - [x] Test unitari verdi, `scripts/preflight.sh` 10/10 PASS e commit `feat(c5): primitive vettoriali 2D, Gradient 2.0 OkLab, Line/BoxShadow 2.0 e MeshHandle 2D`.
 
 ### `C5.2` — Testo MSDF 2.0 & Generazione Dinamica Glifi a Runtime
-- [ ] `font-atlas.ts`: parsing `kerning` (`kerningMap`) e supporto atlas `>= 1024/2048` su corsia standalone `C3`.
-- [ ] `text-layout.ts`: multi-linea `\n`/`\r\n`, word-wrap (`maxWidth`), `align`/`verticalAlign`, kerning, `lineHeight`, `letterSpacing`, UTF-16 surrogate pairs, BiDi/RTL leggero, rich text `TextSpan[]`, `hitTestText` e `getSelectionRects`.
-- [ ] `dynamic-glyph-atlas.ts`: shelf-packed dynamic SDF atlas (Felzenszwalb-Huttenlocher 2D EDT) + companion color emoji atlas con upload incrementale via `createDynamicTexture`/`updateTexture` e fallback headless.
-- [ ] `msdf-text.wgsl`: outline, glow/shadow via `ext0.zw` e `applyLighting` opt-in in `msdf_fs`.
-- [ ] `TextManager` completo ed esportato + `engine.text` / `entity.text()` (pooling glifi figli, cleanup su `destroy()`, parità Mode A/B/C).
-- [ ] Test unitari verdi, `scripts/preflight.sh` 10/10 PASS e commit `feat(c5): Testo MSDF 2.0, TextManager, rich layout, hit-test e atlas glifi dinamici runtime`.
+- [x] `font-atlas.ts`: parsing `kerning` (`kerningMap`) e supporto atlas `>= 1024/2048` su corsia standalone `C3`.
+- [x] `text-layout.ts`: multi-linea `\n`/`\r\n`, word-wrap (`maxWidth`), `align`/`verticalAlign`, kerning, `lineHeight`, `letterSpacing`, UTF-16 surrogate pairs, BiDi/RTL leggero, rich text `TextSpan[]`, `hitTestText` e `getSelectionRects`.
+- [x] `dynamic-glyph-atlas.ts`: shelf-packed dynamic SDF atlas (Felzenszwalb-Huttenlocher 2D EDT) + companion color emoji atlas con upload incrementale via `createDynamicTexture`/`updateTexture` e fallback headless.
+- [x] `msdf-text.wgsl`: outline, glow/shadow via `ext0.zw` e `applyLighting` opt-in in `msdf_fs`.
+- [x] `TextManager` completo ed esportato + `engine.text` / `entity.text()` (pooling glifi figli, cleanup su `destroy()`, parità Mode A/B/C).
+- [x] Test unitari verdi, `scripts/preflight.sh` 10/10 PASS e commit `feat(c5): Testo MSDF 2.0, TextManager, rich layout, hit-test e atlas glifi dinamici runtime`.
 
 ### `C5.3` — Lighting 2D 2.0 (Normal/Specular/Emissive, Opt-in Primitives, GI Radiance Cascades)
 - [ ] `applyLighting` opt-in su `line`, `msdf-text`, `bezier`, `box-shadow` e primitive vettoriali `7..11` (default unlit invariato).

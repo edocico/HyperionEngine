@@ -75,9 +75,22 @@ export { ImmediateState } from './immediate-state';
 export type { ImmediateTransformOptions, ImmediateOverrideRecord } from './immediate-state';
 export { CameraSyncRing } from './camera-sync-ring';
 export type { FontAtlas, GlyphMetrics } from './text/font-atlas';
-export { loadFontAtlas } from './text/font-atlas';
-export { layoutText } from './text/text-layout';
-export type { LayoutGlyph } from './text/text-layout';
+export { loadFontAtlas, parseFontAtlas, getKerning } from './text/font-atlas';
+export { layoutText, layoutRichText, hitTestText, getSelectionRects } from './text/text-layout';
+export type {
+  LayoutGlyph,
+  LayoutLine,
+  SelectionRect,
+  TextAlign,
+  TextLayoutOptions,
+  TextLayoutResult,
+  TextSpan,
+  TextVerticalAlign,
+} from './text/text-layout';
+export { DynamicGlyphAtlas, compute2dEdtSdf, isColorEmojiCodePoint } from './text/dynamic-glyph-atlas';
+export type { DynamicGlyphAtlasOptions } from './text/dynamic-glyph-atlas';
+export { TextManager, packMsdfEffects } from './text/text-manager';
+export type { TextOptions, TextGlyphHost, GlyphEntityAdapter } from './text/text-manager';
 export { AudioManager } from './audio-manager';
 export type { AudioState, AudioManagerOptions } from './audio-manager';
 export type { SoundHandle, PlaybackId, PlaybackOptions, SpatialConfig } from './audio-types';

@@ -26,6 +26,7 @@ import type { TransparentSortReadback } from './render/transparent-sort-probe';
 import type { BloomConfig } from './render/passes/bloom-pass';
 import { createRenderer } from './renderer';
 import { SelectionManager } from './selection';
+import { TextManager, type GlyphEntityAdapter } from './text/text-manager';
 import type {
   ResolvedConfig, HyperionConfig, TextureHandle, HyperionStats, MemoryStats,
   CompactOptions, SpawnOptions, LoadTextureOptions, TextureInfo,
@@ -128,6 +129,7 @@ export class Hyperion implements Disposable {
   private readonly lightingApi: LightingAPI;
   private readonly prefabRegistry: PrefabRegistry;
   private readonly remoteSelection: SelectionManager | null;
+  private readonly textManager: TextManager;
 
   /** External entity ids, reused under quarantine (not readonly: tests shrink it). */
   private ids: EntityIdAllocator;
@@ -272,6 +274,43 @@ export class Hyperion implements Disposable {
         })
       : null;
     this.prefabRegistry = new PrefabRegistry(this);
+    this.textManager = new TextManager({
+      ...(renderer ? { textureManager: renderer.textureManager } : {}),
+      createDynamicTexture: (w: number, h: number, cs: 'linear' | 'srgb') => {
+        if (this.renderer) {
+          return this.renderer.textureManager.createDynamicTexture(w, h, { colorSpace: cs, filter: 'linear' });
+        }
+        return null;
+      },
+      updateTexture: (h: TextureHandle, data: DynamicTextureSource, region?: TextureRegion) => {
+        if (this.renderer) this.renderer.textureManager.updateTexture(h, data, region);
+        else this.bridge.updateTexture?.(h, data, region);
+      },
+      releaseTexture: (h: TextureHandle) => {
+        if (this.destroyed) return;
+        if (this.renderer) this.renderer.textureManager.unloadTexture(h);
+        else this.bridge.unloadTexture?.(h);
+      },
+      spawnGlyphEntity: (parentId: number): GlyphEntityAdapter => {
+        const child = this.spawn({ mode: '2d' });
+        const parent = this.handlesById.get(parentId);
+        if (parent?.alive) child.parent(parent.id);
+        return {
+          id: child.id,
+          position: (x, y, z) => child.position(x, y, z),
+          scale: (x, y, z) => child.scale(x, y, z),
+          texture: (h) => child.texture(h),
+          primitive: (t) => child.primitive(t),
+          primParams0: (a, b, c, d) => this.bridge.commandBuffer.setPrimParams0(child.id, a, b, c, d),
+          primParams1: (a, b, c, d) => this.bridge.commandBuffer.setPrimParams1(child.id, a, b, c, d),
+          transparent: () => child.transparent(),
+          visible: (v) => child.visible(v),
+          setExtraParams: (z, w) => this.entityRenderState.setExtraParams(child.id, z, w),
+          receivesLight: (v) => child.receivesLight(v),
+          destroy: () => child.destroy(),
+        };
+      },
+    });
     this.ids = new EntityIdAllocator(MAX_EXTERNAL_ID, config.entityIdReusePolicy ?? 'fresh-first');
     this._timeScale = config.timeScale ?? 1;
     this._fixedTimestep = config.fixedTimestep ?? FIXED_TIMESTEP;
@@ -577,6 +616,11 @@ export class Hyperion implements Disposable {
    */
   get lighting(): LightingAPI {
     return this.lightingApi;
+  }
+
+  /** Managed MSDF & dynamic runtime glyph text system (C5.2). */
+  get text(): TextManager {
+    return this.textManager;
   }
 
   /**
@@ -974,6 +1018,8 @@ export class Hyperion implements Disposable {
       onSetMeshHandle: (id, mh) => this.entityRenderState.setMeshHandle(id, mh),
       onCreateMesh: (data) => (this.renderer || this.bridge.createMesh ? this.createMesh(data) : null),
       onDestroyMesh: (mh) => { this.destroyMesh(mh as MeshHandle); },
+      onSetText: (id, content, opts) => { this.textManager.setText(id, content, opts); },
+      onDestroyText: (id) => { this.textManager.destroyText(id); },
       onUploadGradientLut: (bytes, width, onAsyncReady) => {
         if (this.renderer) {
           const handle = this.renderer.textureManager.createDynamicTexture(width, 1, {
@@ -1226,6 +1272,7 @@ export class Hyperion implements Disposable {
     this.selection?.deselect(id);
     this.renderer?.particleSystem.forgetEntity(id);
     this.bridge.forgetParticleEntity?.(id);
+    this.textManager.destroyText(id);
   }
 
   /**
@@ -1940,6 +1987,7 @@ export class Hyperion implements Disposable {
     void this.audioManager.destroy();
     this.physicsApi.destroy();
     this.remoteSelection?.destroy();
+    this.textManager.destroyAll();
     for (const mh of this.liveMeshHandles) {
       this.bridge.destroyMesh?.(mh);
     }
