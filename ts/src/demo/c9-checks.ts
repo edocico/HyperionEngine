@@ -108,6 +108,7 @@ export async function runC9Checks(_engine: Hyperion, reporter: TestReporter): Pr
         && diag.message.length > 0;
       const modeOk = tmp.mode === 'B' && tmp.transport === 'transferable';
 
+      tmp.resize(128, 128);
       fitView(tmp, 0, 0, 5);
       tmp.spawn().position(0, 0, 0).scale(4, 4, 1);
       tmp.start();
@@ -153,6 +154,7 @@ export async function runC9Checks(_engine: Hyperion, reporter: TestReporter): Pr
       });
       activeEngines.add(tmp);
 
+      tmp.resize(128, 128);
       fitView(tmp, 0, 0, 5);
       tmp.spawn().position(0, 0, 0).scale(4, 4, 1);
       tmp.start();
@@ -209,6 +211,7 @@ export async function runC9Checks(_engine: Hyperion, reporter: TestReporter): Pr
       activeEngines.add(tmp);
 
       const tex = await tmp.loadTexture(blobUrl);
+      tmp.resize(128, 128);
       fitView(tmp, 0, 0, 5);
       tmp.spawn().position(0, 0, 0).scale(4, 4, 1).texture(tex);
       tmp.start();
