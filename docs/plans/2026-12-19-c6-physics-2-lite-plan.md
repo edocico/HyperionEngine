@@ -27,10 +27,10 @@
 - [x] `scripts/preflight.sh` 10/10 PASS e commit `feat(c6): Rapier2D 2.0 completo (corpi, multi-collider/forme, PhysicsHooks, eventi dettagliati, query, joint e character 2.0)`.
 
 ### `C6.3` — Profilo `physics: 'lite'` (Rust/WASM + 3° asset)
-- [ ] `crates/hyperion-core/src/physics_lite.rs` (spatial hash, AABB/Circle/OBB/SAT, dynamic/fixed/kinematic, character sweep, trigger/collision, query estese, zero dipendenza `rapier2d`).
-- [ ] Wiring Cargo `physics-lite = []` compatibile con `--all-features`, 3° build `ts/wasm-physics/lite/hyperion_core.wasm`, `wasm-asset-physics-lite.ts`, `physics: false | 'lite' | '2d'`, subpath `./wasm-physics-lite`.
-- [ ] Gate `preflight.sh --full`, `check:wasm-size:physics-lite`, `check-wasm-exports.mjs`, `build-lib.mjs`, `smoke-package.mjs`, test `verify_physics_lite.rs`.
-- [ ] `scripts/preflight.sh --full` verde e commit `feat(c6): profilo physics-lite in Rust/WASM con spatial hash, AABB/Circle/OBB SAT e parita API`.
+- [x] `crates/hyperion-core/src/physics_lite.rs` (spatial hash, AABB/Circle/OBB/SAT, dynamic/fixed/kinematic, character sweep, trigger/collision, query estese, zero dipendenza `rapier2d`).
+- [x] Wiring Cargo `physics-lite = []` compatibile con `--all-features`, 3° build `ts/wasm-physics/lite/hyperion_core.wasm`, `wasm-asset-physics-lite.ts`, `physics: false | 'lite' | '2d'`, subpath `./wasm-physics-lite`.
+- [x] Gate `preflight.sh --full`, `check:wasm-size:physics-lite`, `check-wasm-exports.mjs`, `build-lib.mjs`, `smoke-package.mjs`, test `verify_physics_lite.rs`.
+- [x] `scripts/preflight.sh --full` verde e commit `feat(c6): profilo physics-lite in Rust/WASM con spatial hash, AABB/Circle/OBB SAT e parita API`.
 
 ### `C6.4` — Test Integrazione & 4 Check GPU Live (`?physics`)
 - [ ] `ts/src/c6-physics-2.test.ts` (end-to-end `'2d'` e `'lite'` su WASM reale).

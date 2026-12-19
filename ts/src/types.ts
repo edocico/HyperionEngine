@@ -312,8 +312,8 @@ export interface HyperionConfig {
    * validates it, in every build.
    */
   physicsConfig?: PhysicsConfigOptions;
-  /** Which WASM build to load: `false` (core, default) or `'2d'` (`ts/wasm-physics`). */
-  physics?: false | '2d';
+  /** Which WASM build to load: `false` (core, default), `'lite'` (`ts/wasm-physics/lite`), or `'2d'` (`ts/wasm-physics`). */
+  physics?: false | 'lite' | '2d';
   /**
    * Opt in to simulation-only execution without a WebGPU renderer
    * (`engine.hasRenderer === false`). Default `false`.
@@ -378,7 +378,7 @@ export interface ResolvedConfig {
   renderMode?: RenderMode;
   entityIdReusePolicy?: EntityIdReusePolicy;
   physicsConfig: ResolvedPhysicsConfig;
-  physics: false | '2d';
+  physics: false | 'lite' | '2d';
   headless: boolean;
   spatialConfig?: Partial<SpatialConfig>;
   alphaMode?: CanvasAlphaMode;
@@ -509,8 +509,8 @@ export function validateConfig(config: HyperionConfig): ResolvedConfig {
     throw new Error(`Invalid entityIdReusePolicy '${String(entityIdReusePolicy)}': expected 'fresh-first' or 'eager'`);
   }
   const physics = config.physics === undefined ? false : config.physics;
-  if (physics !== false && physics !== '2d') {
-    throw new Error(`Invalid physics option '${String(physics)}': expected false or '2d'`);
+  if (physics !== false && physics !== 'lite' && physics !== '2d') {
+    throw new Error(`Invalid physics option '${String(physics)}': expected false, 'lite', or '2d'`);
   }
   const powerPreference = config.powerPreference;
   if (

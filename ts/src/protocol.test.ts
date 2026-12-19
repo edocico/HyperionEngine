@@ -73,8 +73,17 @@ describe('protocol SSOT generator & schema contracts (P5)', () => {
   it('parses every #[unsafe(no_mangle)] pub extern "C" fn export and parameter arity from crates/hyperion-core/src/lib.rs', () => {
     const libRs = readFileSync(join(REPO_ROOT, 'crates/hyperion-core/src/lib.rs'), 'utf8');
     const parsed = parseRustWasmExports(libRs);
+    const byName = new Map<string, number>();
+    for (const e of parsed) {
+      if (byName.has(e.name)) {
+        // Mutually exclusive #[cfg] backends (physics-2d vs physics-lite) must agree on arity.
+        expect(byName.get(e.name), `arity mismatch across cfg-gated ${e.name}`).toBe(e.arity);
+      } else {
+        byName.set(e.name, e.arity);
+      }
+    }
     const schema = loadSchema(REPO_ROOT);
-    expect(parsed.length).toBe(schema.wasmExports.length);
+    expect(byName.size).toBe(schema.wasmExports.length);
     const raycast = parsed.find((e: { name: string }) => e.name === 'engine_physics_raycast');
     expect(raycast).toEqual({ name: 'engine_physics_raycast', arity: 9 });
   });

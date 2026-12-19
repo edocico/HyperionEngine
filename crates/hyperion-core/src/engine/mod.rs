@@ -5,7 +5,7 @@ use crate::ring_buffer::{Command, CommandType};
 use crate::store::HyperionStore;
 use crate::systems::{transform_and_propagate_with_alpha, update_bounding_radii, velocity_system};
 
-#[cfg(not(feature = "physics-2d"))]
+#[cfg(all(not(feature = "physics-2d"), not(feature = "physics-lite")))]
 use crate::command_processor::process_commands;
 
 #[cfg(feature = "dev-tools")]
@@ -25,6 +25,10 @@ pub struct Engine {
     pub physics: crate::physics::HyperionPhysicsWorld,
     #[cfg(feature = "physics-2d")]
     pub(crate) physics_base: crate::physics::PhysicsConfig,
+    #[cfg(all(feature = "physics-lite", not(feature = "physics-2d")))]
+    pub physics: crate::physics_lite::PhysicsLiteWorld,
+    #[cfg(all(feature = "physics-lite", not(feature = "physics-2d")))]
+    pub(crate) physics_base: crate::physics_lite::LiteConfig,
     #[cfg(feature = "physics-debug")]
     pub debug_render_enabled: bool,
     #[cfg(feature = "physics-debug")]
@@ -67,6 +71,10 @@ impl Engine {
             physics: crate::physics::HyperionPhysicsWorld::new(),
             #[cfg(feature = "physics-2d")]
             physics_base: crate::physics::PhysicsConfig::default(),
+            #[cfg(all(feature = "physics-lite", not(feature = "physics-2d")))]
+            physics: crate::physics_lite::PhysicsLiteWorld::new(),
+            #[cfg(all(feature = "physics-lite", not(feature = "physics-2d")))]
+            physics_base: crate::physics_lite::LiteConfig::default(),
             #[cfg(feature = "physics-debug")]
             debug_render_enabled: false,
             #[cfg(feature = "physics-debug")]
@@ -262,7 +270,16 @@ impl Engine {
                 &mut self.physics,
             );
         }
-        #[cfg(not(feature = "physics-2d"))]
+        #[cfg(all(feature = "physics-lite", not(feature = "physics-2d")))]
+        {
+            crate::physics_lite::process_commands_with_lite(
+                commands,
+                extras,
+                &mut self.store,
+                &mut self.physics,
+            );
+        }
+        #[cfg(all(not(feature = "physics-2d"), not(feature = "physics-lite")))]
         {
             let _ = extras;
             process_commands(commands, &mut self.store);
@@ -278,6 +295,10 @@ impl Engine {
             self.physics.frame_detailed_contacts.clear();
             self.physics.frame_broken_joints.clear();
             self.physics.frame_character_details.clear();
+        }
+        #[cfg(all(feature = "physics-lite", not(feature = "physics-2d")))]
+        {
+            self.physics.clear_frame_events();
         }
 
         if !self.listener_updated_this_frame {
@@ -340,6 +361,10 @@ impl Engine {
             self.physics.frame_broken_joints.clear();
             self.physics.frame_character_details.clear();
         }
+        #[cfg(all(feature = "physics-lite", not(feature = "physics-2d")))]
+        {
+            self.physics.clear_frame_events();
+        }
         let step_dt = if self.fixed_dt > 0.0 { self.fixed_dt } else { FIXED_DT };
         for _ in 0..ticks {
             self.store.begin_fixed_tick_interpolation();
@@ -381,8 +406,11 @@ impl Engine {
             self.lighting_generation = self.lighting_generation.wrapping_add(1);
         }
 
-        #[cfg(feature = "physics-2d")]
+        #[cfg(any(feature = "physics-2d", feature = "physics-lite"))]
         {
+            #[cfg(feature = "physics-2d")]
+            self.physics.refill_character_states();
+            #[cfg(all(feature = "physics-lite", not(feature = "physics-2d")))]
             self.physics.refill_character_states();
         }
 
@@ -416,6 +444,10 @@ impl Engine {
             crate::physics::physics_sync_pre(&mut self.store, &mut self.physics, step_dt);
             self.physics.step();
             crate::physics::physics_sync_post(&mut self.store, &self.physics);
+        }
+        #[cfg(all(feature = "physics-lite", not(feature = "physics-2d")))]
+        {
+            self.physics.step(&mut self.store, step_dt);
         }
 
         velocity_system(&mut self.store, step_dt);
@@ -525,7 +557,7 @@ impl Engine {
             }
             self.debug_lines.shrink_to_fit();
         }
-        #[cfg(feature = "physics-2d")]
+        #[cfg(any(feature = "physics-2d", feature = "physics-lite"))]
         {
             self.physics.shrink_to_fit();
         }
@@ -739,12 +771,29 @@ impl Engine {
     }
 }
 
+#[cfg(all(feature = "physics-lite", not(feature = "physics-2d")))]
+impl Engine {
+    pub fn configure_physics_lite(&mut self, config: crate::physics_lite::LiteConfig) -> bool {
+        if !config.is_valid() {
+            return false;
+        }
+        self.physics_base = config;
+        self.physics.gravity = config.gravity;
+        self.physics.units_per_meter = config.units_per_meter;
+        true
+    }
+}
+
 impl Engine {
     pub fn reset(&mut self) {
         self.store = HyperionStore::new();
         #[cfg(feature = "physics-2d")]
         {
             self.physics = crate::physics::HyperionPhysicsWorld::with_config(self.physics_base);
+        }
+        #[cfg(all(feature = "physics-lite", not(feature = "physics-2d")))]
+        {
+            self.physics = crate::physics_lite::PhysicsLiteWorld::with_config(self.physics_base);
         }
         #[cfg(feature = "physics-debug")]
         {

@@ -338,12 +338,15 @@ export function createEngineWorkerRuntime(deps: EngineWorkerRuntimeDeps): {
           try {
             const { glue } = await loadWasm(build);
             const detected = featuresOf(glue);
-            if (build === 'physics' && !detected.physics2d) {
+            if (
+              (build === 'physics' && (!detected.physics2d || detected.physicsBackend === 'lite')) ||
+              (build === 'physics-lite' && (!detected.physics2d || detected.physicsBackend !== 'lite'))
+            ) {
               throw new WasmBuildError({
-                build: 'physics',
+                build,
                 reason: 'missing-feature',
-                specifier: BUILD_META.physics.specifier,
-                npmScript: BUILD_META.physics.npmScript,
+                specifier: BUILD_META[build].specifier,
+                npmScript: BUILD_META[build].npmScript,
               });
             }
             wasm?.engine_destroy?.();

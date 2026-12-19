@@ -116,7 +116,7 @@ describe('engine-worker-runtime', () => {
     expect(events).toEqual(['init', 'configure(0,-981,100)', 'post:ready']);
     expect(posted[0]).toEqual({
       type: 'ready',
-      features: { physics2d: true, devTools: false, physicsDebug: false },
+      features: { physics2d: true, physicsBackend: '2d', devTools: false, physicsDebug: false },
     });
   });
 

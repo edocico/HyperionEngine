@@ -28,12 +28,14 @@ const OUT_DIR = resolve(TS_ROOT, 'dist-lib');
 
 const CORE_WASM_SRC = resolve(TS_ROOT, 'wasm/hyperion_core.wasm');
 const PHYSICS_WASM_SRC = resolve(TS_ROOT, 'wasm-physics/hyperion_core.wasm');
+const PHYSICS_LITE_WASM_SRC = resolve(TS_ROOT, 'wasm-physics/lite/hyperion_core.wasm');
 const BASIS_WASM_SRC = resolve(TS_ROOT, 'vendor/basis_transcoder.wasm');
 const LICENSE_SRC = resolve(REPO_ROOT, 'LICENSE');
 
 for (const [label, path, hint] of [
   ['core WASM', CORE_WASM_SRC, 'fnm exec --using=24 npm --prefix ts run build:wasm:release'],
   ['physics WASM', PHYSICS_WASM_SRC, 'fnm exec --using=24 npm --prefix ts run build:wasm:physics:release'],
+  ['physics-lite WASM', PHYSICS_LITE_WASM_SRC, 'fnm exec --using=24 npm --prefix ts run build:wasm:physics-lite:release'],
   ['Basis WASM', BASIS_WASM_SRC, 'ts/vendor/basis_transcoder.wasm'],
   ['LICENSE', LICENSE_SRC, 'LICENSE'],
 ]) {
@@ -66,7 +68,7 @@ function hyperionLibPlugin() {
         return { contents, loader: 'text' };
       });
 
-      build.onResolve({ filter: /^\.\/wasm-asset-(core|physics)$/ }, (args) => ({
+      build.onResolve({ filter: /^\.\/wasm-asset-(core|physics|physics-lite)$/ }, (args) => ({
         path: `${args.path}.js`,
         external: true,
       }));
@@ -150,11 +152,16 @@ writeFileSync(
   resolve(OUT_DIR, 'wasm-asset-physics.js'),
   'export const wasmUrl = new URL("./wasm/physics.wasm", import.meta.url);\n',
 );
+writeFileSync(
+  resolve(OUT_DIR, 'wasm-asset-physics-lite.js'),
+  'export const wasmUrl = new URL("./wasm/physics-lite.wasm", import.meta.url);\n',
+);
 
 const wasmOutDir = resolve(OUT_DIR, 'wasm');
 mkdirSync(wasmOutDir, { recursive: true });
 copyFileSync(CORE_WASM_SRC, resolve(wasmOutDir, 'core.wasm'));
 copyFileSync(PHYSICS_WASM_SRC, resolve(wasmOutDir, 'physics.wasm'));
+copyFileSync(PHYSICS_LITE_WASM_SRC, resolve(wasmOutDir, 'physics-lite.wasm'));
 
 const vendorOutDir = resolve(OUT_DIR, 'vendor');
 mkdirSync(vendorOutDir, { recursive: true });
@@ -182,9 +189,14 @@ for (const entry of readdirSync(OUT_DIR)) {
 
 const coreOutSize = statSync(resolve(wasmOutDir, 'core.wasm')).size;
 const physicsOutSize = statSync(resolve(wasmOutDir, 'physics.wasm')).size;
-if (coreOutSize !== statSync(CORE_WASM_SRC).size || physicsOutSize !== statSync(PHYSICS_WASM_SRC).size) {
+const liteOutSize = statSync(resolve(wasmOutDir, 'physics-lite.wasm')).size;
+if (
+  coreOutSize !== statSync(CORE_WASM_SRC).size
+  || physicsOutSize !== statSync(PHYSICS_WASM_SRC).size
+  || liteOutSize !== statSync(PHYSICS_LITE_WASM_SRC).size
+) {
   console.error('ERROR: Emitted WASM sizes do not match source builds');
   process.exit(1);
 }
 
-console.log(`dist-lib built cleanly: core.wasm=${coreOutSize}B, physics.wasm=${physicsOutSize}B`);
+console.log(`dist-lib built cleanly: core.wasm=${coreOutSize}B, physics.wasm=${physicsOutSize}B, physics-lite.wasm=${liteOutSize}B`);
