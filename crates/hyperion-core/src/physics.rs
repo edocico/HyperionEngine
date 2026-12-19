@@ -364,11 +364,15 @@ mod world {
         pub multibody_joint_set: MultibodyJointSet,
         pub ccd_solver: CCDSolver,
 
-        // Events (std::sync::mpsc — confirmed by spike)
-        collision_send: std::sync::mpsc::Sender<CollisionEvent>,
-        collision_recv: std::sync::mpsc::Receiver<CollisionEvent>,
-        force_send: std::sync::mpsc::Sender<ContactForceEvent>,
-        force_recv: std::sync::mpsc::Receiver<ContactForceEvent>,
+        // Zero-alloc reusable event scratch buffers (replaces std::sync::mpsc channels — C6.1).
+        raw_collision_scratch: Vec<CollisionEvent>,
+        raw_force_scratch: Vec<ContactForceEvent>,
+        // Reusable scratch buffer for `refill_character_states` (zero-alloc per frame — C6.1).
+        character_id_scratch: Vec<u32>,
+        // Reusable scratch buffers for `sync_query_structures` (0-tick queries — C6.1).
+        query_modified_colliders: Vec<ColliderHandle>,
+        query_pair_events: Vec<BroadPhasePairEvent>,
+        pub queries_dirty: bool,
 
         // Frame event buffers — cleared in Engine::update(), accumulated across N ticks
         pub frame_collision_events: Vec<HyperionCollisionEvent>,
@@ -393,14 +397,20 @@ mod world {
 
         // Entity-to-Rapier deterministic lookup & staging tables (P3: decoupled from ECS)
         pub body_handles: std::collections::BTreeMap<u32, RigidBodyHandle>,
+        pub body_to_entity: std::collections::HashMap<RigidBodyHandle, u32>,
+        pub kinematic_bodies: Vec<(u32, RigidBodyHandle)>,
+        pub kinematic_idx: std::collections::HashMap<u32, usize>,
         pub collider_handles: std::collections::BTreeMap<u32, ColliderHandle>,
         pub pending_bodies: std::collections::BTreeMap<u32, super::types::PendingRigidBody>,
         pub pending_colliders: std::collections::BTreeMap<u32, super::types::PendingCollider>,
         pub pending_body_forces: std::collections::BTreeMap<u32, super::types::PendingBodyForces>,
 
-        // Joint tracking
+        // Joint tracking (with O(1) per-entity and per-joint index maps — C6.1)
         pub joint_map: std::collections::HashMap<u32, super::types::JointEntry>,
+        pub entity_joints: std::collections::HashMap<u32, Vec<u32>>,
         pub pending_joints: Vec<super::types::PendingJoint>,
+        pub pending_joint_idx: std::collections::HashMap<u32, usize>,
+        pub entity_pending_joints: std::collections::HashMap<u32, Vec<u32>>,
         pub pending_joint_overrides: std::collections::HashMap<u32, super::types::PendingJointOverrides>,
 
         /// Persistent rapier debug-render pipeline (Phase 16 Track A).
@@ -414,8 +424,10 @@ mod world {
         /// Populated by process_commands (accumulated per entity), consumed
         /// once per FRAME by `Engine::update` before the tick loop.
         pub pending_moves: Vec<(u32, f32, f32)>,
+        pub pending_move_idx: std::collections::HashMap<u32, usize>,
         /// Queued body repositions, consumed at the start of `physics_sync_pre`.
         pub pending_teleports: Vec<super::types::PendingTeleport>,
+        pub pending_teleport_idx: std::collections::HashMap<u32, usize>,
         /// Result of the most recent raycast query `[toi, normal_x, normal_y]`.
         pub raycast_result: [f32; 3],
         /// Entity IDs collected by the most recent overlap query (deduplicated).
@@ -454,9 +466,6 @@ mod world {
         /// `config` must be valid (`PhysicsConfig::is_valid`): the engine
         /// builds worlds only from its validated base.
         pub fn with_config(config: PhysicsConfig) -> Self {
-            let (collision_send, collision_recv) = std::sync::mpsc::channel();
-            let (force_send, force_recv) = std::sync::mpsc::channel();
-
             Self {
                 gravity: config.gravity,
                 integration_parameters: IntegrationParameters {
@@ -472,45 +481,286 @@ mod world {
                 impulse_joint_set: ImpulseJointSet::new(),
                 multibody_joint_set: MultibodyJointSet::new(),
                 ccd_solver: CCDSolver::new(),
-                collision_send,
-                collision_recv,
-                force_send,
-                force_recv,
+                raw_collision_scratch: Vec::new(),
+                raw_force_scratch: Vec::new(),
+                character_id_scratch: Vec::new(),
+                query_modified_colliders: Vec::new(),
+                query_pair_events: Vec::new(),
+                queries_dirty: false,
                 frame_collision_events: Vec::new(),
                 frame_contact_force_events: Vec::new(),
                 frame_character_states: Vec::new(),
                 collider_to_entity: std::collections::HashMap::new(),
                 removed_colliders: Vec::new(),
                 body_handles: std::collections::BTreeMap::new(),
+                body_to_entity: std::collections::HashMap::new(),
+                kinematic_bodies: Vec::new(),
+                kinematic_idx: std::collections::HashMap::new(),
                 collider_handles: std::collections::BTreeMap::new(),
                 pending_bodies: std::collections::BTreeMap::new(),
                 pending_colliders: std::collections::BTreeMap::new(),
                 pending_body_forces: std::collections::BTreeMap::new(),
                 joint_map: std::collections::HashMap::new(),
+                entity_joints: std::collections::HashMap::new(),
                 pending_joints: Vec::new(),
+                pending_joint_idx: std::collections::HashMap::new(),
+                entity_pending_joints: std::collections::HashMap::new(),
                 pending_joint_overrides: std::collections::HashMap::new(),
                 #[cfg(feature = "physics-debug")]
                 debug_pipeline: rapier2d::pipeline::DebugRenderPipeline::default(),
                 character_map: std::collections::HashMap::new(),
                 pending_moves: Vec::new(),
+                pending_move_idx: std::collections::HashMap::new(),
                 pending_teleports: Vec::new(),
+                pending_teleport_idx: std::collections::HashMap::new(),
                 raycast_result: [0.0; 3],
                 overlap_results: Vec::new(),
             }
         }
 
-        /// Remove all tracked and pending joints involving `ext_id` (and their staged overrides).
-        pub fn clear_joints_for_entity(&mut self, ext_id: u32) {
-            self.joint_map
-                .retain(|_, entry| entry.entity_a != ext_id && entry.entity_b != ext_id);
-            let overrides = &mut self.pending_joint_overrides;
-            self.pending_joints.retain(|p| {
-                let keep = p.entity_a_ext != ext_id && p.entity_b_ext != ext_id;
-                if !keep {
-                    overrides.remove(&p.joint_id);
+        /// True when `ext_id` has any staged physics state requiring cleanup on despawn.
+        #[inline]
+        pub fn has_pending_for(&self, ext_id: u32) -> bool {
+            self.body_handles.contains_key(&ext_id)
+                || self.collider_handles.contains_key(&ext_id)
+                || self.pending_bodies.contains_key(&ext_id)
+                || self.pending_colliders.contains_key(&ext_id)
+                || self.pending_body_forces.contains_key(&ext_id)
+                || self.character_map.contains_key(&ext_id)
+                || self.pending_move_idx.contains_key(&ext_id)
+                || self.pending_teleport_idx.contains_key(&ext_id)
+                || self.entity_joints.contains_key(&ext_id)
+                || self.entity_pending_joints.contains_key(&ext_id)
+        }
+
+        /// True when pending staging needs flushing before a 0-tick spatial query.
+        #[inline]
+        pub fn needs_query_sync(&self) -> bool {
+            self.queries_dirty
+                || !self.pending_bodies.is_empty()
+                || !self.pending_colliders.is_empty()
+                || !self.pending_teleports.is_empty()
+                || !self.pending_body_forces.is_empty()
+        }
+
+        /// Propagate modified rigid body positions into colliders and refresh the BVH broad phase
+        /// so spatial queries reflect freshly spawned/teleported entities without stepping ticks.
+        pub fn sync_query_structures(&mut self) {
+            self.rigid_body_set
+                .propagate_modified_body_positions_to_colliders(&mut self.collider_set);
+            self.query_modified_colliders.clear();
+            for (handle, _) in self.collider_set.iter() {
+                self.query_modified_colliders.push(handle);
+            }
+            self.query_pair_events.clear();
+            self.broad_phase.update(
+                &self.integration_parameters,
+                &self.collider_set,
+                &self.rigid_body_set,
+                &self.query_modified_colliders,
+                &self.removed_colliders,
+                &mut self.query_pair_events,
+            );
+            self.queries_dirty = false;
+        }
+
+        /// Track a newly created rigid body handle for O(1) reverse lookup and kinematic fast-path.
+        #[inline]
+        pub fn track_body_inserted(&mut self, ext_id: u32, handle: RigidBodyHandle, is_kinematic: bool) {
+            self.body_handles.insert(ext_id, handle);
+            self.body_to_entity.insert(handle, ext_id);
+            if is_kinematic {
+                self.set_body_kinematic_tracked(ext_id, handle, true);
+            }
+        }
+
+        /// Remove a rigid body handle from all lookup/fast-path indices.
+        #[inline]
+        pub fn untrack_body(&mut self, ext_id: u32) -> Option<RigidBodyHandle> {
+            let handle = self.body_handles.remove(&ext_id)?;
+            self.body_to_entity.remove(&handle);
+            self.set_body_kinematic_tracked(ext_id, handle, false);
+            Some(handle)
+        }
+
+        /// Add or swap-remove `(ext_id, handle)` in the compact kinematic list (O(1)).
+        #[inline]
+        pub fn set_body_kinematic_tracked(&mut self, ext_id: u32, handle: RigidBodyHandle, is_kinematic: bool) {
+            if is_kinematic {
+                if let Some(&idx) = self.kinematic_idx.get(&ext_id) {
+                    self.kinematic_bodies[idx] = (ext_id, handle);
+                } else {
+                    let idx = self.kinematic_bodies.len();
+                    self.kinematic_bodies.push((ext_id, handle));
+                    self.kinematic_idx.insert(ext_id, idx);
                 }
-                keep
-            });
+            } else if let Some(idx) = self.kinematic_idx.remove(&ext_id) {
+                let last = self.kinematic_bodies.len() - 1;
+                self.kinematic_bodies.swap_remove(idx);
+                if idx < last {
+                    let moved_id = self.kinematic_bodies[idx].0;
+                    self.kinematic_idx.insert(moved_id, idx);
+                }
+            }
+        }
+
+        /// Insert a live joint entry and index it under both endpoints (O(1)).
+        #[inline]
+        pub fn track_joint_inserted(&mut self, joint_id: u32, entry: super::types::JointEntry) {
+            let a = entry.entity_a;
+            let b = entry.entity_b;
+            self.joint_map.insert(joint_id, entry);
+            self.entity_joints.entry(a).or_default().push(joint_id);
+            if b != a {
+                self.entity_joints.entry(b).or_default().push(joint_id);
+            }
+        }
+
+        /// Remove a live joint entry and unlink it from both endpoint lists.
+        #[inline]
+        pub fn untrack_joint(&mut self, joint_id: u32) -> Option<super::types::JointEntry> {
+            let entry = self.joint_map.remove(&joint_id)?;
+            for ep in [entry.entity_a, entry.entity_b] {
+                if let Some(list) = self.entity_joints.get_mut(&ep) {
+                    list.retain(|&id| id != joint_id);
+                    if list.is_empty() {
+                        self.entity_joints.remove(&ep);
+                    }
+                }
+            }
+            Some(entry)
+        }
+
+        /// Queue a pending joint with O(1) id and endpoint indexing.
+        #[inline]
+        pub fn push_pending_joint(&mut self, pending: super::types::PendingJoint) {
+            let idx = self.pending_joints.len();
+            let jid = pending.joint_id;
+            let a = pending.entity_a_ext;
+            let b = pending.entity_b_ext;
+            self.pending_joint_idx.insert(jid, idx);
+            self.entity_pending_joints.entry(a).or_default().push(jid);
+            if b != a {
+                self.entity_pending_joints.entry(b).or_default().push(jid);
+            }
+            self.pending_joints.push(pending);
+        }
+
+        /// Remove a pending joint by id in O(1) swap-remove.
+        #[inline]
+        pub fn remove_pending_joint(&mut self, joint_id: u32) {
+            if let Some(idx) = self.pending_joint_idx.remove(&joint_id) {
+                let last = self.pending_joints.len() - 1;
+                let removed = self.pending_joints.swap_remove(idx);
+                if idx < last {
+                    let moved_id = self.pending_joints[idx].joint_id;
+                    self.pending_joint_idx.insert(moved_id, idx);
+                }
+                for ep in [removed.entity_a_ext, removed.entity_b_ext] {
+                    if let Some(list) = self.entity_pending_joints.get_mut(&ep) {
+                        list.retain(|&id| id != joint_id);
+                        if list.is_empty() {
+                            self.entity_pending_joints.remove(&ep);
+                        }
+                    }
+                }
+            }
+            self.pending_joint_overrides.remove(&joint_id);
+        }
+
+        /// True if `joint_id` exists in either live or pending joint tables (O(1) when indexed).
+        #[inline]
+        pub fn has_pending_joint(&self, joint_id: u32) -> bool {
+            self.pending_joint_idx.contains_key(&joint_id)
+        }
+
+        /// Queue/coalesce a character move in O(1).
+        #[inline]
+        pub fn push_pending_move(&mut self, ext_id: u32, dx: f32, dy: f32) {
+            if let Some(&idx) = self.pending_move_idx.get(&ext_id) {
+                self.pending_moves[idx].1 += dx;
+                self.pending_moves[idx].2 += dy;
+            } else {
+                let idx = self.pending_moves.len();
+                self.pending_moves.push((ext_id, dx, dy));
+                self.pending_move_idx.insert(ext_id, idx);
+            }
+        }
+
+        /// Remove a queued character move by `ext_id` in O(1).
+        #[inline]
+        pub fn remove_pending_move(&mut self, ext_id: u32) {
+            if let Some(idx) = self.pending_move_idx.remove(&ext_id) {
+                let last = self.pending_moves.len() - 1;
+                self.pending_moves.swap_remove(idx);
+                if idx < last {
+                    let moved_id = self.pending_moves[idx].0;
+                    self.pending_move_idx.insert(moved_id, idx);
+                }
+            }
+        }
+
+        /// Look up an already-queued teleport for `ext_id` in O(1).
+        #[inline]
+        pub fn get_pending_teleport(&self, ext_id: u32) -> Option<&super::types::PendingTeleport> {
+            self.pending_teleport_idx
+                .get(&ext_id)
+                .and_then(|&idx| self.pending_teleports.get(idx))
+        }
+
+        /// Insert or overwrite a pending teleport for `ext_id` in O(1).
+        #[inline]
+        pub fn upsert_pending_teleport(&mut self, tp: super::types::PendingTeleport) {
+            let ext_id = tp.ext_id;
+            if let Some(&idx) = self.pending_teleport_idx.get(&ext_id) {
+                self.pending_teleports[idx] = tp;
+            } else {
+                let idx = self.pending_teleports.len();
+                self.pending_teleports.push(tp);
+                self.pending_teleport_idx.insert(ext_id, idx);
+            }
+            self.queries_dirty = true;
+        }
+
+        /// Remove a pending teleport for `ext_id` in O(1).
+        #[inline]
+        pub fn remove_pending_teleport(&mut self, ext_id: u32) {
+            if let Some(idx) = self.pending_teleport_idx.remove(&ext_id) {
+                let last = self.pending_teleports.len() - 1;
+                self.pending_teleports.swap_remove(idx);
+                if idx < last {
+                    let moved_id = self.pending_teleports[idx].ext_id;
+                    self.pending_teleport_idx.insert(moved_id, idx);
+                }
+            }
+        }
+
+        /// Remove all tracked and pending joints involving `ext_id` in O(deg(ext_id)) (C6.1).
+        pub fn clear_joints_for_entity(&mut self, ext_id: u32) {
+            if let Some(jids) = self.entity_joints.remove(&ext_id) {
+                for jid in jids {
+                    if let Some(entry) = self.joint_map.remove(&jid) {
+                        let other = if entry.entity_a == ext_id {
+                            entry.entity_b
+                        } else {
+                            entry.entity_a
+                        };
+                        if other != ext_id
+                            && let Some(list) = self.entity_joints.get_mut(&other)
+                        {
+                            list.retain(|&id| id != jid);
+                            if list.is_empty() {
+                                self.entity_joints.remove(&other);
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(pjids) = self.entity_pending_joints.remove(&ext_id) {
+                for jid in pjids {
+                    self.remove_pending_joint(jid);
+                }
+            }
         }
 
         /// Queue a removed collider handle for `collider_to_entity` cleanup on
@@ -545,10 +795,12 @@ mod world {
         /// Here and nowhere else: an `update` can run no tick, and a purge at
         /// the end of a frame would drop the Stopped of that frame's removals.
         pub fn step(&mut self) {
-            let event_handler = ChannelEventCollector::new(
-                self.collision_send.clone(),
-                self.force_send.clone(),
-            );
+            let collisions_buf = std::mem::take(&mut self.raw_collision_scratch);
+            let forces_buf = std::mem::take(&mut self.raw_force_scratch);
+            let event_handler = DirectEventCollector {
+                collisions: std::sync::Mutex::new(collisions_buf),
+                forces: std::sync::Mutex::new(forces_buf),
+            };
 
             self.physics_pipeline.step(
                 self.gravity,
@@ -565,21 +817,30 @@ mod world {
                 &event_handler,
             );
 
-            // Drain collision events (accumulative across ticks within a frame)
-            while let Ok(event) = self.collision_recv.try_recv() {
+            let mut drained_collisions = event_handler
+                .collisions
+                .into_inner()
+                .unwrap_or_else(|e| e.into_inner());
+            let mut drained_forces = event_handler
+                .forces
+                .into_inner()
+                .unwrap_or_else(|e| e.into_inner());
+
+            for event in drained_collisions.drain(..) {
                 self.translate_collision(event);
             }
-
-            // Drain contact force events
-            while let Ok(event) = self.force_recv.try_recv() {
+            for event in drained_forces.drain(..) {
                 self.translate_contact_force(event);
             }
+            self.raw_collision_scratch = drained_collisions;
+            self.raw_force_scratch = drained_forces;
 
             // Every removal queued before this step was reported in it (Rapier
             // takes them at the step's start): their entries can go.
             for handle in self.removed_colliders.drain(..) {
                 self.collider_to_entity.remove(&handle);
             }
+            self.queries_dirty = false;
         }
 
         /// Number of rigid bodies currently in the simulation.
@@ -589,29 +850,49 @@ mod world {
 
         /// Release excess heap capacity across auxiliary physics containers.
         pub fn shrink_to_fit(&mut self) {
+            self.raw_collision_scratch.clear();
+            self.raw_collision_scratch.shrink_to_fit();
+            self.raw_force_scratch.clear();
+            self.raw_force_scratch.shrink_to_fit();
+            self.character_id_scratch.clear();
+            self.character_id_scratch.shrink_to_fit();
+            self.query_modified_colliders.clear();
+            self.query_modified_colliders.shrink_to_fit();
+            self.query_pair_events.clear();
+            self.query_pair_events.shrink_to_fit();
             self.frame_collision_events.shrink_to_fit();
             self.frame_contact_force_events.shrink_to_fit();
             self.frame_character_states.shrink_to_fit();
             self.collider_to_entity.shrink_to_fit();
             self.removed_colliders.shrink_to_fit();
+            self.body_to_entity.shrink_to_fit();
+            self.kinematic_bodies.shrink_to_fit();
+            self.kinematic_idx.shrink_to_fit();
             self.joint_map.shrink_to_fit();
+            self.entity_joints.shrink_to_fit();
             self.pending_joints.shrink_to_fit();
+            self.pending_joint_idx.shrink_to_fit();
+            self.entity_pending_joints.shrink_to_fit();
             self.pending_joint_overrides.shrink_to_fit();
             self.character_map.shrink_to_fit();
             self.pending_moves.shrink_to_fit();
+            self.pending_move_idx.shrink_to_fit();
             self.pending_teleports.shrink_to_fit();
+            self.pending_teleport_idx.shrink_to_fit();
             self.overlap_results.clear();
             self.overlap_results.shrink_to_fit();
         }
 
-        /// Rebuild `frame_character_states` sorted by external entity id:
+        /// Rebuild `frame_character_states` sorted by external entity id (zero-alloc via scratch Vec):
         /// `[entity_id, grounded | (is_sliding_down_slope << 1), ...]`.
         pub fn refill_character_states(&mut self) {
             self.frame_character_states.clear();
-            let mut ids: Vec<u32> = self.character_map.keys().copied().collect();
-            ids.sort_unstable();
-            self.frame_character_states.reserve(ids.len() * 2);
-            for ext_id in ids {
+            self.character_id_scratch.clear();
+            self.character_id_scratch.extend(self.character_map.keys().copied());
+            self.character_id_scratch.sort_unstable();
+            self.frame_character_states.reserve(self.character_id_scratch.len() * 2);
+            for i in 0..self.character_id_scratch.len() {
+                let ext_id = self.character_id_scratch[i];
                 let s = &self.character_map[&ext_id].state;
                 let bits = u32::from(s.grounded) | (u32::from(s.is_sliding_down_slope) << 1);
                 self.frame_character_states.push(ext_id);
@@ -816,6 +1097,51 @@ mod world {
             Self::new()
         }
     }
+
+    /// Zero-allocation event collector replacing `std::sync::mpsc::channel` (C6.1).
+    struct DirectEventCollector {
+        collisions: std::sync::Mutex<Vec<CollisionEvent>>,
+        forces: std::sync::Mutex<Vec<ContactForceEvent>>,
+    }
+
+    impl EventHandler for DirectEventCollector {
+        fn handle_collision_event(
+            &self,
+            _bodies: &RigidBodySet,
+            _colliders: &ColliderSet,
+            event: CollisionEvent,
+            _contact_pair: Option<&ContactPair>,
+        ) {
+            if let Ok(mut buf) = self.collisions.lock() {
+                buf.push(event);
+            }
+        }
+
+        fn handle_contact_force_event(
+            &self,
+            _dt: f32,
+            _bodies: &RigidBodySet,
+            _colliders: &ColliderSet,
+            contact_pair: &ContactPair,
+            total_force_magnitude: f32,
+        ) {
+            let max_dir = contact_pair
+                .manifolds
+                .first()
+                .map(|m| m.data.normal)
+                .unwrap_or(Vector::ZERO);
+            if let Ok(mut buf) = self.forces.lock() {
+                buf.push(ContactForceEvent {
+                    collider1: contact_pair.collider1,
+                    collider2: contact_pair.collider2,
+                    total_force: max_dir * total_force_magnitude,
+                    total_force_magnitude,
+                    max_force_direction: max_dir,
+                    max_force_magnitude: total_force_magnitude,
+                });
+            }
+        }
+    }
 }
 
 #[cfg(feature = "physics-2d")]
@@ -864,9 +1190,11 @@ pub fn physics_sync_pre(
             .ccd_enabled(pending.ccd_enabled)
             .build();
 
+            let is_kinematic = pending.body_type == 2;
             let handle = physics.rigid_body_set.insert(rb);
-            physics.body_handles.insert(ext_id, handle);
+            physics.track_body_inserted(ext_id, handle, is_kinematic);
             store.set_physics_controlled(slot, true);
+            physics.queries_dirty = true;
         }
     }
 
@@ -887,6 +1215,7 @@ pub fn physics_sync_pre(
                 );
                 physics.collider_to_entity.insert(col_handle, ext_id);
                 physics.collider_handles.insert(ext_id, col_handle);
+                physics.queries_dirty = true;
             } else {
                 store.entity_map.note_rejected_id();
             }
@@ -931,6 +1260,7 @@ pub fn physics_sync_pre(
 
     // Pass 2b: Consume queued teleports.
     if !physics.pending_teleports.is_empty() {
+        physics.pending_teleport_idx.clear();
         let queued = std::mem::take(&mut physics.pending_teleports);
         for t in queued {
             let Some(&handle) = physics.body_handles.get(&t.ext_id) else {
@@ -971,12 +1301,14 @@ pub fn physics_sync_pre(
         }
     }
 
-    // Pass 3: Kinematic body sync — push ECS position + rotation into Rapier
-    for (&ext_id, &handle) in &physics.body_handles {
+    // Pass 3: Kinematic body sync — O(K) over tracked kinematic bodies only (C6.1).
+    for &(ext_id, handle) in &physics.kinematic_bodies {
         let Some(slot) = store.slot_of(ext_id) else {
             continue;
         };
-        let body = &mut physics.rigid_body_set[handle];
+        let Some(body) = physics.rigid_body_set.get_mut(handle) else {
+            continue;
+        };
         if body.body_type() == RigidBodyType::KinematicPositionBased {
             let [x, y, _] = store.pos[slot];
             body.set_next_kinematic_translation(Vector::new(x, y));
@@ -992,7 +1324,10 @@ pub fn physics_sync_pre(
     }
 
     // Pass 4: Consume pending joints (AFTER all bodies exist in Rapier)
-    for pending in physics.pending_joints.drain(..) {
+    physics.pending_joint_idx.clear();
+    physics.entity_pending_joints.clear();
+    let mut queued_joints = std::mem::take(&mut physics.pending_joints);
+    for pending in queued_joints.drain(..) {
         let Some(&handle_a) = physics.body_handles.get(&pending.entity_a_ext) else {
             physics.pending_joint_overrides.remove(&pending.joint_id);
             continue;
@@ -1060,15 +1395,20 @@ pub fn physics_sync_pre(
         }
 
         let jh = physics.impulse_joint_set.insert(handle_a, handle_b, joint, true);
-        physics.joint_map.insert(pending.joint_id, JointEntry {
-            handle: jh,
-            entity_a: pending.entity_a_ext,
-            entity_b: pending.entity_b_ext,
-            kind,
-        });
+        physics.track_joint_inserted(
+            pending.joint_id,
+            JointEntry {
+                handle: jh,
+                entity_a: pending.entity_a_ext,
+                entity_b: pending.entity_b_ext,
+                kind,
+            },
+        );
     }
+    physics.pending_joints = queued_joints;
 
     // Pass 5: Character controller moves.
+    physics.pending_move_idx.clear();
     for (ext_id, dx, dy) in physics.pending_moves.drain(..) {
         let Some(entry) = physics.character_map.get_mut(&ext_id) else {
             continue;
@@ -1229,8 +1569,14 @@ pub fn physics_sync_post(
     store: &mut crate::store::HyperionStore,
     physics: &HyperionPhysicsWorld,
 ) {
-    for (&ext_id, &handle) in &physics.body_handles {
-        let body = &physics.rigid_body_set[handle];
+    // O(awake) fast-path: iterate only active islands instead of every body in BTreeMap (C6.1).
+    for handle in physics.island_manager.active_bodies() {
+        let Some(&ext_id) = physics.body_to_entity.get(&handle) else {
+            continue;
+        };
+        let Some(body) = physics.rigid_body_set.get(handle) else {
+            continue;
+        };
         if body.is_fixed() || body.is_sleeping() {
             continue;
         }
@@ -1665,7 +2011,9 @@ pub mod snapshot {
             if flags & 1 != 0 {
                 new_physics.rigid_body_set[handle].sleep();
             }
-            new_physics.body_handles.insert(ext_id, handle);
+            let is_kinematic = new_physics.rigid_body_set[handle].is_kinematic();
+            new_physics.track_body_inserted(ext_id, handle, is_kinematic);
+            new_physics.queries_dirty = true;
             controlled_slots.push(slot);
         }
 
@@ -1836,7 +2184,7 @@ pub mod snapshot {
             data.limits = limits;
 
             let handle = new_physics.impulse_joint_set.insert(ha, hb, data, true);
-            new_physics.joint_map.insert(
+            new_physics.track_joint_inserted(
                 joint_id,
                 JointEntry { handle, entity_a, entity_b, kind },
             );

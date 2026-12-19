@@ -366,6 +366,16 @@ impl Engine {
         }
     }
 
+    /// Flush pending physics staging and refresh broad-phase BVH so spatial queries
+    /// see freshly spawned/teleported bodies even on 0-tick frames (C6.1).
+    #[cfg(feature = "physics-2d")]
+    pub fn ensure_physics_queries_fresh(&mut self) {
+        if self.physics.needs_query_sync() {
+            crate::physics::physics_sync_pre(&mut self.store, &mut self.physics, 0.0);
+            self.physics.sync_query_structures();
+        }
+    }
+
     fn fixed_tick_with_dt(&mut self, step_dt: f32) {
         #[cfg(feature = "physics-2d")]
         {
@@ -529,6 +539,7 @@ impl Engine {
         groups: u32,
         exclude: u32,
     ) -> i32 {
+        self.ensure_physics_queries_fresh();
         let filter = self.resolve_query_filter(flags, groups, exclude);
         self.physics.raycast_filtered(ox, oy, dx, dy, max_toi, filter)
     }
@@ -544,6 +555,7 @@ impl Engine {
         groups: u32,
         exclude: u32,
     ) -> u32 {
+        self.ensure_physics_queries_fresh();
         let filter = self.resolve_query_filter(flags, groups, exclude);
         self.physics
             .overlap_aabb_filtered(min_x, min_y, max_x, max_y, filter)
@@ -558,6 +570,7 @@ impl Engine {
         groups: u32,
         exclude: u32,
     ) -> u32 {
+        self.ensure_physics_queries_fresh();
         let filter = self.resolve_query_filter(flags, groups, exclude);
         self.physics.overlap_circle_filtered(cx, cy, radius, filter)
     }

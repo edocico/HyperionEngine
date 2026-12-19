@@ -2021,15 +2021,15 @@ fn p54_started_precedes_stopped_in_one_multi_tick_update() {
 }
 
 #[test]
-fn p55_queries_are_blind_until_first_fixed_step_after_creation() {
+fn p55_queries_see_fresh_bodies_on_zero_tick_frames_c61() {
     let mut e = world_of(0.0, 0.0, 1.0);
     e.process_commands(&[spawn2d(1), setpos(1, 0.0, 0.0), body(1, 1), collider(1, 1, 2.0, 2.0)]);
-    e.update(0.0); // 0 fixed steps -> PendingRigidBody/PendingCollider not flushed to Rapier yet!
-    assert_eq!(e.physics_raycast(-5.0, 0.0, 1.0, 0.0, 20.0, 0, 0, 0), -1);
-    assert_eq!(e.physics_overlap_aabb(-2.0, -2.0, 2.0, 2.0, 0, 0, 0), 0);
-    assert_eq!(e.physics_overlap_circle(0.0, 0.0, 3.0, 0, 0, 0), 0);
+    e.update(0.0); // C6.1: ensure_physics_queries_fresh flushes staging & BVH even on 0-tick frames
+    assert_eq!(e.physics_raycast(-5.0, 0.0, 1.0, 0.0, 20.0, 0, 0, 0), 1);
+    assert_eq!(e.physics_overlap_aabb(-2.0, -2.0, 2.0, 2.0, 0, 0, 0), 1);
+    assert_eq!(e.physics_overlap_circle(0.0, 0.0, 3.0, 0, 0, 0), 1);
 
-    e.update(FIXED_DT); // first fixed step creates the Rapier body & collider and updates BroadPhase
+    e.update(FIXED_DT); // Remains consistent after stepping
     assert_eq!(e.physics_raycast(-5.0, 0.0, 1.0, 0.0, 20.0, 0, 0, 0), 1);
     assert_eq!(e.physics_overlap_aabb(-2.0, -2.0, 2.0, 2.0, 0, 0, 0), 1);
     assert_eq!(e.physics_overlap_circle(0.0, 0.0, 3.0, 0, 0, 0), 1);
@@ -2523,4 +2523,113 @@ fn p66_removed_colliders_are_capped_when_stepped_zero_ticks() {
     e.update(FIXED_DT);
     assert!(e.physics.removed_colliders.is_empty());
     assert!(e.physics.collider_to_entity.is_empty());
+}
+
+// ── C6.1: Zero-tick query freshness, O(1) despawn w/ joints, and 10k perf ──
+
+#[test]
+fn c61_zero_tick_query_after_spawn_and_teleport() {
+    let mut e = Engine::new();
+    // Spawn & attach body+collider without calling e.update().
+    e.process_commands(&[
+        spawn2d(42),
+        setpos(42, 5.0, 0.0),
+        body(42, 1),
+        collider(42, 0, 1.0, 0.0),
+    ]);
+
+    // Raycast on 0-tick frame must hit entity 42 immediately.
+    let hit = e.physics_raycast(0.0, 0.0, 1.0, 0.0, 20.0, 0, 0, 0);
+    assert_eq!(hit, 42, "0-tick raycast should see freshly spawned entity");
+    assert_eq!(e.physics_overlap_circle(5.0, 0.0, 0.5, 0, 0, 0), 1);
+
+    // Teleport on 0-tick frame must move collider immediately for queries.
+    let mut tp = [0u8; 16];
+    tp[0..4].copy_from_slice(&12.0f32.to_le_bytes());
+    tp[4..8].copy_from_slice(&0.0f32.to_le_bytes());
+    tp[8..12].copy_from_slice(&0.0f32.to_le_bytes());
+    e.process_commands(&[cmd(CommandType::TeleportBody, 42, tp)]);
+
+    assert_eq!(e.physics_overlap_circle(5.0, 0.0, 0.5, 0, 0, 0), 0);
+    assert_eq!(e.physics_overlap_circle(12.0, 0.0, 0.5, 0, 0, 0), 1);
+    let hit2 = e.physics_raycast(0.0, 0.0, 1.0, 0.0, 20.0, 0, 0, 0);
+    assert_eq!(hit2, 42);
+    assert!((e.physics.raycast_result[0] - 11.0).abs() < 0.05);
+}
+
+#[test]
+fn c61_o1_despawn_with_500_joints() {
+    let mut e = Engine::new();
+    let mut cmds = Vec::with_capacity(501 * 5);
+    cmds.push(spawn2d(1));
+    cmds.push(setpos(1, 0.0, 0.0));
+    cmds.push(body(1, 1));
+    cmds.push(collider(1, 0, 0.5, 0.0));
+
+    for i in 2..=501u32 {
+        cmds.push(spawn2d(i));
+        cmds.push(setpos(i, i as f32 * 2.0, 0.0));
+        cmds.push(body(i, 0));
+        cmds.push(collider(i, 0, 0.5, 0.0));
+        let mut jp = [0u8; 16];
+        jp[0..4].copy_from_slice(&i.to_le_bytes());
+        jp[4..8].copy_from_slice(&i.to_le_bytes());
+        cmds.push(cmd(CommandType::CreateFixedJoint, 1, jp));
+    }
+    e.process_commands(&cmds);
+    e.update(FIXED_DT);
+    assert_eq!(e.physics.joint_map.len(), 500);
+    assert_eq!(e.physics.entity_joints.get(&1).map(Vec::len), Some(500));
+
+    // Despawn hub entity 1: all 500 joints and both endpoint indices must clear cleanly.
+    e.process_commands(&[despawn(1)]);
+    assert!(e.physics.joint_map.is_empty());
+    assert!(e.physics.entity_joints.is_empty());
+    assert!(e.physics.entity_pending_joints.is_empty());
+}
+
+#[test]
+#[ignore]
+fn c61_bench_10k_static_kinematic_awake() {
+    let mut e = Engine::new();
+    const STATIC: u32 = 9000;
+    const KIN: u32 = 500;
+    const DYN: u32 = 500;
+    let mut cmds = Vec::with_capacity((STATIC + KIN + DYN) as usize * 4);
+    for id in 1..=STATIC {
+        cmds.push(spawn2d(id));
+        cmds.push(setpos(id, (id % 100) as f32 * 4.0, (id / 100) as f32 * 4.0));
+        cmds.push(body(id, 1));
+        cmds.push(collider(id, 0, 0.4, 0.0));
+    }
+    for i in 0..KIN {
+        let id = STATIC + 1 + i;
+        cmds.push(spawn2d(id));
+        cmds.push(setpos(id, i as f32 * 3.0, -20.0));
+        cmds.push(body(id, 2));
+        cmds.push(collider(id, 0, 0.4, 0.0));
+    }
+    for i in 0..DYN {
+        let id = STATIC + KIN + 1 + i;
+        cmds.push(spawn2d(id));
+        cmds.push(setpos(id, i as f32 * 3.0, -40.0));
+        cmds.push(body(id, 0));
+        cmds.push(collider(id, 0, 0.4, 0.0));
+    }
+    e.process_commands(&cmds);
+    e.update(FIXED_DT);
+    let t0 = std::time::Instant::now();
+    for _ in 0..20 {
+        e.update(FIXED_DT);
+    }
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    println!(
+        "c61_bench_10k: 20 ticks = {:.2} ms ({:.2} ms/tick), kin={}, bodies={}",
+        elapsed_ms,
+        elapsed_ms / 20.0,
+        e.physics.kinematic_bodies.len(),
+        e.physics.body_count(),
+    );
+    assert_eq!(e.physics.kinematic_bodies.len(), KIN as usize);
+    assert_eq!(e.physics.body_count(), STATIC + KIN + DYN);
 }

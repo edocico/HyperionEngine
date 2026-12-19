@@ -214,7 +214,7 @@ fn process_single_command_physics(
                 return;
             }
             physics.pending_joint_overrides.remove(&joint_id);
-            physics.pending_joints.push(PendingJoint {
+            physics.push_pending_joint(PendingJoint {
                 joint_id,
                 entity_a_ext: cmd.entity_id,
                 entity_b_ext,
@@ -234,7 +234,7 @@ fn process_single_command_physics(
             let axis_x = f32::from_le_bytes(cmd.payload[8..12].try_into().unwrap());
             let axis_y = f32::from_le_bytes(cmd.payload[12..16].try_into().unwrap());
             physics.pending_joint_overrides.remove(&joint_id);
-            physics.pending_joints.push(PendingJoint {
+            physics.push_pending_joint(PendingJoint {
                 joint_id,
                 entity_a_ext: cmd.entity_id,
                 entity_b_ext,
@@ -249,7 +249,7 @@ fn process_single_command_physics(
             let joint_id = u32::from_le_bytes(cmd.payload[0..4].try_into().unwrap());
             let entity_b_ext = u32::from_le_bytes(cmd.payload[4..8].try_into().unwrap());
             physics.pending_joint_overrides.remove(&joint_id);
-            physics.pending_joints.push(PendingJoint {
+            physics.push_pending_joint(PendingJoint {
                 joint_id,
                 entity_a_ext: cmd.entity_id,
                 entity_b_ext,
@@ -269,7 +269,7 @@ fn process_single_command_physics(
                 return;
             }
             physics.pending_joint_overrides.remove(&joint_id);
-            physics.pending_joints.push(PendingJoint {
+            physics.push_pending_joint(PendingJoint {
                 joint_id,
                 entity_a_ext: cmd.entity_id,
                 entity_b_ext,
@@ -289,7 +289,7 @@ fn process_single_command_physics(
                 return;
             }
             physics.pending_joint_overrides.remove(&joint_id);
-            physics.pending_joints.push(PendingJoint {
+            physics.push_pending_joint(PendingJoint {
                 joint_id,
                 entity_a_ext: cmd.entity_id,
                 entity_b_ext,
@@ -305,10 +305,7 @@ fn process_single_command_physics(
                 return;
             };
             let earlier = physics
-                .pending_teleports
-                .iter()
-                .rev()
-                .find(|t| t.ext_id == cmd.entity_id)
+                .get_pending_teleport(cmd.entity_id)
                 .map(|t| (t.x, t.y, t.rot, t.zero_velocity));
             let is_teleport = matches!(cmd.cmd_type, CommandType::TeleportBody);
             if !is_teleport && earlier.is_none() && !store.is_physics_controlled(slot) {
@@ -348,10 +345,7 @@ fn process_single_command_physics(
             if !x.is_finite() || !y.is_finite() {
                 return;
             }
-            physics
-                .pending_teleports
-                .retain(|t| t.ext_id != cmd.entity_id);
-            physics.pending_teleports.push(PendingTeleport {
+            physics.upsert_pending_teleport(PendingTeleport {
                 ext_id: cmd.entity_id,
                 x,
                 y,
@@ -364,11 +358,10 @@ fn process_single_command_physics(
         }
         CommandType::RemoveJoint => {
             let joint_id = u32::from_le_bytes(cmd.payload[0..4].try_into().unwrap());
-            if let Some(entry) = physics.joint_map.remove(&joint_id) {
+            if let Some(entry) = physics.untrack_joint(joint_id) {
                 physics.impulse_joint_set.remove(entry.handle, true);
             }
-            physics.pending_joints.retain(|p| p.joint_id != joint_id);
-            physics.pending_joint_overrides.remove(&joint_id);
+            physics.remove_pending_joint(joint_id);
         }
         CommandType::SetJointMotor => {
             let joint_id = u32::from_le_bytes(cmd.payload[0..4].try_into().unwrap());
@@ -382,7 +375,7 @@ fn process_single_command_physics(
                 if let Some(joint) = physics.impulse_joint_set.get_mut(entry.handle, true) {
                     apply_joint_motor(&mut joint.data, entry.kind, target_vel, max_force);
                 }
-            } else if physics.pending_joints.iter().any(|p| p.joint_id == joint_id) {
+            } else if physics.has_pending_joint(joint_id) {
                 physics
                     .pending_joint_overrides
                     .entry(joint_id)
@@ -404,7 +397,7 @@ fn process_single_command_physics(
                 if let Some(joint) = physics.impulse_joint_set.get_mut(entry.handle, true) {
                     apply_joint_limits(&mut joint.data, entry.kind, min, max);
                 }
-            } else if physics.pending_joints.iter().any(|p| p.joint_id == joint_id) {
+            } else if physics.has_pending_joint(joint_id) {
                 physics
                     .pending_joint_overrides
                     .entry(joint_id)
@@ -454,7 +447,7 @@ fn process_single_command_physics(
                         .data
                         .set_local_anchor1(rapier2d::math::Vector::new(ax, ay));
                 }
-            } else if physics.pending_joints.iter().any(|p| p.joint_id == joint_id) {
+            } else if physics.has_pending_joint(joint_id) {
                 physics
                     .pending_joint_overrides
                     .entry(joint_id)
@@ -478,7 +471,7 @@ fn process_single_command_physics(
                         .data
                         .set_local_anchor2(rapier2d::math::Vector::new(bx, by));
                 }
-            } else if physics.pending_joints.iter().any(|p| p.joint_id == joint_id) {
+            } else if physics.has_pending_joint(joint_id) {
                 physics
                     .pending_joint_overrides
                     .entry(joint_id)
@@ -522,9 +515,7 @@ fn process_single_command_physics(
         }
         CommandType::DestroyCharacterController => {
             physics.character_map.remove(&cmd.entity_id);
-            physics
-                .pending_moves
-                .retain(|(id, _, _)| *id != cmd.entity_id);
+            physics.remove_pending_move(cmd.entity_id);
         }
         CommandType::SetCharacterConfig => {
             if let Some(entry) = physics.character_map.get_mut(&cmd.entity_id) {
@@ -587,17 +578,7 @@ fn process_single_command_physics(
                 store.entity_map.note_rejected_id();
                 return;
             }
-            match physics
-                .pending_moves
-                .iter_mut()
-                .find(|(id, _, _)| *id == cmd.entity_id)
-            {
-                Some(slot) => {
-                    slot.1 += dx;
-                    slot.2 += dy;
-                }
-                None => physics.pending_moves.push((cmd.entity_id, dx, dy)),
-            }
+            physics.push_pending_move(cmd.entity_id, dx, dy);
         }
         CommandType::SetColliderSensor
         | CommandType::SetColliderDensity
@@ -685,7 +666,7 @@ fn joint_command_rejected(
     let joint_id = u32::from_le_bytes(cmd.payload[0..4].try_into().unwrap());
     let entity_b_ext = u32::from_le_bytes(cmd.payload[4..8].try_into().unwrap());
     physics.joint_map.contains_key(&joint_id)
-        || physics.pending_joints.iter().any(|p| p.joint_id == joint_id)
+        || physics.has_pending_joint(joint_id)
         || !store.entity_map.contains(cmd.entity_id)
         || !store.entity_map.contains(entity_b_ext)
 }
@@ -696,11 +677,16 @@ pub fn despawn_physics_cleanup(
     store: &mut HyperionStore,
     physics: &mut HyperionPhysicsWorld,
 ) {
+    let slot_opt = store.slot_of(ext_id);
+    let is_controlled = slot_opt.is_some_and(|s| store.is_physics_controlled(s));
+    if !is_controlled && !physics.has_pending_for(ext_id) {
+        return;
+    }
     physics.clear_joints_for_entity(ext_id);
     physics.character_map.remove(&ext_id);
-    physics.pending_moves.retain(|(id, _, _)| *id != ext_id);
-    physics.pending_teleports.retain(|t| t.ext_id != ext_id);
-    if let Some(slot) = store.slot_of(ext_id) {
+    physics.remove_pending_move(ext_id);
+    physics.remove_pending_teleport(ext_id);
+    if let Some(slot) = slot_opt {
         physics_detach_body(ext_id, slot, store, physics);
     }
 }
@@ -741,7 +727,7 @@ fn remove_live_collider(ext_id: u32, physics: &mut HyperionPhysicsWorld) {
 
 #[cfg(feature = "physics-2d")]
 fn remove_body_and_colliders(ext_id: u32, physics: &mut HyperionPhysicsWorld) -> bool {
-    let Some(body_handle) = physics.body_handles.remove(&ext_id) else {
+    let Some(body_handle) = physics.untrack_body(ext_id) else {
         return false;
     };
     if let Some(rb) = physics.rigid_body_set.get(body_handle) {
