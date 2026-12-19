@@ -573,6 +573,11 @@ describe('createRenderWorkerRuntime (Step 10)', () => {
     const deselect = vi.fn();
     const clear = vi.fn();
     const createEmitter = vi.fn(() => 99 as any);
+    const updateEmitter = vi.fn();
+    const burst = vi.fn();
+    const pauseEmitter = vi.fn();
+    const resumeEmitter = vi.fn();
+    const stopEmitter = vi.fn();
     const destroyEmitter = vi.fn();
     const forgetEntity = vi.fn();
     const enableBloom = vi.fn();
@@ -620,7 +625,16 @@ describe('createRenderWorkerRuntime (Step 10)', () => {
         shrinkUnusedTiers,
       },
       selectionManager: { select, deselect, clear },
-      particleSystem: { createEmitter, destroyEmitter, forgetEntity },
+      particleSystem: {
+        createEmitter,
+        updateEmitter,
+        burst,
+        pauseEmitter,
+        resumeEmitter,
+        stopEmitter,
+        destroyEmitter,
+        forgetEntity,
+      },
       gpuProfilingSupported: true,
       enableGpuProfiling: () => { profilingEnabled = true; return true; },
       disableGpuProfiling: () => { profilingEnabled = false; },
@@ -731,6 +745,11 @@ describe('createRenderWorkerRuntime (Step 10)', () => {
     await runtime.onMessage({ type: 'set-bloom', enabled: true, config: { threshold: 0.7, intensity: 0.4 } });
     await runtime.onMessage({ type: 'set-outlines', enabled: true, options: { color: [1, 0.5, 0, 1], width: 2 } });
     await runtime.onMessage({ type: 'particle-create', remoteHandle: 1, config: { maxParticles: 10 } as any, entityId: 7 });
+    await runtime.onMessage({ type: 'particle-update', remoteHandle: 1, config: { emissionRate: 42 } });
+    await runtime.onMessage({ type: 'particle-burst', remoteHandle: 1, count: 16 });
+    await runtime.onMessage({ type: 'particle-control', remoteHandle: 1, action: 'pause' });
+    await runtime.onMessage({ type: 'particle-control', remoteHandle: 1, action: 'resume' });
+    await runtime.onMessage({ type: 'particle-control', remoteHandle: 1, action: 'stop' });
     await runtime.onMessage({ type: 'particle-forget-entity', entityId: 7 });
     await runtime.onMessage({ type: 'particle-destroy', remoteHandle: 1 });
     await runtime.onMessage({ type: 'recompile-shader', passName: 'quad', shaderCode: '// wgsl' });
@@ -741,6 +760,11 @@ describe('createRenderWorkerRuntime (Step 10)', () => {
     expect(enableBloom).toHaveBeenCalledWith({ threshold: 0.7, intensity: 0.4 });
     expect(enableOutlines).toHaveBeenCalledWith({ color: [1, 0.5, 0, 1], width: 2 });
     expect(createEmitter).toHaveBeenCalledTimes(1);
+    expect(updateEmitter).toHaveBeenCalledWith(99, { emissionRate: 42 });
+    expect(burst).toHaveBeenCalledWith(99, 16);
+    expect(pauseEmitter).toHaveBeenCalledWith(99);
+    expect(resumeEmitter).toHaveBeenCalledWith(99);
+    expect(stopEmitter).toHaveBeenCalledWith(99);
     expect(forgetEntity).toHaveBeenCalledWith(7);
     expect(destroyEmitter).toHaveBeenCalledWith(99);
     expect(recompileShader).toHaveBeenCalledWith('quad', '// wgsl');

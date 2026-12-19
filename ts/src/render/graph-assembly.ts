@@ -25,6 +25,8 @@ export interface GraphPassFactories {
   bloom(): RenderPass;
   fxaaTonemap(): RenderPass;
   lighting(mode?: GraphMode): RenderPass[];
+  /** C5.4: optional GPU particles pass on `scene-hdr`, before bloom/outline/fxaa-tonemap. */
+  particles?: () => RenderPass;
 }
 
 export interface ComposedGraph {
@@ -50,6 +52,7 @@ export function composeRenderGraph(
 ): ComposedGraph {
   const owned: RenderPass[] = [...factories.scene(mode)];
   if (mode.lighting) owned.push(...factories.lighting(mode));
+  if (factories.particles) owned.push(factories.particles());
   if (mode.bloom) owned.push(factories.bloom());
   if (mode.outlines) owned.push(...factories.outline());
   owned.push(factories.fxaaTonemap());

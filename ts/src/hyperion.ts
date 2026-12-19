@@ -2241,6 +2241,46 @@ export class Hyperion implements Disposable {
     else this.bridge.destroyParticleEmitter?.(handle);
   }
 
+  /** Update an existing GPU particle emitter's configuration dynamically (C5.4). */
+  updateParticleEmitter(handle: ParticleHandle | null, config: Partial<ParticleEmitterConfig>): void {
+    this.checkDestroyed();
+    if (handle === null) return;
+    if (this.renderer) this.renderer.particleSystem.updateEmitter(handle, config);
+    else this.bridge.updateParticleEmitter?.(handle, config);
+  }
+
+  /** Trigger an immediate one-shot burst of `count` particles (C5.4). */
+  burstParticles(handle: ParticleHandle | null, count: number): void {
+    this.checkDestroyed();
+    if (handle === null || count <= 0) return;
+    if (this.renderer) this.renderer.particleSystem.burst(handle, count);
+    else this.bridge.burstParticles?.(handle, count);
+  }
+
+  /** Pause simulation & emission for an emitter (C5.4). */
+  pauseParticleEmitter(handle: ParticleHandle | null): void {
+    this.checkDestroyed();
+    if (handle === null) return;
+    if (this.renderer) this.renderer.particleSystem.pauseEmitter(handle);
+    else this.bridge.controlParticleEmitter?.(handle, 'pause');
+  }
+
+  /** Resume simulation & emission for an emitter (C5.4). */
+  resumeParticleEmitter(handle: ParticleHandle | null): void {
+    this.checkDestroyed();
+    if (handle === null) return;
+    if (this.renderer) this.renderer.particleSystem.resumeEmitter(handle);
+    else this.bridge.controlParticleEmitter?.(handle, 'resume');
+  }
+
+  /** Stop further emission while letting already-alive particles finish their lifetime (C5.4). */
+  stopParticleEmitter(handle: ParticleHandle | null): void {
+    this.checkDestroyed();
+    if (handle === null) return;
+    if (this.renderer) this.renderer.particleSystem.stopEmitter(handle);
+    else this.bridge.controlParticleEmitter?.(handle, 'stop');
+  }
+
   /** Flush camera, immediate overrides, and lighting quality updates to Render Worker / local renderer. */
   private syncRenderWorkerState(): void {
     if (this.bridge.setCameraViewProjection && this.camera.version !== this.lastCameraVersion) {

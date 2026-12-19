@@ -27,6 +27,7 @@ import {
   selectDeviceFeatures, retryDeviceFeatures, indirectFirstInstanceWarning, subgroupCullSupported,
 } from './capabilities';
 import { ParticleSystem, type ParticlePipelines } from './particle-system';
+import { ParticlePass } from './render/passes/particle-pass';
 import type { FrameState, RenderPass } from './render/render-pass';
 import type { GraphMode, GraphPassFactories } from './render/graph-assembly';
 import { RenderGraphHost, createGpuValidation } from './render/graph-host';
@@ -719,7 +720,7 @@ export async function createRenderer(
 
   // --- 7b. Create GPU particle system (standalone, outside RenderGraph) ---
   const particleSystem = new ParticleSystem(device);
-  particleSystem.setupPipelines(shaders.particleSimulate, shaders.particleRender, format);
+  particleSystem.setupPipelines(shaders.particleSimulate, shaders.particleRender, SCENE_HDR_FORMAT);
 
   // --- 8a. Bloom & Outline state ---
   // BloomPass and OutlinePass manage their own intermediate textures per-pass.
@@ -826,6 +827,8 @@ export async function createRenderer(
     lighting: (mode) => mode?.gi
       ? [makeLightGroupsPass(), new RadianceCascadesPass(shaders.radianceCascades)]
       : [makeLightGroupsPass()],
+    // C5.4: GPU particles run on linear scene-hdr before bloom/outline/fxaa-tonemap.
+    particles: () => new ParticlePass(particleSystem),
   };
 
   const syncForwardExtensions = (fwd: ForwardPass | null): void => {
@@ -1034,7 +1037,7 @@ export async function createRenderer(
       verdict = gpuValidation.run(() => {
         built = stage === 'simulate'
           ? particleSystem.buildSimulate(code)
-          : particleSystem.buildRender(code, format);
+          : particleSystem.buildRender(code, SCENE_HDR_FORMAT);
       });
     } catch (err) {
       console.error(`[Hyperion] Shader "particle-${stage}" did not compile — keeping the previous source:`, err);
@@ -1534,6 +1537,11 @@ export async function createRenderer(
         device.queue.submit([rtEncoder.finish()]);
       }
 
+      // C5.4: sync tracked emitter positions before ParticlePass runs inside RenderGraph.
+      if (particleSystem.emitterCount > 0 && state.entityIds) {
+        particleSystem.syncEntityPositions(state.entityIds, state.transforms, safeCount);
+      }
+
       const sortReadback = sortProbe?.hasPending === true;
       let frameErrors: Promise<string[]> | null = null;
       try {
@@ -1561,23 +1569,6 @@ export async function createRenderer(
         renderMeta: state.renderMeta,
         texIndices: state.texIndices,
       } : null, frameErrors);
-
-      // --- Particle system: simulate + render AFTER the scene graph ---
-      if (particleSystem.emitterCount > 0) {
-        if (state.entityIds) {
-          particleSystem.syncEntityPositions(state.entityIds, state.transforms, safeCount);
-        }
-
-        const swapchainView = resources.getTextureView('swapchain')!;
-        const particleEncoder = device.createCommandEncoder();
-        particleSystem.update(
-          particleEncoder,
-          swapchainView,
-          camera.viewProjection,
-          dt ?? 0,
-        );
-        device.queue.submit([particleEncoder.finish()]);
-      }
 
       // Last: the probe must see the final swapchain, before it is presented.
       debugProbe?.serve(resources, frameState, {

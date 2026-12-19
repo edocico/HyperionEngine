@@ -1042,6 +1042,31 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
           }
           return Promise.resolve();
         }
+        case 'particle-update': {
+          const pending = pendingParticles.get(msg.remoteHandle);
+          if (pending) pending.config = { ...pending.config, ...msg.config };
+          const localHandle = remoteToLocalParticles.get(msg.remoteHandle);
+          if (localHandle !== undefined) {
+            renderer?.particleSystem?.updateEmitter?.(localHandle, msg.config);
+          }
+          return Promise.resolve();
+        }
+        case 'particle-burst': {
+          const localHandle = remoteToLocalParticles.get(msg.remoteHandle);
+          if (localHandle !== undefined) {
+            renderer?.particleSystem?.burst?.(localHandle, msg.count);
+          }
+          return Promise.resolve();
+        }
+        case 'particle-control': {
+          const localHandle = remoteToLocalParticles.get(msg.remoteHandle);
+          if (localHandle !== undefined && renderer?.particleSystem) {
+            if (msg.action === 'pause') renderer.particleSystem.pauseEmitter?.(localHandle);
+            else if (msg.action === 'resume') renderer.particleSystem.resumeEmitter?.(localHandle);
+            else if (msg.action === 'stop') renderer.particleSystem.stopEmitter?.(localHandle);
+          }
+          return Promise.resolve();
+        }
         case 'particle-destroy': {
           pendingParticles.delete(msg.remoteHandle);
           const localHandle = remoteToLocalParticles.get(msg.remoteHandle);

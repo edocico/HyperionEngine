@@ -165,8 +165,20 @@ export type { PassTiming, GpuFrameTiming } from './render/gpu-profiler';
 export { SCENE_HDR_FORMAT, JFA_FORMAT, SDF_SEED_FORMAT, SDF_FORMAT } from './render/formats';
 
 // GPU Particle System
-export type { ParticleEmitterConfig, ParticleHandle } from './particle-types';
-export { DEFAULT_PARTICLE_CONFIG } from './particle-types';
+export type {
+  ParticleAttractor,
+  ParticleBlendMode,
+  ParticleBurst,
+  ParticleColorStop,
+  ParticleEmissionShape,
+  ParticleEmitterConfig,
+  ParticleFlipbookConfig,
+  ParticleHandle,
+  ParticleSizeStop,
+  ParticleSpace,
+  ParticleTurbulence,
+} from './particle-types';
+export { DEFAULT_PARTICLE_CONFIG, PARTICLE_STRIDE_BYTES, PARTICLE_STRIDE_FLOATS } from './particle-types';
 
 // KTX2 / Compressed Textures
 export { parseKTX2, isKTX2, VK_FORMAT } from './ktx2-parser';

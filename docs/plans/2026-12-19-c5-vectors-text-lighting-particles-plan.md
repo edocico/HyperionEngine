@@ -32,10 +32,10 @@
 - [x] Test unitari verdi, `scripts/preflight.sh` 10/10 PASS e commit `feat(c5): Lighting 2.0 con normal/specular/emissive, GI Radiance Cascades, maschere separate e cookie mipmaps`.
 
 ### `C5.4` — Particelle GPU 2.0 Integrate nel `RenderGraph`
-- [ ] Struct `Particle` 64 B (`16 f32`) ed estensione retrocompatibile `ParticleEmitterConfig` (posizione statica, depth, space `world`/`local`, blend `alpha`/`additive`, `receivesLight`, texture/flipbook, rotazione/velocità angolare/`alignToVelocity`, forme `point`/`circle`/`ring`/`box`/`cone`, `oneShot`/`bursts`, curve multi-stop colore/size, drag/turbolenza/attrattori).
-- [ ] Indirect draw sui soli vivi (`aliveIndices` + `indirectArgs`), batching multi-emitter per stato pipeline, sync `O(tracked)` tramite `slotOf()`, API `burstParticles`, `updateParticleEmitter`, `pauseParticleEmitter`, `resumeParticleEmitter`, `stopParticleEmitter` con parità Mode A/B/C (`"particle-update"`, `"particle-burst"`, `"particle-control"`).
-- [ ] `ParticlePass` nel `RenderGraph` (`scene-hdr`, prima di Bloom/Outline/FXAA, profiler stages `particles/simulate` e `particles/render`), rimozione del draw post-graph sullo swapchain.
-- [ ] Test unitari verdi, `scripts/preflight.sh` 10/10 PASS e commit `feat(c5): Particelle GPU 2.0 nel RenderGraph con indirect draw, flipbook, blend additivo, forme, curve e forze`.
+- [x] Struct `Particle` 64 B (`16 f32`) ed estensione retrocompatibile `ParticleEmitterConfig` (posizione statica, depth, space `world`/`local`, blend `alpha`/`additive`, `receivesLight`, texture/flipbook, rotazione/velocità angolare/`alignToVelocity`, forme `point`/`circle`/`ring`/`box`/`cone`, `oneShot`/`bursts`, curve multi-stop colore/size, drag/turbolenza/attrattori).
+- [x] Indirect draw sui soli vivi (`aliveIndices` + `indirectArgs`), batching multi-emitter per stato pipeline, sync `O(tracked)` tramite `slotOf()`, API `burstParticles`, `updateParticleEmitter`, `pauseParticleEmitter`, `resumeParticleEmitter`, `stopParticleEmitter` con parità Mode A/B/C (`"particle-update"`, `"particle-burst"`, `"particle-control"`).
+- [x] `ParticlePass` nel `RenderGraph` (`scene-hdr`, prima di Bloom/Outline/FXAA, profiler stages `particles/simulate` e `particles/render`), rimozione del draw post-graph sullo swapchain.
+- [x] Test unitari verdi, `scripts/preflight.sh` 10/10 PASS e commit `feat(c5): Particelle GPU 2.0 nel RenderGraph con indirect draw, flipbook, blend additivo, forme, curve e forze`.
 
 ### `C5.5` — Suite Integrazione, 10 Check GPU Live (`Apple Metal-3`), Docs, Merge & Push
 - [ ] `ts/src/c5-vectors-text-lighting-particles.test.ts` + 10 check GPU live (`c5-vector-text-checks.ts`, `c5-lighting-checks.ts`, `c5-particle-checks.ts`).

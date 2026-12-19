@@ -243,6 +243,9 @@ export interface EngineBridge {
   readonly textureLayerCounts?: Uint16Array;
   readonly gpuTextureBytes?: number;
   createParticleEmitter?(config: ParticleEmitterConfig, entityId?: number): ParticleHandle;
+  updateParticleEmitter?(handle: ParticleHandle, config: Partial<ParticleEmitterConfig>): void;
+  burstParticles?(handle: ParticleHandle, count: number): void;
+  controlParticleEmitter?(handle: ParticleHandle, action: 'pause' | 'resume' | 'stop'): void;
   destroyParticleEmitter?(handle: ParticleHandle): void;
   forgetParticleEntity?(entityId: number): void;
   recompileShader?(passName: string, shaderCode: string): void;
@@ -1738,6 +1741,15 @@ export function createFullIsolationBridge(
         ...(entityId !== undefined ? { entityId } : {}),
       });
       return remoteHandle;
+    },
+    updateParticleEmitter(handle: ParticleHandle, config: Partial<ParticleEmitterConfig>) {
+      renderWorker.postMessage({ type: "particle-update", remoteHandle: handle, config });
+    },
+    burstParticles(handle: ParticleHandle, count: number) {
+      renderWorker.postMessage({ type: "particle-burst", remoteHandle: handle, count });
+    },
+    controlParticleEmitter(handle: ParticleHandle, action: 'pause' | 'resume' | 'stop') {
+      renderWorker.postMessage({ type: "particle-control", remoteHandle: handle, action });
     },
     destroyParticleEmitter(handle: ParticleHandle) {
       renderWorker.postMessage({ type: "particle-destroy", remoteHandle: handle });
