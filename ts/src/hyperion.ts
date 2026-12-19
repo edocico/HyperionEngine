@@ -328,6 +328,11 @@ export class Hyperion implements Disposable {
       maxDeltaTime: config.maxDeltaTime,
       renderMode: config.renderMode,
     });
+    // Reset per-frame input edge triggers, deltas, scroll, and gesture state AFTER
+    // all user preTick, postTick, and frameEnd hooks have observed them.
+    this.loop.addHook('frameEnd', () => {
+      this.inputManager.resetFrame();
+    }, Number.POSITIVE_INFINITY);
     if (config.autoResize && config.canvas && typeof ResizeObserver !== 'undefined') {
       try {
         const ro = new ResizeObserver((entries) => {
@@ -2373,7 +2378,6 @@ export class Hyperion implements Disposable {
     if (this.renderer && state) {
       this.renderFrame(state, dt);
     }
-    this.inputManager.resetFrame();
 
     // Read WASM-extrapolated listener position from render state
     if (state && this.audioManager.isInitialized && this.audioManager.autoFollowCamera) {

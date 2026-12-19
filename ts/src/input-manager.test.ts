@@ -498,4 +498,184 @@ describe('InputManager', () => {
       }
     });
   });
+
+  describe('C7.1 Input 2.0 extensions', () => {
+    it('tracks edge triggers (justPressed / justReleased) for physical code, logical key, and pointer buttons', () => {
+      const im = new InputManager();
+      im.handleKeyDown('KeyQ', 'a'); // e.g. AZERTY mapping
+      expect(im.isKeyDown('KeyQ')).toBe(true);
+      expect(im.isKeyJustPressed('KeyQ')).toBe(true);
+      expect(im.isLogicalKeyDown('a')).toBe(true);
+      expect(im.isLogicalKeyJustPressed('a')).toBe(true);
+      expect(im.lastCode).toBe('KeyQ');
+      expect(im.lastKey).toBe('a');
+
+      im.handlePointerDown(0, 10, 20);
+      expect(im.isPointerJustPressed(0)).toBe(true);
+
+      im.resetFrame();
+      expect(im.isKeyJustPressed('KeyQ')).toBe(false);
+      expect(im.isLogicalKeyJustPressed('a')).toBe(false);
+      expect(im.isPointerJustPressed(0)).toBe(false);
+      expect(im.isKeyDown('KeyQ')).toBe(true);
+
+      im.handleKeyUp('KeyQ');
+      im.handlePointerUp(0, 10, 20);
+      expect(im.isKeyJustReleased('KeyQ')).toBe(true);
+      expect(im.isLogicalKeyJustReleased('a')).toBe(true);
+      expect(im.isPointerJustReleased(0)).toBe(true);
+
+      im.resetFrame();
+      expect(im.isKeyJustReleased('KeyQ')).toBe(false);
+      expect(im.isLogicalKeyJustReleased('a')).toBe(false);
+      expect(im.isPointerJustReleased(0)).toBe(false);
+    });
+
+    it('tracks modifiers, keyUp, and structured keyEvent callbacks', () => {
+      const im = new InputManager();
+      const upCodes: string[] = [];
+      const events: string[] = [];
+      im.onKeyUp('KeyA', (c) => upCodes.push(c));
+      im.onKeyEvent((ev) => events.push(`${ev.type}:${ev.code}:${ev.key}:s=${ev.modifiers.shift}`));
+
+      im.handleKeyDown('ShiftLeft', 'Shift');
+      expect(im.isShiftDown).toBe(true);
+      expect(im.modifiers).toEqual({ shift: true, ctrl: false, alt: false, meta: false });
+
+      im.handleKeyDown('KeyA', 'A');
+      im.handleKeyUp('KeyA');
+      im.handleKeyUp('ShiftLeft');
+      expect(im.isShiftDown).toBe(false);
+      expect(upCodes).toEqual(['KeyA']);
+      expect(events).toEqual([
+        'down:ShiftLeft:Shift:s=true',
+        'down:KeyA:A:s=true',
+        'up:KeyA:A:s=true',
+        'up:ShiftLeft:Shift:s=false',
+      ]);
+    });
+
+    it('accumulates pointerDeltaX/Y, supports double-click, and emits drag lifecycle events', () => {
+      const im = new InputManager();
+      const dbl = vi.fn();
+      const dragLog: string[] = [];
+      im.onDoubleClick(dbl);
+      im.onDragStart((e) => dragLog.push(`start:${e.totalX},${e.totalY}`));
+      im.onDragMove((e) => dragLog.push(`move:${e.deltaX},${e.deltaY}`));
+      im.onDragEnd((e) => dragLog.push(`end:${e.totalX},${e.totalY}`));
+
+      im.handlePointerMove(10, 10);
+      im.handlePointerMove(15, 22);
+      expect(im.pointerDeltaX).toBe(5);
+      expect(im.pointerDeltaY).toBe(12);
+      im.resetFrame();
+      expect(im.pointerDeltaX).toBe(0);
+      expect(im.pointerDeltaY).toBe(0);
+
+      // Double click within threshold
+      im.handlePointerDown(0, 50, 50);
+      im.handlePointerUp(0, 50, 50, undefined, 100);
+      im.handlePointerDown(0, 52, 51);
+      im.handlePointerUp(0, 52, 51, undefined, 250);
+      expect(dbl).toHaveBeenCalledTimes(1);
+
+      // Drag lifecycle past 6px threshold
+      im.handlePointerDown(0, 100, 100);
+      im.handlePointerMove(110, 100);
+      im.handlePointerMove(125, 110);
+      im.handlePointerUp(0, 125, 110);
+      expect(dragLog).toEqual(['start:10,0', 'move:15,10', 'end:25,10']);
+    });
+
+    it('applies and restores touch-action & cursor, and keeps contextmenu opt-in', () => {
+      const im = new InputManager();
+      const style: Record<string, string> = { touchAction: 'auto', cursor: 'crosshair' };
+      const el = Object.assign(new EventTarget(), {
+        _attrs: {} as Record<string, string>,
+        hasAttribute(name: string) { return name in this._attrs; },
+        setAttribute(name: string, value: string) { this._attrs[name] = value; },
+        removeAttribute(name: string) { delete this._attrs[name]; },
+        getAttribute(name: string) { return this._attrs[name] ?? null; },
+        style,
+        focus: vi.fn(),
+        requestPointerLock: vi.fn(),
+      });
+      const origHTML = globalThis.HTMLElement;
+      globalThis.HTMLElement = EventTarget as unknown as typeof HTMLElement;
+      try {
+        im.attach(el);
+        expect(el.style.touchAction).toBe('none');
+        im.setCursor('grab');
+        expect(im.getCursor()).toBe('grab');
+        expect(el.style.cursor).toBe('grab');
+
+        const ctxEv = Object.assign(new Event('contextmenu', { cancelable: true }), { offsetX: 3, offsetY: 4 });
+        const ctxCb = vi.fn();
+        im.onContextMenu(ctxCb);
+        el.dispatchEvent(ctxEv);
+        expect(ctxCb).toHaveBeenCalledTimes(1);
+        expect(ctxEv.defaultPrevented).toBe(false);
+
+        im.detach();
+        expect(el.style.touchAction).toBe('auto');
+        expect(el.style.cursor).toBe('crosshair');
+
+        im.attach(el, { preventContextMenu: true });
+        const ctxEv2 = Object.assign(new Event('contextmenu', { cancelable: true }), { offsetX: 3, offsetY: 4 });
+        el.dispatchEvent(ctxEv2);
+        expect(ctxEv2.defaultPrevented).toBe(true);
+        im.detach();
+      } finally {
+        globalThis.HTMLElement = origHTML;
+      }
+    });
+
+    it('recognizes multi-touch pressure/tilt and 2-finger pinch/pan/rotate gestures', () => {
+      const im = new InputManager();
+      const gestures: Array<{ scaleDelta: number; rotationDelta: number; panX: number; panY: number }> = [];
+      im.onGesture((g) => gestures.push({ ...g }));
+
+      im.handlePointerDown(0, 0, 0, { pointerId: 1, pointerType: 'touch', pressure: 0.7, tiltX: 12, tiltY: -5 });
+      im.handlePointerDown(0, 100, 0, { pointerId: 2, pointerType: 'touch', pressure: 0.5 });
+      expect(im.pointerCount).toBe(2);
+      expect(im.getPointer(1)?.pressure).toBe(0.7);
+      expect(im.getPointer(1)?.tiltX).toBe(12);
+
+      // Spread distance from 100 -> 200 (scaleDelta=2), shift center +10 X
+      im.handlePointerMove(10, 0, { pointerId: 1, pointerType: 'touch' });
+      im.handlePointerMove(210, 0, { pointerId: 2, pointerType: 'touch' });
+      expect(gestures.length).toBeGreaterThanOrEqual(2);
+      expect(im.gesture.active).toBe(true);
+      expect(gestures.at(-1)!.scaleDelta).toBeGreaterThan(1.5);
+      expect(gestures.at(-1)!.panX).toBeGreaterThan(0);
+
+      im.handlePointerUp(0, 10, 0, { pointerId: 1, pointerType: 'touch' });
+      expect(im.pointerCount).toBe(1);
+      expect(im.gesture.active).toBe(false);
+    });
+
+    it('supports IME composition and beforeinput cancellation via TextInputController', () => {
+      const im = new InputManager();
+      const texts: string[] = [];
+      const comps: string[] = [];
+      im.textInput.onCompositionStart((e) => comps.push(`start:${e.text}`));
+      im.textInput.onCompositionUpdate((e) => comps.push(`upd:${e.text}`));
+      im.textInput.onCompositionEnd((e) => comps.push(`end:${e.text}`));
+      im.textInput.onTextInput((e) => texts.push(e.text));
+      im.textInput.onBeforeInput((e) => {
+        if (e.data === 'x') e.preventDefault();
+      });
+
+      const blocked = im.textInput.simulateBeforeInput('insertText', 'x');
+      expect(blocked.defaultPrevented).toBe(true);
+
+      im.textInput.simulateCompositionStart('');
+      expect(im.textInput.composing).toBe(true);
+      im.textInput.simulateCompositionUpdate('にほ');
+      im.textInput.simulateCompositionEnd('日本');
+      expect(im.textInput.composing).toBe(false);
+      expect(comps).toEqual(['start:', 'upd:にほ', 'end:日本']);
+      expect(texts).toEqual(['日本']);
+    });
+  });
 });
