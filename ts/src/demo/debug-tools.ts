@@ -6,6 +6,7 @@ import { boundsVisualizerPlugin } from '../debug/bounds-visualizer';
 import { debugCameraPlugin } from '../debug/debug-camera';
 import { ecsInspectorPlugin } from '../debug/ecs-inspector';
 import { physicsDebugPlugin } from '../debug/physics-debug';
+import { runC10Checks, teardownC10Checks } from './c10-checks';
 
 const entities: EntityHandle[] = [];
 const pluginNames: string[] = [];
@@ -144,9 +145,13 @@ const section: DemoSection = {
         `threw: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
+
+    // ── 8–11. Milestone C10 live checks ────────────────────────────────
+    await runC10Checks(engine, reporter);
   },
 
   teardown(engine: Hyperion) {
+    teardownC10Checks();
     try { engine.disableProfiler(); } catch { /* already disabled */ }
     for (const name of pluginNames) {
       try { engine.unuse(name); } catch { /* may not exist */ }
