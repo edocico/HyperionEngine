@@ -16,10 +16,10 @@
 - [x] Espansione `ts/src/input-manager.test.ts`, `scripts/preflight.sh` verde e commit `feat(c7): Input 2.0 con edge triggers, multi-touch/gesture, PointerLock, drag e IME`.
 
 ### `C7.2` — Gamepad API & Action Mapping 2.0 (con Input Buffering)
-- [ ] `ts/src/gamepad.ts`: `GamepadManager` (deadzone radiale/assiale, edge triggers, connect/disconnect, valori analogici, `vibrate` dual-rumble).
-- [ ] `ts/src/action-map.ts`: `ActionMap` (contesti prioritari + `consume`, binding digitali/assi 1D/2D normalizzati, rebind runtime, export/import JSON, input buffering).
-- [ ] Integrazione `gamepads`/`actions` su `InputManager` + hook `preTick` (`priority = -Infinity`) in `Hyperion`.
-- [ ] `ts/src/gamepad-action.test.ts`, `scripts/preflight.sh` verde e commit `feat(c7): Gamepad API con deadzone/haptics e ActionMap prioritario con input buffering`.
+- [x] `ts/src/gamepad.ts`: `GamepadManager` (deadzone radiale/assiale, edge triggers, connect/disconnect, valori analogici, `vibrate` dual-rumble).
+- [x] `ts/src/action-map.ts`: `ActionMap` (contesti prioritari + `consume`, binding digitali/assi 1D/2D normalizzati, rebind runtime, export/import JSON, input buffering).
+- [x] Integrazione `gamepads`/`actions` su `InputManager` + hook `preTick` (`priority = -Infinity`) in `Hyperion`.
+- [x] `ts/src/gamepad-action.test.ts`, `scripts/preflight.sh` verde e commit `feat(c7): Gamepad API con deadzone/haptics e ActionMap prioritario con input buffering`.
 
 ### `C7.3` — Picking 2.0 (`SpatialGrid` cablato, Narrowphase Analitica, Marquee, Bubbling, `SelectionManager 2.0`)
 - [ ] `ts/src/spatial-grid.ts`: aggiunta `queryRect` e `queryCircle` zero-alloc (fallback lineare su box giganti).

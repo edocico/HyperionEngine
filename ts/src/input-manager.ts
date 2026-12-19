@@ -6,6 +6,8 @@
  */
 
 import { TextInputController } from './input-ime';
+import { GamepadManager } from './gamepad';
+import { ActionMap } from './action-map';
 
 export type KeyCallback = (code: string) => void;
 export type KeyEventCallback = (event: KeyEventRecord) => void;
@@ -198,8 +200,10 @@ export class InputManager {
     centerY: 0,
   };
 
-  // IME text input sub-controller
+  // IME text input, Gamepad API, and priority ActionMap sub-controllers
   readonly textInput = new TextInputController();
+  readonly gamepads = new GamepadManager();
+  readonly actions = new ActionMap(this);
 
   // Callback registries: code -> Set<callback>. '*' is the wildcard key.
   private readonly keyCallbacks = new Map<string, Set<KeyCallback>>();
@@ -697,6 +701,12 @@ export class InputManager {
 
   // ── Frame lifecycle ───────────────────────────────────────────────
 
+  /** Poll connected gamepads and update ActionMap input buffering. Call once per frame at preTick. */
+  pollFrame(nowMs?: number): void {
+    this.gamepads.poll();
+    this.actions.update(nowMs);
+  }
+
   /** Reset per-frame accumulators and edge triggers. Call once per frame at frame end. */
   resetFrame(): void {
     this._scrollDeltaX = 0;
@@ -709,6 +719,7 @@ export class InputManager {
     this.logicalKeysJustReleased.clear();
     this.buttonsJustPressed.clear();
     this.buttonsJustReleased.clear();
+    this.gamepads.resetFrame();
     if (this._gesture.scaleDelta !== 1 || this._gesture.rotationDelta !== 0 || this._gesture.panX !== 0 || this._gesture.panY !== 0) {
       this._gesture = {
         ...this._gesture,
@@ -1007,6 +1018,8 @@ export class InputManager {
     this._lastCode = '';
     this.lastClick = null;
     this.textInput.destroy();
+    this.gamepads.destroy();
+    this.actions.destroy();
     this.removeAllListeners();
   }
 

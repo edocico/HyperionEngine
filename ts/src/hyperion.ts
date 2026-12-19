@@ -328,6 +328,10 @@ export class Hyperion implements Disposable {
       maxDeltaTime: config.maxDeltaTime,
       renderMode: config.renderMode,
     });
+    // Poll gamepads and update ActionMap input buffering BEFORE user preTick hooks.
+    this.loop.addHook('preTick', () => {
+      this.inputManager.pollFrame();
+    }, Number.NEGATIVE_INFINITY);
     // Reset per-frame input edge triggers, deltas, scroll, and gesture state AFTER
     // all user preTick, postTick, and frameEnd hooks have observed them.
     this.loop.addHook('frameEnd', () => {
