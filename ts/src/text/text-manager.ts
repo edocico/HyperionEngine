@@ -81,7 +81,12 @@ export class TextManager {
   private readonly instances = new Map<number, TextInstance>();
   private readonly host: TextGlyphHost;
   /** Retained for direct `new TextManager(textureManager)` backward compatibility. */
-  readonly textureManager: TextureManager | undefined;
+  textureManager: TextureManager | undefined;
+
+  /** Swap the backing TextureManager after a WebGPU device.lost recovery. */
+  setTextureManager(tm: TextureManager | undefined): void {
+    this.textureManager = tm;
+  }
   private defaultDynamic: FontEntry | null = null;
 
   constructor(textureManagerOrHost?: TextureManager | TextGlyphHost) {

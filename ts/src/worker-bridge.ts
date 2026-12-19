@@ -5,6 +5,7 @@ import type { ParticleEmitterConfig, ParticleHandle } from "./particle-types";
 import { tileGridLayout } from "./sprite-atlas";
 import { computeBitmapTargetSpec, NUM_TIERS, TIER_SIZES } from "./texture-manager";
 import type {
+  ActiveTransport,
   CameraViewport,
   CanvasAlphaMode,
   DynamicTextureSource,
@@ -20,6 +21,7 @@ import type {
   TextureInfo,
   TextureRegion,
   TiledTexture,
+  WorkerTransport,
 } from "./types";
 import { FIXED_TIMESTEP, MAX_GPU_ENTITIES, RING_DEFAULT_CAPACITY, STAGING_STRIDE, type DirectWasmEngine } from "./protocol.generated";
 import { RenderStateShadow } from "./render-state-shadow";
@@ -76,6 +78,7 @@ import { BackpressuredProducer, type BackpressureMode } from "./backpressure";
 import { CameraSyncRing } from "./camera-sync-ring";
 import type { ImmediateOverrideRecord } from "./immediate-state";
 import { WorkerSupervisor } from "./supervisor";
+import { classifyWorkerError, type DeviceRecoveredEvent, type WorkerErrorKind } from "./resilience";
 import { TickSequencer } from "./tick-sequencer";
 import {
   EMPTY_PHYSICS_FRAME,
@@ -112,6 +115,18 @@ export interface BridgeOptions {
   readonly alphaMode?: CanvasAlphaMode;
   readonly clearColor?: readonly [number, number, number, number];
   readonly msaa?: 1 | 4;
+  /** Worker command transport (`'auto'`, `'sab'`, or `'transferable'`). */
+  readonly workerTransport?: WorkerTransport;
+  /** Called on post-init worker runtime faults (`crash`, `timeout`, `wasm-trap`, `message-error`) (C9.2). */
+  readonly onRuntimeFault?: (fault: { workerId: 1 | 2; kind: WorkerErrorKind; message: string }) => void;
+  /** Supervisor heartbeat check interval in ms (default `1000`, C9.2). */
+  readonly supervisorCheckIntervalMs?: number;
+  /** Consecutive missed expected heartbeats before triggering timeout (default `3`, C9.2). */
+  readonly supervisorMaxMissedBeats?: number;
+  /** Existing producer to rebind during transparent restart/degradation (C9.2). */
+  readonly existingCommandBuffer?: BackpressuredProducer;
+  /** Internal Mode A device-lost callback so Hyperion can coordinate recovery without double-firing onDeviceLost (C9.3). */
+  readonly onInternalDeviceLost?: (reason: string) => void;
 }
 
 export interface GpuUploadPlan {
@@ -184,6 +199,8 @@ export interface GPURenderState {
  */
 export interface EngineBridge {
   mode: ExecutionMode;
+  /** Active command transport backing this bridge (`'sab'`, `'transferable'`, or `'direct'`). */
+  readonly transport?: ActiveTransport;
   commandBuffer: BackpressuredProducer;
   /** Compile-time WASM features detected once the build is ready. */
   readonly wasmFeatures?: WasmFeatures;
@@ -312,6 +329,12 @@ export interface EngineBridge {
   readonly rejectedCommands?: number;
   /** Total dropped ring bytes on unknown-opcode resync in WASM since bridge creation. */
   readonly droppedCommandBytes?: number;
+  /** Force a simulated worker fault for resilience testing/verification (C9.2). */
+  forceFault?(workerId: 1 | 2, kind: WorkerErrorKind, message?: string): void;
+  /** Restart only Worker 1 (ECS) inside Mode A while keeping Render Worker alive (C9.2). */
+  restartEcsWorker?(): Promise<void>;
+  /** Trigger transparent WebGPU device recovery inside Mode A's Render Worker (C9.3). */
+  recoverDevice?(attempt?: number): Promise<DeviceRecoveredEvent>;
 }
 
 function createQueryBatcher(worker: Worker, pending: PendingRequests) {
@@ -377,20 +400,88 @@ export function createWorkerBridge(
   options: BridgeOptions = {},
 ): EngineBridge {
   const build: WasmBuild = options.build ?? "core";
-  const sab = createRingBuffer(options.commandBufferSize ?? RING_DEFAULT_CAPACITY) as SharedArrayBuffer;
-  const producer = new RingBufferProducer(sab);
-  const commandBuffer = new BackpressuredProducer(producer, {
-    mode: options.backpressure,
-    onOverflow: options.onOverflow,
-  });
+  const ringCapacity = options.commandBufferSize ?? RING_DEFAULT_CAPACITY;
+  const hasSab =
+    typeof SharedArrayBuffer !== "undefined"
+    && typeof crossOriginIsolated !== "undefined"
+    && crossOriginIsolated;
+  const useTransferable =
+    options.workerTransport === "transferable"
+    || (options.workerTransport !== "sab" && !hasSab);
+
+  const ringBacking: SharedArrayBuffer | ArrayBuffer = useTransferable
+    ? new ArrayBuffer(32 + ringCapacity)
+    : createRingBuffer(ringCapacity);
+  const supervisorHeader: SharedArrayBuffer | ArrayBuffer = useTransferable
+    ? new ArrayBuffer(32)
+    : ringBacking;
+  const localReader = useTransferable ? new RingBufferReader(ringBacking) : null;
+  const commandSlabPool: ArrayBuffer[] = [];
+  const MAX_COMMAND_SLAB_POOL = 8;
+
+  const producer = new RingBufferProducer(ringBacking);
+  let commandBuffer: BackpressuredProducer;
+  if (options.existingCommandBuffer) {
+    options.existingCommandBuffer.rebindInner(producer);
+    commandBuffer = options.existingCommandBuffer;
+  } else {
+    commandBuffer = new BackpressuredProducer(producer, {
+      mode: options.backpressure,
+      onOverflow: options.onOverflow,
+    });
+  }
+
+  function drainTransferableCommands(): { commandBytes: ArrayBuffer; commandByteLength: number } | null {
+    if (!useTransferable || !localReader) return null;
+    commandBuffer.flush();
+    const { bytes } = localReader.extractUnread(producer.writeHead);
+    if (bytes.byteLength === 0) return null;
+    let buf: ArrayBuffer | undefined;
+    while (commandSlabPool.length > 0) {
+      const candidate = commandSlabPool.pop()!;
+      if (candidate.byteLength >= bytes.byteLength) {
+        buf = candidate;
+        break;
+      }
+    }
+    if (!buf) {
+      let nextCap = 4096;
+      while (nextCap < bytes.byteLength) nextCap *= 2;
+      buf = new ArrayBuffer(nextCap);
+    }
+    new Uint8Array(buf, 0, bytes.byteLength).set(bytes);
+    return { commandBytes: buf, commandByteLength: bytes.byteLength };
+  }
+
+  function recycleCommandBuffers(buffers: readonly ArrayBuffer[] | undefined): void {
+    if (!useTransferable || !Array.isArray(buffers)) return;
+    for (const buf of buffers) {
+      if (buf instanceof ArrayBuffer && buf.byteLength > 0 && commandSlabPool.length < MAX_COMMAND_SLAB_POOL) {
+        commandSlabPool.push(buf);
+      }
+    }
+  }
 
   let w1TicksSinceCheckB = 0;
   const maxInFlightTicks = Math.max(1, Math.floor(options.maxInFlightTicks ?? 2));
   const ticks = new TickSequencer();
-  const supervisor = new WorkerSupervisor(sab, {
+  let faultedB = false;
+  let settled = false;
+  let destroyed = false;
+  const emitFaultB = (kind: WorkerErrorKind, message: string): void => {
+    if (destroyed || faultedB) return;
+    faultedB = true;
+    supervisor.recordError(1, kind, message);
+    options.onRuntimeFault?.({ workerId: 1, kind, message });
+  };
+  const supervisor = new WorkerSupervisor(supervisorHeader, {
+    maxMissedBeats: options.supervisorMaxMissedBeats,
     onTimeout: (workerId) => {
       if (options.onWorkerTimeout) options.onWorkerTimeout(workerId);
       else console.warn(`[Hyperion] Worker ${workerId} heartbeat timeout`);
+      if (settled && !destroyed) {
+        emitFaultB("timeout", `Worker ${workerId} heartbeat timeout`);
+      }
     },
   });
   const supervisorInterval = setInterval(() => {
@@ -398,7 +489,7 @@ export function createWorkerBridge(
     const w1Expected = w1TicksSinceCheckB > 0 || hasInFlightW1;
     w1TicksSinceCheckB = 0;
     supervisor.check({ w1Expected });
-  }, 1000);
+  }, options.supervisorCheckIntervalMs ?? 1000);
   (supervisorInterval as { unref?: () => void }).unref?.();
 
   const worker = new Worker(
@@ -412,8 +503,6 @@ export function createWorkerBridge(
 
   let readyResolve: () => void;
   let readyReject: (err: Error) => void;
-  let settled = false;
-  let destroyed = false;
   const readyPromise = new Promise<void>((resolve, reject) => {
     readyResolve = resolve;
     readyReject = reject;
@@ -443,15 +532,22 @@ export function createWorkerBridge(
     if (destroyed) return;
     const message = (event as { message?: string } | undefined)?.message ?? "Engine Worker failed to load";
     failWorker(new WorkerStartError(`Engine Worker failed: ${message}`));
+    if (settled) emitFaultB(classifyWorkerError(message, "crash"), message);
   };
   worker.onmessageerror = () => {
     if (destroyed) return;
-    failWorker(new WorkerStartError("Engine Worker message deserialization failed"));
+    const message = "Engine Worker message deserialization failed";
+    failWorker(new WorkerStartError(message));
+    if (settled) emitFaultB("message-error", message);
   };
 
   worker.onmessage = (event) => {
     if (destroyed) return;
     const msg = event.data;
+    if (useTransferable) {
+      supervisor.incrementHeartbeat(1);
+      recycleCommandBuffers(msg.recycledCommandBuffers as readonly ArrayBuffer[] | undefined);
+    }
     if (msg.type === "tick-done") {
       ticks.ack(msg.seq, msg.tickCount);
       if (typeof msg.interpolationAlpha === "number") interpolationAlphaB = msg.interpolationAlpha;
@@ -514,11 +610,13 @@ export function createWorkerBridge(
       });
     } else if (msg.type === "error") {
       console.error("Engine Worker error:", msg.error);
+      const errText = String(msg.error);
       if (msg.stage === "wasm-load") {
         failWorker(wasmBuildErrorFromMsg(msg, build));
       } else {
-        failWorker(new WorkerStartError(`Engine Worker error: ${String(msg.error)}`));
+        failWorker(new WorkerStartError(`Engine Worker error: ${errText}`));
       }
+      if (settled) emitFaultB(classifyWorkerError(errText, "crash"), errText);
     } else if (msg.type === "physics-query-result") {
       settleQueryBatchResults(
         pending,
@@ -543,7 +641,8 @@ export function createWorkerBridge(
 
   worker.postMessage({
     type: "init",
-    commandBuffer: sab,
+    transport: useTransferable ? "transferable" : "sab",
+    commandBuffer: useTransferable ? null : ringBacking,
     build,
     physicsConfig: options.physicsConfig,
     ...(options.scatterThreshold !== undefined ? { scatterThreshold: options.scatterThreshold } : {}),
@@ -552,6 +651,7 @@ export function createWorkerBridge(
 
   return {
     mode: ExecutionMode.PartialIsolation,
+    transport: useTransferable ? "transferable" : "sab",
     commandBuffer,
     get wasmFeatures() {
       return wasmFeatures;
@@ -563,6 +663,18 @@ export function createWorkerBridge(
       if ((ticks.nextSeq - 1) - ticks.processed.seq >= maxInFlightTicks) return;
       w1TicksSinceCheckB++;
       queryBatcher.flush();
+      if (useTransferable) {
+        const drained = drainTransferableCommands();
+        if (drained) {
+          worker.postMessage(
+            { type: "tick", dt, seq: ticks.send(), ...drained },
+            [drained.commandBytes],
+          );
+        } else {
+          worker.postMessage({ type: "tick", dt, seq: ticks.send() });
+        }
+        return;
+      }
       commandBuffer.flush();
       const head = producer.writeHead;
       worker.postMessage({ type: "tick", dt, seq: ticks.send(), head });
@@ -575,6 +687,18 @@ export function createWorkerBridge(
       if (destroyed) return;
       w1TicksSinceCheckB++;
       queryBatcher.flush();
+      if (useTransferable) {
+        const drained = drainTransferableCommands();
+        if (drained) {
+          worker.postMessage(
+            { type: "step-ticks", ticks: n, seq: ticks.send(), ...drained },
+            [drained.commandBytes],
+          );
+        } else {
+          worker.postMessage({ type: "step-ticks", ticks: n, seq: ticks.send() });
+        }
+        return;
+      }
       commandBuffer.flush();
       const head = producer.writeHead;
       worker.postMessage({ type: "step-ticks", ticks: n, seq: ticks.send(), head });
@@ -616,6 +740,13 @@ export function createWorkerBridge(
     get droppedCommandBytes() {
       return droppedCommandBytesB;
     },
+    forceFault(workerId: 1 | 2, kind: WorkerErrorKind, message = `Forced worker ${workerId} ${kind}`) {
+      if (destroyed) return;
+      if (workerId === 1) {
+        try { worker.terminate(); } catch {}
+      }
+      emitFaultB(kind, message);
+    },
     compactWasm(opts: { entityMap: boolean; renderState: boolean; aggressive?: boolean }) {
       if (destroyed) return;
       if (opts.renderState) {
@@ -650,8 +781,17 @@ export function createWorkerBridge(
       const { id, promise } = pending.addLifecycle<void>();
       if (!pending.isClosed) {
         queryBatcher.clear();
-        commandBuffer.flush();
-        worker.postMessage({ type: "reset", requestId: id, head: producer.writeHead });
+        if (useTransferable) {
+          const drained = drainTransferableCommands();
+          if (drained) {
+            worker.postMessage({ type: "reset", requestId: id, ...drained }, [drained.commandBytes]);
+          } else {
+            worker.postMessage({ type: "reset", requestId: id });
+          }
+        } else {
+          commandBuffer.flush();
+          worker.postMessage({ type: "reset", requestId: id, head: producer.writeHead });
+        }
       }
       return promise;
     },
@@ -666,13 +806,28 @@ export function createWorkerBridge(
       const { id, promise } = pending.addLifecycle<{ ok: boolean; entityIds: number[] }>();
       if (!pending.isClosed) {
         queryBatcher.clear();
-        commandBuffer.flush();
         const copy = new Uint8Array(wasmBytes.byteLength);
         copy.set(wasmBytes);
-        worker.postMessage(
-          { type: "snapshot-restore", requestId: id, data: copy.buffer, head: producer.writeHead },
-          [copy.buffer],
-        );
+        if (useTransferable) {
+          const drained = drainTransferableCommands();
+          if (drained) {
+            worker.postMessage(
+              { type: "snapshot-restore", requestId: id, data: copy.buffer, ...drained },
+              [copy.buffer, drained.commandBytes],
+            );
+          } else {
+            worker.postMessage(
+              { type: "snapshot-restore", requestId: id, data: copy.buffer },
+              [copy.buffer],
+            );
+          }
+        } else {
+          commandBuffer.flush();
+          worker.postMessage(
+            { type: "snapshot-restore", requestId: id, data: copy.buffer, head: producer.writeHead },
+            [copy.buffer],
+          );
+        }
       }
       return promise;
     },
@@ -688,19 +843,41 @@ export function createFullIsolationBridge(
   options: BridgeOptions = {},
 ): EngineBridge {
   const build: WasmBuild = options.build ?? "core";
-  const sab = createRingBuffer(options.commandBufferSize ?? RING_DEFAULT_CAPACITY) as SharedArrayBuffer;
-  const producer = new RingBufferProducer(sab);
-  const commandBuffer = new BackpressuredProducer(producer, {
-    mode: options.backpressure,
-    onOverflow: options.onOverflow,
-  });
+  let sab = createRingBuffer(options.commandBufferSize ?? RING_DEFAULT_CAPACITY) as SharedArrayBuffer;
+  let producer = new RingBufferProducer(sab);
+  let commandBuffer: BackpressuredProducer;
+  if (options.existingCommandBuffer) {
+    options.existingCommandBuffer.rebindInner(producer);
+    commandBuffer = options.existingCommandBuffer;
+  } else {
+    commandBuffer = new BackpressuredProducer(producer, {
+      mode: options.backpressure,
+      onOverflow: options.onOverflow,
+    });
+  }
 
   let w1TicksSinceCheckA = 0;
   const ticksA = new TickSequencer();
+  let faultedA = false;
+  let restartEcsResolve: (() => void) | null = null;
+  let restartEcsReject: ((err: Error) => void) | null = null;
+  let pendingDeviceRecoveryResolve: ((ev: DeviceRecoveredEvent) => void) | null = null;
+  let pendingDeviceRecoveryReject: ((err: Error) => void) | null = null;
+  let pendingDeviceRecoveryTimer: ReturnType<typeof setTimeout> | undefined;
+  const emitFaultA = (workerId: 1 | 2, kind: WorkerErrorKind, message: string): void => {
+    if (destroyedA || faultedA) return;
+    faultedA = true;
+    supervisor.recordError(workerId, kind, message);
+    options.onRuntimeFault?.({ workerId, kind, message });
+  };
   const supervisor = new WorkerSupervisor(sab, {
+    maxMissedBeats: options.supervisorMaxMissedBeats,
     onTimeout: (workerId) => {
       if (options.onWorkerTimeout) options.onWorkerTimeout(workerId);
       else console.warn(`[Hyperion] Worker ${workerId} heartbeat timeout`);
+      if (settledA && !destroyedA) {
+        emitFaultA(workerId, "timeout", `Worker ${workerId} heartbeat timeout`);
+      }
     },
   });
   const supervisorInterval = setInterval(() => {
@@ -709,10 +886,10 @@ export function createFullIsolationBridge(
     w1TicksSinceCheckA = 0;
     const pageHidden = typeof document !== "undefined" && document.visibilityState === "hidden";
     supervisor.check({ w1Expected, w2Expected: !pageHidden && !pausedA && renderModeA === "continuous" });
-  }, 1000);
+  }, options.supervisorCheckIntervalMs ?? 1000);
   (supervisorInterval as { unref?: () => void }).unref?.();
 
-  const ecsWorker = new Worker(
+  let ecsWorker = new Worker(
     new URL("./engine-worker.ts", import.meta.url),
     { type: "module" }
   );
@@ -722,7 +899,7 @@ export function createFullIsolationBridge(
   );
 
   const pendingA = new PendingRequests();
-  const queryBatcherA = createQueryBatcher(ecsWorker, pendingA);
+  let queryBatcherA = createQueryBatcher(ecsWorker, pendingA);
   const physicsFramesA: PhysicsFrame[] = [];
 
   // MessageChannel: ECS Worker -> Render Worker (direct state + buffer recycling).
@@ -1000,121 +1177,166 @@ export function createFullIsolationBridge(
   let rejectedCommandsA = 0;
   let droppedCommandBytesA = 0;
 
-  ecsWorker.onerror = (event) => {
-    if (destroyedA) return;
-    const message = (event as { message?: string } | undefined)?.message ?? "ECS Worker failed to load";
-    failWorkerA(new WorkerStartError(`ECS Worker failed: ${message}`, { canvasTransferred }));
+  const bindEcsHandlers = (w: Worker): void => {
+    w.onerror = (event) => {
+      if (destroyedA || w !== ecsWorker) return;
+      const message = (event as { message?: string } | undefined)?.message ?? "ECS Worker failed to load";
+      if (restartEcsReject) {
+        const rej = restartEcsReject;
+        restartEcsResolve = null;
+        restartEcsReject = null;
+        rej(new Error(message));
+      }
+      failWorkerA(new WorkerStartError(`ECS Worker failed: ${message}`, { canvasTransferred }));
+      if (settledA) emitFaultA(1, classifyWorkerError(message, "crash"), message);
+    };
+    w.onmessageerror = () => {
+      if (destroyedA || w !== ecsWorker) return;
+      const message = "ECS Worker message deserialization failed";
+      failWorkerA(new WorkerStartError(message, { canvasTransferred }));
+      if (settledA) emitFaultA(1, "message-error", message);
+    };
+    w.onmessage = (event) => {
+      if (destroyedA || w !== ecsWorker) return;
+      const msg = event.data;
+      if (msg.type === "tick-done") {
+        ticksA.ack(msg.seq, msg.tickCount);
+        if (typeof msg.interpolationAlpha === "number") interpolationAlphaA = msg.interpolationAlpha;
+        if (typeof msg.wasmHeapBytes === "number") wasmHeapBytesA = msg.wasmHeapBytes;
+        if (typeof msg.entityMapCapacity === "number") entityMapCapacityA = msg.entityMapCapacity;
+        if (typeof msg.rejectedCommands === "number") rejectedCommandsA = msg.rejectedCommands;
+        if (typeof msg.droppedCommandBytes === "number") droppedCommandBytesA = msg.droppedCommandBytes;
+        if (msg.sharedStateSab instanceof SharedArrayBuffer && typeof msg.sharedStateCapacity === "number") {
+          sharedReader.attach(msg.sharedStateSab, msg.sharedStateCapacity);
+        }
+        if (msg.physicsDebugLines instanceof ArrayBuffer && typeof msg.physicsDebugLinesLen === "number" && msg.physicsDebugLinesLen > 0) {
+          sharedDebugLines = new Float32Array(msg.physicsDebugLines, 0, msg.physicsDebugLinesLen);
+        } else {
+          sharedDebugLines = null;
+        }
+        if (wasmFeaturesA.physics2d) {
+          physicsFramesA.push((msg.physics as PhysicsFrame | undefined) ?? EMPTY_PHYSICS_FRAME);
+        }
+      }
+      if (msg.type === "ready") {
+        wasmFeaturesA = (msg.features as WasmFeatures | undefined) ?? EMPTY_WASM_FEATURES;
+        if (typeof msg.entityMapCapacity === "number") entityMapCapacityA = msg.entityMapCapacity;
+        if (build === "physics" && (!wasmFeaturesA.physics2d || wasmFeaturesA.physicsBackend === "lite")) {
+          const err = new WasmBuildError({
+            build: "physics",
+            reason: "missing-feature",
+            specifier: BUILD_META.physics.specifier,
+            npmScript: BUILD_META.physics.npmScript,
+          });
+          if (restartEcsReject) {
+            const rej = restartEcsReject;
+            restartEcsResolve = null;
+            restartEcsReject = null;
+            rej(err);
+          }
+          failWorkerA(err);
+          return;
+        }
+        if (build === "physics-lite" && (!wasmFeaturesA.physics2d || wasmFeaturesA.physicsBackend !== "lite")) {
+          const err = new WasmBuildError({
+            build: "physics-lite",
+            reason: "missing-feature",
+            specifier: BUILD_META["physics-lite"].specifier,
+            npmScript: BUILD_META["physics-lite"].npmScript,
+          });
+          if (restartEcsReject) {
+            const rej = restartEcsReject;
+            restartEcsResolve = null;
+            restartEcsReject = null;
+            rej(err);
+          }
+          failWorkerA(err);
+          return;
+        }
+        ecsReady = true;
+        if (restartEcsResolve) {
+          const res = restartEcsResolve;
+          restartEcsResolve = null;
+          restartEcsReject = null;
+          supervisor.noteRestart(1);
+          supervisor.reset();
+          faultedA = false;
+          res();
+          return;
+        }
+        tryAttachCanvas();
+      } else if (msg.type === "compact-done") {
+        if (typeof msg.entityMapCapacity === "number") entityMapCapacityA = msg.entityMapCapacity;
+        if (typeof msg.wasmHeapBytes === "number") wasmHeapBytesA = msg.wasmHeapBytes;
+        if (msg.sharedStateSab instanceof SharedArrayBuffer && typeof msg.sharedStateCapacity === "number") {
+          sharedReader.attach(msg.sharedStateSab, msg.sharedStateCapacity);
+        }
+      } else if (msg.type === "reset-done") {
+        if (typeof msg.entityMapCapacity === "number") entityMapCapacityA = msg.entityMapCapacity;
+        if (typeof msg.wasmHeapBytes === "number") wasmHeapBytesA = msg.wasmHeapBytes;
+        if (msg.sharedStateSab instanceof SharedArrayBuffer && typeof msg.sharedStateCapacity === "number") {
+          sharedReader.attach(msg.sharedStateSab, msg.sharedStateCapacity);
+        }
+        sharedDebugLines = null;
+        physicsFramesA.length = 0;
+        pendingA.settleLifecycle<void>(msg.requestId as number, undefined);
+      } else if (msg.type === "snapshot-create-result") {
+        const result = msg.ok && msg.data instanceof ArrayBuffer
+          ? { wasmBytes: new Uint8Array(msg.data), entityIds: (msg.entityIds as number[] | undefined) ?? [] }
+          : null;
+        pendingA.settleLifecycle(msg.requestId as number, result);
+      } else if (msg.type === "snapshot-restore-result") {
+        if (typeof msg.entityMapCapacity === "number") entityMapCapacityA = msg.entityMapCapacity;
+        if (typeof msg.wasmHeapBytes === "number") wasmHeapBytesA = msg.wasmHeapBytes;
+        if (msg.sharedStateSab instanceof SharedArrayBuffer && typeof msg.sharedStateCapacity === "number") {
+          sharedReader.attach(msg.sharedStateSab, msg.sharedStateCapacity);
+        }
+        pendingA.settleLifecycle(msg.requestId as number, {
+          ok: Boolean(msg.ok),
+          entityIds: (msg.entityIds as number[] | undefined) ?? [],
+        });
+      } else if (msg.type === "error") {
+        const errText = String(msg.error);
+        console.error("ECS Worker error:", errText);
+        if (restartEcsReject) {
+          const rej = restartEcsReject;
+          restartEcsResolve = null;
+          restartEcsReject = null;
+          rej(new Error(errText));
+        }
+        if (msg.stage === "wasm-load") {
+          failWorkerA(wasmBuildErrorFromMsg(msg, build));
+        } else {
+          failWorkerA(new WorkerStartError(`ECS Worker failed: ${errText}`, { canvasTransferred }));
+        }
+        if (settledA) emitFaultA(1, classifyWorkerError(errText, "crash"), errText);
+      } else if (msg.type === "physics-query-result") {
+        settleQueryBatchResults(
+          pendingA,
+          msg.results as readonly BatchedPhysicsQueryResult[] | undefined,
+          queryBatcherA.takeBatch(),
+        );
+      } else if (msg.type === "state-hash-result") {
+        pendingA.settleStateHash(
+          msg.requestId as number,
+          msg.hash === null || msg.hash === undefined ? null : BigInt(msg.hash),
+        );
+      }
+    };
   };
-  ecsWorker.onmessageerror = () => {
-    if (destroyedA) return;
-    failWorkerA(new WorkerStartError("ECS Worker message deserialization failed", { canvasTransferred }));
-  };
+
+  bindEcsHandlers(ecsWorker);
   renderWorker.onerror = (event) => {
     if (destroyedA) return;
     const message = (event as { message?: string } | undefined)?.message ?? "Render Worker failed to load";
     failWorkerA(new WorkerStartError(`Render Worker failed: ${message}`, { canvasTransferred }));
+    if (settledA) emitFaultA(2, classifyWorkerError(message, "crash"), message);
   };
   renderWorker.onmessageerror = () => {
     if (destroyedA) return;
-    failWorkerA(new WorkerStartError("Render Worker message deserialization failed", { canvasTransferred }));
-  };
-
-  ecsWorker.onmessage = (event) => {
-    if (destroyedA) return;
-    const msg = event.data;
-    // Before state forwarding: an empty world still processed the tick
-    // and still produces collision/sensor-exit/character events.
-    if (msg.type === "tick-done") {
-      ticksA.ack(msg.seq, msg.tickCount);
-      if (typeof msg.interpolationAlpha === "number") interpolationAlphaA = msg.interpolationAlpha;
-      if (typeof msg.wasmHeapBytes === "number") wasmHeapBytesA = msg.wasmHeapBytes;
-      if (typeof msg.entityMapCapacity === "number") entityMapCapacityA = msg.entityMapCapacity;
-      if (typeof msg.rejectedCommands === "number") rejectedCommandsA = msg.rejectedCommands;
-      if (typeof msg.droppedCommandBytes === "number") droppedCommandBytesA = msg.droppedCommandBytes;
-      if (msg.sharedStateSab instanceof SharedArrayBuffer && typeof msg.sharedStateCapacity === "number") {
-        sharedReader.attach(msg.sharedStateSab, msg.sharedStateCapacity);
-      }
-      if (msg.physicsDebugLines instanceof ArrayBuffer && typeof msg.physicsDebugLinesLen === "number" && msg.physicsDebugLinesLen > 0) {
-        sharedDebugLines = new Float32Array(msg.physicsDebugLines, 0, msg.physicsDebugLinesLen);
-      } else {
-        sharedDebugLines = null;
-      }
-      if (wasmFeaturesA.physics2d) {
-        physicsFramesA.push((msg.physics as PhysicsFrame | undefined) ?? EMPTY_PHYSICS_FRAME);
-      }
-    }
-    if (msg.type === "ready") {
-      wasmFeaturesA = (msg.features as WasmFeatures | undefined) ?? EMPTY_WASM_FEATURES;
-      if (typeof msg.entityMapCapacity === "number") entityMapCapacityA = msg.entityMapCapacity;
-      if (build === "physics" && (!wasmFeaturesA.physics2d || wasmFeaturesA.physicsBackend === "lite")) {
-        failWorkerA(new WasmBuildError({
-          build: "physics",
-          reason: "missing-feature",
-          specifier: BUILD_META.physics.specifier,
-          npmScript: BUILD_META.physics.npmScript,
-        }));
-        return;
-      }
-      if (build === "physics-lite" && (!wasmFeaturesA.physics2d || wasmFeaturesA.physicsBackend !== "lite")) {
-        failWorkerA(new WasmBuildError({
-          build: "physics-lite",
-          reason: "missing-feature",
-          specifier: BUILD_META["physics-lite"].specifier,
-          npmScript: BUILD_META["physics-lite"].npmScript,
-        }));
-        return;
-      }
-      ecsReady = true;
-      tryAttachCanvas();
-    } else if (msg.type === "compact-done") {
-      if (typeof msg.entityMapCapacity === "number") entityMapCapacityA = msg.entityMapCapacity;
-      if (typeof msg.wasmHeapBytes === "number") wasmHeapBytesA = msg.wasmHeapBytes;
-      if (msg.sharedStateSab instanceof SharedArrayBuffer && typeof msg.sharedStateCapacity === "number") {
-        sharedReader.attach(msg.sharedStateSab, msg.sharedStateCapacity);
-      }
-    } else if (msg.type === "reset-done") {
-      if (typeof msg.entityMapCapacity === "number") entityMapCapacityA = msg.entityMapCapacity;
-      if (typeof msg.wasmHeapBytes === "number") wasmHeapBytesA = msg.wasmHeapBytes;
-      if (msg.sharedStateSab instanceof SharedArrayBuffer && typeof msg.sharedStateCapacity === "number") {
-        sharedReader.attach(msg.sharedStateSab, msg.sharedStateCapacity);
-      }
-      sharedDebugLines = null;
-      physicsFramesA.length = 0;
-      pendingA.settleLifecycle<void>(msg.requestId as number, undefined);
-    } else if (msg.type === "snapshot-create-result") {
-      const result = msg.ok && msg.data instanceof ArrayBuffer
-        ? { wasmBytes: new Uint8Array(msg.data), entityIds: (msg.entityIds as number[] | undefined) ?? [] }
-        : null;
-      pendingA.settleLifecycle(msg.requestId as number, result);
-    } else if (msg.type === "snapshot-restore-result") {
-      if (typeof msg.entityMapCapacity === "number") entityMapCapacityA = msg.entityMapCapacity;
-      if (typeof msg.wasmHeapBytes === "number") wasmHeapBytesA = msg.wasmHeapBytes;
-      if (msg.sharedStateSab instanceof SharedArrayBuffer && typeof msg.sharedStateCapacity === "number") {
-        sharedReader.attach(msg.sharedStateSab, msg.sharedStateCapacity);
-      }
-      pendingA.settleLifecycle(msg.requestId as number, {
-        ok: Boolean(msg.ok),
-        entityIds: (msg.entityIds as number[] | undefined) ?? [],
-      });
-    } else if (msg.type === "error") {
-      console.error("ECS Worker error:", msg.error);
-      if (msg.stage === "wasm-load") {
-        failWorkerA(wasmBuildErrorFromMsg(msg, build));
-      } else {
-        failWorkerA(new WorkerStartError(`ECS Worker failed: ${msg.error}`, { canvasTransferred }));
-      }
-    } else if (msg.type === "physics-query-result") {
-      settleQueryBatchResults(
-        pendingA,
-        msg.results as readonly BatchedPhysicsQueryResult[] | undefined,
-        queryBatcherA.takeBatch(),
-      );
-    } else if (msg.type === "state-hash-result") {
-      pendingA.settleStateHash(
-        msg.requestId as number,
-        msg.hash === null || msg.hash === undefined ? null : BigInt(msg.hash),
-      );
-    }
+    const message = "Render Worker message deserialization failed";
+    failWorkerA(new WorkerStartError(message, { canvasTransferred }));
+    if (settledA) emitFaultA(2, "message-error", message);
   };
 
   const makeTiledFacade = (
@@ -1321,10 +1543,33 @@ export function createFullIsolationBridge(
           try { cb(msg.message); } catch {}
         }
         break;
-      case "device-lost":
-        settleAllRpcs(new Error(`GPU device lost: ${String(msg.reason ?? "unknown")}`));
-        options.onDeviceLost?.(String(msg.reason ?? "unknown"));
+      case "device-lost": {
+        const reason = String(msg.reason ?? "unknown");
+        settleAllRpcs(new Error(`GPU device lost: ${reason}`));
+        if (options.onInternalDeviceLost) options.onInternalDeviceLost(reason);
+        else options.onDeviceLost?.(reason);
         break;
+      }
+      case "device-recovered": {
+        if (pendingDeviceRecoveryTimer !== undefined) {
+          clearTimeout(pendingDeviceRecoveryTimer);
+          pendingDeviceRecoveryTimer = undefined;
+        }
+        const res = pendingDeviceRecoveryResolve;
+        pendingDeviceRecoveryResolve = null;
+        pendingDeviceRecoveryReject = null;
+        if (res) {
+          res({
+            ok: Boolean(msg.ok),
+            attempt: typeof msg.attempt === "number" ? msg.attempt : 1,
+            mode: "A",
+            texturesRestored: typeof msg.texturesRestored === "number" ? msg.texturesRestored : 0,
+            textureRemap: Array.isArray(msg.textureRemap) ? msg.textureRemap : [],
+            ...(typeof msg.error === "string" ? { error: msg.error } : {}),
+          });
+        }
+        break;
+      }
       case "error":
         console.error("Render Worker error:", msg.error);
         failWorkerA(new WorkerStartError(`Render Worker failed: ${msg.error}`, { canvasTransferred }));
@@ -1401,6 +1646,7 @@ export function createFullIsolationBridge(
 
   const bridge: EngineBridge = {
     mode: ExecutionMode.FullIsolation,
+    transport: "sab",
     hasRemoteRenderer: true,
     commandBuffer,
     get wasmFeatures() {
@@ -1499,6 +1745,16 @@ export function createFullIsolationBridge(
       sharedDebugLines = null;
       gpuErrorListeners.clear();
       settleAllRpcs(new DOMException("Engine destroyed", "AbortError"));
+      if (pendingDeviceRecoveryTimer !== undefined) {
+        clearTimeout(pendingDeviceRecoveryTimer);
+        pendingDeviceRecoveryTimer = undefined;
+      }
+      if (pendingDeviceRecoveryReject) {
+        const rej = pendingDeviceRecoveryReject;
+        pendingDeviceRecoveryResolve = null;
+        pendingDeviceRecoveryReject = null;
+        rej(new DOMException("Engine destroyed", "AbortError"));
+      }
       queryBatcherA.clear();
       physicsFramesA.length = 0;
       pendingA.destroy();
@@ -1549,6 +1805,90 @@ export function createFullIsolationBridge(
     },
     get droppedCommandBytes() {
       return droppedCommandBytesA;
+    },
+    forceFault(workerId: 1 | 2, kind: WorkerErrorKind, message = `Forced worker ${workerId} ${kind}`) {
+      if (destroyedA) return;
+      if (workerId === 1) {
+        try { ecsWorker.terminate(); } catch {}
+      } else {
+        try { renderWorker.terminate(); } catch {}
+      }
+      emitFaultA(workerId, kind, message);
+    },
+    restartEcsWorker(): Promise<void> {
+      if (destroyedA) return Promise.reject(new DOMException("Engine destroyed", "AbortError"));
+      queryBatcherA.clear();
+      pendingA.fail("ECS Worker restarted");
+      try { ecsWorker.terminate(); } catch {}
+      // Reuse the existing SAB so supervisor and renderWorker keep reading valid W1/W2 heartbeats.
+      const header = new Int32Array(sab, 0, 8);
+      Atomics.store(header, 0, 0);
+      Atomics.store(header, 1, 0);
+      producer = new RingBufferProducer(sab);
+      commandBuffer.rebindInner(producer);
+      const nextChannel = new MessageChannel();
+      const nextEcs = new Worker(new URL("./engine-worker.ts", import.meta.url), { type: "module" });
+      ecsWorker = nextEcs;
+      queryBatcherA = createQueryBatcher(nextEcs, pendingA);
+      physicsFramesA.length = 0;
+      sharedDebugLines = null;
+      ecsReady = false;
+      bindEcsHandlers(nextEcs);
+      renderWorker.postMessage({ type: "rebind-ecs-port", ecsPort: nextChannel.port2 }, [nextChannel.port2]);
+      return new Promise<void>((resolve, reject) => {
+        restartEcsResolve = resolve;
+        restartEcsReject = reject;
+        nextEcs.postMessage(
+          {
+            type: "init",
+            commandBuffer: sab,
+            build,
+            physicsConfig: options.physicsConfig,
+            renderPort: nextChannel.port1,
+            sharedStateSab: initialSharedSab,
+            sharedStateCapacity: initialSharedCap,
+            ...(options.maxEntities !== undefined ? { maxEntities: options.maxEntities } : {}),
+            ...(options.scatterThreshold !== undefined ? { scatterThreshold: options.scatterThreshold } : {}),
+            ...(options.loopConfig !== undefined ? { loopConfig: options.loopConfig } : {}),
+          },
+          [nextChannel.port1],
+        );
+      });
+    },
+    recoverDevice(attempt = 1): Promise<DeviceRecoveredEvent> {
+      if (destroyedA) return Promise.reject(new DOMException("Engine destroyed", "AbortError"));
+      if (pendingDeviceRecoveryReject) {
+        pendingDeviceRecoveryReject(new Error("Superseded by newer device recovery attempt"));
+        pendingDeviceRecoveryResolve = null;
+        pendingDeviceRecoveryReject = null;
+      }
+      if (pendingDeviceRecoveryTimer !== undefined) {
+        clearTimeout(pendingDeviceRecoveryTimer);
+        pendingDeviceRecoveryTimer = undefined;
+      }
+      return new Promise<DeviceRecoveredEvent>((resolve, reject) => {
+        pendingDeviceRecoveryResolve = resolve;
+        pendingDeviceRecoveryReject = reject;
+        pendingDeviceRecoveryTimer = setTimeout(() => {
+          if (pendingDeviceRecoveryResolve === resolve) {
+            pendingDeviceRecoveryResolve = null;
+            pendingDeviceRecoveryReject = null;
+            pendingDeviceRecoveryTimer = undefined;
+            resolve({
+              ok: false,
+              attempt,
+              mode: "A",
+              texturesRestored: 0,
+              textureRemap: [],
+              error: `RenderWorker device recovery timed out (${rpcTimeoutMs}ms)`,
+            });
+          }
+        }, rpcTimeoutMs);
+        if (typeof (pendingDeviceRecoveryTimer as { unref?: () => void }).unref === "function") {
+          (pendingDeviceRecoveryTimer as { unref: () => void }).unref();
+        }
+        renderWorker.postMessage({ type: "recover-device", attempt });
+      });
     },
     compactWasm(opts: { entityMap: boolean; renderState: boolean; aggressive?: boolean }) {
       if (destroyedA) return;
@@ -1990,10 +2330,16 @@ export async function createDirectBridge(
   const build: WasmBuild = options.build ?? "core";
   const buffer = createRingBuffer(options.commandBufferSize ?? RING_DEFAULT_CAPACITY);
   const producer = new RingBufferProducer(buffer as SharedArrayBuffer);
-  const commandBuffer = new BackpressuredProducer(producer, {
-    mode: options.backpressure,
-    onOverflow: options.onOverflow,
-  });
+  let commandBuffer: BackpressuredProducer;
+  if (options.existingCommandBuffer) {
+    options.existingCommandBuffer.rebindInner(producer);
+    commandBuffer = options.existingCommandBuffer;
+  } else {
+    commandBuffer = new BackpressuredProducer(producer, {
+      mode: options.backpressure,
+      onOverflow: options.onOverflow,
+    });
+  }
 
   const { glue } = await loadWasm(build);
   const wasmFeatures = featuresOf(glue);
@@ -2174,6 +2520,7 @@ export async function createDirectBridge(
 
   return {
     mode: ExecutionMode.SingleThread,
+    transport: "direct",
     commandBuffer,
     wasmFeatures,
     get interpolationAlpha() {

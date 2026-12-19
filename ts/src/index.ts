@@ -30,7 +30,25 @@ export type {
   EntityIdReusePolicy,
   SnapshotTextureRecord,
   HyperionSnapshot,
+  WorkerTransport,
+  ActiveTransport,
 } from './types';
+export {
+  diagnoseCrossOriginIsolation,
+} from './capabilities';
+export type { CrossOriginDiagnostics } from './capabilities';
+export {
+  GpuStateJournal,
+  reconstructWorldFromShadow,
+  cloneCanvasForFallback,
+  classifyWorkerError,
+} from './resilience';
+export type {
+  WorkerErrorKind,
+  WorkerErrorEvent,
+  WorkerRecoveredEvent,
+  DeviceRecoveredEvent,
+} from './resilience';
 export {
   WebGpuUnavailableError,
   tonemapModeToIndex,

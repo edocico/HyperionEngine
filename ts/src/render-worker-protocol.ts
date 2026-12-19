@@ -228,6 +228,8 @@ export type RenderWorkerInMessage =
   | { readonly type: 'set-render-mode'; readonly mode: RenderMode }
   | { readonly type: 'request-render' }
   | { readonly type: 'gpu-pick'; readonly requestId: number; readonly request: GpuPickRequest }
+  | { readonly type: 'rebind-ecs-port'; readonly ecsPort: MessagePort }
+  | { readonly type: 'recover-device'; readonly attempt?: number }
   | { readonly type: 'shutdown' };
 
 /** Outbound event channel messages (Render Worker -> Main Thread). */
@@ -359,6 +361,14 @@ export type RenderWorkerOutMessage =
     }
   | { readonly type: 'gpu-uncaptured-error'; readonly message: string }
   | { readonly type: 'device-lost'; readonly reason: string }
+  | {
+      readonly type: 'device-recovered';
+      readonly ok: boolean;
+      readonly attempt: number;
+      readonly texturesRestored: number;
+      readonly textureRemap: readonly (readonly [number, number])[];
+      readonly error?: string;
+    }
   | { readonly type: 'gpu-pick-result'; readonly requestId: number; readonly ok: true; readonly ids: number[] }
   | { readonly type: 'gpu-pick-result'; readonly requestId: number; readonly ok: false; readonly error: string }
   | { readonly type: 'error'; readonly error: string };

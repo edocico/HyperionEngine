@@ -11,6 +11,11 @@ export interface HyperionEventMap {
     readonly removed: readonly number[];
     readonly selected: readonly number[];
   };
+  'worker:error': import('./resilience').WorkerErrorEvent;
+  'worker:recovered': import('./resilience').WorkerRecoveredEvent;
+  'mode:changed': { readonly from: string; readonly to: string; readonly reason: string };
+  'device:lost': { readonly reason: string };
+  'device:recovered': import('./resilience').DeviceRecoveredEvent;
   [event: string]: unknown;
 }
 

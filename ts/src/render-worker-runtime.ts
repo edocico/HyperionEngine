@@ -24,11 +24,13 @@ import { HEARTBEAT_W2_OFFSET } from './ring-buffer';
 import { snapshotTextureState, takeFetchedErrorBytes } from './texture-manager';
 import type {
   CanvasAlphaMode,
+  LoadTextureOptions,
   PostProcessingOptions,
   RenderMode,
   RenderTargetHandle,
   TextureHandle,
   TextureInfo,
+  TextureRegion,
 } from './types';
 import { collectRecyclableWorkerBuffers, type WorkerRenderState } from './worker-render-state';
 
@@ -122,6 +124,28 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
   const pendingPrimitiveTypes = new Map<number, string>();
   const pendingPostProcesses = new Map<string, { wgslSource: string; uniforms?: readonly number[] }>();
   const pendingMeshes = new Map<number, { vertices: ArrayBuffer; indices: ArrayBuffer; indexFormat: 'uint16' | 'uint32' }>();
+  const liveUrlTextures = new Map<number, { url: string; tierOrOpts?: number | LoadTextureOptions }>();
+  const liveDynamicTextures = new Map<number, {
+    width: number;
+    height: number;
+    opts?: LoadTextureOptions;
+    lastData?: Uint8Array;
+    lastRegion?: TextureRegion;
+  }>();
+  const liveParticles = new Map<number, {
+    config: typeof DEFAULT_PARTICLE_CONFIG & Record<string, any>;
+    entityId?: number;
+    paused: boolean;
+    stopped: boolean;
+  }>();
+  const liveSelection = new Map<number, number>();
+  const liveShaderRecompiles = new Map<string, string>();
+  let savedPowerPreference: GPUPowerPreference | undefined;
+  let savedScatterThreshold: number | undefined;
+  let savedMaxEntities: number | undefined;
+  let savedAlphaMode: CanvasAlphaMode | undefined;
+  let savedClearColor: readonly [number, number, number, number] | undefined;
+  let savedMsaa: (1 | 4) | undefined;
 
   interface WorkerPassEntry {
     readonly name: string;
@@ -375,6 +399,13 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
   }
 
   function applySelectionOp(op: 'select' | 'deselect' | 'clear', entityId?: number, styleIndex?: number): void {
+    if (op === 'select' && entityId !== undefined) {
+      liveSelection.set(entityId, styleIndex ?? 1);
+    } else if (op === 'deselect' && entityId !== undefined) {
+      liveSelection.delete(entityId);
+    } else if (op === 'clear') {
+      liveSelection.clear();
+    }
     if (!renderer?.selectionManager) {
       pendingSelectionOps.push({ op, entityId, ...(styleIndex !== undefined ? { styleIndex } : {}) });
       return;
@@ -454,6 +485,10 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
         handle = await tm.loadTexture(msg.url, msg.tierOrOpts);
       }
       const info = tm.getTextureInfo(handle);
+      liveUrlTextures.set(Number(handle) >>> 0, {
+        url: msg.url,
+        ...(msg.tierOrOpts !== undefined ? { tierOrOpts: msg.tierOrOpts } : {}),
+      });
       deps.post({
         type: 'texture-result',
         requestId: msg.requestId,
@@ -618,10 +653,185 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
     }
   }
 
+  function bindEcsPort(port: MessagePort): void {
+    if (activeEcsPort && activeEcsPort !== port) {
+      try { activeEcsPort.onmessage = null; } catch {}
+    }
+    activeEcsPort = port;
+    port.onmessage = (e: MessageEvent) => {
+      if (shutDown) return;
+      if (e.data && 'renderState' in e.data && e.data.renderState) {
+        const rs = e.data.renderState as WorkerRenderState;
+        if (typeof rs.tickSeq === 'number') {
+          latestTickSeq = rs.tickSeq;
+        }
+        shadow.applyWorkerState(rs, rs.tickCount ?? 0);
+        const recyclable = collectRecyclableWorkerBuffers(rs);
+        if (recyclable.length > 0 && typeof port.postMessage === 'function') {
+          port.postMessage({ type: 'recycle', buffers: recyclable }, recyclable);
+        }
+        if (renderMode === 'on-demand' && loopStarted) {
+          scheduleNextFrame();
+        }
+      } else if (e.data && e.data.type === 'compact-shadow') {
+        shadow.compact(e.data.liveCount, e.data.aggressive === true);
+      }
+    };
+  }
+
+  async function applyMirroredStateToRenderer(
+    target: Renderer,
+    opts: { replayTextures: boolean },
+  ): Promise<{ texturesRestored: number; textureRemap: Array<[number, number]> }> {
+    target.setEntityRenderState?.(entityRenderState);
+    if (pendingClearColor) {
+      target.setClearColor?.(pendingClearColor[0], pendingClearColor[1], pendingClearColor[2], pendingClearColor[3]);
+    }
+    if (pendingViewports !== undefined) {
+      if (pendingViewports && pendingViewports.length > 0) target.setViewports?.(pendingViewports);
+      else target.clearViewports?.();
+    }
+    if (pendingMsaa !== null) {
+      target.setMsaa?.(pendingMsaa);
+    }
+
+    if (target.device && typeof target.device.addEventListener === 'function') {
+      uncapturedHandler = (event: Event) => {
+        const gpuErr = (event as GPUUncapturedErrorEvent).error;
+        deps.post({
+          type: 'gpu-uncaptured-error',
+          message: gpuErr?.message ?? event.type,
+        });
+      };
+      target.device.addEventListener('uncapturederror', uncapturedHandler);
+    }
+
+    const textureRemap: Array<[number, number]> = [];
+    let texturesRestored = 0;
+    if (opts.replayTextures && target.textureManager) {
+      const tm = target.textureManager;
+      for (const [oldHandle, rec] of liveUrlTextures) {
+        try {
+          const nextHandle = await tm.loadTexture(rec.url, rec.tierOrOpts);
+          const nextNum = Number(nextHandle) >>> 0;
+          texturesRestored++;
+          if (nextNum !== oldHandle) textureRemap.push([oldHandle, nextNum]);
+        } catch {
+          // Best-effort restore so remaining GPU state recovers cleanly.
+        }
+      }
+      for (const [oldHandle, rec] of liveDynamicTextures) {
+        try {
+          const nextHandle = tm.createDynamicTexture(rec.width, rec.height, rec.opts);
+          const nextNum = Number(nextHandle) >>> 0;
+          if (rec.lastData) {
+            try { tm.updateTexture(nextHandle, rec.lastData.slice(), rec.lastRegion); } catch {}
+          }
+          texturesRestored++;
+          if (nextNum !== oldHandle) textureRemap.push([oldHandle, nextNum]);
+        } catch {
+          // Best-effort restore.
+        }
+      }
+      if (textureRemap.length > 0) {
+        const remapMap = new Map(textureRemap);
+        const nextUrl = new Map(Array.from(liveUrlTextures.entries(), ([k, v]) => [remapMap.get(k) ?? k, v]));
+        liveUrlTextures.clear();
+        for (const [k, v] of nextUrl) liveUrlTextures.set(k, v);
+        const nextDyn = new Map(Array.from(liveDynamicTextures.entries(), ([k, v]) => [remapMap.get(k) ?? k, v]));
+        liveDynamicTextures.clear();
+        for (const [k, v] of nextDyn) liveDynamicTextures.set(k, v);
+      }
+      emitTextureState();
+    }
+
+    if (pendingQuality) {
+      target.setLightingQuality(pendingQuality);
+    }
+    if (pendingPostProcessing) {
+      target.setPostProcessing(pendingPostProcessing);
+    }
+    if (pendingBloom) {
+      if (pendingBloom.enabled) target.enableBloom?.(pendingBloom.config);
+      else target.disableBloom?.();
+    }
+    if (pendingOutlines) {
+      if (pendingOutlines.enabled && pendingOutlines.options) target.enableOutlines?.(pendingOutlines.options);
+      else target.disableOutlines?.();
+    }
+    if (target.selectionManager) {
+      if (pendingSelectionOps.length > 0) {
+        for (const item of pendingSelectionOps.splice(0)) {
+          applySelectionOp(item.op, item.entityId, item.styleIndex);
+        }
+      } else if (opts.replayTextures && liveSelection.size > 0) {
+        for (const [eid, style] of liveSelection) {
+          target.selectionManager.select(eid, style);
+        }
+      }
+    }
+    if (target.particleSystem) {
+      if (opts.replayTextures) {
+        remoteToLocalParticles.clear();
+        for (const [remoteHandle, item] of liveParticles) {
+          const localHandle = target.particleSystem.createEmitter(item.config, item.entityId);
+          remoteToLocalParticles.set(remoteHandle, localHandle);
+          if (item.paused) target.particleSystem.pauseEmitter?.(localHandle);
+          if (item.stopped) target.particleSystem.stopEmitter?.(localHandle);
+        }
+        pendingParticles.clear();
+      } else if (pendingParticles.size > 0) {
+        for (const [remoteHandle, item] of pendingParticles) {
+          const localHandle = target.particleSystem.createEmitter(item.config, item.entityId);
+          remoteToLocalParticles.set(remoteHandle, localHandle);
+        }
+        pendingParticles.clear();
+      }
+    }
+    if (opts.replayTextures && gpuProfilingActive) {
+      gpuProfilingActive = Boolean(target.enableGpuProfiling?.());
+      lastReportedSampleCount = -1;
+    } else if (pendingGpuProfiling !== null) {
+      gpuProfilingActive = pendingGpuProfiling
+        ? Boolean(target.enableGpuProfiling?.())
+        : (target.disableGpuProfiling?.(), false);
+      pendingGpuProfiling = null;
+    }
+
+    const texRemapMap = new Map(textureRemap);
+    for (const [id, desc] of pendingMaterials) {
+      const remappedTex = desc.texture !== undefined
+        ? ((texRemapMap.get(Number(desc.texture) >>> 0) ?? desc.texture) as TextureHandle)
+        : undefined;
+      target.registerMaterial?.(id, {
+        ...(desc.uniforms ? { uniforms: desc.uniforms } : {}),
+        ...(remappedTex !== undefined ? { texture: remappedTex } : {}),
+        ...(desc.wgslFragment !== undefined ? { wgslFragment: desc.wgslFragment } : {}),
+      });
+    }
+    for (const [typeId, wgslSource] of pendingPrimitiveTypes) {
+      target.registerPrimitiveType?.(typeId, wgslSource);
+    }
+    for (const [handle, mesh] of pendingMeshes) {
+      target.createMesh?.({
+        vertices: new Float32Array(mesh.vertices),
+        indices: mesh.indexFormat === 'uint32' ? new Uint32Array(mesh.indices) : new Uint16Array(mesh.indices),
+      }, handle);
+    }
+    for (const [name, fx] of pendingPostProcesses) {
+      target.addPostProcessPass?.(name, fx.wgslSource, fx.uniforms);
+    }
+    for (const [passName, code] of liveShaderRecompiles) {
+      target.recompileShader?.(passName, code);
+    }
+    return { texturesRestored, textureRemap };
+  }
+
   const handleLifecycleMessage = async (msg: RenderWorkerInMessage): Promise<void> => {
     switch (msg.type) {
       case 'prepare': {
         if (shutDown) break;
+        savedPowerPreference = msg.powerPreference;
         try {
           const acquired = await deps.acquireDevice(msg.powerPreference);
           if (shutDown) {
@@ -648,6 +858,11 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
         }
         try {
           offscreenCanvas = msg.canvas;
+          savedScatterThreshold = msg.scatterThreshold;
+          savedMaxEntities = msg.maxEntities;
+          savedAlphaMode = msg.alphaMode;
+          savedClearColor = msg.clearColor;
+          savedMsaa = msg.msaa;
           const width = clampExtent(pendingResize?.width ?? msg.width);
           const height = clampExtent(pendingResize?.height ?? msg.height);
           offscreenCanvas.width = width;
@@ -701,78 +916,7 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
             break;
           }
           renderer = createdRenderer;
-          renderer.setEntityRenderState?.(entityRenderState);
-          if (pendingClearColor) {
-            renderer.setClearColor?.(pendingClearColor[0], pendingClearColor[1], pendingClearColor[2], pendingClearColor[3]);
-          }
-          if (pendingViewports !== undefined) {
-            if (pendingViewports && pendingViewports.length > 0) renderer.setViewports?.(pendingViewports);
-            else renderer.clearViewports?.();
-          }
-
-          if (renderer.device && typeof renderer.device.addEventListener === 'function') {
-            uncapturedHandler = (event: Event) => {
-              const gpuErr = (event as GPUUncapturedErrorEvent).error;
-              deps.post({
-                type: 'gpu-uncaptured-error',
-                message: gpuErr?.message ?? event.type,
-              });
-            };
-            renderer.device.addEventListener('uncapturederror', uncapturedHandler);
-          }
-
-          if (pendingQuality) {
-            renderer.setLightingQuality(pendingQuality);
-          }
-          if (pendingPostProcessing) {
-            renderer.setPostProcessing(pendingPostProcessing);
-          }
-          if (pendingBloom) {
-            if (pendingBloom.enabled) renderer.enableBloom?.(pendingBloom.config);
-            else renderer.disableBloom?.();
-          }
-          if (pendingOutlines) {
-            if (pendingOutlines.enabled && pendingOutlines.options) renderer.enableOutlines?.(pendingOutlines.options);
-            else renderer.disableOutlines?.();
-          }
-          if (pendingSelectionOps.length > 0 && renderer.selectionManager) {
-            for (const item of pendingSelectionOps.splice(0)) {
-              applySelectionOp(item.op, item.entityId, item.styleIndex);
-            }
-          }
-          if (pendingParticles.size > 0 && renderer.particleSystem) {
-            for (const [remoteHandle, item] of pendingParticles) {
-              const localHandle = renderer.particleSystem.createEmitter(item.config, item.entityId);
-              remoteToLocalParticles.set(remoteHandle, localHandle);
-            }
-            pendingParticles.clear();
-          }
-          if (pendingGpuProfiling !== null) {
-            gpuProfilingActive = pendingGpuProfiling
-              ? Boolean(renderer.enableGpuProfiling?.())
-              : (renderer.disableGpuProfiling?.(), false);
-            pendingGpuProfiling = null;
-          }
-          for (const [id, desc] of pendingMaterials) {
-            renderer.registerMaterial?.(id, {
-              ...(desc.uniforms ? { uniforms: desc.uniforms } : {}),
-              ...(desc.texture !== undefined ? { texture: desc.texture } : {}),
-              ...(desc.wgslFragment !== undefined ? { wgslFragment: desc.wgslFragment } : {}),
-            });
-          }
-          for (const [typeId, wgslSource] of pendingPrimitiveTypes) {
-            renderer.registerPrimitiveType?.(typeId, wgslSource);
-          }
-          for (const [handle, mesh] of pendingMeshes) {
-            renderer.createMesh?.({
-              vertices: new Float32Array(mesh.vertices),
-              indices: mesh.indexFormat === 'uint32' ? new Uint32Array(mesh.indices) : new Uint16Array(mesh.indices),
-            }, handle);
-          }
-          pendingMeshes.clear();
-          for (const [name, fx] of pendingPostProcesses) {
-            renderer.addPostProcessPass?.(name, fx.wgslSource, fx.uniforms);
-          }
+          await applyMirroredStateToRenderer(renderer, { replayTextures: false });
           for (const entry of workerPasses.values()) {
             void mountWorkerPass(entry);
           }
@@ -781,26 +925,7 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
           const finalHeight = pendingResize?.height ?? height;
           updateOrtho(fallbackCamera, finalWidth, finalHeight);
 
-          activeEcsPort = msg.ecsPort;
-          msg.ecsPort.onmessage = (e: MessageEvent) => {
-            if (shutDown) return;
-            if (e.data && 'renderState' in e.data && e.data.renderState) {
-              const rs = e.data.renderState as WorkerRenderState;
-              if (typeof rs.tickSeq === 'number') {
-                latestTickSeq = rs.tickSeq;
-              }
-              shadow.applyWorkerState(rs, rs.tickCount ?? 0);
-              const recyclable = collectRecyclableWorkerBuffers(rs);
-              if (recyclable.length > 0 && typeof msg.ecsPort.postMessage === 'function') {
-                msg.ecsPort.postMessage({ type: 'recycle', buffers: recyclable }, recyclable);
-              }
-              if (renderMode === 'on-demand' && loopStarted) {
-                scheduleNextFrame();
-              }
-            } else if (e.data && e.data.type === 'compact-shadow') {
-              shadow.compact(e.data.liveCount, e.data.aggressive === true);
-            }
-          };
+          bindEcsPort(msg.ecsPort);
 
           if (!loopStarted) {
             loopStarted = true;
@@ -909,6 +1034,9 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
         case 'load-texture':
           return handleLoadTexture(msg);
         case 'unload-texture': {
+          const k = Number(msg.handle) >>> 0;
+          liveUrlTextures.delete(k);
+          liveDynamicTextures.delete(k);
           if (msg.clientSeq !== undefined && msg.clientSeq > lastClientSeq) {
             lastClientSeq = msg.clientSeq;
           }
@@ -920,6 +1048,11 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
         case 'load-tiled-texture':
           return handleLoadTiledTexture(msg);
         case 'unload-tiled-texture': {
+          for (const h of msg.handles) {
+            const k = Number(h) >>> 0;
+            liveUrlTextures.delete(k);
+            liveDynamicTextures.delete(k);
+          }
           if (msg.clientSeq !== undefined && msg.clientSeq > lastClientSeq) {
             lastClientSeq = msg.clientSeq;
           }
@@ -944,6 +1077,11 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
             }
             try {
               const handle = tm.createDynamicTexture(msg.width, msg.height, msg.opts);
+              liveDynamicTextures.set(Number(handle) >>> 0, {
+                width: msg.width,
+                height: msg.height,
+                ...(msg.opts ? { opts: { ...msg.opts } } : {}),
+              });
               deps.post({
                 type: 'texture-result',
                 requestId: msg.requestId,
@@ -970,6 +1108,11 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
               if (shutDown || deviceLost || !tm) return;
               const src = msg.data ? new Uint8Array(msg.data) : msg.bitmap;
               if (!src) return;
+              const dynRec = liveDynamicTextures.get(Number(msg.handle) >>> 0);
+              if (dynRec && msg.data) {
+                dynRec.lastData = new Uint8Array(msg.data).slice();
+                dynRec.lastRegion = msg.region ? { ...msg.region } : undefined;
+              }
               tm.updateTexture(msg.handle, src, msg.region);
               emitTextureState();
             } finally {
@@ -1069,6 +1212,12 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
           return Promise.resolve();
         }
         case 'particle-create': {
+          liveParticles.set(msg.remoteHandle, {
+            config: { ...msg.config },
+            ...(msg.entityId !== undefined ? { entityId: msg.entityId } : {}),
+            paused: false,
+            stopped: false,
+          });
           if (renderer?.particleSystem) {
             const localHandle = renderer.particleSystem.createEmitter(msg.config, msg.entityId);
             remoteToLocalParticles.set(msg.remoteHandle, localHandle);
@@ -1078,6 +1227,8 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
           return Promise.resolve();
         }
         case 'particle-update': {
+          const live = liveParticles.get(msg.remoteHandle);
+          if (live) live.config = { ...live.config, ...msg.config };
           const pending = pendingParticles.get(msg.remoteHandle);
           if (pending) pending.config = { ...pending.config, ...msg.config };
           const localHandle = remoteToLocalParticles.get(msg.remoteHandle);
@@ -1094,6 +1245,16 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
           return Promise.resolve();
         }
         case 'particle-control': {
+          const live = liveParticles.get(msg.remoteHandle);
+          if (live) {
+            if (msg.action === 'pause') live.paused = true;
+            else if (msg.action === 'resume') {
+              live.paused = false;
+              live.stopped = false;
+            } else if (msg.action === 'stop') {
+              live.stopped = true;
+            }
+          }
           const localHandle = remoteToLocalParticles.get(msg.remoteHandle);
           if (localHandle !== undefined && renderer?.particleSystem) {
             if (msg.action === 'pause') renderer.particleSystem.pauseEmitter?.(localHandle);
@@ -1103,6 +1264,7 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
           return Promise.resolve();
         }
         case 'particle-destroy': {
+          liveParticles.delete(msg.remoteHandle);
           pendingParticles.delete(msg.remoteHandle);
           const localHandle = remoteToLocalParticles.get(msg.remoteHandle);
           if (localHandle !== undefined) {
@@ -1112,6 +1274,9 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
           return Promise.resolve();
         }
         case 'particle-forget-entity': {
+          for (const item of liveParticles.values()) {
+            if (item.entityId === msg.entityId) item.entityId = undefined;
+          }
           for (const item of pendingParticles.values()) {
             if (item.entityId === msg.entityId) item.entityId = undefined;
           }
@@ -1141,6 +1306,7 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
           return Promise.resolve();
         }
         case 'recompile-shader': {
+          liveShaderRecompiles.set(msg.passName, msg.shaderCode);
           renderer?.recompileShader?.(msg.passName, msg.shaderCode);
           return Promise.resolve();
         }
@@ -1183,9 +1349,12 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
           return Promise.resolve();
         }
         case 'create-mesh': {
-          if (!renderer?.createMesh) {
-            pendingMeshes.set(msg.handle, { vertices: msg.vertices, indices: msg.indices, indexFormat: msg.indexFormat });
-          } else {
+          pendingMeshes.set(msg.handle, {
+            vertices: msg.vertices.slice(0),
+            indices: msg.indices.slice(0),
+            indexFormat: msg.indexFormat,
+          });
+          if (renderer?.createMesh) {
             renderer.createMesh({
               vertices: new Float32Array(msg.vertices),
               indices: msg.indexFormat === 'uint32' ? new Uint32Array(msg.indices) : new Uint16Array(msg.indices),
@@ -1194,9 +1363,12 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
           return Promise.resolve();
         }
         case 'update-mesh': {
-          if (!renderer?.updateMesh) {
-            pendingMeshes.set(msg.handle, { vertices: msg.vertices, indices: msg.indices, indexFormat: msg.indexFormat });
-          } else {
+          pendingMeshes.set(msg.handle, {
+            vertices: msg.vertices.slice(0),
+            indices: msg.indices.slice(0),
+            indexFormat: msg.indexFormat,
+          });
+          if (renderer?.updateMesh) {
             renderer.updateMesh(msg.handle, {
               vertices: new Float32Array(msg.vertices),
               indices: msg.indexFormat === 'uint32' ? new Uint32Array(msg.indices) : new Uint16Array(msg.indices),
@@ -1282,6 +1454,111 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
           }
           return Promise.resolve();
         }
+        case 'rebind-ecs-port': {
+          shadow.reset();
+          latestTickSeq = -1;
+          bindEcsPort(msg.ecsPort);
+          return Promise.resolve();
+        }
+        case 'recover-device': {
+          const attempt = msg.attempt ?? 1;
+          const next = queue.then(async () => {
+            if (shutDown || !offscreenCanvas) {
+              deps.post({
+                type: 'device-recovered',
+                ok: false,
+                attempt,
+                texturesRestored: 0,
+                textureRemap: [],
+                error: shutDown ? 'Renderer shut down' : 'No OffscreenCanvas attached',
+              });
+              return;
+            }
+            stopLoop();
+            if (uncapturedHandler) {
+              try { renderer?.device?.removeEventListener?.('uncapturederror', uncapturedHandler); } catch {}
+              uncapturedHandler = null;
+            }
+            if (preAcquired) {
+              try { preAcquired.device.destroy(); } catch {}
+              preAcquired = undefined;
+            }
+            if (renderer) {
+              const old = renderer;
+              renderer = null;
+              try { old.destroy(); } catch {}
+            }
+            let acquired: AcquiredWebGpuDevice | undefined;
+            try {
+              acquired = await deps.acquireDevice(savedPowerPreference);
+              if (shutDown) {
+                try { acquired.device.destroy(); } catch {}
+                return;
+              }
+              const onLost = (reason: string) => {
+                if (deviceLost || shutDown) return;
+                deviceLost = true;
+                stopLoop();
+                if (uncapturedHandler) {
+                  try { renderer?.device?.removeEventListener?.('uncapturederror', uncapturedHandler); } catch {}
+                  uncapturedHandler = null;
+                }
+                for (const [k, rejectProbe] of Array.from(inFlightProbes.entries())) {
+                  inFlightProbes.delete(k);
+                  rejectProbe(`Device lost: ${reason}`);
+                }
+                deps.post({ type: 'device-lost', reason });
+              };
+              const created = await deps.createRenderer(
+                offscreenCanvas,
+                onLost,
+                savedScatterThreshold,
+                acquired,
+                savedMaxEntities,
+                undefined,
+                savedAlphaMode,
+                pendingClearColor ?? savedClearColor,
+                pendingMsaa ?? savedMsaa,
+              );
+              if (shutDown) {
+                try { created.destroy(); } catch {}
+                return;
+              }
+              renderer = created;
+              deviceLost = false;
+              const { texturesRestored, textureRemap } = await applyMirroredStateToRenderer(renderer, { replayTextures: true });
+              for (const entry of workerPasses.values()) {
+                entry.pass = null;
+                void mountWorkerPass(entry);
+              }
+              if (loopStarted && !paused && renderMode === 'continuous') {
+                scheduleNextFrame();
+              } else if (shadow.hasReceivedFrame) {
+                drawFrame(0);
+              }
+              deps.post({
+                type: 'device-recovered',
+                ok: true,
+                attempt,
+                texturesRestored,
+                textureRemap,
+              });
+            } catch (err) {
+              try { acquired?.device.destroy(); } catch {}
+              deviceLost = true;
+              deps.post({
+                type: 'device-recovered',
+                ok: false,
+                attempt,
+                texturesRestored: 0,
+                textureRemap: [],
+                error: err instanceof Error ? err.message : String(err),
+              });
+            }
+          });
+          queue = next.catch(() => {});
+          return next;
+        }
         case 'gpu-pick':
           return handleGpuPick(msg);
         case 'request-render': {
@@ -1319,6 +1596,12 @@ export function createRenderWorkerRuntime(deps: RenderWorkerRuntimeDeps): {
           pendingPrimitiveTypes.clear();
           pendingPostProcesses.clear();
           pendingParticles.clear();
+          liveParticles.clear();
+          liveUrlTextures.clear();
+          liveDynamicTextures.clear();
+          liveSelection.clear();
+          liveShaderRecompiles.clear();
+          pendingMeshes.clear();
           remoteToLocalParticles.clear();
           pendingSelectionOps.length = 0;
           immediateState.clearAll();

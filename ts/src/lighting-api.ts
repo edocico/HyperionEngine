@@ -133,6 +133,11 @@ export class LightingAPI {
     this.canvasSize = canvasSize ?? null;
   }
 
+  /** @internal Rebind bridge reference during transparent worker recovery/degradation (C9.2). */
+  _rebindBridge(bridge: EngineBridge): void {
+    this.bridge = bridge;
+  }
+
   /**
    * The light groups of the latest frame (light layers, design 2026-09-26):
    * which receiver layers share a light buffer, which of those share an SDF,

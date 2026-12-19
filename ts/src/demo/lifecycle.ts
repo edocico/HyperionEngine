@@ -8,6 +8,7 @@ import type { DemoSection, TestReporter } from './types';
 import type { EntityHandle } from '../entity-handle';
 import { SCENE_CLEAR_LINEAR } from '../color';
 import { pixelCheck, near, fmt, frames, fitView } from './probe-checks';
+import { runC9Checks, teardownC9Checks } from './c9-checks';
 
 const entities: EntityHandle[] = [];
 
@@ -132,9 +133,13 @@ const section: DemoSection = {
     } catch (err) {
       reporter.check('Prefab lifecycle', false, `prefab lifecycle threw: ${err instanceof Error ? err.message : String(err)}`);
     }
+
+    // ── 7-9. C9: Non-SAB worker, Supervisor 2.0 & device.lost recovery ──
+    await runC9Checks(engine, reporter);
   },
 
   teardown(engine: Hyperion) {
+    teardownC9Checks();
     engine.cam.position(0, 0, 0);
     engine.cam.zoom(1);
     for (const e of entities) {
