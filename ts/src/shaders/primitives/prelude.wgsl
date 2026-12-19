@@ -757,11 +757,20 @@ fn srgbToLinear(c: vec3f) -> vec3f {
     );
 }
 
+// Per-entity extended storage accessors (stride 2 vec4f = 32 B/entity, C5.1/C5.3).
+fn entityExt0(entityIdx: u32) -> vec4f {
+    return entityExt[entityIdx * 2u];
+}
+
+fn entityExt1(entityIdx: u32) -> vec4f {
+    return entityExt[entityIdx * 2u + 1u];
+}
+
 // Per-entity alpha-mask multiply and opaque alpha-cutout discard (C4.1).
 // Invoked only from *_fs fragment wrappers, never *_shade or *_occluder.
 fn applyEntityCutoutAndMask(in: VertexOutput, color: vec4f) -> vec4f {
     var out = color;
-    let ext = entityExt[in.entityIdx];
+    let ext = entityExt0(in.entityIdx);
     let threshold = ext.x;
     let maskHandle = bitcast<u32>(ext.y);
     if (maskHandle != 0u) {

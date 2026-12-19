@@ -108,7 +108,37 @@ export type {
   CameraViewport,
   RenderTargetHandle,
   RenderTargetOptions,
+  MeshHandle,
+  MeshData,
+  VectorCap,
+  VectorJoin,
+  Gradient2Options,
+  RoundedRectOptions,
+  CircleArcOptions,
+  NineSliceOptions,
+  PolylineOptions,
+  CubicBezierOptions,
+  PolygonOptions,
+  SvgPathOptions,
 } from './types';
+
+// 2D Vector Geometry & Mesh2D helpers (C5.1)
+export {
+  linearSrgbToOklab,
+  oklabToLinearSrgb,
+  srgbToOklab,
+  packAlphaPair,
+  rasterizeGradientLut,
+} from './vector/gradient-lut';
+export { triangulatePolygon, buildPolygonMesh } from './vector/triangulate';
+export { buildPolylineMesh } from './vector/polyline';
+export {
+  flattenCubicBezier,
+  flattenQuadraticBezier,
+  parseSvgPath,
+  buildSvgPathMesh,
+} from './vector/svg-path';
+export { MeshManager, MESH2D_VERTEX_STRIDE_FLOATS, MESH2D_VERTEX_STRIDE_BYTES } from './render/mesh-manager';
 
 // Profiler
 export { ProfilerOverlay } from './profiler';

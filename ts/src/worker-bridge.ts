@@ -259,6 +259,9 @@ export interface EngineBridge {
   updateMaterialUniforms?(id: number, uniforms: Float32Array | readonly number[]): void;
   unregisterMaterial?(id: number): void;
   registerPrimitiveType?(typeId: number, wgslSource: string): void;
+  createMesh?(handle: number, data: import('./types').MeshData): void;
+  updateMesh?(handle: number, data: import('./types').MeshData): void;
+  destroyMesh?(handle: number): void;
   addPostProcessPass?(name: string, wgslSource: string, uniforms?: Float32Array | readonly number[]): void;
   updatePostProcessUniforms?(name: string, uniforms: Float32Array | readonly number[]): void;
   removePostProcessPass?(name: string): void;
@@ -1805,6 +1808,27 @@ export function createFullIsolationBridge(
     },
     registerPrimitiveType(typeId: number, wgslSource: string) {
       renderWorker.postMessage({ type: "register-primitive-type", typeId, wgslSource });
+    },
+    createMesh(handle: number, data: import('./types').MeshData) {
+      const vCopy = data.vertices.slice().buffer as ArrayBuffer;
+      const iCopy = data.indices.slice().buffer as ArrayBuffer;
+      const indexFormat: 'uint16' | 'uint32' = data.indices instanceof Uint32Array ? 'uint32' : 'uint16';
+      renderWorker.postMessage(
+        { type: "create-mesh", handle, vertices: vCopy, indices: iCopy, indexFormat },
+        [vCopy, iCopy],
+      );
+    },
+    updateMesh(handle: number, data: import('./types').MeshData) {
+      const vCopy = data.vertices.slice().buffer as ArrayBuffer;
+      const iCopy = data.indices.slice().buffer as ArrayBuffer;
+      const indexFormat: 'uint16' | 'uint32' = data.indices instanceof Uint32Array ? 'uint32' : 'uint16';
+      renderWorker.postMessage(
+        { type: "update-mesh", handle, vertices: vCopy, indices: iCopy, indexFormat },
+        [vCopy, iCopy],
+      );
+    },
+    destroyMesh(handle: number) {
+      renderWorker.postMessage({ type: "destroy-mesh", handle });
     },
     addPostProcessPass(name: string, wgslSource: string, uniforms?: Float32Array | readonly number[]) {
       renderWorker.postMessage({

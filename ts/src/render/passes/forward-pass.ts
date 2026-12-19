@@ -6,7 +6,10 @@ import { SCENE_HDR_FORMAT } from '../formats';
 import { SCENE_CLEAR_LINEAR } from '../../color';
 import { TextureTierBinding, primitiveGroup0LayoutEntries, textureTierLayoutEntries } from '../primitive-bindings';
 import { composeCustomPrimitiveShader } from '../material-registry';
-import { EntityRenderState, packEntityExtBuffer, type DrawRun } from '../entity-render-state';
+import { EntityRenderState, ENTITY_EXT_FLOATS_PER_SLOT, packEntityExtBuffer, type DrawRun } from '../entity-render-state';
+import { RenderPrimitiveType } from '../../protocol.generated';
+import { MESH2D_VERTEX_STRIDE_BYTES, type MeshManager } from '../mesh-manager';
+import { composeVectorModules } from '../vector-shaders';
 import type { StencilMode } from '../../types';
 
 /**
@@ -186,9 +189,11 @@ export class ForwardPass implements RenderPass {
   private materialSampler: GPUSampler | null = null;
   private entityExtBuffer: GPUBuffer | null = null;
   private entityExtCapacity = 0;
-  private extScratchF32 = new Float32Array(INITIAL_EXT_ENTITIES * 4);
+  private extScratchF32 = new Float32Array(INITIAL_EXT_ENTITIES * ENTITY_EXT_FLOATS_PER_SLOT);
   private extScratchU32 = new Uint32Array(this.extScratchF32.buffer);
   private extWasNonZero = false;
+  private meshManager: MeshManager | null = null;
+  private vectorSourcesRegistered = false;
   private specialIndicesBuffer: GPUBuffer | null = null;
   private specialIndicesCapacity = 0;
   private specialOrderScratch = new Uint32Array(INITIAL_EXT_ENTITIES);
@@ -241,10 +246,33 @@ export class ForwardPass implements RenderPass {
     }
   }
 
-  /** Set composed prelude + quad WGSL sources used to wrap plugin primitive types (C4.5). */
+  /** Attach the renderer-owned `MeshManager` for `Mesh2D` (type 11) draws (C5.1). */
+  setMeshManager(manager: MeshManager | null): void {
+    this.meshManager = manager;
+  }
+
+  /** Set composed prelude + quad WGSL sources used to wrap plugin primitive types (C4.5) and built-in vector shaders 7..11 (C5.1). */
   configureCustomSources(preludeSource: string, quadLibrarySource: string): void {
     this.customPreludeSource = preludeSource;
     this.customQuadSource = quadLibrarySource;
+    this.vectorSourcesRegistered = false;
+    if (this.device && this.pipelineLayout) {
+      this.compileBuiltinVectorShaders();
+    }
+  }
+
+  private compileBuiltinVectorShaders(): void {
+    if (!this.device || !this.customPreludeSource || this.vectorSourcesRegistered) return;
+    this.vectorSourcesRegistered = true;
+    const vectorModules = composeVectorModules(this.customPreludeSource);
+    for (const [typeStr, code] of Object.entries(vectorModules)) {
+      const typeId = Number(typeStr);
+      const mod = this.device.createShaderModule({ code, label: `vector-primitive-${typeId}` });
+      this.shaderModules.set(typeId, mod);
+      for (const key of this.specialPipelines.keys()) {
+        if (key.startsWith(`${typeId}:`)) this.specialPipelines.delete(key);
+      }
+    }
   }
 
   /** Return Group 3 layout and fallback texture/sampler so MaterialRegistry binds custom materials cleanly (C4.5). */
@@ -460,7 +488,7 @@ export class ForwardPass implements RenderPass {
     });
     this.entityExtCapacity = INITIAL_EXT_ENTITIES;
     this.entityExtBuffer = device.createBuffer({
-      size: this.entityExtCapacity * 16,
+      size: this.entityExtCapacity * ENTITY_EXT_FLOATS_PER_SLOT * 4,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
     this.defaultBindGroup3 = this.createDefaultGroup3(device);
@@ -535,6 +563,8 @@ export class ForwardPass implements RenderPass {
 
     this.bindGroup1 = this.tierBinding.current(device, resources);
 
+    this.vectorSourcesRegistered = false;
+    this.compileBuiltinVectorShaders();
     for (const [typeId, src] of this.customPrimitiveSources) {
       this.compileCustomPrimitive(typeId, src);
     }
@@ -560,10 +590,10 @@ export class ForwardPass implements RenderPass {
     this.entityExtBuffer?.destroy();
     this.entityExtCapacity = nextCap;
     this.entityExtBuffer = device.createBuffer({
-      size: nextCap * 16,
+      size: nextCap * ENTITY_EXT_FLOATS_PER_SLOT * 4,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
-    this.extScratchF32 = new Float32Array(nextCap * 4);
+    this.extScratchF32 = new Float32Array(nextCap * ENTITY_EXT_FLOATS_PER_SLOT);
     this.extScratchU32 = new Uint32Array(this.extScratchF32.buffer);
     this.defaultBindGroup3 = this.createDefaultGroup3(device);
   }
@@ -598,6 +628,7 @@ export class ForwardPass implements RenderPass {
     this.opaquePipelines.clear();
     this.specialPipelines.clear();
     for (const [type, module] of this.shaderModules) {
+      if (type >= 7) continue;
       this.opaquePipelines.set(type, device.createRenderPipeline({
         layout: pipelineLayout,
         vertex: { module, entryPoint: 'vs_main', buffers: [vertexBufferLayout] },
@@ -621,20 +652,24 @@ export class ForwardPass implements RenderPass {
 
   private getOrBuildSpecialPipeline(run: DrawRun, samples: 1 | 4 = this.sampleCount, frame?: FrameState): GPURenderPipeline | null {
     const customMatMod = run.materialId > 0 ? (frame?.resolveMaterialModule?.(run.materialId) ?? null) : null;
-    if (!customMatMod && samples === this.sampleCount && !run.isTransparent && run.blendMode === 0 && !run.stencilMode && run.writeColor && run.primType < 64) {
-      return this.opaquePipelines.get(run.primType) ?? null;
+    const isMesh2d = run.primType === RenderPrimitiveType.Mesh2D || run.meshHandle > 0;
+    const effectivePrim = isMesh2d ? RenderPrimitiveType.Mesh2D : run.primType;
+    if (!customMatMod && samples === this.sampleCount && !run.isTransparent && run.blendMode === 0 && !run.stencilMode && run.writeColor && effectivePrim < 7) {
+      return this.opaquePipelines.get(effectivePrim) ?? null;
     }
-    if (!customMatMod && samples === this.sampleCount && run.isTransparent && run.blendMode === 0 && !run.stencilMode && run.writeColor && run.primType < 64) {
+    if (!customMatMod && samples === this.sampleCount && run.isTransparent && run.blendMode === 0 && !run.stencilMode && run.writeColor && effectivePrim < 7) {
       return this.uberPipeline;
     }
     if (!this.device || !this.pipelineLayout) return null;
-    const module = customMatMod ?? (run.primType >= 64
-      ? (this.shaderModules.get(run.primType) ?? this.shaderModules.get(0) ?? this.uberModule)
-      : (this.shaderModules.get(run.primType) ?? this.uberModule));
+    const module = isMesh2d
+      ? (this.shaderModules.get(RenderPrimitiveType.Mesh2D) ?? null)
+      : (customMatMod ?? (effectivePrim >= 64
+        ? (this.shaderModules.get(effectivePrim) ?? this.shaderModules.get(0) ?? this.uberModule)
+        : (this.shaderModules.get(effectivePrim) ?? this.uberModule)));
     if (!module) return null;
 
-    const moduleKey = run.primType >= 64 && !this.shaderModules.has(run.primType) ? 0 : run.primType;
-    const matSuffix = customMatMod ? `:m${run.materialId}` : '';
+    const moduleKey = effectivePrim >= 64 && !this.shaderModules.has(effectivePrim) ? 0 : effectivePrim;
+    const matSuffix = !isMesh2d && customMatMod ? `:m${run.materialId}` : '';
     const key = `${moduleKey}:${run.isTransparent ? 1 : 0}:${run.blendMode}:${run.stencilMode ?? 'none'}:${run.writeColor ? 1 : 0}:${samples}${matSuffix}`;
     const existing = this.specialPipelines.get(key);
     if (existing) return existing;
@@ -645,12 +680,22 @@ export class ForwardPass implements RenderPass {
       ...(run.writeColor ? {} : { writeMask: 0 }),
     };
     const stencilState = run.stencilMode ? stencilFaceState(run.stencilMode) : undefined;
+    const vertexBuffers: GPUVertexBufferLayout[] = isMesh2d
+      ? [{
+          arrayStride: MESH2D_VERTEX_STRIDE_BYTES,
+          attributes: [
+            { shaderLocation: 0, offset: 0, format: 'float32x2' as GPUVertexFormat },
+            { shaderLocation: 1, offset: 8, format: 'float32x2' as GPUVertexFormat },
+            { shaderLocation: 2, offset: 16, format: 'float32x4' as GPUVertexFormat },
+          ],
+        }]
+      : [{ arrayStride: 12, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' as GPUVertexFormat }] }];
     const pipeline = this.device.createRenderPipeline({
       layout: this.pipelineLayout,
       vertex: {
         module,
         entryPoint: 'vs_main',
-        buffers: [{ arrayStride: 12, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' as GPUVertexFormat }] }],
+        buffers: vertexBuffers,
       },
       fragment: { module, entryPoint: 'fs_main', targets: [target] },
       depthStencil: {
@@ -765,10 +810,10 @@ export class ForwardPass implements RenderPass {
           packEntityExtBuffer(ers, frame.entityIds, frame.entityCount, this.extScratchF32, this.extScratchU32);
           this.extWasNonZero = true;
         } else {
-          this.extScratchF32.fill(0, 0, frame.entityCount * 4);
+          this.extScratchF32.fill(0, 0, frame.entityCount * ENTITY_EXT_FLOATS_PER_SLOT);
           this.extWasNonZero = false;
         }
-        device.queue.writeBuffer(this.entityExtBuffer, 0, this.extScratchF32, 0, frame.entityCount * 4);
+        device.queue.writeBuffer(this.entityExtBuffer, 0, this.extScratchF32, 0, frame.entityCount * ENTITY_EXT_FLOATS_PER_SLOT);
       }
     }
   }
@@ -977,9 +1022,16 @@ export class ForwardPass implements RenderPass {
         const bg3 = (run.materialId > 0 && this.entityExtBuffer
           ? frame.resolveMaterialBindGroup?.(run.materialId, this.entityExtBuffer)
           : null) ?? this.defaultBindGroup3!;
+        const mesh = run.meshHandle > 0 ? this.meshManager?.get(run.meshHandle) : null;
+        if (run.meshHandle > 0 && (!mesh || mesh.indexCount === 0)) continue;
         renderPass.setPipeline(pipeline);
-        renderPass.setVertexBuffer(0, this.vertexBuffer!);
-        renderPass.setIndexBuffer(this.indexBuffer!, 'uint16');
+        if (mesh) {
+          renderPass.setVertexBuffer(0, mesh.vertexBuffer);
+          renderPass.setIndexBuffer(mesh.indexBuffer, mesh.indexFormat);
+        } else {
+          renderPass.setVertexBuffer(0, this.vertexBuffer!);
+          renderPass.setIndexBuffer(this.indexBuffer!, 'uint16');
+        }
         renderPass.setBindGroup(0, bg0);
         renderPass.setBindGroup(1, this.bindGroup1!);
         renderPass.setBindGroup(2, bindGroup2);
@@ -991,7 +1043,7 @@ export class ForwardPass implements RenderPass {
           renderPass.setStencilReference(run.stencilMode ? run.stencilRef : 0);
         }
         if (typeof renderPass.drawIndexed === 'function') {
-          renderPass.drawIndexed(6, run.count, 0, 0, run.firstInstance);
+          renderPass.drawIndexed(mesh ? mesh.indexCount : 6, run.count, 0, 0, run.firstInstance);
         }
       }
     };
@@ -1179,9 +1231,16 @@ export class ForwardPass implements RenderPass {
       const bg3 = (run.materialId > 0 && this.entityExtBuffer
         ? frame.resolveMaterialBindGroup?.(run.materialId, this.entityExtBuffer)
         : null) ?? this.defaultBindGroup3;
+      const mesh = run.meshHandle > 0 ? this.meshManager?.get(run.meshHandle) : null;
+      if (run.meshHandle > 0 && (!mesh || mesh.indexCount === 0)) continue;
       renderPass.setPipeline(pipeline);
-      renderPass.setVertexBuffer(0, this.vertexBuffer);
-      renderPass.setIndexBuffer(this.indexBuffer, 'uint16');
+      if (mesh) {
+        renderPass.setVertexBuffer(0, mesh.vertexBuffer);
+        renderPass.setIndexBuffer(mesh.indexBuffer, mesh.indexFormat);
+      } else {
+        renderPass.setVertexBuffer(0, this.vertexBuffer);
+        renderPass.setIndexBuffer(this.indexBuffer, 'uint16');
+      }
       renderPass.setBindGroup(0, this.rtBindGroup0);
       renderPass.setBindGroup(1, this.bindGroup1);
       renderPass.setBindGroup(2, bindGroup2);
@@ -1193,7 +1252,7 @@ export class ForwardPass implements RenderPass {
         renderPass.setStencilReference(run.stencilMode ? run.stencilRef : 0);
       }
       if (typeof renderPass.drawIndexed === 'function') {
-        renderPass.drawIndexed(6, run.count, 0, 0, run.firstInstance);
+        renderPass.drawIndexed(mesh ? mesh.indexCount : 6, run.count, 0, 0, run.firstInstance);
       }
     }
     renderPass.end();
@@ -1334,6 +1393,8 @@ export class ForwardPass implements RenderPass {
     // Pool buffers: owned by the renderer, never destroyed here.
     this.indirectBuffer = null;
     this.transparentArgsBuffer = null;
+    this.meshManager = null;
+    this.vectorSourcesRegistered = false;
     this.device = null;
   }
 }

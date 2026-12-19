@@ -638,7 +638,7 @@ export interface StencilConfig {
   readonly writeColor?: boolean;
 }
 
-/** Serializable per-entity extended render state entry synced across main thread and RenderWorker (C4.1). */
+/** Serializable per-entity extended render state entry synced across main thread and RenderWorker (C4.1/C5.1/C5.3). */
 export interface EntityRenderStateEntry {
   readonly blendMode: number;
   readonly alphaTest: number;
@@ -647,6 +647,110 @@ export interface EntityRenderStateEntry {
   readonly alphaMask: number;
   readonly materialId: number;
   readonly customPrimType: number;
+  readonly extraZ?: number;
+  readonly extraW?: number;
+  readonly normalMap?: number;
+  readonly emissiveMap?: number;
+  readonly specularPacked?: number;
+  readonly emissiveIntensity?: number;
+  readonly receiverLayers?: number;
+  readonly occluderLayers?: number;
+  readonly sourceAngle?: number;
+  readonly shadowHardness?: number;
+  readonly meshHandle?: number;
+}
+
+/** Opaque handle identifying a GPU 2D mesh registered via `engine.createMesh` (C5.1). */
+export type MeshHandle = number & { readonly __brand: 'MeshHandle' };
+
+/** Interleaved vertex (`posX, posY, u, v, r, g, b, a` = 8 f32 / 32 B) + index buffer data for Mesh2D (C5.1). */
+export interface MeshData {
+  readonly vertices: Float32Array;
+  readonly indices: Uint16Array | Uint32Array;
+}
+
+export type VectorCap = 'butt' | 'round' | 'square';
+export type VectorJoin = 'miter' | 'round' | 'bevel';
+
+export interface GradientStop {
+  readonly pos: number;
+  readonly color: readonly [number, number, number, number];
+}
+
+export interface Gradient2Options {
+  readonly type: 'linear' | 'radial' | 'conic';
+  readonly stops: readonly GradientStop[];
+  readonly interpolation?: 'linear' | 'oklab';
+  readonly angle?: number;
+  readonly focal?: readonly [number, number];
+  readonly radius?: readonly [number, number];
+  readonly clipShape?: 'rect' | 'rounded-rect' | 'circle';
+  readonly clipRadius?: number;
+  readonly lutWidth?: number;
+}
+
+export interface RoundedRectOptions {
+  readonly radii: number | readonly [number, number, number, number];
+  readonly fill?: readonly [number, number, number, number];
+  readonly stroke?: readonly [number, number, number, number];
+  readonly strokeWidth?: number;
+}
+
+export interface CircleArcOptions {
+  readonly innerRadius?: number;
+  readonly startAngle?: number;
+  readonly sweepAngle?: number;
+  readonly strokeWidth?: number;
+  readonly fill?: readonly [number, number, number, number];
+  readonly stroke?: readonly [number, number, number, number];
+  readonly mode?: 'ring' | 'sector' | 'arc';
+}
+
+export interface NineSliceOptions {
+  readonly texture: TextureHandle;
+  readonly insets: readonly [number, number, number, number]; // [left, right, top, bottom] in UV [0..1]
+  readonly dstInsets?: readonly [number, number, number, number]; // [left, right, top, bottom] in local [0..1]
+  readonly tint?: readonly [number, number, number, number];
+}
+
+export interface PolylineOptions {
+  readonly points: ReadonlyArray<readonly [number, number]>;
+  readonly width?: number;
+  readonly color?: readonly [number, number, number, number];
+  readonly cap?: VectorCap;
+  readonly join?: VectorJoin;
+  readonly miterLimit?: number;
+  readonly closed?: boolean;
+}
+
+export interface CubicBezierOptions {
+  readonly p0: readonly [number, number];
+  readonly p1: readonly [number, number];
+  readonly p2: readonly [number, number];
+  readonly p3: readonly [number, number];
+  readonly width?: number;
+  readonly color?: readonly [number, number, number, number];
+  readonly cap?: VectorCap;
+  readonly tolerance?: number;
+}
+
+export interface PolygonOptions {
+  readonly outer: ReadonlyArray<readonly [number, number]>;
+  readonly holes?: ReadonlyArray<ReadonlyArray<readonly [number, number]>>;
+  readonly fill?: readonly [number, number, number, number];
+  readonly stroke?: readonly [number, number, number, number];
+  readonly strokeWidth?: number;
+  readonly join?: VectorJoin;
+}
+
+export interface SvgPathOptions {
+  readonly d: string;
+  readonly fill?: readonly [number, number, number, number];
+  readonly stroke?: readonly [number, number, number, number];
+  readonly strokeWidth?: number;
+  readonly cap?: VectorCap;
+  readonly join?: VectorJoin;
+  readonly tolerance?: number;
 }
 
 /** Swapchain compositing mode (C4.2). */

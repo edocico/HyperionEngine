@@ -38,8 +38,8 @@ describe('opaque/transparent split constants', () => {
     expect(BLEND_MODES).toBe(2);
   });
 
-  it('has 7 primitive types total and 6 drawable types (excluding Light2D = 6)', () => {
-    expect(NUM_PRIM_TYPES).toBe(7);
+  it('has 12 primitive types total (0..5 drawable, 6 Light2D, 7..11 vector) and 6 drawable indirect types', () => {
+    expect(NUM_PRIM_TYPES).toBe(12);
     expect(DRAWABLE_PRIM_TYPES).toBe(6);
   });
 

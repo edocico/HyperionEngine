@@ -1,8 +1,28 @@
 import type { BackpressuredProducer } from './backpressure';
 import type { ImmediateState } from './immediate-state';
 import type { GPURenderState } from './worker-bridge';
-import type { TextureHandle, BlendModeName, ClipRect, StencilConfig } from './types';
+import type {
+  TextureHandle,
+  BlendModeName,
+  ClipRect,
+  StencilConfig,
+  MeshData,
+  MeshHandle,
+  VectorCap,
+  RoundedRectOptions,
+  CircleArcOptions,
+  NineSliceOptions,
+  Gradient2Options,
+  PolylineOptions,
+  CubicBezierOptions,
+  PolygonOptions,
+  SvgPathOptions,
+} from './types';
 import { BLEND_MODE_IDS } from './types';
+import { packAlphaPair, rasterizeGradientLut } from './vector/gradient-lut';
+import { buildPolygonMesh } from './vector/triangulate';
+import { buildPolylineMesh } from './vector/polyline';
+import { flattenCubicBezier, buildSvgPathMesh } from './vector/svg-path';
 import type { JointHandle, CharacterControllerConfig } from './physics-api';
 import { packRgb24 } from './prim-params-schema';
 import { gridFrameUv, type UvRect } from './sprite-atlas';
@@ -284,6 +304,12 @@ export interface EntityHierarchyHooks {
   readonly onSetAlphaMask?: (id: number, texHandle: number) => void;
   readonly onSetMaterial?: (id: number, materialId: number) => void;
   readonly onSetCustomPrimType?: (id: number, primType: number) => void;
+  readonly onSetExtraParams?: (id: number, extraZ: number, extraW: number) => void;
+  readonly onSetMeshHandle?: (id: number, meshHandle: number) => void;
+  readonly onCreateMesh?: (data: MeshData) => MeshHandle | null;
+  readonly onDestroyMesh?: (handle: number) => void;
+  readonly onUploadGradientLut?: (bytes: Uint8Array, width: number, onAsyncReady?: (handle: TextureHandle) => void) => TextureHandle | null;
+  readonly onReleaseOwnedTexture?: (handle: TextureHandle) => void;
   readonly onDataGet?: (id: number, key: string) => unknown;
   readonly onDataSet?: (id: number, key: string, value: unknown) => void;
 }
@@ -327,6 +353,9 @@ export class EntityHandle implements Disposable {
   private _hierarchyHooks: EntityHierarchyHooks | null;
   private _readback: EntityReadbackContext | null;
   private _data: Map<string, unknown> | null = null;
+  private _ownedMeshHandle = 0;
+  private _ownedLutHandle: TextureHandle | null = null;
+  private _lutGen = 0;
   /**
    * primParams slots 4-6 (innerCos, outerCos, falloff) as `light()` last wrote
    * them, so `shadows()` can change slot 7 without restating them.
@@ -891,6 +920,10 @@ export class EntityHandle implements Disposable {
     this.check();
     this._primType = value;
     this._primWriteTick = this.writeTick();
+    if (value < 7) {
+      this._releaseOwnedVectorResources();
+      this._hierarchyHooks?.onSetMeshHandle?.(this._id, 0);
+    }
     this._producer!.setRenderPrimitive(this._id, value);
     this._hierarchyHooks?.onSetCustomPrimType?.(this._id, value);
     return this;
@@ -1218,12 +1251,37 @@ export class EntityHandle implements Disposable {
    * pixels. The culling radius follows the endpoints.
    * Returns `this` for chaining.
    */
-  line(x0: number, y0: number, x1: number, y1: number, width: number,
-       options?: { unit?: 'world' | 'px' }): this {
+  line(
+    x0: number, y0: number, x1: number, y1: number, width: number,
+    options?: {
+      unit?: 'world' | 'px';
+      color?: readonly [number, number, number] | readonly [number, number, number, number];
+      cap?: VectorCap;
+      dash?: readonly [number, number];
+      dashOffset?: number;
+    },
+  ): this {
     this.check();
+    this._releaseOwnedVectorResources();
+    this._hierarchyHooks?.onSetCustomPrimType?.(this._id, 0);
+    this._hierarchyHooks?.onSetMeshHandle?.(this._id, 0);
+    const capId = options?.cap === 'round' ? 1 : options?.cap === 'square' ? 2 : 0;
+    const flags = (options?.unit === 'px' ? 1 : 0) | (capId << 1);
+    const dashLen = options?.dash?.[0] ?? 0;
+    const gapLen = options?.dash?.[1] ?? 0;
+    const tintPacked = options?.color ? packRgb24(options.color[0], options.color[1], options.color[2]) + 1 : 0;
+    const dashOffset = options?.dashOffset ?? 0;
     this._producer!.setRenderPrimitive(this._id, RenderPrimitiveType.Line);
     this._producer!.setPrimParams0(this._id, x0, y0, x1, y1);
-    this._producer!.setPrimParams1(this._id, width, 0, 0, options?.unit === 'px' ? 1 : 0);
+    this._producer!.setPrimParams1(this._id, width, dashLen, gapLen, flags);
+    this._hierarchyHooks?.onSetExtraParams?.(this._id, tintPacked, dashOffset);
+    if (options?.color?.[3] !== undefined && options.color[3] < 1) {
+      this._producer!.setAlpha(this._id, options.color[3]);
+      this.transparent();
+    }
+    if (capId !== 0 || dashLen > 0) {
+      this.transparent();
+    }
     return this;
   }
 
@@ -1273,6 +1331,9 @@ export class EntityHandle implements Disposable {
       }
     }
 
+    this._releaseOwnedVectorResources();
+    this._hierarchyHooks?.onSetCustomPrimType?.(this._id, 0);
+    this._hierarchyHooks?.onSetMeshHandle?.(this._id, 0);
     this._producer!.setRenderPrimitive(this._id, RenderPrimitiveType.Gradient);
     this._producer!.setPrimParams0(this._id, typeId, gradAngle, s0Pos, s1Pos);
     this._producer!.setPrimParams1(this._id, packRgb24(r0, g0, b0), packRgb24(r1, g1, b1), a0, a1);
@@ -1280,12 +1341,19 @@ export class EntityHandle implements Disposable {
   }
 
   /** Configure this entity as a box shadow. Returns `this` for chaining. */
-  boxShadow(rectW: number, rectH: number, cornerRadius: number, blur: number,
-            r: number, g: number, b: number, a: number): this {
+  boxShadow(
+    rectW: number, rectH: number, cornerRadius: number, blur: number,
+    r: number, g: number, b: number, a: number,
+    options?: { spread?: number; inset?: boolean },
+  ): this {
     this.check();
+    this._releaseOwnedVectorResources();
+    this._hierarchyHooks?.onSetCustomPrimType?.(this._id, 0);
+    this._hierarchyHooks?.onSetMeshHandle?.(this._id, 0);
     this._producer!.setRenderPrimitive(this._id, RenderPrimitiveType.BoxShadow);
     this._producer!.setPrimParams0(this._id, rectW, rectH, cornerRadius, blur);
     this._producer!.setPrimParams1(this._id, r, g, b, a);
+    this._hierarchyHooks?.onSetExtraParams?.(this._id, options?.spread ?? 0, options?.inset ? 1 : 0);
     return this;
   }
 
@@ -1293,10 +1361,300 @@ export class EntityHandle implements Disposable {
   bezier(p0x: number, p0y: number, p1x: number, p1y: number,
          p2x: number, p2y: number, width: number): this {
     this.check();
+    this._releaseOwnedVectorResources();
+    this._hierarchyHooks?.onSetCustomPrimType?.(this._id, 0);
+    this._hierarchyHooks?.onSetMeshHandle?.(this._id, 0);
     this._producer!.setRenderPrimitive(this._id, RenderPrimitiveType.BezierPath);
     this._producer!.setPrimParams0(this._id, p0x, p0y, p1x, p1y);
     this._producer!.setPrimParams1(this._id, p2x, p2y, width, 0);
     return this;
+  }
+
+  // ── 2D Vector Primitives (C5.1) ──────────────────
+
+  private _releaseOwnedVectorResources(): void {
+    this._lutGen++;
+    if (this._ownedMeshHandle !== 0) {
+      const mh = this._ownedMeshHandle;
+      this._ownedMeshHandle = 0;
+      this._hierarchyHooks?.onDestroyMesh?.(mh);
+    }
+    if (this._ownedLutHandle !== null) {
+      const th = this._ownedLutHandle;
+      this._ownedLutHandle = null;
+      this._hierarchyHooks?.onReleaseOwnedTexture?.(th);
+    }
+  }
+
+  private _applyOwnedMesh(mesh: MeshData): this {
+    this._releaseOwnedVectorResources();
+    const prim = RenderPrimitiveType.Mesh2D;
+    this._primType = prim;
+    this._primWriteTick = this.writeTick();
+    this._producer!.setRenderPrimitive(this._id, prim);
+    this._hierarchyHooks?.onSetCustomPrimType?.(this._id, prim);
+    const created = this._hierarchyHooks?.onCreateMesh?.(mesh) ?? null;
+    if (created) {
+      this._ownedMeshHandle = created;
+      this._hierarchyHooks?.onSetMeshHandle?.(this._id, created);
+    } else {
+      this._hierarchyHooks?.onSetMeshHandle?.(this._id, 0);
+    }
+    this.transparent();
+    return this;
+  }
+
+  /** Configure this entity as an SDF rounded rectangle with per-corner radii and optional stroke (C5.1). */
+  roundedRect(w: number, h: number, opts: RoundedRectOptions): this {
+    this.check();
+    this._releaseOwnedVectorResources();
+    const r = opts.radii;
+    const [rTL, rTR, rBR, rBL] = typeof r === 'number' ? [r, r, r, r] : r;
+    const fill = opts.fill ?? [1, 1, 1, 1];
+    const stroke = opts.stroke ?? [0, 0, 0, 0];
+    const strokeW = opts.strokeWidth ?? 0;
+    const prim = RenderPrimitiveType.RoundedRect;
+    this._primType = prim;
+    this._primWriteTick = this.writeTick();
+    this._producer!.setRenderPrimitive(this._id, prim);
+    this._hierarchyHooks?.onSetCustomPrimType?.(this._id, prim);
+    this._hierarchyHooks?.onSetMeshHandle?.(this._id, 0);
+    this._producer!.setPrimParams0(this._id, w, h, rTL, rTR);
+    this._producer!.setPrimParams1(this._id, rBR, rBL, strokeW, packRgb24(fill[0], fill[1], fill[2]));
+    this._hierarchyHooks?.onSetExtraParams?.(
+      this._id,
+      packRgb24(stroke[0], stroke[1], stroke[2]),
+      packAlphaPair(fill[3], stroke[3]) + 1,
+    );
+    this.scale(w, h, this._scaleZ);
+    this.transparent();
+    return this;
+  }
+
+  private _applyCircleArc(rx: number, ry: number, modeId: 0 | 1 | 2, opts: CircleArcOptions = {}): this {
+    this.check();
+    this._releaseOwnedVectorResources();
+    const safeRy = Math.max(1e-6, ry);
+    const aspect = rx / safeRy;
+    const outerNorm = 0.5;
+    const innerNorm = opts.innerRadius !== undefined ? Math.max(0, (opts.innerRadius / Math.max(rx, safeRy)) * 0.5) : 0;
+    const strokeW = opts.strokeWidth !== undefined ? Math.max(0, opts.strokeWidth / (2 * Math.max(rx, safeRy))) : 0;
+    const fill = opts.fill ?? [1, 1, 1, 1];
+    const stroke = opts.stroke ?? [0, 0, 0, 0];
+    const startAngle = opts.startAngle ?? 0;
+    const sweepAngle = opts.sweepAngle ?? Math.PI * 2;
+    const prim = RenderPrimitiveType.CircleArc;
+    this._primType = prim;
+    this._primWriteTick = this.writeTick();
+    this._producer!.setRenderPrimitive(this._id, prim);
+    this._hierarchyHooks?.onSetCustomPrimType?.(this._id, prim);
+    this._hierarchyHooks?.onSetMeshHandle?.(this._id, 0);
+    this._producer!.setPrimParams0(this._id, outerNorm, innerNorm, startAngle, sweepAngle);
+    this._producer!.setPrimParams1(
+      this._id,
+      strokeW,
+      modeId,
+      packRgb24(fill[0], fill[1], fill[2]),
+      packRgb24(stroke[0], stroke[1], stroke[2]),
+    );
+    this._hierarchyHooks?.onSetExtraParams?.(this._id, packAlphaPair(fill[3], stroke[3]) + 1, aspect);
+    this.scale(rx * 2, ry * 2, this._scaleZ);
+    this.transparent();
+    return this;
+  }
+
+  /** Configure this entity as an SDF circle or ring (C5.1). */
+  circle(radius: number, opts?: CircleArcOptions): this {
+    return this._applyCircleArc(radius, radius, 0, opts);
+  }
+
+  /** Configure this entity as an SDF ellipse (C5.1). */
+  ellipse(rx: number, ry: number, opts?: CircleArcOptions): this {
+    return this._applyCircleArc(rx, ry, 0, opts);
+  }
+
+  /** Configure this entity as an SDF stroked arc (C5.1). */
+  arc(radius: number, startAngle: number, sweepAngle: number, opts?: CircleArcOptions): this {
+    return this._applyCircleArc(radius, radius, 2, { ...opts, startAngle, sweepAngle });
+  }
+
+  /** Configure this entity as an SDF filled pie/sector (C5.1). */
+  sector(radius: number, startAngle: number, sweepAngle: number, opts?: CircleArcOptions): this {
+    return this._applyCircleArc(radius, radius, 1, { ...opts, startAngle, sweepAngle });
+  }
+
+  /** Configure this entity as a 9-slice textured panel (C5.1). */
+  nineSlice(opts: NineSliceOptions): this {
+    this.check();
+    this._releaseOwnedVectorResources();
+    const [srcL, srcR, srcT, srcB] = opts.insets;
+    const [dstL, dstR, dstT, dstB] = opts.dstInsets ?? opts.insets;
+    const prim = RenderPrimitiveType.NineSlice;
+    this._primType = prim;
+    this._primWriteTick = this.writeTick();
+    this._producer!.setRenderPrimitive(this._id, prim);
+    this._hierarchyHooks?.onSetCustomPrimType?.(this._id, prim);
+    this._hierarchyHooks?.onSetMeshHandle?.(this._id, 0);
+    this.texture(opts.texture);
+    this._producer!.setPrimParams0(this._id, srcL, srcR, srcT, srcB);
+    this._producer!.setPrimParams1(this._id, dstL, dstR, dstT, dstB);
+    if (opts.tint) {
+      this._hierarchyHooks?.onSetExtraParams?.(this._id, packRgb24(opts.tint[0], opts.tint[1], opts.tint[2]) + 1, opts.tint[3]);
+    } else {
+      this._hierarchyHooks?.onSetExtraParams?.(this._id, 0, 1);
+    }
+    return this;
+  }
+
+  /** Configure this entity as a multi-stop OkLab/linear LUT gradient with optional focal ellipse & SDF clip (C5.1). */
+  gradient2(opts: Gradient2Options): this {
+    this.check();
+    this._releaseOwnedVectorResources();
+    const typeId = opts.type === 'radial' ? 1 : opts.type === 'conic' ? 2 : 0;
+    const clipId = opts.clipShape === 'rounded-rect' ? 1 : opts.clipShape === 'circle' ? 2 : 0;
+    const lutWidth = Math.max(2, Math.floor(opts.lutWidth ?? 256));
+    const lutBytes = rasterizeGradientLut(opts.stops, opts.interpolation ?? 'oklab', lutWidth, true);
+    const prim = RenderPrimitiveType.Gradient2;
+    this._primType = prim;
+    this._primWriteTick = this.writeTick();
+    this._producer!.setRenderPrimitive(this._id, prim);
+    this._hierarchyHooks?.onSetCustomPrimType?.(this._id, prim);
+    this._hierarchyHooks?.onSetMeshHandle?.(this._id, 0);
+    this._producer!.setPrimParams0(
+      this._id,
+      typeId,
+      opts.angle ?? 0,
+      opts.focal?.[0] ?? 0.5,
+      opts.focal?.[1] ?? 0.5,
+    );
+    this._producer!.setPrimParams1(
+      this._id,
+      opts.radius?.[0] ?? 0.5,
+      opts.radius?.[1] ?? 0.5,
+      clipId,
+      opts.clipRadius ?? 0,
+    );
+    const first = opts.stops[0]?.color ?? [0, 0, 0, 1];
+    const last = opts.stops[opts.stops.length - 1]?.color ?? first;
+    this._hierarchyHooks?.onSetExtraParams?.(
+      this._id,
+      packRgb24(first[0], first[1], first[2]),
+      packRgb24(last[0], last[1], last[2]),
+    );
+    const gen = this._lutGen;
+    const syncHandle = this._hierarchyHooks?.onUploadGradientLut?.(lutBytes, lutWidth, (asyncHandle) => {
+      if (!this._alive || this._lutGen !== gen) {
+        this._hierarchyHooks?.onReleaseOwnedTexture?.(asyncHandle);
+        return;
+      }
+      this._ownedLutHandle = asyncHandle;
+      this.texture(asyncHandle);
+    }) ?? null;
+    if (syncHandle !== null) {
+      this._ownedLutHandle = syncHandle;
+      this.texture(syncHandle);
+    }
+    if (clipId !== 0 || opts.stops.some((s) => s.color[3] < 1)) {
+      this.transparent();
+    }
+    return this;
+  }
+
+  /** Attach an externally managed `MeshHandle` to render as `Mesh2D` (type 11). Entity does not own the mesh. */
+  mesh2D(handle: MeshHandle): this {
+    this.check();
+    this._releaseOwnedVectorResources();
+    const prim = RenderPrimitiveType.Mesh2D;
+    this._primType = prim;
+    this._primWriteTick = this.writeTick();
+    this._producer!.setRenderPrimitive(this._id, prim);
+    this._hierarchyHooks?.onSetCustomPrimType?.(this._id, prim);
+    this._hierarchyHooks?.onSetMeshHandle?.(this._id, handle);
+    return this;
+  }
+
+  /** Build and attach an owned polyline Mesh2D with caps & joins (C5.1). */
+  polyline(opts: PolylineOptions): this {
+    this.check();
+    const mesh = buildPolylineMesh(opts.points, {
+      width: opts.width,
+      color: opts.color,
+      cap: opts.cap,
+      join: opts.join,
+      miterLimit: opts.miterLimit,
+      closed: opts.closed,
+    });
+    return this._applyOwnedMesh(mesh);
+  }
+
+  /** Flatten and render an owned cubic Bézier curve as Mesh2D (C5.1). */
+  cubicBezier(opts: CubicBezierOptions): this {
+    this.check();
+    const pts: Array<readonly [number, number]> = [opts.p0];
+    flattenCubicBezier(opts.p0, opts.p1, opts.p2, opts.p3, opts.tolerance ?? 0.01, pts);
+    const mesh = buildPolylineMesh(pts, {
+      width: opts.width,
+      color: opts.color,
+      cap: opts.cap,
+    });
+    return this._applyOwnedMesh(mesh);
+  }
+
+  /** Triangulate and render an owned polygon with optional holes and stroke as Mesh2D (C5.1). */
+  polygon(opts: PolygonOptions): this {
+    this.check();
+    const parts: MeshData[] = [];
+    if (opts.fill && opts.fill[3] > 0) {
+      parts.push(buildPolygonMesh(opts.outer, opts.holes ?? [], opts.fill));
+    }
+    if (opts.stroke && opts.stroke[3] > 0 && (opts.strokeWidth ?? 0) > 0) {
+      parts.push(buildPolylineMesh(opts.outer, {
+        width: opts.strokeWidth,
+        color: opts.stroke,
+        join: opts.join,
+        closed: true,
+      }));
+      for (const hole of opts.holes ?? []) {
+        parts.push(buildPolylineMesh(hole, {
+          width: opts.strokeWidth,
+          color: opts.stroke,
+          join: opts.join,
+          closed: true,
+        }));
+      }
+    }
+    if (parts.length === 0) {
+      return this._applyOwnedMesh({ vertices: new Float32Array(0), indices: new Uint16Array(0) });
+    }
+    if (parts.length === 1) {
+      return this._applyOwnedMesh(parts[0]);
+    }
+    let totalVerts = 0;
+    let totalInds = 0;
+    for (const p of parts) {
+      totalVerts += p.vertices.length / 8;
+      totalInds += p.indices.length;
+    }
+    const vertices = new Float32Array(totalVerts * 8);
+    const indices = totalVerts > 65535 ? new Uint32Array(totalInds) : new Uint16Array(totalInds);
+    let vOff = 0;
+    let iOff = 0;
+    for (const p of parts) {
+      vertices.set(p.vertices, vOff * 8);
+      for (let k = 0; k < p.indices.length; k++) {
+        indices[iOff + k] = p.indices[k] + vOff;
+      }
+      vOff += p.vertices.length / 8;
+      iOff += p.indices.length;
+    }
+    return this._applyOwnedMesh({ vertices, indices });
+  }
+
+  /** Parse, triangulate/stroke, and render an owned SVG path string as Mesh2D (C5.1). */
+  svgPath(opts: SvgPathOptions): this {
+    this.check();
+    const mesh = buildSvgPathMesh(opts);
+    return this._applyOwnedMesh(mesh);
   }
 
   // ── Physics ──────────────────────────────────────
@@ -1675,6 +2033,7 @@ export class EntityHandle implements Disposable {
    */
   _markCascadeDestroyed(): void {
     if (!this._alive) return;
+    this._releaseOwnedVectorResources();
     this._immediateState?.clear(this._id);
     this._alive = false;
     this._producer = null;
@@ -1699,9 +2058,11 @@ export class EntityHandle implements Disposable {
     if (options?.recursive) {
       const hook = this._hierarchyHooks?.onDestroyRecursive;
       if (hook) {
+        this._releaseOwnedVectorResources();
         hook(this);
         return;
       }
+      this._releaseOwnedVectorResources();
       this._immediateState?.clear(this._id);
       this._producer!.despawnRecursive(this._id);
       this._alive = false;
@@ -1714,6 +2075,7 @@ export class EntityHandle implements Disposable {
       release?.(this);
       return;
     }
+    this._releaseOwnedVectorResources();
     this._immediateState?.clear(this._id);
     this._producer!.despawnEntity(this._id);
     this._alive = false;

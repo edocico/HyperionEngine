@@ -829,9 +829,9 @@ describe('deriveLightGroups: the light list (round step 7)', () => {
   });
 
   it("LIGHT2D, the list's type gate, is Light2D everywhere: protocol SSOT and both RenderPrimitiveType enums", () => {
-    expect(LIGHT2D, 'NUM_PRIM_TYPES - 1').toBe(NUM_PRIM_TYPES - 1);
+    expect(LIGHT2D, 'protocol SSOT Light2D').toBe(SchemaPrimitiveType.Light2D);
     expect(LIGHT2D, 'RenderPrimitiveType.Light2D (entity-handle.ts)').toBe(RenderPrimitiveType.Light2D);
-    expect(LIGHT2D, 'RenderPrimitiveType.Light2D (prim-params-schema.ts)').toBe(SchemaPrimitiveType.Light2D);
+    expect(NUM_PRIM_TYPES, 'includes built-in vector primitives 7..11').toBeGreaterThanOrEqual(LIGHT2D + 1);
     // And it is the gate the scan applies: a row of that type is listed; a
     // caster of the type before it is a drawable, keyed as an occluder.
     expect(deriveLightGroups(scene([drawable(LIGHT2D, 0xffff)])).lightOrder).toHaveLength(1);

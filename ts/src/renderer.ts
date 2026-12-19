@@ -39,10 +39,11 @@ import {
   normalizeTransparentCount, nextFrameStamp, uploadEntityIds, missingSortInputs, overCapacityWarning,
   persistentWarning, untexturedSpriteKeys, untexturedSpriteMessage, UNTEXTURED_SPRITE_MS, textureLayerCounts,
 } from './render/frame-inputs';
-import { MAX_GPU_ENTITIES, WebGpuUnavailableError, type CameraViewport, type CanvasAlphaMode, type OutlineStyleOptions, type PostProcessingOptions, type RenderTargetHandle, type RenderTargetOptions } from './types';
+import { MAX_GPU_ENTITIES, WebGpuUnavailableError, type CameraViewport, type CanvasAlphaMode, type MeshData, type MeshHandle, type OutlineStyleOptions, type PostProcessingOptions, type RenderTargetHandle, type RenderTargetOptions } from './types';
 import type { EntityRenderState } from './render/entity-render-state';
 import { RenderTargetManager } from './render/render-target';
 import { MaterialRegistry, type MaterialDescriptor } from './render/material-registry';
+import { MeshManager } from './render/mesh-manager';
 import { CustomPostProcessPass } from './render/passes/custom-post-pass';
 import { STAGING_STRIDE } from './protocol.generated';
 import pixelProbeShaderCode from './shaders/pixel-probe.wgsl?raw';
@@ -292,6 +293,9 @@ export interface Renderer {
   updateMaterialUniforms?(id: number, uniforms: Float32Array | readonly number[]): boolean;
   unregisterMaterial?(id: number): boolean;
   registerPrimitiveType?(typeId: number, wgslSource: string): void;
+  createMesh?(data: MeshData, explicitHandle?: number): MeshHandle;
+  updateMesh?(handle: number, data: MeshData): boolean;
+  destroyMesh?(handle: number): boolean;
   addPostProcessPass?(name: string, wgslSource: string, uniforms?: Float32Array | readonly number[]): void;
   updatePostProcessUniforms?(name: string, uniforms: Float32Array | readonly number[]): boolean;
   removePostProcessPass?(name: string): boolean;
@@ -769,6 +773,8 @@ export async function createRenderer(
   let activeMsaa: 1 | 4 = msaa === 4 ? 4 : 1;
   const renderTargetManager = new RenderTargetManager(device, textureManager);
   const materialRegistry = new MaterialRegistry();
+  const meshManager = new MeshManager();
+  meshManager.attachDevice(device);
   materialRegistry.configureSources(shaders.primitivePieces.prelude, shaders.primitivePieces.libraries[0] ?? '');
   const customPrimitiveSources = new Map<number, string>();
   const customPostPasses = new Map<string, CustomPostProcessPass>();
@@ -822,6 +828,7 @@ export async function createRenderer(
 
   const syncForwardExtensions = (fwd: ForwardPass | null): void => {
     if (!fwd) return;
+    fwd.setMeshManager(meshManager);
     fwd.configureCustomSources(shaders.primitivePieces.prelude, shaders.primitivePieces.libraries[0] ?? '');
     const g3 = fwd.getGroup3Resources();
     if (g3) {
@@ -1106,6 +1113,18 @@ export async function createRenderer(
       }
       customPrimitiveSources.set(typeId, wgslSource);
       forwardPass?.registerPrimitiveType(typeId, wgslSource, (msg) => console.error(msg));
+    },
+
+    createMesh(data: MeshData, explicitHandle?: number): MeshHandle {
+      return meshManager.create(data, explicitHandle);
+    },
+
+    updateMesh(handle: number, data: MeshData): boolean {
+      return meshManager.update(handle, data);
+    },
+
+    destroyMesh(handle: number): boolean {
+      return meshManager.destroy(handle);
     },
 
     addPostProcessPass(name: string, wgslSource: string, uniforms?: Float32Array | readonly number[]): void {
@@ -1624,6 +1643,7 @@ export async function createRenderer(
       }
       customPostPasses.clear();
       materialRegistry.destroy();
+      meshManager.destroyAll();
       renderTargetManager.destroy();
       particleSystem.destroy();
       sceneHdrTexture.destroy();

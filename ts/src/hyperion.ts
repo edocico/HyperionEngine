@@ -32,7 +32,7 @@ import type {
   TiledTexture, StandaloneTexture, KTX2Variants, PostProcessingOptions,
   RenderMode, HyperionSnapshot, SnapshotTextureRecord, LoopConfigUpdate,
   DynamicTextureSource, TextureRegion, TextureAddressMode, TextureColorSpace,
-  CameraViewport, RenderTargetHandle, RenderTargetOptions,
+  CameraViewport, RenderTargetHandle, RenderTargetOptions, MeshData, MeshHandle,
 } from './types';
 import { WebGpuUnavailableError, validateConfig, spawnIs2D, FIXED_TIMESTEP, MAX_EXTERNAL_ID } from './types';
 import { EntityIdAllocator, type IdOwner } from './entity-id-allocator';
@@ -136,6 +136,8 @@ export class Hyperion implements Disposable {
   private readonly childrenOf = new Map<number, Set<number>>();
   private readonly pendingRecursiveDespawns = new Map<number, number[][]>();
   private readonly loadedTextures = new Map<number, SnapshotTextureRecord>();
+  private nextMeshHandle = 1;
+  private readonly liveMeshHandles = new Set<number>();
   private slotCache = new Map<number, number>();
   private slotCacheGen = -1;
   private slotCacheIdsRef: Uint32Array | null = null;
@@ -968,6 +970,39 @@ export class Hyperion implements Disposable {
       onSetAlphaMask: (id, tex) => this.entityRenderState.setAlphaMask(id, tex),
       onSetMaterial: (id, matId) => this.entityRenderState.setMaterial(id, matId),
       onSetCustomPrimType: (id, pt) => this.entityRenderState.setCustomPrimType(id, pt),
+      onSetExtraParams: (id, z, w) => this.entityRenderState.setExtraParams(id, z, w),
+      onSetMeshHandle: (id, mh) => this.entityRenderState.setMeshHandle(id, mh),
+      onCreateMesh: (data) => (this.renderer || this.bridge.createMesh ? this.createMesh(data) : null),
+      onDestroyMesh: (mh) => { this.destroyMesh(mh as MeshHandle); },
+      onUploadGradientLut: (bytes, width, onAsyncReady) => {
+        if (this.renderer) {
+          const handle = this.renderer.textureManager.createDynamicTexture(width, 1, {
+            colorSpace: 'srgb',
+            filter: 'linear',
+          });
+          this.renderer.textureManager.updateTexture(handle, bytes);
+          return handle;
+        }
+        if (this.bridge.createDynamicTexture && this.bridge.updateTexture) {
+          void this.bridge.createDynamicTexture(width, 1, {
+            colorSpace: 'srgb',
+            filter: 'linear',
+          }).then((handle) => {
+            if (this.destroyed) {
+              this.bridge.unloadTexture?.(handle);
+              return;
+            }
+            this.bridge.updateTexture?.(handle, bytes);
+            onAsyncReady?.(handle);
+          }).catch(() => {});
+        }
+        return null;
+      },
+      onReleaseOwnedTexture: (handle) => {
+        if (this.destroyed) return;
+        if (this.renderer) this.renderer.textureManager.unloadTexture(handle);
+        else this.bridge.unloadTexture?.(handle);
+      },
       onDataGet: (id, key) => this.sharedStorageMaps.get(key)?.get(id),
       onDataSet: (id, key, val) => {
         let map = this.sharedStorageMaps.get(key);
@@ -1377,6 +1412,54 @@ export class Hyperion implements Disposable {
     if (this.renderer) this.renderer.registerPrimitiveType?.(typeId, wgslSource);
     else if (this.bridge.registerPrimitiveType) this.bridge.registerPrimitiveType(typeId, wgslSource);
     else throw new Error('Cannot registerPrimitiveType: no renderer available');
+  }
+
+  /** Create a GPU 2D mesh (`posX, posY, u, v, r, g, b, a` = 8 f32 / 32 B stride) across Modes A/B/C (C5.1). */
+  createMesh(data: MeshData): MeshHandle {
+    this.checkDestroyed();
+    const start = this.nextMeshHandle;
+    while (this.liveMeshHandles.has(this.nextMeshHandle) || this.nextMeshHandle === 0 || this.nextMeshHandle > 65535) {
+      this.nextMeshHandle = this.nextMeshHandle >= 65535 ? 1 : this.nextMeshHandle + 1;
+      if (this.nextMeshHandle === start) {
+        throw new Error('Hyperion.createMesh: handle space exhausted (max 65535)');
+      }
+    }
+    const handle = this.nextMeshHandle as MeshHandle;
+    this.nextMeshHandle = handle >= 65535 ? 1 : handle + 1;
+    this.liveMeshHandles.add(handle);
+    if (this.renderer?.createMesh) {
+      this.renderer.createMesh(data, handle);
+    } else if (this.bridge.createMesh) {
+      this.bridge.createMesh(handle, data);
+    } else {
+      this.liveMeshHandles.delete(handle);
+      throw new Error('Cannot createMesh: no renderer available');
+    }
+    return handle;
+  }
+
+  /** Update vertex/index buffers of an existing GPU 2D mesh across Modes A/B/C (C5.1). */
+  updateMesh(handle: MeshHandle, data: MeshData): boolean {
+    this.checkDestroyed();
+    if (!this.liveMeshHandles.has(handle)) return false;
+    if (this.renderer?.updateMesh) return this.renderer.updateMesh(handle, data);
+    if (this.bridge.updateMesh) {
+      this.bridge.updateMesh(handle, data);
+      return true;
+    }
+    return false;
+  }
+
+  /** Destroy a GPU 2D mesh handle across Modes A/B/C (C5.1). */
+  destroyMesh(handle: MeshHandle): boolean {
+    if (!this.liveMeshHandles.delete(handle)) return false;
+    if (this.destroyed) return true;
+    if (this.renderer?.destroyMesh) return this.renderer.destroyMesh(handle);
+    if (this.bridge.destroyMesh) {
+      this.bridge.destroyMesh(handle);
+      return true;
+    }
+    return false;
   }
 
   /** Add a custom full-screen WGSL post-process pass over `scene-hdr` across Modes A/B/C (C4.5). */
@@ -1857,6 +1940,10 @@ export class Hyperion implements Disposable {
     void this.audioManager.destroy();
     this.physicsApi.destroy();
     this.remoteSelection?.destroy();
+    for (const mh of this.liveMeshHandles) {
+      this.bridge.destroyMesh?.(mh);
+    }
+    this.liveMeshHandles.clear();
     this.bridge.destroy();
     this.renderer?.destroy();
   }
