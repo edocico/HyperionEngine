@@ -95,10 +95,25 @@ pub enum CommandType {
     UnparentKeepWorld = 131,
     SetBlendMode = 132,
     SetAlphaTest = 133,
+    SetLinearVelocity = 134,
+    SetAngularVelocity = 135,
+    SetLockedAxes = 136,
+    ApplyForceAtPoint = 137,
+    ApplyImpulseAtPoint = 138,
+    SetAdditionalMassProperties = 139,
+    SetBodyFlags = 140,
+    SetIntegrationParams = 141,
+    CreateColliderEx = 142,
+    SetColliderMaterialEx = 143,
+    SetCollisionGroups32 = 144,
+    SetSolverGroups32 = 145,
+    CreateJointEx = 146,
+    SetJointEx = 147,
+    SetCharacterConfigEx = 148,
 }
 
 /// One past the highest `CommandType` discriminant.
-pub const MAX_COMMAND_TYPE: u8 = 134;
+pub const MAX_COMMAND_TYPE: u8 = 149;
 
 impl CommandType {
     /// Try to convert a raw byte into a `CommandType`.
@@ -174,6 +189,21 @@ impl CommandType {
             131 => Some(Self::UnparentKeepWorld),
             132 => Some(Self::SetBlendMode),
             133 => Some(Self::SetAlphaTest),
+            134 => Some(Self::SetLinearVelocity),
+            135 => Some(Self::SetAngularVelocity),
+            136 => Some(Self::SetLockedAxes),
+            137 => Some(Self::ApplyForceAtPoint),
+            138 => Some(Self::ApplyImpulseAtPoint),
+            139 => Some(Self::SetAdditionalMassProperties),
+            140 => Some(Self::SetBodyFlags),
+            141 => Some(Self::SetIntegrationParams),
+            142 => Some(Self::CreateColliderEx),
+            143 => Some(Self::SetColliderMaterialEx),
+            144 => Some(Self::SetCollisionGroups32),
+            145 => Some(Self::SetSolverGroups32),
+            146 => Some(Self::CreateJointEx),
+            147 => Some(Self::SetJointEx),
+            148 => Some(Self::SetCharacterConfigEx),
             _ => None,
         }
     }
@@ -251,6 +281,21 @@ impl CommandType {
             Self::UnparentKeepWorld => 0,
             Self::SetBlendMode => 1,
             Self::SetAlphaTest => 4,
+            Self::SetLinearVelocity => 8,
+            Self::SetAngularVelocity => 4,
+            Self::SetLockedAxes => 1,
+            Self::ApplyForceAtPoint => 16,
+            Self::ApplyImpulseAtPoint => 16,
+            Self::SetAdditionalMassProperties => 16,
+            Self::SetBodyFlags => 8,
+            Self::SetIntegrationParams => 16,
+            Self::CreateColliderEx => 16,
+            Self::SetColliderMaterialEx => 16,
+            Self::SetCollisionGroups32 => 8,
+            Self::SetSolverGroups32 => 8,
+            Self::CreateJointEx => 16,
+            Self::SetJointEx => 16,
+            Self::SetCharacterConfigEx => 16,
         }
     }
 
@@ -263,6 +308,7 @@ impl CommandType {
                 | Self::SetAmbientLight
                 | Self::SetLightingBackend
                 | Self::SetGravity
+                | Self::SetIntegrationParams
         )
     }
 
@@ -308,6 +354,21 @@ impl CommandType {
                 | Self::CreateSegmentCollider
                 | Self::ResetForces
                 | Self::AddTorque
+                | Self::SetLinearVelocity
+                | Self::SetAngularVelocity
+                | Self::SetLockedAxes
+                | Self::ApplyForceAtPoint
+                | Self::ApplyImpulseAtPoint
+                | Self::SetAdditionalMassProperties
+                | Self::SetBodyFlags
+                | Self::SetIntegrationParams
+                | Self::CreateColliderEx
+                | Self::SetColliderMaterialEx
+                | Self::SetCollisionGroups32
+                | Self::SetSolverGroups32
+                | Self::CreateJointEx
+                | Self::SetJointEx
+                | Self::SetCharacterConfigEx
         )
     }
 }

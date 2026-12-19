@@ -1499,7 +1499,7 @@ describe('entity id reuse support (step 1b)', () => {
 describe('PHYSICS_ONLY_COMMANDS and setAbsentPhysicsHook (P14)', () => {
   it('matches generated protocol physics-only set (incl. 57, 59, 60, 61, excl. 47 and 50)', () => {
     expect(PHYSICS_ONLY_COMMANDS).toEqual(PROTO_PHYSICS_ONLY);
-    expect(PHYSICS_ONLY_COMMANDS.size).toBe(38);
+    expect(PHYSICS_ONLY_COMMANDS.size).toBe(53);
     expect(PHYSICS_ONLY_COMMANDS.has(CommandType.SetGravity)).toBe(true); // 57
     expect(PHYSICS_ONLY_COMMANDS.has(CommandType.CreateSegmentCollider)).toBe(true); // 59
     expect(PHYSICS_ONLY_COMMANDS.has(CommandType.ResetForces)).toBe(true); // 60

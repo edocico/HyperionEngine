@@ -38,8 +38,10 @@ pub struct Engine {
     pub(crate) tick_count: u64,
     pub(crate) dropped_command_bytes: u32,
     pub(crate) batch_staging: Vec<Command>,
+    pub(crate) batch_extra_staging: Vec<Vec<u8>>,
     pub(crate) cmd_dispatch_buf: Vec<Command>,
-    pub(crate) frame_staging: Vec<(Option<Command>, u8)>,
+    pub(crate) cmd_extra_buf: Vec<Vec<u8>>,
+    pub(crate) frame_staging: Vec<(Option<Command>, u8, Vec<u8>)>,
     pub(crate) listener_pos: [f32; 3],
     pub(crate) listener_prev_pos: [f32; 3],
     pub(crate) listener_vel: [f32; 3],
@@ -78,7 +80,9 @@ impl Engine {
             tick_count: 0,
             dropped_command_bytes: 0,
             batch_staging: Vec::new(),
+            batch_extra_staging: Vec::new(),
             cmd_dispatch_buf: Vec::new(),
+            cmd_extra_buf: Vec::new(),
             frame_staging: Vec::new(),
             listener_pos: [0.0; 3],
             listener_prev_pos: [0.0; 3],
@@ -99,9 +103,15 @@ impl Engine {
 
         let mut frames = std::mem::take(&mut self.frame_staging);
         frames.clear();
-        let (_consumed, dropped, rejected) = crate::ring_buffer::for_each_v2_record(bytes, |opt, flags| {
-            frames.push((opt, flags));
-        });
+        let (_consumed, dropped, rejected) =
+            crate::ring_buffer::for_each_v2_record_with_extra(bytes, |opt, flags, extra| {
+                let extra_vec = if extra.is_empty() {
+                    Vec::new()
+                } else {
+                    extra.to_vec()
+                };
+                frames.push((opt, flags, extra_vec));
+            });
         if dropped > 0 {
             self.note_dropped_command_bytes(dropped);
         }
@@ -111,36 +121,51 @@ impl Engine {
 
         let mut immediate = std::mem::take(&mut self.cmd_dispatch_buf);
         immediate.clear();
-        for (opt_cmd, flags) in frames.drain(..) {
+        let mut imm_extra = std::mem::take(&mut self.cmd_extra_buf);
+        imm_extra.clear();
+        for (opt_cmd, flags, extra) in frames.drain(..) {
             let cont = (flags & CMD_FLAG_BATCH_CONT) != 0;
             if cont || !self.batch_staging.is_empty() {
                 if !immediate.is_empty() {
-                    self.process_commands(&immediate);
+                    self.process_commands_with_extra(&immediate, &imm_extra);
                     immediate.clear();
+                    imm_extra.clear();
                 }
                 if let Some(cmd) = opt_cmd {
                     self.batch_staging.push(cmd);
+                    self.batch_extra_staging.push(extra);
                 }
                 if !cont && !self.batch_staging.is_empty() {
                     let mut batch = std::mem::take(&mut self.batch_staging);
-                    self.process_commands(&batch);
+                    let mut bextra = std::mem::take(&mut self.batch_extra_staging);
+                    self.process_commands_with_extra(&batch, &bextra);
                     batch.clear();
+                    bextra.clear();
                     self.batch_staging = batch;
+                    self.batch_extra_staging = bextra;
                 }
             } else if let Some(cmd) = opt_cmd {
                 immediate.push(cmd);
+                imm_extra.push(extra);
             }
         }
         if !immediate.is_empty() {
-            self.process_commands(&immediate);
+            self.process_commands_with_extra(&immediate, &imm_extra);
             immediate.clear();
+            imm_extra.clear();
         }
         self.cmd_dispatch_buf = immediate;
+        self.cmd_extra_buf = imm_extra;
         self.frame_staging = frames;
     }
 
     /// Apply a batch of commands before `update()`.
     pub fn process_commands(&mut self, commands: &[Command]) {
+        self.process_commands_with_extra(commands, &[]);
+    }
+
+    /// Apply a batch of commands with optional variable trailing payloads (C6.2).
+    pub fn process_commands_with_extra(&mut self, commands: &[Command], extras: &[Vec<u8>]) {
         for cmd in commands {
             match cmd.cmd_type {
                 #[cfg(feature = "physics-debug")]
@@ -230,14 +255,16 @@ impl Engine {
 
         #[cfg(feature = "physics-2d")]
         {
-            crate::physics_commands::process_commands_with_physics(
+            crate::physics_commands::process_commands_with_physics_extra(
                 commands,
+                extras,
                 &mut self.store,
                 &mut self.physics,
             );
         }
         #[cfg(not(feature = "physics-2d"))]
         {
+            let _ = extras;
             process_commands(commands, &mut self.store);
         }
     }
@@ -248,6 +275,9 @@ impl Engine {
         {
             self.physics.frame_collision_events.clear();
             self.physics.frame_contact_force_events.clear();
+            self.physics.frame_detailed_contacts.clear();
+            self.physics.frame_broken_joints.clear();
+            self.physics.frame_character_details.clear();
         }
 
         if !self.listener_updated_this_frame {
@@ -306,6 +336,9 @@ impl Engine {
         {
             self.physics.frame_collision_events.clear();
             self.physics.frame_contact_force_events.clear();
+            self.physics.frame_detailed_contacts.clear();
+            self.physics.frame_broken_joints.clear();
+            self.physics.frame_character_details.clear();
         }
         let step_dt = if self.fixed_dt > 0.0 { self.fixed_dt } else { FIXED_DT };
         for _ in 0..ticks {
@@ -481,7 +514,9 @@ impl Engine {
     pub fn shrink_to_fit(&mut self) {
         self.store.shrink_to_fit();
         self.batch_staging.shrink_to_fit();
+        self.batch_extra_staging.shrink_to_fit();
         self.cmd_dispatch_buf.shrink_to_fit();
+        self.cmd_extra_buf.shrink_to_fit();
         self.frame_staging.shrink_to_fit();
         #[cfg(feature = "physics-debug")]
         {
@@ -582,6 +617,126 @@ impl Engine {
     pub fn character_states(&self) -> &[u32] {
         &self.physics.frame_character_states
     }
+
+    // --- C6.2 extended query & state readback wrappers ---
+
+    fn resolve_extended_query_filter(
+        &self,
+        flags: u32,
+        groups: u32,
+        exclude: u32,
+    ) -> rapier2d::prelude::QueryFilter<'static> {
+        let exclude_body = if flags & crate::physics_ext::QUERY_FLAG_USE_EXCLUDE != 0 {
+            self.physics.body_handles.get(&exclude).copied()
+        } else {
+            None
+        };
+        crate::physics_ext::build_extended_query_filter(flags, groups, exclude_body)
+    }
+
+    pub fn physics_body_state(&mut self, entity_id: u32) -> u32 {
+        self.ensure_physics_queries_fresh();
+        self.physics.body_state(entity_id)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn physics_raycast_all(
+        &mut self,
+        ox: f32,
+        oy: f32,
+        dx: f32,
+        dy: f32,
+        max_toi: f32,
+        flags: u32,
+        groups: u32,
+        exclude: u32,
+    ) -> u32 {
+        self.ensure_physics_queries_fresh();
+        let filter = self.resolve_extended_query_filter(flags, groups, exclude);
+        self.physics
+            .raycast_all_filtered(ox, oy, dx, dy, max_toi, filter)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn physics_cast_shape(
+        &mut self,
+        shape_kind: u8,
+        px: f32,
+        py: f32,
+        rot: f32,
+        p0: f32,
+        p1: f32,
+        vx: f32,
+        vy: f32,
+        max_toi: f32,
+        flags: u32,
+        groups: u32,
+        exclude: u32,
+    ) -> i32 {
+        self.ensure_physics_queries_fresh();
+        let filter = self.resolve_extended_query_filter(flags, groups, exclude);
+        self.physics
+            .cast_shape_filtered(shape_kind, px, py, rot, p0, p1, vx, vy, max_toi, filter)
+    }
+
+    pub fn physics_project_point(
+        &mut self,
+        x: f32,
+        y: f32,
+        solid: bool,
+        flags: u32,
+        groups: u32,
+        exclude: u32,
+    ) -> i32 {
+        self.ensure_physics_queries_fresh();
+        let filter = self.resolve_extended_query_filter(flags, groups, exclude);
+        self.physics.project_point_filtered(x, y, solid, filter)
+    }
+
+    pub fn physics_query_point(
+        &mut self,
+        x: f32,
+        y: f32,
+        flags: u32,
+        groups: u32,
+        exclude: u32,
+    ) -> u32 {
+        self.ensure_physics_queries_fresh();
+        let filter = self.resolve_extended_query_filter(flags, groups, exclude);
+        self.physics.query_point_filtered(x, y, filter)
+    }
+
+    pub fn physics_distance(
+        &mut self,
+        x: f32,
+        y: f32,
+        flags: u32,
+        groups: u32,
+        exclude: u32,
+    ) -> i32 {
+        self.ensure_physics_queries_fresh();
+        let filter = self.resolve_extended_query_filter(flags, groups, exclude);
+        self.physics.distance_filtered(x, y, filter)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn physics_overlap_shape(
+        &mut self,
+        shape_kind: u8,
+        px: f32,
+        py: f32,
+        rot: f32,
+        p0: f32,
+        p1: f32,
+        flags: u32,
+        groups: u32,
+        exclude: u32,
+    ) -> u32 {
+        self.ensure_physics_queries_fresh();
+        let filter = self.resolve_extended_query_filter(flags, groups, exclude);
+        self.physics
+            .overlap_shape_filtered(shape_kind, px, py, rot, p0, p1, filter)
+    }
 }
 
 impl Engine {
@@ -604,7 +759,9 @@ impl Engine {
         self.tick_count = 0;
         self.dropped_command_bytes = 0;
         self.batch_staging.clear();
+        self.batch_extra_staging.clear();
         self.cmd_dispatch_buf.clear();
+        self.cmd_extra_buf.clear();
         self.frame_staging.clear();
         self.listener_pos = [0.0; 3];
         self.listener_prev_pos = [0.0; 3];

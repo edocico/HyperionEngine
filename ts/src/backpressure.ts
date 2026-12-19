@@ -1509,4 +1509,181 @@ export class BackpressuredProducer {
     this._f32_2[1] = gy;
     return this.writeCommand(CommandType.SetGravity, 0, this._f32_2);
   }
+
+  // ── C6.2: Rapier2D 2.0 extended physics commands (134..=148) ────
+
+  setLinearVelocity(entityId: number, vx: number, vy: number): boolean {
+    this._f32_2[0] = vx;
+    this._f32_2[1] = vy;
+    return this.writeCommand(CommandType.SetLinearVelocity, entityId, this._f32_2);
+  }
+
+  setAngularVelocity(entityId: number, av: number): boolean {
+    this._f32_1[0] = av;
+    return this.writeCommand(CommandType.SetAngularVelocity, entityId, this._f32_1);
+  }
+
+  setLockedAxes(entityId: number, bits: number): boolean {
+    this._u8_1[0] = bits & 0x07;
+    return this.writeCommand(CommandType.SetLockedAxes, entityId, this._u8_1);
+  }
+
+  applyForceAtPoint(entityId: number, fx: number, fy: number, px: number, py: number): boolean {
+    this._f32_4[0] = fx;
+    this._f32_4[1] = fy;
+    this._f32_4[2] = px;
+    this._f32_4[3] = py;
+    return this.writeCommand(CommandType.ApplyForceAtPoint, entityId, this._f32_4);
+  }
+
+  applyImpulseAtPoint(entityId: number, ix: number, iy: number, px: number, py: number): boolean {
+    this._f32_4[0] = ix;
+    this._f32_4[1] = iy;
+    this._f32_4[2] = px;
+    this._f32_4[3] = py;
+    return this.writeCommand(CommandType.ApplyImpulseAtPoint, entityId, this._f32_4);
+  }
+
+  setAdditionalMassProperties(
+    entityId: number,
+    mass: number,
+    comX: number,
+    comY: number,
+    inertia: number,
+  ): boolean {
+    this._f32_4[0] = mass;
+    this._f32_4[1] = comX;
+    this._f32_4[2] = comY;
+    this._f32_4[3] = inertia;
+    return this.writeCommand(CommandType.SetAdditionalMassProperties, entityId, this._f32_4);
+  }
+
+  setBodyFlags(entityId: number, flagId: number, b0 = 0, val = 0): boolean {
+    this._u8_8[0] = flagId & 0xff;
+    this._u8_8[1] = b0 & 0xff;
+    this._u8_8[2] = 0;
+    this._u8_8[3] = 0;
+    this._dv8.setFloat32(4, val, true);
+    return this.writeCommand(CommandType.SetBodyFlags, entityId, this._u8_8);
+  }
+
+  setIntegrationParams(paramId: number, f0: number, f1 = 0, f2 = 0): boolean {
+    this._u8_16[0] = paramId & 0xff;
+    this._u8_16[1] = 0;
+    this._u8_16[2] = 0;
+    this._u8_16[3] = 0;
+    this._dv16.setFloat32(4, f0, true);
+    this._dv16.setFloat32(8, f1, true);
+    this._dv16.setFloat32(12, f2, true);
+    return this.writeCommand(CommandType.SetIntegrationParams, 0, this._u8_16);
+  }
+
+  createColliderEx(
+    entityId: number,
+    shapeKind: number,
+    flags: number,
+    activeEvents: number,
+    isSensor: boolean,
+    p0: number,
+    p1: number,
+    aux = 0,
+    extra?: Uint8Array,
+  ): boolean {
+    const extraLen = extra?.byteLength ?? 0;
+    const payload = extraLen > 0 ? new Uint8Array(16 + extraLen) : this._u8_16;
+    const dv = extraLen > 0 ? new DataView(payload.buffer, payload.byteOffset, 16) : this._dv16;
+    payload[0] = shapeKind & 0xff;
+    payload[1] = flags & 0xff;
+    payload[2] = activeEvents & 0xff;
+    payload[3] = isSensor ? 1 : 0;
+    dv.setFloat32(4, p0, true);
+    dv.setFloat32(8, p1, true);
+    dv.setFloat32(12, aux, true);
+    if (extra && extraLen > 0) {
+      payload.set(extra, 16);
+    }
+    return this.writeCommand(CommandType.CreateColliderEx, entityId, payload);
+  }
+
+  setColliderMaterialEx(
+    entityId: number,
+    op: number,
+    b1: number,
+    colliderIndex = 0,
+    f0 = 0,
+    f1 = 0,
+    f2 = 0,
+  ): boolean {
+    this._u8_16[0] = op & 0xff;
+    this._u8_16[1] = b1 & 0xff;
+    this._dv16.setUint16(2, colliderIndex & 0xffff, true);
+    this._dv16.setFloat32(4, f0, true);
+    this._dv16.setFloat32(8, f1, true);
+    this._dv16.setFloat32(12, f2, true);
+    return this.writeCommand(CommandType.SetColliderMaterialEx, entityId, this._u8_16);
+  }
+
+  setCollisionGroups32(entityId: number, membership: number, filter: number): boolean {
+    this._dv8.setUint32(0, membership >>> 0, true);
+    this._dv8.setUint32(4, filter >>> 0, true);
+    return this.writeCommand(CommandType.SetCollisionGroups32, entityId, this._u8_8);
+  }
+
+  setSolverGroups32(entityId: number, membership: number, filter: number): boolean {
+    this._dv8.setUint32(0, membership >>> 0, true);
+    this._dv8.setUint32(4, filter >>> 0, true);
+    return this.writeCommand(CommandType.SetSolverGroups32, entityId, this._u8_8);
+  }
+
+  createJointEx(
+    entityA: number,
+    entityB: number,
+    kind: number,
+    param0 = 0,
+  ): JointHandle {
+    const jointId = this._nextJointId++;
+    this._dv16.setUint32(0, jointId, true);
+    this._dv16.setUint32(4, entityB, true);
+    this._u8_16[8] = kind & 0xff;
+    this._u8_16[9] = 0;
+    this._u8_16[10] = 0;
+    this._u8_16[11] = 0;
+    this._dv16.setFloat32(12, param0, true);
+    this.writeCommand(CommandType.CreateJointEx, entityA, this._u8_16);
+    return { __brand: 'JointHandle' as const, _jointId: jointId, _entityA: entityA };
+  }
+
+  setJointEx(
+    joint: JointHandle,
+    op: number,
+    b1 = 0,
+    b2 = 0,
+    f0 = 0,
+    f1 = 0,
+  ): boolean {
+    this._dv16.setUint32(0, joint._jointId, true);
+    this._u8_16[4] = op & 0xff;
+    this._u8_16[5] = b1 & 0xff;
+    this._u8_16[6] = b2 & 0xff;
+    this._u8_16[7] = 0;
+    this._dv16.setFloat32(8, f0, true);
+    this._dv16.setFloat32(12, f1, true);
+    return this.writeCommand(CommandType.SetJointEx, joint._entityA, this._u8_16);
+  }
+
+  setCharacterConfigEx(
+    entityId: number,
+    flags: number,
+    offset = 0,
+    mass = 1,
+  ): boolean {
+    this._u8_16[0] = flags & 0xff;
+    this._u8_16[1] = 0;
+    this._u8_16[2] = 0;
+    this._u8_16[3] = 0;
+    this._dv16.setFloat32(4, offset, true);
+    this._dv16.setFloat32(8, mass, true);
+    this._dv16.setFloat32(12, 0, true);
+    return this.writeCommand(CommandType.SetCharacterConfigEx, entityId, this._u8_16);
+  }
 }

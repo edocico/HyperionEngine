@@ -257,6 +257,23 @@ export class RingBufferProducer {
     return this.writeCommand(opcode, entityId, payload, flags);
   }
 
+  /**
+   * Write a v2 command with a fixed header payload followed by variable trailing bytes (C6.2).
+   * Used by `CreateColliderEx` and `CreateJointEx`.
+   */
+  writeCommandVariable(
+    cmd: CommandType | number,
+    entityId: number,
+    fixedPayload: Uint8Array,
+    extraBytes: Uint8Array,
+    flags = 0,
+  ): boolean {
+    const combined = new Uint8Array(fixedPayload.byteLength + extraBytes.byteLength);
+    combined.set(fixedPayload, 0);
+    combined.set(extraBytes, fixedPayload.byteLength);
+    return this.writeCommand(cmd, entityId, combined, flags);
+  }
+
   setPosition(entityId: number, x: number, y: number, z: number): boolean {
     const payload = new Float32Array([x, y, z]);
     return this.writeCommand(CommandType.SetPosition, entityId, payload);

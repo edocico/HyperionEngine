@@ -29,14 +29,28 @@ function makePhysicsStubs(overrides: Record<string, (...args: never[]) => unknow
     engine_physics_overlap_results_ptr: () => 0,
     engine_character_states_count: () => 0,
     engine_character_states_ptr: () => 0,
+    engine_detailed_contacts_ptr: () => 0,
+    engine_detailed_contacts_count: () => 0,
+    engine_broken_joints_ptr: () => 0,
+    engine_broken_joints_count: () => 0,
+    engine_character_details_ptr: () => 0,
+    engine_character_details_count: () => 0,
+    engine_physics_body_state: (_id: number) => 0,
+    engine_physics_query_buf_ptr: () => 0,
+    engine_physics_raycast_all: (_ox: number, _oy: number, _dx: number, _dy: number, _t: number, _f: number, _g: number, _e: number) => 0,
+    engine_physics_cast_shape: (_k: number, _px: number, _py: number, _r: number, _p0: number, _p1: number, _vx: number, _vy: number, _t: number, _f: number, _g: number, _e: number) => -1,
+    engine_physics_project_point: (_x: number, _y: number, _s: number, _f: number, _g: number, _e: number) => -1,
+    engine_physics_query_point: (_x: number, _y: number, _f: number, _g: number, _e: number) => 0,
+    engine_physics_distance: (_x: number, _y: number, _f: number, _g: number, _e: number) => -1,
+    engine_physics_overlap_shape: (_k: number, _px: number, _py: number, _r: number, _p0: number, _p1: number, _f: number, _g: number, _e: number) => 0,
     ...overrides,
   };
   return fns;
 }
 
 describe('PHYSICS_EXPORTS and featuresOf (step 8b, P4)', () => {
-  it('declares the 12 physics exports with their post-Task-6 arities', () => {
-    expect(PHYSICS_EXPORTS).toHaveLength(12);
+  it('declares the 26 physics exports with their C6.2 arities', () => {
+    expect(PHYSICS_EXPORTS).toHaveLength(26);
     const byName = Object.fromEntries(PHYSICS_EXPORTS.map((s) => [s.name, s.arity]));
     expect(byName).toEqual({
       engine_physics_configure: 3,
@@ -51,6 +65,20 @@ describe('PHYSICS_EXPORTS and featuresOf (step 8b, P4)', () => {
       engine_physics_overlap_results_ptr: 0,
       engine_character_states_count: 0,
       engine_character_states_ptr: 0,
+      engine_detailed_contacts_ptr: 0,
+      engine_detailed_contacts_count: 0,
+      engine_broken_joints_ptr: 0,
+      engine_broken_joints_count: 0,
+      engine_character_details_ptr: 0,
+      engine_character_details_count: 0,
+      engine_physics_body_state: 1,
+      engine_physics_query_buf_ptr: 0,
+      engine_physics_raycast_all: 8,
+      engine_physics_cast_shape: 12,
+      engine_physics_project_point: 6,
+      engine_physics_query_point: 5,
+      engine_physics_distance: 5,
+      engine_physics_overlap_shape: 9,
     });
   });
 

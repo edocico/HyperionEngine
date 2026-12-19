@@ -7,9 +7,10 @@ use crate::command_processor::{apply_core_command, read_f32, read_slot_pose, rea
 use crate::components::Rotation;
 #[cfg(feature = "physics-2d")]
 use crate::physics::types::{
-    CharacterEntry, CharacterState, JOINT_KIND_FIXED, JOINT_KIND_PRISMATIC,
-    JOINT_KIND_REVOLUTE, JOINT_KIND_ROPE, JOINT_KIND_SPRING, PendingCollider, PendingJoint,
-    PendingJointOverrides, PendingJointType, PendingRigidBody, PendingTeleport,
+    CharacterEntry, CharacterState, JOINT_KIND_DISTANCE, JOINT_KIND_FIXED, JOINT_KIND_PIN_SLOT,
+    JOINT_KIND_PRISMATIC, JOINT_KIND_REVOLUTE, JOINT_KIND_ROPE, JOINT_KIND_SPRING,
+    PendingCollider, PendingColliderEx, PendingJoint, PendingJointOverrides, PendingJointType,
+    PendingRigidBody, PendingTeleport,
 };
 #[cfg(feature = "physics-2d")]
 use crate::physics::{HyperionPhysicsWorld, collision_types_for};
@@ -26,9 +27,22 @@ fn joint_primary_axis(kind: u8) -> Option<rapier2d::prelude::JointAxis> {
     use rapier2d::prelude::JointAxis;
     match kind {
         JOINT_KIND_REVOLUTE => Some(JointAxis::AngX),
-        JOINT_KIND_PRISMATIC | JOINT_KIND_ROPE | JOINT_KIND_SPRING => Some(JointAxis::LinX),
+        JOINT_KIND_PRISMATIC
+        | JOINT_KIND_ROPE
+        | JOINT_KIND_SPRING
+        | JOINT_KIND_DISTANCE
+        | JOINT_KIND_PIN_SLOT => Some(JointAxis::LinX),
         JOINT_KIND_FIXED => None,
         _ => None,
+    }
+}
+
+#[cfg(feature = "physics-2d")]
+fn decode_joint_axis(b: u8) -> rapier2d::prelude::JointAxis {
+    match b {
+        1 => rapier2d::prelude::JointAxis::AngX,
+        2 => rapier2d::prelude::JointAxis::LinY,
+        _ => rapier2d::prelude::JointAxis::LinX,
     }
 }
 
@@ -102,12 +116,42 @@ pub(crate) fn apply_pending_joint_overrides(
     if let Some((stiffness, damping)) = ov.spring {
         apply_spring_params(joint, kind, stiffness, damping);
     }
+    if let Some(enabled) = ov.contacts_enabled {
+        joint.set_contacts_enabled(enabled);
+    }
+    if let Some((axis_b, target_pos, stiffness, damping)) = ov.motor_pos {
+        let axis = decode_joint_axis(axis_b);
+        joint.set_motor_position(axis, target_pos, stiffness, damping);
+    }
+    if let Some((axis_b, model_b)) = ov.motor_model {
+        let axis = decode_joint_axis(axis_b);
+        joint.set_motor_model(axis, crate::physics_ext::decode_motor_model(model_b));
+    }
+    if let Some(a1) = ov.frame1_angle {
+        let p = joint.local_anchor1();
+        joint.set_local_frame1(rapier2d::math::Pose::new(p, a1));
+    }
+    if let Some(a2) = ov.frame2_angle {
+        let p = joint.local_anchor2();
+        joint.set_local_frame2(rapier2d::math::Pose::new(p, a2));
+    }
 }
 
 /// Process a batch of commands in chronological order for physics-enabled builds.
 #[cfg(feature = "physics-2d")]
 pub fn process_commands_with_physics(
     commands: &[Command],
+    store: &mut HyperionStore,
+    physics: &mut HyperionPhysicsWorld,
+) {
+    process_commands_with_physics_extra(commands, &[], store, physics);
+}
+
+/// Process a batch of commands including optional variable-length trailing payloads (C6.2).
+#[cfg(feature = "physics-2d")]
+pub fn process_commands_with_physics_extra(
+    commands: &[Command],
+    extras: &[Vec<u8>],
     store: &mut HyperionStore,
     physics: &mut HyperionPhysicsWorld,
 ) {
@@ -119,14 +163,16 @@ pub fn process_commands_with_physics(
         store.reserve_additional(spawns);
     }
 
-    for cmd in commands {
-        process_single_command_physics(cmd, store, physics);
+    for (i, cmd) in commands.iter().enumerate() {
+        let extra = extras.get(i).map(|v| v.as_slice()).unwrap_or(&[]);
+        process_single_command_physics(cmd, extra, store, physics);
     }
 }
 
 #[cfg(feature = "physics-2d")]
 fn process_single_command_physics(
     cmd: &Command,
+    extra: &[u8],
     store: &mut HyperionStore,
     physics: &mut HyperionPhysicsWorld,
 ) {
@@ -196,6 +242,8 @@ fn process_single_command_physics(
             if store.entity_map.contains(cmd.entity_id) {
                 remove_live_collider(cmd.entity_id, physics);
                 physics.pending_colliders.remove(&cmd.entity_id);
+                physics.pending_colliders_ex.retain(|p| p.ext_id != cmd.entity_id);
+                physics.pending_collider_ops.retain(|c| c.entity_id != cmd.entity_id);
             } else {
                 store.entity_map.note_rejected_id();
             }
@@ -358,6 +406,7 @@ fn process_single_command_physics(
         }
         CommandType::RemoveJoint => {
             let joint_id = u32::from_le_bytes(cmd.payload[0..4].try_into().unwrap());
+            physics.joint_break_forces.remove(&joint_id);
             if let Some(entry) = physics.untrack_joint(joint_id) {
                 physics.impulse_joint_set.remove(entry.handle, true);
             }
@@ -494,6 +543,10 @@ fn process_single_command_physics(
                     controller: rapier2d::control::KinematicCharacterController::default(),
                     state: CharacterState::default(),
                     up_explicit: false,
+                    apply_impulses_to_dynamic: false,
+                    mass_override: 1.0,
+                    follow_moving_platform: false,
+                    last_ground_body: None,
                 });
             entry.controller.up = up;
             entry.up_explicit = false;
@@ -653,6 +706,420 @@ fn process_single_command_physics(
                 None => stage_pending_body_param(cmd, physics),
             }
         }
+        // ── C6.2 Extended Rapier2D 2.0 commands (134..=148) ────────────────
+        CommandType::SetLinearVelocity => {
+            if !store.entity_map.contains(cmd.entity_id) {
+                store.entity_map.note_rejected_id();
+                return;
+            }
+            let Some([vx, vy]) = read_f32_pair(&cmd.payload) else {
+                store.entity_map.note_rejected_id();
+                return;
+            };
+            if let Some(&h) = physics.body_handles.get(&cmd.entity_id)
+                && let Some(rb) = physics.rigid_body_set.get_mut(h)
+            {
+                rb.set_linvel(rapier2d::math::Vector::new(vx, vy), true);
+            } else if let Some(pending) = physics.pending_bodies.get_mut(&cmd.entity_id) {
+                pending.linvel = Some([vx, vy]);
+            }
+        }
+        CommandType::SetAngularVelocity => {
+            if !store.entity_map.contains(cmd.entity_id) {
+                store.entity_map.note_rejected_id();
+                return;
+            }
+            let Some(av) = read_f32(&cmd.payload) else {
+                store.entity_map.note_rejected_id();
+                return;
+            };
+            if let Some(&h) = physics.body_handles.get(&cmd.entity_id)
+                && let Some(rb) = physics.rigid_body_set.get_mut(h)
+            {
+                rb.set_angvel(av, true);
+            } else if let Some(pending) = physics.pending_bodies.get_mut(&cmd.entity_id) {
+                pending.angvel = Some(av);
+            }
+        }
+        CommandType::SetLockedAxes => {
+            if !store.entity_map.contains(cmd.entity_id) {
+                store.entity_map.note_rejected_id();
+                return;
+            }
+            let bits = cmd.payload[0];
+            if let Some(&h) = physics.body_handles.get(&cmd.entity_id)
+                && let Some(rb) = physics.rigid_body_set.get_mut(h)
+            {
+                rb.set_locked_axes(crate::physics_ext::decode_locked_axes(bits), true);
+            } else if let Some(pending) = physics.pending_bodies.get_mut(&cmd.entity_id) {
+                pending.locked_axes = bits;
+            }
+        }
+        CommandType::ApplyForceAtPoint | CommandType::ApplyImpulseAtPoint => {
+            if !store.entity_map.contains(cmd.entity_id) {
+                store.entity_map.note_rejected_id();
+                return;
+            }
+            let f = |o: usize| f32::from_le_bytes(cmd.payload[o..o + 4].try_into().unwrap());
+            let (vx, vy, px, py) = (f(0), f(4), f(8), f(12));
+            if !(vx.is_finite() && vy.is_finite() && px.is_finite() && py.is_finite()) {
+                store.entity_map.note_rejected_id();
+                return;
+            }
+            let needs_defer = physics.pending_bodies.contains_key(&cmd.entity_id)
+                || physics.pending_colliders.contains_key(&cmd.entity_id)
+                || physics.pending_colliders_ex.iter().any(|p| p.ext_id == cmd.entity_id)
+                || physics.pending_body_ops.iter().any(|c| c.entity_id == cmd.entity_id);
+            if needs_defer {
+                physics.pending_body_ops.push(cmd.clone());
+                return;
+            }
+            apply_deferred_body_op(cmd, physics);
+        }
+        CommandType::SetAdditionalMassProperties => {
+            if !store.entity_map.contains(cmd.entity_id) {
+                store.entity_map.note_rejected_id();
+                return;
+            }
+            let f = |o: usize| f32::from_le_bytes(cmd.payload[o..o + 4].try_into().unwrap());
+            let (mass, cx, cy, inertia) = (f(0), f(4), f(8), f(12));
+            if !(mass.is_finite() && cx.is_finite() && cy.is_finite() && inertia.is_finite())
+                || mass < 0.0
+                || inertia < 0.0
+            {
+                store.entity_map.note_rejected_id();
+                return;
+            }
+            let needs_defer = physics.pending_bodies.contains_key(&cmd.entity_id)
+                || physics.pending_colliders.contains_key(&cmd.entity_id)
+                || physics.pending_colliders_ex.iter().any(|p| p.ext_id == cmd.entity_id)
+                || physics.pending_body_ops.iter().any(|c| c.entity_id == cmd.entity_id);
+            if needs_defer {
+                physics.pending_body_ops.push(cmd.clone());
+                return;
+            }
+            apply_deferred_body_op(cmd, physics);
+        }
+        CommandType::SetBodyFlags => {
+            if !store.entity_map.contains(cmd.entity_id) {
+                store.entity_map.note_rejected_id();
+                return;
+            }
+            let flag_id = cmd.payload[0];
+            let b0 = cmd.payload[1];
+            let val = f32::from_le_bytes(cmd.payload[4..8].try_into().unwrap());
+            if let Some(&h) = physics.body_handles.get(&cmd.entity_id) {
+                if let Some(rb) = physics.rigid_body_set.get_mut(h) {
+                    match flag_id {
+                        0 => rb.activation_mut().normalized_linear_threshold =
+                            if b0 != 0 {
+                                0.4
+                            } else {
+                                -1.0
+                            },
+                        1 => {
+                            if b0 == 0 {
+                                rb.sleep();
+                            } else {
+                                rb.wake_up(true);
+                            }
+                        }
+                        2 => rb.set_enabled(b0 != 0),
+                        3 => rb.set_dominance_group(b0 as i8),
+                        4 => {
+                            if val.is_finite() && val >= 0.0 {
+                                rb.set_soft_ccd_prediction(val);
+                            }
+                        }
+                        5 => {
+                            if let Some(bt) = crate::physics_ext::decode_body_type(b0) {
+                                rb.set_body_type(bt, true);
+                                let is_kin_pos = b0 == 2;
+                                physics.set_body_kinematic_tracked(cmd.entity_id, h, is_kin_pos);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            } else if let Some(pending) = physics.pending_bodies.get_mut(&cmd.entity_id) {
+                match flag_id {
+                    0 => pending.can_sleep = b0 != 0,
+                    2 => pending.enabled = b0 != 0,
+                    3 => pending.dominance = b0 as i8,
+                    4 => {
+                        if val.is_finite() && val >= 0.0 {
+                            pending.soft_ccd = val;
+                        }
+                    }
+                    5 if b0 <= 3 => {
+                        pending.body_type = b0;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        CommandType::SetIntegrationParams => {
+            let param_id = cmd.payload[0];
+            let f0 = f32::from_le_bytes(cmd.payload[4..8].try_into().unwrap());
+            let f1 = f32::from_le_bytes(cmd.payload[8..12].try_into().unwrap());
+            if !f0.is_finite() {
+                store.entity_map.note_rejected_id();
+                return;
+            }
+            let ip = &mut physics.integration_parameters;
+            match param_id {
+                0 => ip.num_solver_iterations = f0.clamp(1.0, 64.0) as usize,
+                1 => ip.num_internal_pgs_iterations = f0.clamp(1.0, 16.0) as usize,
+                2 => ip.max_ccd_substeps = f0.clamp(0.0, 16.0) as usize,
+                3 => ip.normalized_allowed_linear_error = f0.max(0.0),
+                4 => ip.normalized_prediction_distance = f0.max(0.0),
+                5 if f1.is_finite() => {
+                    ip.contact_softness.damping_ratio = f0.max(0.0);
+                    ip.contact_softness.natural_frequency = f1.max(0.0);
+                }
+                _ => {}
+            }
+        }
+        CommandType::CreateColliderEx => {
+            if !store.entity_map.contains(cmd.entity_id) {
+                store.entity_map.note_rejected_id();
+                return;
+            }
+            let f = |o: usize| f32::from_le_bytes(cmd.payload[o..o + 4].try_into().unwrap());
+            let pex = PendingColliderEx {
+                ext_id: cmd.entity_id,
+                shape_kind: cmd.payload[0],
+                flags: cmd.payload[1],
+                active_events: cmd.payload[2],
+                is_sensor: cmd.payload[3] != 0,
+                p0: f(4),
+                p1: f(8),
+                aux: f(12),
+                extra: extra.to_vec(),
+            };
+            let standalone = (pex.flags & crate::physics_ext::COLLIDER_EX_STANDALONE) != 0;
+            if standalone || physics.body_handles.contains_key(&cmd.entity_id) {
+                crate::physics::attach_collider_ex(&pex, store, physics);
+            } else {
+                physics.pending_colliders_ex.push(pex);
+                physics.queries_dirty = true;
+            }
+        }
+        CommandType::SetColliderMaterialEx => {
+            if !store.entity_map.contains(cmd.entity_id) {
+                store.entity_map.note_rejected_id();
+                return;
+            }
+            let needs_defer = physics.pending_colliders.contains_key(&cmd.entity_id)
+                || physics.pending_colliders_ex.iter().any(|p| p.ext_id == cmd.entity_id)
+                || (!physics.entity_colliders.contains_key(&cmd.entity_id)
+                    && !physics.collider_handles.contains_key(&cmd.entity_id)
+                    && physics.pending_bodies.contains_key(&cmd.entity_id));
+            if needs_defer {
+                physics.pending_collider_ops.push(cmd.clone());
+                return;
+            }
+            apply_deferred_collider_op(cmd, store, physics);
+        }
+        CommandType::SetCollisionGroups32 | CommandType::SetSolverGroups32 => {
+            if !store.entity_map.contains(cmd.entity_id) {
+                store.entity_map.note_rejected_id();
+                return;
+            }
+            let needs_defer = physics.pending_colliders.contains_key(&cmd.entity_id)
+                || physics.pending_colliders_ex.iter().any(|p| p.ext_id == cmd.entity_id)
+                || (!physics.entity_colliders.contains_key(&cmd.entity_id)
+                    && !physics.collider_handles.contains_key(&cmd.entity_id)
+                    && physics.pending_bodies.contains_key(&cmd.entity_id));
+            if needs_defer {
+                physics.pending_collider_ops.push(cmd.clone());
+                return;
+            }
+            apply_deferred_collider_op(cmd, store, physics);
+        }
+        CommandType::CreateJointEx => {
+            if joint_command_rejected(cmd, store, physics) {
+                store.entity_map.note_rejected_id();
+                return;
+            }
+            let joint_id = u32::from_le_bytes(cmd.payload[0..4].try_into().unwrap());
+            let entity_b_ext = u32::from_le_bytes(cmd.payload[4..8].try_into().unwrap());
+            let kind = cmd.payload[8];
+            let param0 = f32::from_le_bytes(cmd.payload[12..16].try_into().unwrap());
+            if !param0.is_finite() {
+                store.entity_map.note_rejected_id();
+                return;
+            }
+            let joint_type = match kind {
+                JOINT_KIND_REVOLUTE => PendingJointType::Revolute {
+                    anchor_ax: param0,
+                    anchor_ay: 0.0,
+                },
+                JOINT_KIND_PRISMATIC => PendingJointType::Prismatic {
+                    axis_x: param0.cos(),
+                    axis_y: param0.sin(),
+                },
+                JOINT_KIND_FIXED => PendingJointType::Fixed,
+                JOINT_KIND_ROPE => PendingJointType::Rope {
+                    max_dist: param0.max(0.0),
+                },
+                JOINT_KIND_SPRING => PendingJointType::Spring {
+                    rest_length: param0.max(0.0),
+                },
+                JOINT_KIND_DISTANCE => PendingJointType::Distance {
+                    dist: param0.max(0.0),
+                },
+                JOINT_KIND_PIN_SLOT => PendingJointType::PinSlot {
+                    axis_x: param0.cos(),
+                    axis_y: param0.sin(),
+                },
+                _ => {
+                    store.entity_map.note_rejected_id();
+                    return;
+                }
+            };
+            physics.pending_joint_overrides.remove(&joint_id);
+            physics.push_pending_joint(PendingJoint {
+                joint_id,
+                entity_a_ext: cmd.entity_id,
+                entity_b_ext,
+                joint_type,
+            });
+        }
+        CommandType::SetJointEx => {
+            let joint_id = u32::from_le_bytes(cmd.payload[0..4].try_into().unwrap());
+            let op = cmd.payload[4];
+            let b1 = cmd.payload[5];
+            let b2 = cmd.payload[6];
+            let f0 = f32::from_le_bytes(cmd.payload[8..12].try_into().unwrap());
+            let f1 = f32::from_le_bytes(cmd.payload[12..16].try_into().unwrap());
+            if let Some(entry) = physics.joint_map.get(&joint_id) {
+                let handle = entry.handle;
+                if let Some(joint) = physics.impulse_joint_set.get_mut(handle, true) {
+                    match op {
+                        0 => {
+                            joint.data.set_contacts_enabled(b1 != 0);
+                        }
+                        1 => {
+                            if f0.is_finite() && f1.is_finite() {
+                                let axis = decode_joint_axis(b1);
+                                let damp = (f1.max(0.0)).sqrt() * 2.0;
+                                joint.data.set_motor_position(axis, f0, f1.max(0.0), damp);
+                            }
+                        }
+                        2 => {
+                            let axis = decode_joint_axis(b1);
+                            joint.data.set_motor_model(
+                                axis,
+                                crate::physics_ext::decode_motor_model(b2),
+                            );
+                        }
+                        3 => {
+                            if f0.is_finite() {
+                                if b1 == 0 {
+                                    let p = joint.data.local_anchor1();
+                                    joint
+                                        .data
+                                        .set_local_frame1(rapier2d::math::Pose::new(p, f0));
+                                } else {
+                                    let p = joint.data.local_anchor2();
+                                    joint
+                                        .data
+                                        .set_local_frame2(rapier2d::math::Pose::new(p, f0));
+                                }
+                            }
+                        }
+                        4 => {
+                            if f0.is_finite() && f0 > 0.0 {
+                                physics.joint_break_forces.insert(joint_id, f0);
+                            } else {
+                                physics.joint_break_forces.remove(&joint_id);
+                            }
+                        }
+                        5 => {
+                            if f0.is_finite() && f1.is_finite() {
+                                let axis = decode_joint_axis(b1);
+                                let cur_target = joint
+                                    .data
+                                    .motor(axis)
+                                    .map(|m| m.target_pos)
+                                    .unwrap_or(0.0);
+                                joint.data.set_motor_position(
+                                    axis,
+                                    cur_target,
+                                    f0.max(0.0),
+                                    f1.max(0.0),
+                                );
+                            }
+                        }
+                        6 if f0.is_finite() && f1.is_finite() && f0 <= f1 => {
+                            joint.data.set_limits(decode_joint_axis(b1), [f0, f1]);
+                        }
+                        _ => {}
+                    }
+                }
+            } else if physics.has_pending_joint(joint_id) {
+                let ov = physics.pending_joint_overrides.entry(joint_id).or_default();
+                match op {
+                    0 => ov.contacts_enabled = Some(b1 != 0),
+                    1 => {
+                        if f0.is_finite() && f1.is_finite() {
+                            ov.motor_pos = Some((b1, f0, f1.max(0.0), (f1.max(0.0)).sqrt() * 2.0));
+                        }
+                    }
+                    2 => ov.motor_model = Some((b1, b2)),
+                    3 => {
+                        if f0.is_finite() {
+                            if b1 == 0 {
+                                ov.frame1_angle = Some(f0);
+                            } else {
+                                ov.frame2_angle = Some(f0);
+                            }
+                        }
+                    }
+                    4 => {
+                        ov.break_force = if f0.is_finite() && f0 > 0.0 {
+                            Some(f0)
+                        } else {
+                            None
+                        };
+                    }
+                    5 => {
+                        if f0.is_finite() && f1.is_finite() {
+                            let target = ov.motor_pos.map(|m| m.1).unwrap_or(0.0);
+                            ov.motor_pos = Some((b1, target, f0.max(0.0), f1.max(0.0)));
+                        }
+                    }
+                    6 if f0.is_finite() && f1.is_finite() && f0 <= f1 => {
+                        ov.limits = Some((f0, f1));
+                    }
+                    _ => {}
+                }
+            } else {
+                store.entity_map.note_rejected_id();
+            }
+        }
+        CommandType::SetCharacterConfigEx => {
+            let Some(entry) = physics.character_map.get_mut(&cmd.entity_id) else {
+                store.entity_map.note_rejected_id();
+                return;
+            };
+            let flags = cmd.payload[0];
+            let offset = f32::from_le_bytes(cmd.payload[4..8].try_into().unwrap());
+            let mass = f32::from_le_bytes(cmd.payload[8..12].try_into().unwrap());
+            entry.apply_impulses_to_dynamic = (flags & 0x01) != 0;
+            entry.follow_moving_platform = (flags & 0x02) != 0;
+            if (flags & 0x04) != 0 && offset.is_finite() && offset >= 0.0 {
+                entry.controller.offset = if (flags & 0x08) != 0 {
+                    rapier2d::control::CharacterLength::Relative(offset)
+                } else {
+                    rapier2d::control::CharacterLength::Absolute(offset)
+                };
+            }
+            if (flags & 0x10) != 0 && mass.is_finite() && mass > 0.0 {
+                entry.mass_override = mass;
+            }
+        }
         _ => apply_core_command(cmd, store),
     }
 }
@@ -700,18 +1167,236 @@ fn physics_detach_body(
 ) -> bool {
     physics.clear_joints_for_entity(ext_id);
     let removed = remove_body_and_colliders(ext_id, physics);
+    if !removed {
+        // Standalone colliders have no rigid body handle: remove them explicitly.
+        remove_live_collider(ext_id, physics);
+    }
     physics.pending_bodies.remove(&ext_id);
     physics.pending_colliders.remove(&ext_id);
+    physics.pending_colliders_ex.retain(|p| p.ext_id != ext_id);
+    physics.pending_collider_ops.retain(|c| c.entity_id != ext_id);
     physics.pending_body_forces.remove(&ext_id);
+    physics.pending_body_ops.retain(|c| c.entity_id != ext_id);
     physics.collider_handles.remove(&ext_id);
+    if let Some(cols) = physics.entity_colliders.remove(&ext_id) {
+        for ch in cols {
+            physics.collider_hooks.remove(&ch);
+        }
+    }
     store.set_physics_controlled(slot, false);
     removed
 }
 
+/// Apply a live or deferred C6.2 body op (`ApplyForceAtPoint`, `ApplyImpulseAtPoint`, `SetAdditionalMassProperties`).
+#[cfg(feature = "physics-2d")]
+pub(crate) fn apply_deferred_body_op(cmd: &Command, physics: &mut HyperionPhysicsWorld) {
+    let Some(&h) = physics.body_handles.get(&cmd.entity_id) else {
+        return;
+    };
+    let Some(rb) = physics.rigid_body_set.get_mut(h) else {
+        return;
+    };
+    let f = |o: usize| f32::from_le_bytes(cmd.payload[o..o + 4].try_into().unwrap());
+    match cmd.cmd_type {
+        CommandType::ApplyForceAtPoint => {
+            let (vx, vy, px, py) = (f(0), f(4), f(8), f(12));
+            rb.add_force_at_point(
+                rapier2d::math::Vector::new(vx, vy),
+                rapier2d::math::Vector::new(px, py),
+                true,
+            );
+        }
+        CommandType::ApplyImpulseAtPoint => {
+            let (vx, vy, px, py) = (f(0), f(4), f(8), f(12));
+            rb.apply_impulse_at_point(
+                rapier2d::math::Vector::new(vx, vy),
+                rapier2d::math::Vector::new(px, py),
+                true,
+            );
+        }
+        CommandType::SetAdditionalMassProperties => {
+            let (mass, cx, cy, inertia) = (f(0), f(4), f(8), f(12));
+            rb.set_additional_mass_properties(
+                rapier2d::prelude::MassProperties::new(
+                    rapier2d::math::Vector::new(cx, cy),
+                    mass,
+                    inertia,
+                ),
+                true,
+            );
+        }
+        _ => {}
+    }
+}
+
+/// Apply a live or deferred C6.2 collider op (`SetColliderMaterialEx`, `SetCollisionGroups32`, `SetSolverGroups32`).
+#[cfg(feature = "physics-2d")]
+pub(crate) fn apply_deferred_collider_op(
+    cmd: &Command,
+    _store: &mut HyperionStore,
+    physics: &mut HyperionPhysicsWorld,
+) {
+    use rapier2d::prelude::{ActiveHooks, Group, InteractionGroups, InteractionTestMode};
+    match cmd.cmd_type {
+        CommandType::SetColliderMaterialEx => {
+            let op = cmd.payload[0];
+            let b1 = cmd.payload[1];
+            let col_idx = u16::from_le_bytes([cmd.payload[2], cmd.payload[3]]);
+            let f = |o: usize| f32::from_le_bytes(cmd.payload[o..o + 4].try_into().unwrap());
+            let (f0, f1, f2) = (f(4), f(8), f(12));
+            let handles: Vec<rapier2d::prelude::ColliderHandle> =
+                if let Some(list) = physics.entity_colliders.get(&cmd.entity_id) {
+                    if col_idx == u16::MAX {
+                        list.clone()
+                    } else {
+                        list.get(col_idx as usize).copied().into_iter().collect()
+                    }
+                } else {
+                    physics
+                        .collider_handles
+                        .get(&cmd.entity_id)
+                        .copied()
+                        .into_iter()
+                        .collect()
+                };
+            for ch in handles {
+                if let Some(col) = physics.collider_set.get_mut(ch) {
+                    match op {
+                        0 => {
+                            if f0.is_finite() && f0 >= 0.0 {
+                                col.set_friction(f0);
+                                col.set_friction_combine_rule(
+                                    crate::physics_ext::decode_combine_rule(b1),
+                                );
+                            }
+                        }
+                        1 => {
+                            if f0.is_finite() && f0 >= 0.0 {
+                                col.set_restitution(f0);
+                                col.set_restitution_combine_rule(
+                                    crate::physics_ext::decode_combine_rule(b1),
+                                );
+                            }
+                        }
+                        2 => {
+                            if f0.is_finite() && f0 >= 0.0 {
+                                col.set_density(f0);
+                            }
+                        }
+                        3 => {
+                            let is_sensor = b1 != 0;
+                            col.set_sensor(is_sensor);
+                            col.set_active_collision_types(collision_types_for(is_sensor));
+                        }
+                        4 => {
+                            if f0.is_finite() && f1.is_finite() && f2.is_finite() {
+                                col.set_position_wrt_parent(rapier2d::math::Pose::new(
+                                    rapier2d::math::Vector::new(f0, f1),
+                                    f2,
+                                ));
+                                physics.queries_dirty = true;
+                            }
+                        }
+                        5 => {
+                            if f0.is_finite() && f0 >= 0.0 {
+                                col.set_contact_force_event_threshold(f0);
+                            }
+                        }
+                        6 => {
+                            if f0.is_finite() && f0 >= 0.0 {
+                                col.set_contact_skin(f0);
+                            }
+                        }
+                        7 => col.set_enabled(b1 != 0),
+                        8 => {
+                            let entry = physics.collider_hooks.entry(ch).or_default();
+                            if b1 != 0 && f0.is_finite() && f1.is_finite() {
+                                let len = (f0 * f0 + f1 * f1).sqrt();
+                                if len > 1e-6 {
+                                    entry.one_way_normal = Some([f0 / len, f1 / len]);
+                                    col.set_active_hooks(
+                                        col.active_hooks()
+                                            | ActiveHooks::FILTER_CONTACT_PAIRS
+                                            | ActiveHooks::MODIFY_SOLVER_CONTACTS,
+                                    );
+                                }
+                            } else {
+                                entry.one_way_normal = None;
+                            }
+                        }
+                        9 => {
+                            let entry = physics.collider_hooks.entry(ch).or_default();
+                            if f0.is_finite() {
+                                entry.conveyor_speed = f0;
+                                col.set_active_hooks(
+                                    col.active_hooks()
+                                        | ActiveHooks::FILTER_CONTACT_PAIRS
+                                        | ActiveHooks::MODIFY_SOLVER_CONTACTS,
+                                );
+                            }
+                        }
+                        10 => col.set_active_events(events_from_mask(b1)),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        CommandType::SetCollisionGroups32 | CommandType::SetSolverGroups32 => {
+            let membership = u32::from_le_bytes(cmd.payload[0..4].try_into().unwrap());
+            let filter = u32::from_le_bytes(cmd.payload[4..8].try_into().unwrap());
+            let groups = InteractionGroups::new(
+                Group::from_bits_truncate(membership),
+                Group::from_bits_truncate(filter),
+                InteractionTestMode::And,
+            );
+            let handles: Vec<rapier2d::prelude::ColliderHandle> = physics
+                .entity_colliders
+                .get(&cmd.entity_id)
+                .cloned()
+                .unwrap_or_else(|| {
+                    physics
+                        .collider_handles
+                        .get(&cmd.entity_id)
+                        .copied()
+                        .into_iter()
+                        .collect()
+                });
+            for ch in handles {
+                if let Some(col) = physics.collider_set.get_mut(ch) {
+                    if cmd.cmd_type == CommandType::SetCollisionGroups32 {
+                        col.set_collision_groups(groups);
+                    } else {
+                        col.set_solver_groups(groups);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 #[cfg(feature = "physics-2d")]
 fn remove_live_collider(ext_id: u32, physics: &mut HyperionPhysicsWorld) {
-    if let Some(h) = physics.collider_handles.remove(&ext_id)
-        && physics
+    if let Some(cols) = physics.entity_colliders.remove(&ext_id) {
+        for h in cols {
+            physics.collider_hooks.remove(&h);
+            if physics
+                .collider_set
+                .remove(
+                    h,
+                    &mut physics.island_manager,
+                    &mut physics.rigid_body_set,
+                    true,
+                )
+                .is_some()
+            {
+                physics.record_removed_collider(h);
+            }
+        }
+        physics.collider_handles.remove(&ext_id);
+    } else if let Some(h) = physics.collider_handles.remove(&ext_id) {
+        physics.collider_hooks.remove(&h);
+        if physics
             .collider_set
             .remove(
                 h,
@@ -720,8 +1405,9 @@ fn remove_live_collider(ext_id: u32, physics: &mut HyperionPhysicsWorld) {
                 true,
             )
             .is_some()
-    {
-        physics.record_removed_collider(h);
+        {
+            physics.record_removed_collider(h);
+        }
     }
 }
 

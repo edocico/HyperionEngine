@@ -1,6 +1,15 @@
 import type { BackpressuredProducer } from './backpressure';
 import type { ImmediateState } from './immediate-state';
-import type { JointHandle, CharacterControllerConfig } from './physics-api';
+import {
+  COMBINE_RULE_IDS,
+  type CharacterControllerConfig,
+  type CharacterControllerExConfig,
+  type ColliderExConfig,
+  type CombineRule,
+  type ExtendedBodyType,
+  type JointHandle,
+} from './physics-api';
+import { PHYSICS_SHAPE_KIND } from './physics-wire';
 import {
   applyColliderCommand,
   applyLightCommand,
@@ -47,10 +56,11 @@ export interface RawIdHooks {
   isLive(id: number): boolean;
 }
 
-const BODY_TYPE_IDS: Record<'dynamic' | 'static' | 'kinematic', number> = {
+const BODY_TYPE_IDS: Record<ExtendedBodyType, number> = {
   dynamic: 0,
   static: 1,
   kinematic: 2,
+  kinematicVelocity: 3,
 };
 
 /**
@@ -308,8 +318,102 @@ export class RawAPI {
 
   // ── Physics 2D ──────────────────────────────────────────
 
-  createRigidBody(id: number, type: 'dynamic' | 'static' | 'kinematic'): void {
+  createRigidBody(id: number, type: ExtendedBodyType): void {
     if (this.live(id)) this.producer.createRigidBody(id, BODY_TYPE_IDS[type]);
+  }
+
+  setLinearVelocity(id: number, vx: number, vy: number): void {
+    if (this.live(id)) this.producer.setLinearVelocity(id, vx, vy);
+  }
+
+  setAngularVelocity(id: number, av: number): void {
+    if (this.live(id)) this.producer.setAngularVelocity(id, av);
+  }
+
+  setLockedAxes(id: number, axes: { x?: boolean; y?: boolean; rotation?: boolean }): void {
+    if (!this.live(id)) return;
+    const bits = (axes.x ? 1 : 0) | (axes.y ? 2 : 0) | (axes.rotation ? 4 : 0);
+    this.producer.setLockedAxes(id, bits);
+  }
+
+  applyForceAtPoint(id: number, fx: number, fy: number, px: number, py: number): void {
+    if (this.live(id)) this.producer.applyForceAtPoint(id, fx, fy, px, py);
+  }
+
+  applyImpulseAtPoint(id: number, ix: number, iy: number, px: number, py: number): void {
+    if (this.live(id)) this.producer.applyImpulseAtPoint(id, ix, iy, px, py);
+  }
+
+  setAdditionalMassProperties(id: number, mass: number, comX = 0, comY = 0, inertia = 0): void {
+    if (this.live(id)) this.producer.setAdditionalMassProperties(id, mass, comX, comY, inertia);
+  }
+
+  setBodyFlags(id: number, flagId: number, b0 = 0, val = 0): void {
+    if (this.live(id)) this.producer.setBodyFlags(id, flagId, b0, val);
+  }
+
+  createColliderEx(id: number, config: ColliderExConfig): void {
+    if (!this.live(id)) return;
+    const kind = PHYSICS_SHAPE_KIND[config.shape] ?? 0;
+    const flags =
+      (config.append ? 1 : 0) |
+      (config.standalone ? 2 : 0) |
+      (config.oneWay ? 4 : 0) |
+      (config.conveyor ? 8 : 0);
+    const ev = (config.events?.collision ? 1 : 0) | (config.events?.contactForce ? 2 : 0);
+    this.producer.createColliderEx(
+      id,
+      kind,
+      flags,
+      ev,
+      config.sensor ?? false,
+      config.p0 ?? 0,
+      config.p1 ?? 0,
+      config.aux ?? 0,
+      config.extra,
+    );
+  }
+
+  setColliderCombineRule(id: number, kind: 'friction' | 'restitution', value: number, rule: CombineRule, colliderIndex = 0): void {
+    if (!this.live(id)) return;
+    this.producer.setColliderMaterialEx(id, kind === 'friction' ? 0 : 1, COMBINE_RULE_IDS[rule], colliderIndex, value);
+  }
+
+  setOneWayPlatform(id: number, nx: number, ny: number, enabled = true, colliderIndex = 0): void {
+    if (this.live(id)) this.producer.setColliderMaterialEx(id, 8, enabled ? 1 : 0, colliderIndex, nx, ny);
+  }
+
+  setConveyor(id: number, speed: number, colliderIndex = 0): void {
+    if (this.live(id)) this.producer.setColliderMaterialEx(id, 9, 0, colliderIndex, speed);
+  }
+
+  setCollisionGroups32(id: number, membership: number, filter: number): void {
+    if (this.live(id)) this.producer.setCollisionGroups32(id, membership, filter);
+  }
+
+  setSolverGroups32(id: number, membership: number, filter: number): void {
+    if (this.live(id)) this.producer.setSolverGroups32(id, membership, filter);
+  }
+
+  createDistanceJoint(entityA: number, entityB: number, distance: number): JointHandle | null {
+    if (!this.live(entityA) || !this.live(entityB)) return null;
+    return this.producer.createJointEx(entityA, entityB, 5, distance);
+  }
+
+  createPinSlotJoint(entityA: number, entityB: number, axisAngleRad = 0): JointHandle | null {
+    if (!this.live(entityA) || !this.live(entityB)) return null;
+    return this.producer.createJointEx(entityA, entityB, 6, axisAngleRad);
+  }
+
+  setCharacterConfigEx(id: number, config: CharacterControllerExConfig): void {
+    if (!this.live(id)) return;
+    const flags =
+      (config.applyImpulsesToDynamic ? 1 : 0) |
+      (config.followMovingPlatform ? 2 : 0) |
+      (config.offset !== undefined ? 4 : 0) |
+      (config.offsetRelative ? 8 : 0) |
+      (config.mass !== undefined ? 16 : 0);
+    this.producer.setCharacterConfigEx(id, flags, config.offset ?? 0, config.mass ?? 1);
   }
 
   createCollider(id: number, shape: 'circle', opts: { radius: number } & ColliderOptions): void;

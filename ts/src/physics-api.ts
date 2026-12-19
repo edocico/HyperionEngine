@@ -1,8 +1,12 @@
 import type { BackpressuredProducer } from './backpressure';
 import type { WasmBuild } from './wasm-loader';
 import {
+  BROKEN_JOINT_RECORD_BYTES,
+  CHARACTER_DETAIL_RECORD_BYTES,
   COLLISION_RECORD_BYTES,
   CONTACT_FORCE_RECORD_BYTES,
+  DETAILED_CONTACT_RECORD_BYTES,
+  PHYSICS_SHAPE_KIND,
   lookupCharacterState,
   type PhysicsFrame,
   type PhysicsQueryOptions,
@@ -70,9 +74,154 @@ export interface RaycastHit {
   normalY: number;
 }
 
+/** C6.2 detailed contact record (`36` bytes from `engine_detailed_contacts_ptr`). */
+export interface DetailedContactEvent {
+  entityA: number;
+  entityB: number;
+  tick: number;
+  flags: number;
+  started: boolean;
+  stopped: boolean;
+  isSensor: boolean;
+  removed: boolean;
+  isForce: boolean;
+  isTickDelimiter: boolean;
+  pointX: number;
+  pointY: number;
+  normalX: number;
+  normalY: number;
+  value: number;
+}
+
+/** C6.2 broken joint notification (`16` bytes from `engine_broken_joints_ptr`). */
+export interface BrokenJointEvent {
+  jointId: number;
+  entityA: number;
+  entityB: number;
+  impulse: number;
+}
+
+/** C6.2 per-character movement summary (`16` bytes from `engine_character_details_ptr`). */
+export interface CharacterDetail {
+  entityId: number;
+  dx: number;
+  dy: number;
+  collisionCount: number;
+}
+
+/** C6.2 live rigid body state readback. */
+export interface BodyState {
+  vx: number;
+  vy: number;
+  angVel: number;
+  mass: number;
+  inertia: number;
+  sleeping: boolean;
+  enabled: boolean;
+  bodyType: 'dynamic' | 'fixed' | 'kinematic' | 'kinematicVelocity';
+}
+
+export interface ShapeCastHit {
+  entityId: number;
+  toi: number;
+  witness1X: number;
+  witness1Y: number;
+  witness2X: number;
+  witness2Y: number;
+  normalX: number;
+  normalY: number;
+}
+
+export interface PointProjection {
+  entityId: number;
+  pointX: number;
+  pointY: number;
+  isInside: boolean;
+  distance: number;
+}
+
+export interface DistanceResult {
+  entityId: number;
+  distance: number;
+  pointX: number;
+  pointY: number;
+  isInside: boolean;
+}
+
+export type CombineRule = 'average' | 'min' | 'multiply' | 'max';
+export type MotorModel = 'accelerationBased' | 'forceBased';
+export type ExtendedBodyType = 'dynamic' | 'static' | 'kinematic' | 'kinematicVelocity';
+
+export interface IntegrationParamsConfig {
+  numSolverIterations?: number;
+  numInternalPgsIterations?: number;
+  maxCcdSubsteps?: number;
+  normalizedAllowedLinearError?: number;
+  normalizedPredictionDistance?: number;
+  contactDampingRatio?: number;
+  contactNaturalFrequency?: number;
+}
+
+export interface ColliderExConfig {
+  shape:
+    | 'circle'
+    | 'box'
+    | 'capsule'
+    | 'capsuleY'
+    | 'capsuleX'
+    | 'segment'
+    | 'roundCuboid'
+    | 'halfSpace'
+    | 'convexPolygon'
+    | 'roundConvexPolygon'
+    | 'polyline'
+    | 'triMesh'
+    | 'heightField'
+    | 'compound';
+  p0?: number;
+  p1?: number;
+  aux?: number;
+  extra?: Uint8Array;
+  append?: boolean;
+  standalone?: boolean;
+  oneWay?: boolean;
+  conveyor?: boolean;
+  sensor?: boolean;
+  events?: { collision?: boolean; contactForce?: boolean };
+}
+
+export interface CharacterControllerExConfig {
+  applyImpulsesToDynamic?: boolean;
+  followMovingPlatform?: boolean;
+  offset?: number;
+  offsetRelative?: boolean;
+  mass?: number;
+}
+
+export const DETAILED_FLAG_STARTED = 1 << 0;
+export const DETAILED_FLAG_STOPPED = 1 << 1;
+export const DETAILED_FLAG_SENSOR = 1 << 2;
+export const DETAILED_FLAG_REMOVED = 1 << 3;
+export const DETAILED_FLAG_FORCE = 1 << 4;
+export const DETAILED_FLAG_TICK_DELIMITER = 1 << 5;
+
+export const COMBINE_RULE_IDS: Record<CombineRule, number> = {
+  average: 0,
+  min: 1,
+  multiply: 2,
+  max: 3,
+};
+
+export const MOTOR_MODEL_IDS: Record<MotorModel, number> = {
+  accelerationBased: 0,
+  forceBased: 1,
+};
+
 /** `removed`: see {@link CollisionEvent.removed}; always false on a start. */
 type CollisionCallback = (entityA: number, entityB: number, isSensor: boolean, removed: boolean) => void;
 type ContactForceCallback = (entityA: number, entityB: number, force: number, dirX: number, dirY: number) => void;
+type DetailedContactCallback = (event: DetailedContactEvent) => void;
+type JointBreakCallback = (event: BrokenJointEvent) => void;
 /** `removed`: see {@link CollisionEvent.removed}; always false on an enter. */
 type SensorCallback = (otherEntityId: number, removed: boolean) => void;
 
@@ -136,15 +285,84 @@ export function drainContactForceEvents(
   return events;
 }
 
+export function drainDetailedContacts(
+  memory: ArrayBuffer, ptr: number, count: number,
+): DetailedContactEvent[] {
+  if (count === 0) return [];
+  const dv = new DataView(memory);
+  const out: DetailedContactEvent[] = new Array(count);
+  for (let i = 0; i < count; i++) {
+    const off = ptr + i * DETAILED_CONTACT_RECORD_BYTES;
+    const flags = dv.getUint32(off + 12, true);
+    out[i] = {
+      entityA: dv.getUint32(off, true),
+      entityB: dv.getUint32(off + 4, true),
+      tick: dv.getUint32(off + 8, true),
+      flags,
+      started: (flags & DETAILED_FLAG_STARTED) !== 0,
+      stopped: (flags & DETAILED_FLAG_STOPPED) !== 0,
+      isSensor: (flags & DETAILED_FLAG_SENSOR) !== 0,
+      removed: (flags & DETAILED_FLAG_REMOVED) !== 0,
+      isForce: (flags & DETAILED_FLAG_FORCE) !== 0,
+      isTickDelimiter: (flags & DETAILED_FLAG_TICK_DELIMITER) !== 0,
+      pointX: dv.getFloat32(off + 16, true),
+      pointY: dv.getFloat32(off + 20, true),
+      normalX: dv.getFloat32(off + 24, true),
+      normalY: dv.getFloat32(off + 28, true),
+      value: dv.getFloat32(off + 32, true),
+    };
+  }
+  return out;
+}
+
+export function drainBrokenJoints(
+  memory: ArrayBuffer, ptr: number, count: number,
+): BrokenJointEvent[] {
+  if (count === 0) return [];
+  const dv = new DataView(memory);
+  const out: BrokenJointEvent[] = new Array(count);
+  for (let i = 0; i < count; i++) {
+    const off = ptr + i * BROKEN_JOINT_RECORD_BYTES;
+    out[i] = {
+      jointId: dv.getUint32(off, true),
+      entityA: dv.getUint32(off + 4, true),
+      entityB: dv.getUint32(off + 8, true),
+      impulse: dv.getFloat32(off + 12, true),
+    };
+  }
+  return out;
+}
+
+export function drainCharacterDetails(
+  memory: ArrayBuffer, ptr: number, count: number,
+): CharacterDetail[] {
+  if (count === 0) return [];
+  const dv = new DataView(memory);
+  const out: CharacterDetail[] = new Array(count);
+  for (let i = 0; i < count; i++) {
+    const off = ptr + i * CHARACTER_DETAIL_RECORD_BYTES;
+    out[i] = {
+      entityId: dv.getUint32(off, true),
+      dx: dv.getFloat32(off + 4, true),
+      dy: dv.getFloat32(off + 8, true),
+      collisionCount: dv.getUint32(off + 12, true),
+    };
+  }
+  return out;
+}
+
 // ── PhysicsAPI ─────────────────────────────────────────────────
 
 export class PhysicsAPI {
   private _port: PhysicsPort | null = null;
   private _producer: BackpressuredProducer | null = null;
   private _characterStates = new Uint32Array(0);
+  private _characterDetails = new Map<number, CharacterDetail>();
   private _startCbs: CollisionCallback[] = [];
   private _endCbs: CollisionCallback[] = [];
   private _forceCbs: ContactForceCallback[] = [];
+  private _detailedCbs: DetailedContactCallback[] = [];
+  private _jointBreakCbs: JointBreakCallback[] = [];
   private _sensorEnter = new Map<number, SensorCallback[]>();
   private _sensorExit = new Map<number, SensorCallback[]>();
   private _failingCallbacks = new WeakSet<Function>();
@@ -237,6 +455,75 @@ export class PhysicsAPI {
     this._producer?.setGravity(gx, gy);
   }
 
+  // ── C6.2: Extended joint & solver config ─────────────────────
+
+  setIntegrationParams(config: IntegrationParamsConfig): void {
+    this._notifyAbsentPhysics();
+    if (!this._producer) return;
+    if (config.numSolverIterations !== undefined) this._producer.setIntegrationParams(0, config.numSolverIterations);
+    if (config.numInternalPgsIterations !== undefined) this._producer.setIntegrationParams(1, config.numInternalPgsIterations);
+    if (config.maxCcdSubsteps !== undefined) this._producer.setIntegrationParams(2, config.maxCcdSubsteps);
+    if (config.normalizedAllowedLinearError !== undefined) this._producer.setIntegrationParams(3, config.normalizedAllowedLinearError);
+    if (config.normalizedPredictionDistance !== undefined) this._producer.setIntegrationParams(4, config.normalizedPredictionDistance);
+    if (config.contactDampingRatio !== undefined || config.contactNaturalFrequency !== undefined) {
+      this._producer.setIntegrationParams(5, config.contactDampingRatio ?? 0.3, config.contactNaturalFrequency ?? 30);
+    }
+  }
+
+  createDistanceJoint(entityA: number, entityB: number, distance: number): JointHandle | null {
+    this._notifyAbsentPhysics();
+    return this._producer ? this._producer.createJointEx(entityA, entityB, 5, distance) : null;
+  }
+
+  createPinSlotJoint(entityA: number, entityB: number, axisAngleRad = 0): JointHandle | null {
+    this._notifyAbsentPhysics();
+    return this._producer ? this._producer.createJointEx(entityA, entityB, 6, axisAngleRad) : null;
+  }
+
+  setJointContactsEnabled(joint: JointHandle, enabled: boolean): void {
+    this._notifyAbsentPhysics();
+    this._producer?.setJointEx(joint, 0, enabled ? 1 : 0);
+  }
+
+  setJointMotorPosition(
+    joint: JointHandle,
+    axis: 'linX' | 'angX' | 'linY',
+    targetPos: number,
+    stiffness: number,
+    damping?: number,
+  ): void {
+    this._notifyAbsentPhysics();
+    const axisId = axis === 'angX' ? 1 : axis === 'linY' ? 2 : 0;
+    this._producer?.setJointEx(joint, 1, axisId, 0, targetPos, stiffness);
+    if (damping !== undefined) {
+      this._producer?.setJointEx(joint, 5, axisId, 0, stiffness, damping);
+    }
+  }
+
+  setJointMotorModel(joint: JointHandle, axis: 'linX' | 'angX' | 'linY', model: MotorModel): void {
+    this._notifyAbsentPhysics();
+    const axisId = axis === 'angX' ? 1 : axis === 'linY' ? 2 : 0;
+    this._producer?.setJointEx(joint, 2, axisId, MOTOR_MODEL_IDS[model]);
+  }
+
+  setJointLocalFrameAngle(joint: JointHandle, body: 'a' | 'b', angleRad: number): void {
+    this._notifyAbsentPhysics();
+    this._producer?.setJointEx(joint, 3, body === 'b' ? 1 : 0, 0, angleRad);
+  }
+
+  setJointBreakForce(joint: JointHandle, maxImpulse: number): void {
+    this._notifyAbsentPhysics();
+    this._producer?.setJointEx(joint, 4, 0, 0, maxImpulse);
+  }
+
+  getCharacterDetail(entityId: number): CharacterDetail | null {
+    if (!this._port?.hasPhysics) {
+      this._notifyAbsentPhysics();
+      return null;
+    }
+    return this._characterDetails.get(entityId) ?? null;
+  }
+
   // ── Character Controller queries ───────────────────────────
 
   /** Returns true if the character is touching the ground. */
@@ -292,6 +579,18 @@ export class PhysicsAPI {
     this._notifyAbsentPhysics();
     this._forceCbs.push(cb);
     return () => { this._forceCbs = this._forceCbs.filter(c => c !== cb); };
+  }
+
+  onDetailedContact(cb: DetailedContactCallback): () => void {
+    this._notifyAbsentPhysics();
+    this._detailedCbs.push(cb);
+    return () => { this._detailedCbs = this._detailedCbs.filter(c => c !== cb); };
+  }
+
+  onJointBreak(cb: JointBreakCallback): () => void {
+    this._notifyAbsentPhysics();
+    this._jointBreakCbs.push(cb);
+    return () => { this._jointBreakCbs = this._jointBreakCbs.filter(c => c !== cb); };
   }
 
   onSensorEnter(sensorEntityId: number, cb: SensorCallback): () => void {
@@ -384,6 +683,38 @@ export class PhysicsAPI {
           }
         }
       }
+
+      const cdetBuf = frame.characterDetails;
+      if (cdetBuf && cdetBuf.byteLength >= CHARACTER_DETAIL_RECORD_BYTES) {
+        const cdetCount = Math.floor(cdetBuf.byteLength / CHARACTER_DETAIL_RECORD_BYTES);
+        for (const d of drainCharacterDetails(cdetBuf, 0, cdetCount)) {
+          this._characterDetails.set(d.entityId, d);
+        }
+      }
+
+      const detBuf = frame.detailedContacts;
+      if (detBuf && detBuf.byteLength >= DETAILED_CONTACT_RECORD_BYTES && this._detailedCbs.length > 0) {
+        const detCount = Math.floor(detBuf.byteLength / DETAILED_CONTACT_RECORD_BYTES);
+        const detCbs = [...this._detailedCbs];
+        for (const e of drainDetailedContacts(detBuf, 0, detCount)) {
+          for (const cb of detCbs) {
+            if (this._destroyed) return;
+            this._invokeSafe(cb, () => cb(e));
+          }
+        }
+      }
+
+      const brkBuf = frame.brokenJoints;
+      if (brkBuf && brkBuf.byteLength >= BROKEN_JOINT_RECORD_BYTES && this._jointBreakCbs.length > 0) {
+        const brkCount = Math.floor(brkBuf.byteLength / BROKEN_JOINT_RECORD_BYTES);
+        const brkCbs = [...this._jointBreakCbs];
+        for (const e of drainBrokenJoints(brkBuf, 0, brkCount)) {
+          for (const cb of brkCbs) {
+            if (this._destroyed) return;
+            this._invokeSafe(cb, () => cb(e));
+          }
+        }
+      }
     }
   }
 
@@ -444,6 +775,111 @@ export class PhysicsAPI {
     });
   }
 
+  bodyState(entityId: number): Promise<BodyState | null> {
+    return this._runQuery({ type: 'bodyState', entityId }).then((res) => {
+      if (!res.ok) throw new Error(res.error);
+      if (res.type !== 'bodyState') throw new Error(`Unexpected physics query response type: ${res.type}`);
+      return res.state;
+    });
+  }
+
+  raycastAll(
+    ox: number,
+    oy: number,
+    dx: number,
+    dy: number,
+    maxDist: number,
+    options?: PhysicsQueryOptions,
+  ): Promise<RaycastHit[]> {
+    return this._runQuery({ type: 'raycastAll', ox, oy, dx, dy, maxToi: maxDist, options }).then((res) => {
+      if (!res.ok) throw new Error(res.error);
+      if (res.type !== 'raycastAll') throw new Error(`Unexpected physics query response type: ${res.type}`);
+      return res.hits;
+    });
+  }
+
+  castShape(
+    shape: string | number,
+    px: number,
+    py: number,
+    rot: number,
+    p0: number,
+    p1: number,
+    vx: number,
+    vy: number,
+    maxToi: number,
+    options?: PhysicsQueryOptions,
+  ): Promise<ShapeCastHit | null> {
+    const shapeKind = typeof shape === 'number' ? shape : (PHYSICS_SHAPE_KIND[shape] ?? 0);
+    return this._runQuery({
+      type: 'castShape',
+      shapeKind,
+      px,
+      py,
+      rot,
+      p0,
+      p1,
+      vx,
+      vy,
+      maxToi,
+      options,
+    }).then((res) => {
+      if (!res.ok) throw new Error(res.error);
+      if (res.type !== 'castShape') throw new Error(`Unexpected physics query response type: ${res.type}`);
+      return res.hit;
+    });
+  }
+
+  projectPoint(x: number, y: number, options?: PhysicsQueryOptions): Promise<PointProjection | null> {
+    return this._runQuery({ type: 'projectPoint', x, y, options }).then((res) => {
+      if (!res.ok) throw new Error(res.error);
+      if (res.type !== 'projectPoint') throw new Error(`Unexpected physics query response type: ${res.type}`);
+      return res.projection;
+    });
+  }
+
+  queryPoint(x: number, y: number, options?: PhysicsQueryOptions): Promise<number[]> {
+    return this._runQuery({ type: 'queryPoint', x, y, options }).then((res) => {
+      if (!res.ok) throw new Error(res.error);
+      if (res.type !== 'queryPoint') throw new Error(`Unexpected physics query response type: ${res.type}`);
+      return res.entities;
+    });
+  }
+
+  distance(x: number, y: number, options?: PhysicsQueryOptions): Promise<DistanceResult | null> {
+    return this._runQuery({ type: 'distance', x, y, options }).then((res) => {
+      if (!res.ok) throw new Error(res.error);
+      if (res.type !== 'distance') throw new Error(`Unexpected physics query response type: ${res.type}`);
+      return res.result;
+    });
+  }
+
+  overlapShape(
+    shape: string | number,
+    px: number,
+    py: number,
+    rot: number,
+    p0: number,
+    p1: number,
+    options?: PhysicsQueryOptions,
+  ): Promise<number[]> {
+    const shapeKind = typeof shape === 'number' ? shape : (PHYSICS_SHAPE_KIND[shape] ?? 0);
+    return this._runQuery({
+      type: 'overlapShape',
+      shapeKind,
+      px,
+      py,
+      rot,
+      p0,
+      p1,
+      options,
+    }).then((res) => {
+      if (!res.ok) throw new Error(res.error);
+      if (res.type !== 'overlapShape') throw new Error(`Unexpected physics query response type: ${res.type}`);
+      return res.entities;
+    });
+  }
+
   /**
    * @internal Called by Hyperion when a despawned entity's id is RELEASED for
    * reuse — not at destroy(), so the last sensor exit, produced by the next
@@ -452,17 +888,21 @@ export class PhysicsAPI {
   _forgetEntity(entityId: number): void {
     this._sensorEnter.delete(entityId);
     this._sensorExit.delete(entityId);
+    this._characterDetails.delete(entityId);
   }
 
   /** @internal Clear runtime physics state & sensor subscriptions on engine clear/reset without destroying ports. */
   _clear(clearListeners: boolean): void {
     this._characterStates = new Uint32Array(0);
+    this._characterDetails.clear();
     this._sensorEnter.clear();
     this._sensorExit.clear();
     if (clearListeners) {
       this._startCbs.length = 0;
       this._endCbs.length = 0;
       this._forceCbs.length = 0;
+      this._detailedCbs.length = 0;
+      this._jointBreakCbs.length = 0;
     }
   }
 
@@ -471,9 +911,12 @@ export class PhysicsAPI {
     this._port = null;
     this._producer = null;
     this._characterStates = new Uint32Array(0);
+    this._characterDetails.clear();
     this._startCbs.length = 0;
     this._endCbs.length = 0;
     this._forceCbs.length = 0;
+    this._detailedCbs.length = 0;
+    this._jointBreakCbs.length = 0;
     this._sensorEnter.clear();
     this._sensorExit.clear();
   }
