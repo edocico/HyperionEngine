@@ -1,5 +1,8 @@
 import { describe, it, expect, vi } from "vitest";
 import {
+  detectCapabilities,
+  probeWebGpuInWorker,
+  resetWebGpuInWorkerProbeCache,
   selectExecutionMode,
   ExecutionMode,
   detectCompressedFormat,
@@ -410,22 +413,122 @@ describe("indirectFirstInstanceWarning", () => {
 // corrupted: some entities drawn twice, others missing, no error anywhere.
 // Examples are AMD wave64 (RDNA reports 32-64), Intel (8-32), Qualcomm and
 // Mali. The path first ran after 6331b5c made the cull pipeline valid.
-describe("subgroupCullSupported", () => {
+describe("subgroupCullSupported (multi-width C11.2)", () => {
   const info = (min?: number, max?: number) => ({ subgroupMinSize: min, subgroupMaxSize: max }) as unknown as GPUAdapterInfo;
 
-  it("allows the subgroup cull path when subgroups are exactly 32 lanes (NVIDIA, Apple)", () => {
-    expect(subgroupCullSupported(info(32, 32))).toBe(true);
+  it("allows the subgroup cull path across all valid WebGPU subgroup widths (4..128)", () => {
+    expect(subgroupCullSupported(info(32, 32))).toBe(true);   // NVIDIA, Apple
+    expect(subgroupCullSupported(info(32, 64))).toBe(true);   // AMD RDNA
+    expect(subgroupCullSupported(info(64, 64))).toBe(true);   // AMD GCN, Qualcomm
+    expect(subgroupCullSupported(info(8, 32))).toBe(true);    // Intel
+    expect(subgroupCullSupported(info(8, 16))).toBe(true);    // Intel SIMD8/16
+    expect(subgroupCullSupported(info(16, 16))).toBe(true);   // Mali Valhall
+    expect(subgroupCullSupported(info(4, 16))).toBe(true);    // Mali Bifrost
+    expect(subgroupCullSupported(info(64, 128))).toBe(true);  // max spec bound
   });
 
-  it("refuses it when the size can vary or differs from 32", () => {
-    expect(subgroupCullSupported(info(32, 64))).toBe(false);   // AMD RDNA
-    expect(subgroupCullSupported(info(64, 64))).toBe(false);   // AMD GCN
-    expect(subgroupCullSupported(info(8, 32))).toBe(false);    // Intel
-    expect(subgroupCullSupported(info(16, 16))).toBe(false);   // Mali
-  });
-
-  it("refuses it when the adapter does not say", () => {
+  it("refuses invalid or out-of-range subgroup reports", () => {
+    expect(subgroupCullSupported(info(2, 32))).toBe(false);
+    expect(subgroupCullSupported(info(32, 256))).toBe(false);
+    expect(subgroupCullSupported(info(64, 32))).toBe(false);
     expect(subgroupCullSupported(undefined)).toBe(false);
     expect(subgroupCullSupported(info())).toBe(false);
+  });
+});
+
+describe("detectCapabilities & probeWebGpuInWorker (no UA sniff, C11.2)", () => {
+  const restore = () => {
+    resetWebGpuInWorkerProbeCache();
+    vi.unstubAllGlobals();
+  };
+
+  it("enables webgpuInWorker capability on Safari / WKWebView / Firefox without UA sniffing", () => {
+    try {
+      vi.stubGlobal('crossOriginIsolated', true);
+      vi.stubGlobal('SharedArrayBuffer', SharedArrayBuffer);
+      vi.stubGlobal('OffscreenCanvas', class OffscreenCanvas {});
+      vi.stubGlobal('Worker', class Worker {});
+      for (const ua of [
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Safari/605.1.15',
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)', // Tauri WKWebView
+        'Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0',
+      ]) {
+        vi.stubGlobal('navigator', { userAgent: ua, gpu: { requestAdapter: async () => null } });
+        const caps = detectCapabilities();
+        expect(caps.webgpuInWorker, ua).toBe(true);
+        expect(selectExecutionMode(caps), ua).toBe(ExecutionMode.FullIsolation);
+      }
+    } finally {
+      restore();
+    }
+  });
+
+  it("returns false in SSR/headless when navigator.gpu, OffscreenCanvas, or Worker is absent", async () => {
+    try {
+      vi.stubGlobal('navigator', undefined);
+      expect(await probeWebGpuInWorker()).toBe(false);
+      resetWebGpuInWorkerProbeCache();
+      vi.stubGlobal('navigator', { gpu: {} });
+      vi.stubGlobal('OffscreenCanvas', undefined);
+      expect(await probeWebGpuInWorker()).toBe(false);
+    } finally {
+      restore();
+    }
+  });
+
+  it("probes real worker message and caches the result", async () => {
+    try {
+      let workerCount = 0;
+      const terminate = vi.fn();
+      const revokeObjectURL = vi.fn();
+      vi.stubGlobal('navigator', { gpu: {} });
+      vi.stubGlobal('OffscreenCanvas', class OffscreenCanvas {});
+      vi.stubGlobal('Blob', Blob);
+      vi.stubGlobal('URL', { createObjectURL: vi.fn(() => 'blob:probe'), revokeObjectURL });
+      vi.stubGlobal('Worker', class MockWorker {
+        private listeners = new Map<string, Array<(ev: unknown) => void>>();
+        constructor() {
+          workerCount++;
+          queueMicrotask(() => {
+            for (const fn of this.listeners.get('message') ?? []) {
+              fn({ data: { webgpu: false, offscreen: true } });
+            }
+          });
+        }
+        addEventListener(type: string, fn: (ev: unknown) => void) {
+          this.listeners.set(type, [...(this.listeners.get(type) ?? []), fn]);
+        }
+        removeEventListener(type: string, fn: (ev: unknown) => void) {
+          this.listeners.set(type, (this.listeners.get(type) ?? []).filter((f) => f !== fn));
+        }
+        terminate = terminate;
+      });
+      expect(await probeWebGpuInWorker(200)).toBe(false);
+      expect(await probeWebGpuInWorker(200)).toBe(false);
+      expect(workerCount).toBe(1);
+      expect(terminate).toHaveBeenCalledTimes(1);
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:probe');
+    } finally {
+      restore();
+    }
+  });
+
+  it("defers gracefully (returns true) on CSP SecurityError or stub Worker without addEventListener", async () => {
+    try {
+      vi.stubGlobal('navigator', { gpu: {} });
+      vi.stubGlobal('OffscreenCanvas', class OffscreenCanvas {});
+      vi.stubGlobal('Blob', Blob);
+      vi.stubGlobal('URL', { createObjectURL: vi.fn(() => 'blob:probe'), revokeObjectURL: vi.fn() });
+      vi.stubGlobal('Worker', class StubWorker {});
+      expect(await probeWebGpuInWorker(200)).toBe(true);
+
+      resetWebGpuInWorkerProbeCache();
+      vi.stubGlobal('Worker', class CspWorker {
+        constructor() { throw new Error('CSP blocked blob worker'); }
+      });
+      expect(await probeWebGpuInWorker(200)).toBe(true);
+    } finally {
+      restore();
+    }
   });
 });

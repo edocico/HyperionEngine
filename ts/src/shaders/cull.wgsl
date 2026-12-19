@@ -30,7 +30,7 @@ const TEX_TIER_SHIFT: u32 = 16u;
 const TEX_TIER_MASK: u32 = 0x7u;
 const TEX_OVERFLOW_SHIFT: u32 = 31u;
 // @protocol-end
-const MAX_SUBGROUPS: u32 = 8u;  // 256 / 32
+const MAX_SUBGROUPS: u32 = 64u;  // 256 / 4 — covers WebGPU subgroupMinSize in [4..128]
 
 struct CullUniforms {
     frustumPlanes: array<vec4f, 6>,
@@ -59,21 +59,27 @@ struct DrawIndirectArgs {
 @group(0) @binding(4) var<storage, read> renderMeta: array<u32>;  // 2 u32/entity: [mesh, prim|flags]
 @group(0) @binding(5) var<storage, read> texIndices: array<u32>;  // packed tex index per entity
 
-// Shared memory for subgroup prefix-sum compaction.
-// Reduces global atomics from TOTAL_BUCKETS × MAX_SUBGROUPS per workgroup to at
-// most TOTAL_BUCKETS (one per active bucket).
-//
-// Sized by const-expression rather than by literal on purpose: these three used
-// to be 192/192/24 written out by hand, so a change to NUM_PRIM_TYPES had four
-// separate numbers to keep in step — with no test able to catch a miss, since
-// WGSL cannot be compiled headless. At 28 buckets this is ~1.8 KB of workgroup
-// storage, well inside the 16 KiB limit.
-var<workgroup> sg_counts: array<u32, TOTAL_BUCKETS * MAX_SUBGROUPS>;
-var<workgroup> sg_prefixes: array<u32, TOTAL_BUCKETS * MAX_SUBGROUPS>;
+// Shared memory for multi-width subgroup prefix-sum compaction.
+// Unified in-place array `sg_offsets` replaces separate counts/prefixes arrays:
+//   24 buckets * 64 max subgroups * 4 B = 6,144 B
+// + 24 wg_bases * 4 B                   =    96 B
+// + 1 atomic subgroup counter * 4 B     =     4 B
+// Total                                 = 6,244 B (well inside the 16 KiB limit)
+var<workgroup> sg_offsets: array<u32, TOTAL_BUCKETS * MAX_SUBGROUPS>;
 var<workgroup> wg_bases: array<u32, TOTAL_BUCKETS>;
+// BEGIN-SUBGROUP-FALLBACK-VAR
+var<workgroup> wg_sg_counter: atomic<u32>;
+// END-SUBGROUP-FALLBACK-VAR
 
 @compute @workgroup_size(256)
-fn cull_main(@builtin(global_invocation_id) gid: vec3u) {
+fn cull_main(
+    @builtin(global_invocation_id) gid: vec3u,
+    @builtin(local_invocation_index) lid: u32,
+    // BEGIN-SUBGROUP-ID-PARAMS
+    @builtin(subgroup_id) sg_id_builtin: u32,
+    @builtin(num_subgroups) num_sg_builtin: u32,
+    // END-SUBGROUP-ID-PARAMS
+) {
     let idx = gid.x;
 
     // Frustum culling: a bounding sphere against the 6 planes, every frame.
@@ -142,9 +148,23 @@ fn cull_main(@builtin(global_invocation_id) gid: vec3u) {
         //  3. Re-derive intra-subgroup offset, combine with sg_prefix + wg_base
         //     for deterministic scatter into visibleIndices
 
-        let lid = gid.x % 256u;
-        let sg_id = lid / SUBGROUP_SIZE;
-        let num_sg = 256u / SUBGROUP_SIZE;
+        // BEGIN-SUBGROUP-ID-ONLY
+        let sg_id = sg_id_builtin;
+        let num_sg = min(num_sg_builtin, MAX_SUBGROUPS);
+        // END-SUBGROUP-ID-ONLY
+        // BEGIN-SUBGROUP-FALLBACK-ONLY
+        if (lid == 0u) {
+            atomicStore(&wg_sg_counter, 0u);
+        }
+        workgroupBarrier();
+        var my_sg_id = 0u;
+        if (subgroupElect()) {
+            my_sg_id = atomicAdd(&wg_sg_counter, 1u);
+        }
+        let sg_id = subgroupBroadcastFirst(my_sg_id);
+        workgroupBarrier();
+        let num_sg = min(atomicLoad(&wg_sg_counter), MAX_SUBGROUPS);
+        // END-SUBGROUP-FALLBACK-ONLY
 
         // Compute this thread's bucket index (only meaningful if visible)
         let blendOff = select(0u, OPAQUE_BUCKETS, isTransparent);
@@ -156,23 +176,24 @@ fn cull_main(@builtin(global_invocation_id) gid: vec3u) {
         for (var bk = 0u; bk < TOTAL_BUCKETS; bk = bk + 1u) {
             let vote = select(0u, 1u, visible && myBucket == bk);
             let total = subgroupAdd(vote);
-            if (subgroupElect()) {
-                sg_counts[bk * MAX_SUBGROUPS + sg_id] = total;
+            if (subgroupElect() && sg_id < MAX_SUBGROUPS) {
+                sg_offsets[bk * MAX_SUBGROUPS + sg_id] = total;
             }
         }
 
         workgroupBarrier();
 
-        // --- Phase 2: Cross-subgroup exclusive prefix sum + global reserve ---
+        // --- Phase 2: In-place cross-subgroup exclusive prefix sum + global reserve ---
         // First TOTAL_BUCKETS (24) threads each handle one bucket: scan across subgroup totals,
-        // write per-subgroup prefix sums, then one atomicAdd for the whole
+        // write per-subgroup prefix sums in place, then one atomicAdd for the whole
         // workgroup's contribution to that bucket.
         if (lid < TOTAL_BUCKETS) {
             let bk = lid;
             var running = 0u;
             for (var s = 0u; s < num_sg; s = s + 1u) {
-                let c = sg_counts[bk * MAX_SUBGROUPS + s];
-                sg_prefixes[bk * MAX_SUBGROUPS + s] = running;
+                let idx_s = bk * MAX_SUBGROUPS + s;
+                let c = sg_offsets[idx_s];
+                sg_offsets[idx_s] = running;
                 running = running + c;
             }
             // Reserve a contiguous range in the global drawArgs for this workgroup
@@ -193,8 +214,8 @@ fn cull_main(@builtin(global_invocation_id) gid: vec3u) {
             let vote = select(0u, 1u, visible && myBucket == bk);
             let intra = subgroupExclusiveAdd(vote);
 
-            if (vote == 1u) {
-                let sg_prefix = sg_prefixes[bk * MAX_SUBGROUPS + sg_id];
+            if (vote == 1u && sg_id < MAX_SUBGROUPS) {
+                let sg_prefix = sg_offsets[bk * MAX_SUBGROUPS + sg_id];
                 let wg_base = wg_bases[bk];
                 let region = bk * cull.maxEntitiesPerType;
                 visibleIndices[region + wg_base + sg_prefix + intra] = idx;

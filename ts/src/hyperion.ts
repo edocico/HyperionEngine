@@ -1,6 +1,7 @@
 import {
   detectCapabilities,
   diagnoseCrossOriginIsolation,
+  probeWebGpuInWorker,
   selectExecutionMode,
   ExecutionMode,
   type CrossOriginDiagnostics,
@@ -479,6 +480,16 @@ export class Hyperion implements Disposable {
     const config = validateConfig(userConfig);
 
     const caps = detectCapabilities();
+    if (
+      config.preferredMode === 'auto'
+      && !config.headless
+      && caps.sharedArrayBuffer
+      && caps.offscreenCanvas
+      && caps.webgpu
+      && caps.webWorker
+    ) {
+      caps.webgpuInWorker = await probeWebGpuInWorker();
+    }
     const modeMap: Record<string, ExecutionMode> = {
       A: ExecutionMode.FullIsolation,
       B: ExecutionMode.PartialIsolation,

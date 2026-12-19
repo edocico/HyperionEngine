@@ -43,35 +43,48 @@ export function computeWorkgroupSize(useSubgroups: boolean, subgroupSize: number
  * feature. Deleted wholesale when it does not.
  */
 const SUBGROUP_REGION = /^[ \t]*\/\/ BEGIN-SUBGROUPS-ONLY[\s\S]*?\/\/ END-SUBGROUPS-ONLY[ \t]*\r?\n/m;
+const SUBGROUP_ID_PARAMS = /^[ \t]*\/\/ BEGIN-SUBGROUP-ID-PARAMS[\s\S]*?\/\/ END-SUBGROUP-ID-PARAMS[ \t]*\r?\n/m;
+const SUBGROUP_ID_ONLY = /^[ \t]*\/\/ BEGIN-SUBGROUP-ID-ONLY[\s\S]*?\/\/ END-SUBGROUP-ID-ONLY[ \t]*\r?\n/m;
+const SUBGROUP_FALLBACK_VAR = /^[ \t]*\/\/ BEGIN-SUBGROUP-FALLBACK-VAR[\s\S]*?\/\/ END-SUBGROUP-FALLBACK-VAR[ \t]*\r?\n/m;
+const SUBGROUP_FALLBACK_ONLY = /^[ \t]*\/\/ BEGIN-SUBGROUP-FALLBACK-ONLY[\s\S]*?\/\/ END-SUBGROUP-FALLBACK-ONLY[ \t]*\r?\n/m;
 
 /**
  * Specialise `cull.wgsl` for what the device can actually do.
  *
  * 3 levels:
- * - No subgroups: **strip** the `BEGIN/END-SUBGROUPS-ONLY` region
- * - Subgroups: prepend `enable subgroups;`
- * - Subgroups + subgroup_id (Chrome 144+): also prepend `requires subgroup_id;`
+ * - No subgroups: **strip** `SUBGROUP_REGION`, `SUBGROUP_ID_PARAMS`, and `SUBGROUP_FALLBACK_VAR`
+ * - Subgroups (any width 4..128): prepend `enable subgroups;`, strip `SUBGROUP_ID_PARAMS` & `SUBGROUP_ID_ONLY`,
+ *   keeping the dynamic `wg_sg_counter` + `subgroupBroadcastFirst` path
+ * - Subgroups + `subgroup_id` builtin: prepend `enable subgroups;\nrequires subgroup_id;\n`,
+ *   strip `SUBGROUP_FALLBACK_VAR` & `SUBGROUP_FALLBACK_ONLY`
  *
  * ⚠️ The stripping is not an optimisation, it is what makes the shader compile
  * at all without the feature. `override USE_SUBGROUPS` decides which branch
  * *runs*, but WGSL validates every builtin call in the module no matter what
  * the override is set to, so a `subgroupAdd` left in the text is a hard compile
- * error on a device that lacks the extension — and since `createRenderer`
- * catches the failure and yields a null renderer, the symptom is a completely
- * blank canvas rather than an error. That covers all of Firefox and Safari.
- *
- * Textual stripping is the only tool available: WGSL has no preprocessor, and
- * `override` is limited to scalar values.
+ * error on a device that lacks the extension.
  */
 export function prepareShaderSource(
   baseSource: string,
   useSubgroups: boolean,
   useSubgroupId: boolean = false,
 ): string {
-  if (!useSubgroups) return baseSource.replace(SUBGROUP_REGION, '');
-  let prefix = 'enable subgroups;\n';
-  if (useSubgroupId) prefix += 'requires subgroup_id;\n';
-  return prefix + baseSource;
+  if (!useSubgroups) {
+    return baseSource
+      .replace(SUBGROUP_REGION, '')
+      .replace(SUBGROUP_ID_PARAMS, '')
+      .replace(SUBGROUP_FALLBACK_VAR, '');
+  }
+  if (useSubgroupId) {
+    return 'enable subgroups;\nrequires subgroup_id;\n'
+      + baseSource
+        .replace(SUBGROUP_FALLBACK_VAR, '')
+        .replace(SUBGROUP_FALLBACK_ONLY, '');
+  }
+  return 'enable subgroups;\n'
+    + baseSource
+      .replace(SUBGROUP_ID_PARAMS, '')
+      .replace(SUBGROUP_ID_ONLY, '');
 }
 
 /** Extract the transparent flag (bit 8) from a renderMeta entry. */

@@ -35,6 +35,7 @@ export type {
 } from './types';
 export {
   diagnoseCrossOriginIsolation,
+  probeWebGpuInWorker,
 } from './capabilities';
 export type { CrossOriginDiagnostics } from './capabilities';
 export {

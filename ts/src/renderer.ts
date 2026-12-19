@@ -500,11 +500,11 @@ export async function acquireWebGpuDevice(
   const firstInstanceWarning = indirectFirstInstanceWarning(device.features);
   if (firstInstanceWarning) console.warn(firstInstanceWarning);
 
-  // `useSubgroups` drives only the cull shader, whose subgroup path is correct
-  // only at exactly 32 lanes. The device keeps the feature either way.
+  // `useSubgroups` drives only the cull shader, whose multi-width subgroup path
+  // supports valid WebGPU subgroup sizes in [4, 128]. The device keeps the feature either way.
   if (useSubgroups && !subgroupCullSupported(adapter.info)) {
     useSubgroups = false;
-    console.info('[Hyperion] Cull: atomic path (the subgroup path needs subgroups of exactly 32 lanes)');
+    console.info('[Hyperion] Cull: atomic path (adapter reported missing or unsupported subgroup size range)');
   }
 
   return {
@@ -720,7 +720,7 @@ export async function createRenderer(
   const shaders = createShaderRegistry({
     cullSubgroupConfig: {
       useSubgroups,
-      subgroupSize: 32, // the only width the subgroup path supports: see subgroupCullSupported
+      subgroupSize: acquired.adapter?.info?.subgroupMinSize ?? 32,
       useSubgroupId: useSubgroups && hasSubgroupId,
     },
   });
