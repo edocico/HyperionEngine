@@ -123,6 +123,13 @@ try {
     }, null, 2),
   );
   writeFileSync(
+    join(consumerDir, 'vite.config.mjs'),
+    `import { defineConfig } from 'vite';
+import { hyperionVite } from 'hyperion-engine/asset-pipeline';
+export default defineConfig({ plugins: [hyperionVite()] });
+`,
+  );
+  writeFileSync(
     join(consumerDir, 'index.html'),
     '<!doctype html><html><body><script type="module" src="/src/main.ts"></script></body></html>',
   );
