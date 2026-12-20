@@ -235,6 +235,9 @@ export class Hyperion implements Disposable {
     }
     this.camera = new Camera();
     this.cameraApi = new CameraAPI(this.camera, () => this.viewportSize);
+    if (this.viewportWidth > 0 && this.viewportHeight > 0) {
+      this.cameraApi.applyDefaultOrthographic(20 * (this.viewportWidth / this.viewportHeight), 20);
+    }
     this.leakDetector = new LeakDetector();
     this.immediateState = new ImmediateState();
     this.entityRenderState = new EntityRenderState();
