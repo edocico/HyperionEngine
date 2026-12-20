@@ -9,6 +9,7 @@ import type { EntityHandle } from '../entity-handle';
 import { SCENE_CLEAR_LINEAR } from '../color';
 import { pixelCheck, near, fmt, frames, fitView } from './probe-checks';
 import { runC9Checks, teardownC9Checks } from './c9-checks';
+import { runC12Checks, teardownC12Checks } from './c12-checks';
 
 const entities: EntityHandle[] = [];
 
@@ -136,9 +137,13 @@ const section: DemoSection = {
 
     // ── 7-9. C9: Non-SAB worker, Supervisor 2.0 & device.lost recovery ──
     await runC9Checks(engine, reporter);
+
+    // ── 10-12. C12: Prefab 2.0, SceneManager & unified AssetManager ────
+    await runC12Checks(engine, reporter);
   },
 
   teardown(engine: Hyperion) {
+    teardownC12Checks(engine);
     teardownC9Checks();
     engine.cam.position(0, 0, 0);
     engine.cam.zoom(1);

@@ -216,7 +216,7 @@ ONDATA 5 (Ecosistema & Kit)      C12 Prefab/Scene/Assets ──▶ C13 Game Kit 
 ---
 
 ### `C12` — Prefab 2.0, Scene Manager, Asset Manager Unificato & Pipeline 2.0 *(Ondata 5)*
-- [ ] **Stato:** Da iniziare
+- [x] **Stato:** **Completato** (`feat/c12-prefab-scene-assets-pipeline`, zero nuove deviazioni da `hyperion-masterplan.md`, zero modifiche Rust/WASM, zero nuove dipendenze npm runtime). Piano esecutivo: [`docs/plans/2026-12-20-c12-prefab-scene-assets-pipeline-plan.md`](2026-12-20-c12-prefab-scene-assets-pipeline-plan.md). Evidenza (`preflight.sh --full` `25/25 PASS`, Vitest `182/182` file `3,027+7`, `6/6` bundler + `3/3` esempi, `docs:ts`/`docs:rust`, `bench:track`, Chrome Metal-3 `7/7` URL `Lifecycle: 12/12` + `Physics: 13/14`, `0` errori): [`docs/plans/assets/2026-12-20-c12-prefab-scene-assets-pipeline/README.md`](assets/2026-12-20-c12-prefab-scene-assets-pipeline/README.md). *(Incluso fix `cygpath -u` + `tar --force-local` per `binaryen` su CI Windows `windows-latest`.)*
 - **Prerequisiti:** `C2`, `C3`, `C5`, `C6`, `C8`.
 - **Ambito:** `Prefab 2.0` (gerarchie ricorsive, prefab annidati, fisica/luci/testo/`depth`/`transparent`/primitive, override arbitrari al spawn, validazione completa), `SceneManager` (ciclo vita livelli, transizioni, scene additive, serializzazione scene JSON + save/load), `AssetManager` unificato (`Assets` con manifest, bundle caricabili/scaricabili, progress aggregato multi-tipo, `AbortController`, retry/backoff, timeout, custom `fetch`/auth, Cache API), `Asset Pipeline 2.0` (scansione ricorsiva multi-asset, encoding KTX2/Basis, codegen `KTX2Variants`, atlas packing + extrusion).
 - **Criterio d'uscita:** suite unitaria + integrazione scene/bundle/prefab/pipeline, `preflight.sh --full`.

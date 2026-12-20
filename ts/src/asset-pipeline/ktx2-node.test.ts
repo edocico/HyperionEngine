@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { parseKTX2Header } from './ktx2-node';
+import { buildRgba8Ktx2, parseKTX2Header, parseKTX2Metadata } from './ktx2-node';
+import { parseKTX2 } from '../ktx2-parser';
 
 // KTX2 magic: 0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A
 const KTX2_MAGIC = new Uint8Array([0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A]);
@@ -76,5 +77,41 @@ describe('parseKTX2Header', () => {
     const buf = makeKTX2Header(64, 64);
     const result = parseKTX2Header(buf);
     expect(result).toEqual({ width: 64, height: 64, compressed: true });
+  });
+});
+
+describe('parseKTX2Metadata & buildRgba8Ktx2', () => {
+  it('builds a spec-compliant RGBA8 KTX2 v2.0 buffer readable by both node and runtime parsers', () => {
+    const rgba = new Uint8Array([
+      255, 0, 0, 255,   0, 255, 0, 255,
+      0, 0, 255, 255,   255, 255, 255, 255,
+    ]);
+    const buf = buildRgba8Ktx2(rgba, 2, 2, { srgb: true });
+    expect(parseKTX2Header(buf)).toEqual({ width: 2, height: 2, compressed: false });
+    expect(parseKTX2Metadata(buf)).toEqual({
+      width: 2,
+      height: 2,
+      compressed: false,
+      vkFormat: 43,
+      levelCount: 1,
+      supercompressionScheme: 0,
+      formatTag: 'rgba8',
+    });
+
+    const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer;
+    const runtime = parseKTX2(ab);
+    expect(runtime.pixelWidth).toBe(2);
+    expect(runtime.pixelHeight).toBe(2);
+    expect(runtime.isSRGB).toBe(true);
+    expect(runtime.orientation).toBe('rd');
+    const levelBytes = new Uint8Array(ab, runtime.levels[0].offset, runtime.levels[0].length);
+    expect(Array.from(levelBytes)).toEqual(Array.from(rgba));
+  });
+
+  it('classifies BC7, ASTC, ETC2, and Basis format tags in parseKTX2Metadata', () => {
+    expect(parseKTX2Metadata(makeKTX2Header(64, 64, 145, 0))?.formatTag).toBe('bc7');
+    expect(parseKTX2Metadata(makeKTX2Header(64, 64, 158, 0))?.formatTag).toBe('astc');
+    expect(parseKTX2Metadata(makeKTX2Header(64, 64, 152, 0))?.formatTag).toBe('etc2');
+    expect(parseKTX2Metadata(makeKTX2Header(64, 64, 0, 0))?.formatTag).toBe('basis');
   });
 });

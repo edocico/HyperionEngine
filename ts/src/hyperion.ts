@@ -73,6 +73,8 @@ import type { ProfilerConfig } from './profiler';
 import { DEFAULT_PARTICLE_CONFIG } from './particle-types';
 import type { ParticleEmitterConfig, ParticleHandle } from './particle-types';
 import { PrefabRegistry } from './prefab/registry';
+import { AssetManager } from './assets/asset-manager';
+import { SceneManager } from './scene/scene-manager';
 import {
   CommandTapeRecorder,
   deserializeCommandTape,
@@ -154,6 +156,8 @@ export class Hyperion implements Disposable {
   private readonly physicsApi: PhysicsAPI;
   private readonly lightingApi: LightingAPI;
   private readonly prefabRegistry: PrefabRegistry;
+  private readonly assetManager: AssetManager;
+  private readonly sceneManager: SceneManager;
   private readonly remoteSelection: SelectionManager | null;
   private readonly pickingSystem: PickingSystem;
   private readonly textManager: TextManager;
@@ -331,6 +335,21 @@ export class Hyperion implements Disposable {
         })
       : null;
     this.prefabRegistry = new PrefabRegistry(this);
+    this.assetManager = new AssetManager({
+      loadTexture: (url, opts) => this.loadTexture(url, opts),
+      unloadTexture: (handle) => this.unloadTexture(handle),
+      selectKTX2Variant: (variants) => this.selectKTX2Variant(variants),
+      loadAudio: (url, opts) => this.audioManager.load(url, opts),
+      loadAudioStream: (url, opts) => this.audioManager.loadStream(url, opts),
+      unloadAudio: (handle) => this.audioManager.unload(handle),
+      registerFont: (name, atlas, texHandle) => {
+        this.textManager.registerFont(name, atlas, texHandle);
+      },
+      registerPrefab: (name, tpl) => this.prefabRegistry.register(name, tpl),
+      unregisterPrefab: (name) => this.prefabRegistry.unregister(name),
+      hasPrefab: (name) => this.prefabRegistry.has(name),
+    });
+    this.sceneManager = new SceneManager(this);
     const activeSelection = this.renderer?.selectionManager ?? this.remoteSelection;
     if (activeSelection) {
       this.unsubSelectionChange = activeSelection.onChange((ev) => {
@@ -744,6 +763,16 @@ export class Hyperion implements Disposable {
   /** Prefab registry for declarative entity composition. */
   get prefabs(): PrefabRegistry {
     return this.prefabRegistry;
+  }
+
+  /** Unified manifest-driven asset manager (`Assets`, C12.3). */
+  get assets(): AssetManager {
+    return this.assetManager;
+  }
+
+  /** Scene lifecycle, additive scenes, transitions, and JSON serialization manager (C12.2). */
+  get scenes(): SceneManager {
+    return this.sceneManager;
   }
 
   /** Input manager for keyboard, pointer, and scroll state. */
@@ -1346,6 +1375,33 @@ export class Hyperion implements Disposable {
     this.handlesById.set(id, handle);
     this.leakDetector.register(handle, id);
     return handle;
+  }
+
+  /** Return all currently live handle-owned entities (C12.2). */
+  getEntities(): EntityHandle[] {
+    this.checkDestroyed();
+    const out: EntityHandle[] = [];
+    for (const handle of this.handlesById.values()) {
+      if (handle.alive) out.push(handle);
+    }
+    return out;
+  }
+
+  /** @internal Collect all plugin/entity storage data entries for a single entity ID. */
+  _getEntityData(id: number): Record<string, unknown> | undefined {
+    let out: Record<string, unknown> | undefined;
+    for (const [key, map] of this.sharedStorageMaps) {
+      if (map.has(id)) {
+        if (!out) out = {};
+        out[key] = map.get(id);
+      }
+    }
+    return out;
+  }
+
+  /** @internal Read-only extended render state entry for `SceneSerializer`. */
+  _getEntityRenderState(id: number) {
+    return this.entityRenderState.getEntry(id);
   }
 
   private entityHooks(): EntityHierarchyHooks {
@@ -2853,6 +2909,8 @@ export class Hyperion implements Disposable {
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
     this.disableProfiler();
+    this.sceneManager.destroy();
+    this.assetManager.destroy();
     this.pluginRegistry.destroyAll();
     this.loop.stop();
     this.inputManager.destroy();
