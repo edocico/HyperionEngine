@@ -1,0 +1,36 @@
+{
+  "name": "@hyperion/svelte",
+  "version": "0.1.0",
+  "description": "Svelte 4/5 action and store bindings for Hyperion Engine (hyperionCanvas action, createHyperionStore, createSelectionStore, createStatsStore).",
+  "license": "MIT",
+  "sideEffects": false,
+  "type": "module",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/types/index.d.ts",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/edocico/HyperionEngine.git",
+    "directory": "packages/svelte"
+  },
+  "homepage": "https://github.com/edocico/HyperionEngine#readme",
+  "bugs": {
+    "url": "https://github.com/edocico/HyperionEngine/issues"
+  },
+  "keywords": ["hyperion-engine", "svelte", "webgpu", "canvas", "action", "store"],
+  "publishConfig": { "access": "public" },
+  "files": ["dist/", "README.md", "LICENSE"],
+  "exports": {
+    ".": {
+      "types": "./dist/types/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "engines": { "node": ">=20" },
+  "dependencies": {},
+  "peerDependencies": {
+    "hyperion-engine": "^0.1.0",
+    "svelte": ">=4.0.0"
+  }
+}

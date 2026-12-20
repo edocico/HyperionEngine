@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" href="data:," />
+  <title>Hyperion Engine — Public Tech Showcase</title>
+  <link rel="stylesheet" href="/src/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <strong>Hyperion Showcase</strong>
+      <nav class="tabs" aria-label="Showcase demos">
+        <button id="tab-canvas" class="tab active" data-tab="canvas">Hyperion Canvas</button>
+        <button id="tab-swarm" class="tab" data-tab="swarm">Swarm 100K</button>
+      </nav>
+    </div>
+    <div class="hud-pills">
+      <span class="pill">FPS <strong id="hud-fps">0</strong></span>
+      <span class="pill">Frame <strong id="hud-ms">0.0ms</strong></span>
+      <span class="pill">Entities <strong id="hud-entities">0</strong></span>
+      <span class="pill">Mode <strong id="hud-mode">—</strong></span>
+      <span class="pill">Transport <strong id="hud-transport">—</strong></span>
+      <span class="pill" id="hud-tier-pill" style="display:none">Tier <strong id="hud-tier">ULTRA</strong></span>
+    </div>
+  </header>
+
+  <main class="stage">
+    <div id="canvas-mount" class="canvas-mount"></div>
+
+    <aside id="panel-canvas" class="controls">
+      <h3>Hyperion Canvas</h3>
+      <div class="btn-grid">
+        <button id="btn-grid-style">Grid: Lines</button>
+        <button id="btn-snap">Snap: On</button>
+        <button id="btn-undo">Undo</button>
+        <button id="btn-redo">Redo</button>
+        <button id="btn-peer-sim">CRDT Peer Edit</button>
+        <button id="btn-stress-10k">+10K Stress</button>
+      </div>
+      <div class="row-label">Export</div>
+      <div class="btn-grid tri">
+        <button id="btn-export-png">PNG</button>
+        <button id="btn-export-svg">SVG</button>
+        <button id="btn-export-pdf">PDF</button>
+      </div>
+      <div id="canvas-status" class="status-line">Ready · Drag to marquee · Alt/Space drag to pan · Wheel zoom</div>
+    </aside>
+
+    <aside id="panel-swarm" class="controls" style="display:none">
+      <h3>Swarm 100K</h3>
+      <div class="btn-grid tri">
+        <button class="swarm-preset" data-count="10000">10K</button>
+        <button class="swarm-preset" data-count="50000">50K</button>
+        <button class="swarm-preset active" data-count="100000">100K</button>
+      </div>
+      <label class="slider-row">
+        Cohesion <input id="slider-cohesion" type="range" min="0" max="2" step="0.1" value="0.9" />
+      </label>
+      <label class="slider-row">
+        Predator <input id="slider-predator" type="range" min="0" max="2" step="0.1" value="1.2" />
+      </label>
+      <div id="swarm-status" class="status-line">Move pointer inside arena to attract/repel swarm</div>
+    </aside>
+
+    <div id="marquee-css" class="marquee-css" style="display:none"></div>
+    <div id="banner" class="banner" style="display:none"></div>
+  </main>
+
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

@@ -28,7 +28,7 @@ import {
 } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { basename, dirname, extname, join, resolve } from 'node:path';
+import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -146,11 +146,11 @@ try {
 
   const engineDir = join(appDir, 'node_modules/hyperion-engine');
   mkdirSync(engineDir, { recursive: true });
-  execFileSync('tar', ['-xzf', basename(engineTgz), '--strip-components=1', '-C', engineDir], { cwd: tmpRoot });
+  execFileSync('tar', ['-xzf', basename(engineTgz), '--strip-components=1', '-C', relative(tmpRoot, engineDir).replace(/\\/g, '/')], { cwd: tmpRoot });
 
   const kitDir = join(appDir, 'node_modules/@hyperion/game-kit');
   mkdirSync(kitDir, { recursive: true });
-  execFileSync('tar', ['-xzf', basename(kitTgz), '--strip-components=1', '-C', kitDir], { cwd: tmpRoot });
+  execFileSync('tar', ['-xzf', basename(kitTgz), '--strip-components=1', '-C', relative(tmpRoot, kitDir).replace(/\\/g, '/')], { cwd: tmpRoot });
 
   execFileSync(process.execPath, [join(TS_ROOT, 'node_modules/typescript/bin/tsc'), '--noEmit'], { cwd: appDir, stdio: 'inherit' });
   execFileSync(process.execPath, [join(TS_ROOT, 'node_modules/vite/bin/vite.js'), 'build'], { cwd: appDir, stdio: 'inherit' });

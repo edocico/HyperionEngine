@@ -1,0 +1,91 @@
+{
+  "name": "@hyperion/canvas-kit",
+  "version": "0.1.0",
+  "description": "Infinite canvas editor toolkit for Hyperion Engine: infinite pan/zoom viewport, WGSL infinite grid shader, marquee selection, transform gizmo with snap & smart guides, undo/redo history, CRDT collaboration adapters (Memory/Yjs/Loro), and PNG/SVG/PDF export.",
+  "license": "MIT",
+  "sideEffects": false,
+  "type": "module",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/types/index.d.ts",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/edocico/HyperionEngine.git",
+    "directory": "packages/canvas-kit"
+  },
+  "homepage": "https://github.com/edocico/HyperionEngine#readme",
+  "bugs": {
+    "url": "https://github.com/edocico/HyperionEngine/issues"
+  },
+  "keywords": [
+    "hyperion-engine",
+    "canvas-kit",
+    "infinite-canvas",
+    "gizmo",
+    "marquee",
+    "grid",
+    "crdt",
+    "yjs",
+    "loro",
+    "svg",
+    "pdf",
+    "png"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "dist/",
+    "README.md",
+    "LICENSE"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/types/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./viewport": {
+      "types": "./dist/types/viewport/index.d.ts",
+      "import": "./dist/viewport.js",
+      "default": "./dist/viewport.js"
+    },
+    "./grid": {
+      "types": "./dist/types/grid/index.d.ts",
+      "import": "./dist/grid.js",
+      "default": "./dist/grid.js"
+    },
+    "./marquee": {
+      "types": "./dist/types/marquee/index.d.ts",
+      "import": "./dist/marquee.js",
+      "default": "./dist/marquee.js"
+    },
+    "./gizmo": {
+      "types": "./dist/types/gizmo/index.d.ts",
+      "import": "./dist/gizmo.js",
+      "default": "./dist/gizmo.js"
+    },
+    "./history": {
+      "types": "./dist/types/history/index.d.ts",
+      "import": "./dist/history.js",
+      "default": "./dist/history.js"
+    },
+    "./crdt": {
+      "types": "./dist/types/crdt/index.d.ts",
+      "import": "./dist/crdt.js",
+      "default": "./dist/crdt.js"
+    },
+    "./export": {
+      "types": "./dist/types/export/index.d.ts",
+      "import": "./dist/export.js",
+      "default": "./dist/export.js"
+    }
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {},
+  "peerDependencies": {
+    "hyperion-engine": "^0.1.0"
+  }
+}

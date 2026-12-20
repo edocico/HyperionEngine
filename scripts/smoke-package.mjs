@@ -26,7 +26,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -188,7 +188,7 @@ try {
   mkdirSync(pkgInstallDir, { recursive: true });
   mkdirSync(join(consumerDir, 'src'), { recursive: true });
 
-  execFileSync('tar', ['-xzf', basename(tgzPath), '--strip-components=1', '-C', pkgInstallDir], {
+  execFileSync('tar', ['-xzf', basename(tgzPath), '--strip-components=1', '-C', relative(tmpRoot, pkgInstallDir).replace(/\\/g, '/')], {
     cwd: tmpRoot,
   });
 
