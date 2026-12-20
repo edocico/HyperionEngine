@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 1,
+  "nodeVersion": "v24.24.0",
+  "platform": "darwin-arm64",
+  "sizes": {
+    "core": {
+      "rawBytes": 133398,
+      "gzipBytes": 49081,
+      "maxGzipBytes": 204800
+    },
+    "core-dev": {
+      "rawBytes": 178987,
+      "gzipBytes": 60406,
+      "maxGzipBytes": null
+    },
+    "physics-lite": {
+      "rawBytes": 219706,
+      "gzipBytes": 83768,
+      "maxGzipBytes": 97280,
+      "maxDeltaOverCoreBytes": 40960,
+      "deltaOverCoreGzipBytes": 34687
+    },
+    "physics-2d": {
+      "rawBytes": 1001371,
+      "gzipBytes": 392337,
+      "maxGzipBytes": 409600
+    },
+    "audio": {
+      "rawBytes": 57398,
+      "gzipBytes": 24830,
+      "maxGzipBytes": 30720
+    }
+  },
+  "benchmarks": {
+    "core_10k_60ticks": {
+      "build": "core",
+      "entities": 10000,
+      "ticks": 60,
+      "totalMs": 55.347,
+      "msPerTick": 0.9225,
+      "ceilingMsPerTick": 25,
+      "stateHash": "0xf42d1517543b082"
+    },
+    "physics_lite_10k_60ticks": {
+      "build": "physics-lite",
+      "entities": 10000,
+      "ticks": 60,
+      "totalMs": 56.647,
+      "msPerTick": 0.9441,
+      "ceilingMsPerTick": 40,
+      "stateHash": "0xf42d1517543b082"
+    }
+  }
+}

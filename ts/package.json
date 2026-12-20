@@ -105,6 +105,8 @@
     "build:lib": "node ../scripts/build-lib.mjs && npm run build:types",
     "test:pack-smoke": "node ../scripts/smoke-package.mjs",
     "test:bundlers": "node ../scripts/smoke-bundlers.mjs",
+    "bench:track": "node ../scripts/track-size-and-bench.mjs",
+    "test:e2e:webgpu": "node ../scripts/e2e-webgpu.mjs",
     "docs:ts": "typedoc --options typedoc.json",
     "docs:rust": "node -e \"const cp=require('node:child_process');cp.execFileSync('cargo',['doc','-p','hyperion-core','-p','hyperion-audio','--all-features','--no-deps'],{cwd:'..',stdio:'inherit',env:{...process.env,RUSTDOCFLAGS:'-D warnings'}});\"",
     "build:wasm": "node ../scripts/build-wasm.mjs --out-dir ts/wasm --profile release",

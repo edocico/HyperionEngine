@@ -1,0 +1,314 @@
+#!/usr/bin/env node
+/**
+ * Playwright WebGPU E2E verification runner (C11.6).
+ *
+ * Installs `playwright-core` into gitignored `target/e2e-cache` if absent so
+ * `ts/package.json` stays lean with zero extra runtime or dev dependencies.
+ *
+ * Usage:
+ *   node scripts/e2e-webgpu.mjs --ci [--url http://localhost:5173] [--out target/gpu-check/e2e.json]
+ *   node scripts/e2e-webgpu.mjs --full-matrix [--url http://localhost:5173] [--out target/gpu-check/c11-chrome-metal3.json]
+ *
+ * Flags:
+ *   --ci           Headless SwiftShader WebGPU smoke matrix (`?mode=B&bench`, `?mode=C&bench`, `?mode=A&bench`
+ *                  on `Rendering FX`, `Debug Tools`, `Lifecycle`) + `WebGpuUnavailableError` negative check.
+ *   --full-matrix  All 6 bench URLs (`?mode=B&bench`, `?mode=C&bench`, `?mode=A&bench`, `?mode=auto&bench`,
+ *                  `?physics&mode=B&bench`, `?physics&mode=A&bench`) + `?physics&mode=B` (11th `Physics` tab)
+ *                  across EVERY tab + `WebGpuUnavailableError` negative check.
+ *   --url <url>    Use an already running Vite dev server instead of spawning one.
+ *   --out <file>   Write full JSON report to `<file>`.
+ */
+import { execFileSync, spawn } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = resolve(__dirname, '..');
+const E2E_CACHE = resolve(REPO_ROOT, 'target/e2e-cache');
+const ANTI_RELOAD_PATH = resolve(REPO_ROOT, '.claude/skills/gpu-check/scripts/anti-reload-init.js');
+const TAB_RUNNER_PATH = resolve(REPO_ROOT, '.claude/skills/gpu-check/scripts/tab-runner.js');
+const MAC_CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+
+function parseArgs(argv) {
+  const opts = {
+    ci: false,
+    fullMatrix: false,
+    url: null,
+    out: null,
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--ci') opts.ci = true;
+    else if (a === '--full-matrix') opts.fullMatrix = true;
+    else if (a === '--url') opts.url = argv[++i] ?? null;
+    else if (a === '--out') opts.out = argv[++i] ?? null;
+  }
+  if (!opts.ci && !opts.fullMatrix) {
+    opts.fullMatrix = true;
+  }
+  return opts;
+}
+
+async function loadPlaywrightCore() {
+  const candidates = [
+    process.env.PLAYWRIGHT_MODULE || null,
+    join(E2E_CACHE, 'node_modules/playwright-core/index.mjs'),
+    join(E2E_CACHE, 'node_modules/playwright-core/index.js'),
+  ].filter(Boolean);
+
+  for (const p of candidates) {
+    if (existsSync(p)) {
+      const mod = await import(pathToFileURL(p).href);
+      return mod.chromium ? mod : mod.default;
+    }
+  }
+
+  console.log(`[e2e-webgpu] Installing playwright-core into ${E2E_CACHE}...`);
+  mkdirSync(E2E_CACHE, { recursive: true });
+  const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+  execFileSync(npmCmd, ['install', '--no-save', '--no-audit', '--no-fund', 'playwright-core'], {
+    cwd: E2E_CACHE,
+    stdio: 'inherit',
+    shell: process.platform === 'win32',
+  });
+  const entry = join(E2E_CACHE, 'node_modules/playwright-core/index.mjs');
+  const mod = await import(pathToFileURL(entry).href);
+  return mod.chromium ? mod : mod.default;
+}
+
+async function waitForServer(baseUrl, timeoutMs = 45_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(baseUrl);
+      if (res.ok) return;
+    } catch { /* retry */ }
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  throw new Error(`Timed out waiting for Vite server at ${baseUrl}`);
+}
+
+async function startDevServer(port = 5173) {
+  const baseUrl = `http://localhost:${port}`;
+  const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+  const child = spawn(npmCmd, ['--prefix', 'ts', 'run', 'dev', '--', '--strictPort', '--port', String(port)], {
+    cwd: REPO_ROOT,
+    stdio: 'pipe',
+    shell: process.platform === 'win32',
+  });
+  let stderr = '';
+  child.stderr.on('data', (chunk) => { stderr += String(chunk); });
+  try {
+    await waitForServer(baseUrl);
+  } catch (err) {
+    child.kill('SIGTERM');
+    throw new Error(`${err.message}\n${stderr}`);
+  }
+  return { baseUrl, stop: () => child.kill('SIGTERM') };
+}
+
+function isFatalConsoleError(msg) {
+  if (/favicon\.ico/i.test(msg)) return false;
+  // Expected error from C9.3 device.lost recovery test in Lifecycle tab
+  if (/\[Hyperion\] GPU device lost: Device was destroyed\./i.test(msg)) return false;
+  // Expected warning from negative WebGPU-unavailable check or indirect-first-instance test
+  if (/lacks 'indirect-first-instance'/i.test(msg)) return false;
+  return /WebGPU|validation error|GPUValidationError|LeakDetector/i.test(msg);
+}
+
+async function runPageChecks(browser, baseUrl, query, tabsOnly, antiReloadCode, tabRunnerFnCode) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const page = await context.newPage();
+  const consoleMessages = [];
+  const fatalMessages = [];
+  const pageErrors = [];
+  let adapterLine = null;
+
+  page.on('console', (msg) => {
+    const text = msg.text();
+    const type = msg.type();
+    if (text.includes('[Hyperion] WebGPU adapter:')) {
+      adapterLine = text;
+    }
+    if (type === 'error' || type === 'warning') {
+      consoleMessages.push({ type, text: text.slice(0, 400) });
+      if (isFatalConsoleError(text)) {
+        fatalMessages.push({ type, text: text.slice(0, 400) });
+      }
+    }
+  });
+  page.on('pageerror', (err) => {
+    pageErrors.push(err.message);
+  });
+
+  await page.addInitScript({ content: antiReloadCode });
+  const url = `${baseUrl}/${query}`;
+  await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+  await page.waitForFunction(() => Boolean(window.__hyperion) && document.querySelectorAll('.tab').length >= 10, {
+    timeout: 60_000,
+  });
+
+  const engineInfo = await page.evaluate(() => {
+    const h = window.__hyperion;
+    return {
+      mode: h.mode,
+      hasRenderer: h.hasRenderer,
+      wasmFeatures: h.wasmFeatures ?? null,
+    };
+  });
+
+  if (tabsOnly && tabsOnly.length > 0) {
+    await page.evaluate((only) => { window.__tabsOnly = only; }, tabsOnly);
+  }
+
+  const tabs = await page.evaluate(`(${tabRunnerFnCode})()`);
+  const wsCloses = await page.evaluate(() => window.__viteWsCloses ?? []);
+
+  const failedChecks = [];
+  for (const [tabName, info] of Object.entries(tabs)) {
+    if (info.failed && info.failed.length > 0) {
+      for (const f of info.failed) failedChecks.push(`${tabName}: ${f}`);
+    }
+    if (info.timedOut) {
+      failedChecks.push(`${tabName}: timedOut (${info.setupMs}ms)`);
+    }
+  }
+
+  await context.close();
+  return {
+    query,
+    engineInfo,
+    adapterLine,
+    tabs,
+    wsCloses,
+    failedChecks,
+    fatalMessages,
+    pageErrors,
+    consoleCount: consoleMessages.length,
+  };
+}
+
+async function runNegativeNoWebGpuCheck(browser, baseUrl) {
+  const context = await browser.newContext({ viewport: { width: 800, height: 600 } });
+  const page = await context.newPage();
+  await page.addInitScript(() => {
+    Object.defineProperty(Navigator.prototype, 'gpu', {
+      configurable: true,
+      get: () => undefined,
+    });
+  });
+  await page.goto(`${baseUrl}/?mode=C&bench`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+  await page.waitForTimeout(1500);
+  const outcome = await page.evaluate(() => {
+    const overlay = document.getElementById('overlay');
+    return {
+      hasHyperion: Boolean(window.__hyperion),
+      overlayText: overlay ? overlay.textContent?.trim().slice(0, 400) : '',
+    };
+  });
+  await context.close();
+  const ok = !outcome.hasHyperion && /WebGPU|unavailable|unsupported/i.test(outcome.overlayText ?? '');
+  return { ok, ...outcome };
+}
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  const antiReloadCode = readFileSync(ANTI_RELOAD_PATH, 'utf8');
+  const tabRunnerFnCode = readFileSync(TAB_RUNNER_PATH, 'utf8');
+
+  let server = null;
+  let baseUrl = opts.url;
+  if (!baseUrl) {
+    server = await startDevServer(5173);
+    baseUrl = server.baseUrl;
+  }
+
+  const pw = await loadPlaywrightCore();
+  const useMacChrome = !opts.ci && process.platform === 'darwin' && existsSync(MAC_CHROME);
+
+  const launchArgs = opts.ci
+    ? [
+        '--headless=new',
+        '--enable-unsafe-webgpu',
+        '--use-webgpu-adapter=swiftshader',
+        '--enable-features=Vulkan',
+        '--disable-gpu-sandbox',
+        '--no-sandbox',
+      ]
+    : useMacChrome
+      ? ['--enable-webgpu-developer-features']
+      : ['--enable-unsafe-webgpu'];
+
+  let browser;
+  try {
+    browser = await pw.chromium.launch({
+      headless: opts.ci ? true : !useMacChrome,
+      ...(useMacChrome ? { executablePath: MAC_CHROME } : {}),
+      args: launchArgs,
+    });
+
+    const pages = opts.ci
+      ? [
+          { query: '?mode=B&bench', tabs: ['Rendering FX', 'Debug Tools', 'Lifecycle'] },
+          { query: '?mode=C&bench', tabs: ['Rendering FX', 'Debug Tools', 'Lifecycle'] },
+          { query: '?mode=A&bench', tabs: ['Rendering FX', 'Debug Tools', 'Lifecycle'] },
+        ]
+      : [
+          { query: '?mode=B&bench', tabs: null },
+          { query: '?mode=C&bench', tabs: null },
+          { query: '?mode=A&bench', tabs: null },
+          { query: '?mode=auto&bench', tabs: null },
+          { query: '?physics&mode=B&bench', tabs: null },
+          { query: '?physics&mode=A&bench', tabs: null },
+          { query: '?physics&mode=B', tabs: ['Physics'] },
+        ];
+
+    const results = [];
+    for (const p of pages) {
+      results.push(await runPageChecks(browser, baseUrl, p.query, p.tabs, antiReloadCode, tabRunnerFnCode));
+    }
+
+    const negativeNoWebGpu = await runNegativeNoWebGpuCheck(browser, baseUrl);
+
+    const failures = [];
+    for (const r of results) {
+      if (r.failedChecks.length > 0) failures.push(`${r.query}: failed checks ${r.failedChecks.join('; ')}`);
+      if (r.fatalMessages.length > 0) failures.push(`${r.query}: fatal console ${r.fatalMessages.map((m) => m.text).join('; ')}`);
+      if (r.pageErrors.length > 0) failures.push(`${r.query}: page errors ${r.pageErrors.join('; ')}`);
+    }
+    if (!negativeNoWebGpu.ok) {
+      failures.push(`negative no-WebGPU check failed: ${JSON.stringify(negativeNoWebGpu)}`);
+    }
+
+    const report = {
+      ok: failures.length === 0,
+      mode: opts.ci ? 'ci-swiftshader' : useMacChrome ? 'macos-chrome-metal' : 'default',
+      baseUrl,
+      results,
+      negativeNoWebGpu,
+      ...(failures.length ? { failures } : {}),
+    };
+
+    if (opts.out) {
+      mkdirSync(dirname(resolve(opts.out)), { recursive: true });
+      writeFileSync(resolve(opts.out), `${JSON.stringify(report, null, 2)}\n`);
+    }
+    console.log(JSON.stringify(report, null, 2));
+    if (failures.length > 0) {
+      process.exitCode = 1;
+    }
+  } finally {
+    if (browser) {
+      await browser.close().catch(() => {});
+    }
+    if (server) {
+      server.stop();
+    }
+  }
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

@@ -6,14 +6,31 @@ on:
   pull_request:
     branches: [master]
 
+env:
+  RUST_VERSION: '1.97.1'
+  NAGA_CLI_VERSION: '30.0.1'
+  BINARYEN_VERSION: 'version_134.a'
+
 jobs:
-  validate:
-    runs-on: ubuntu-latest
+  validate-matrix:
+    name: Validate (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
     steps:
+      - name: Preserve LF line endings on checkout
+        run: git config --global core.autocrlf false
+
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ env.RUST_VERSION }}
           targets: wasm32-unknown-unknown
           components: clippy
 
@@ -25,14 +42,188 @@ jobs:
           cache: npm
           cache-dependency-path: ts/package-lock.json
 
-      - name: Install binaryen (wasm-opt) and naga-cli
+      - name: Cache pinned naga-cli
+        id: cache-naga
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/naga*
+          key: naga-cli-${{ env.NAGA_CLI_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install pinned naga-cli
+        if: steps.cache-naga.outputs.cache-hit != 'true'
+        run: cargo install naga-cli --version "${{ env.NAGA_CLI_VERSION }}" --locked
+
+      - name: Install binaryen (Linux)
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y binaryen
-          cargo install naga-cli --locked
+          wasm-opt --version
+
+      - name: Install binaryen (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install binaryen
+          wasm-opt --version
+
+      - name: Install binaryen (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          set -euo pipefail
+          ARCHIVE="binaryen-${{ env.BINARYEN_VERSION }}-x86_64-windows.tar.gz"
+          URL="https://github.com/WebAssembly/binaryen/releases/download/${{ env.BINARYEN_VERSION }}/${ARCHIVE}"
+          curl -fsSL "$URL" -o "$RUNNER_TEMP/$ARCHIVE"
+          mkdir -p "$RUNNER_TEMP/binaryen"
+          tar -xzf "$RUNNER_TEMP/$ARCHIVE" -C "$RUNNER_TEMP/binaryen" --strip-components=1
+          echo "$RUNNER_TEMP/binaryen/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/binaryen/bin/wasm-opt" --version
 
       - name: Install TypeScript dependencies
         run: npm --prefix ts ci
 
       - name: Run full preflight validation
         run: bash scripts/preflight.sh --full
+
+      - name: Track WASM size & micro-benchmark regressions
+        if: runner.os == 'Linux'
+        run: node scripts/track-size-and-bench.mjs --check
+
+      - name: Upload compiled Linux WASM artifacts
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: hyperion-wasm-linux
+          if-no-files-found: error
+          path: |
+            ts/wasm/
+            ts/wasm-dev/
+            ts/wasm-physics/
+            ts/wasm-audio/
+
+  node-compat:
+    name: Node ${{ matrix.node }} Compatibility
+    runs-on: ubuntu-latest
+    needs: validate-matrix
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['20', '22']
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+          cache-dependency-path: ts/package-lock.json
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: hyperion-wasm-linux
+          path: ts/
+
+      - name: Install TypeScript dependencies
+        run: npm --prefix ts ci
+
+      - name: Build library & run real-WASM Vitest + pack smoke
+        run: |
+          npm --prefix ts run build:lib
+          HYPERION_REQUIRE_REAL_WASM=1 npm --prefix ts test
+          npm --prefix ts run test:pack-smoke
+
+  multi-bundler:
+    name: Multi-Bundler & Examples Smoke
+    runs-on: ubuntu-latest
+    needs: validate-matrix
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: ts/package-lock.json
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: hyperion-wasm-linux
+          path: ts/
+
+      - name: Cache external bundler smoke toolchain
+        uses: actions/cache@v4
+        with:
+          path: target/bundler-smoke-cache
+          key: bundler-smoke-${{ runner.os }}-${{ hashFiles('scripts/smoke-bundlers.mjs') }}
+
+      - name: Install TypeScript dependencies
+        run: npm --prefix ts ci
+
+      - name: Build library & smoke-test 6 bundlers + 3 standalone examples
+        run: |
+          npm --prefix ts run build:lib
+          npm --prefix ts run test:bundlers
+
+  docs:
+    name: API Docs (TypeDoc + cargo doc)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: ts/package-lock.json
+
+      - name: Install TypeScript dependencies
+        run: npm --prefix ts ci
+
+      - name: Build TypeScript API docs (TypeDoc)
+        run: npm --prefix ts run docs:ts
+
+      - name: Build Rust API docs (cargo doc -D warnings)
+        run: npm --prefix ts run docs:rust
+
+  e2e-webgpu:
+    name: Playwright E2E WebGPU (CI SwiftShader)
+    runs-on: ubuntu-latest
+    needs: validate-matrix
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: ts/package-lock.json
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: hyperion-wasm-linux
+          path: ts/
+
+      - name: Install TypeScript dependencies
+        run: npm --prefix ts ci
+
+      - name: Install Playwright Chromium into cache
+        run: |
+          mkdir -p target/e2e-cache
+          npm --prefix target/e2e-cache install --no-save playwright-core
+          npx --prefix target/e2e-cache playwright-core install --with-deps chromium
+
+      - name: Run Playwright WebGPU E2E smoke matrix
+        run: xvfb-run -a node scripts/e2e-webgpu.mjs --ci --out target/gpu-check/e2e-ci.json
+
+      - name: Upload Playwright E2E report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hyperion-e2e-webgpu-report
+          if-no-files-found: ignore
+          path: target/gpu-check/e2e-ci.json
