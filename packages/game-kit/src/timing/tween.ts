@@ -11,7 +11,7 @@ export type TweenEntityProp = 'x' | 'y' | 'rotation' | 'scaleX' | 'scaleY' | 'al
 export interface TweenEntityLike {
   position(): [number, number, number];
   position(x: number, y: number, z?: number): unknown;
-  rotation(): number;
+  rotation(): number | readonly [number, number, number, number];
   rotation(rad: number): unknown;
   scale(): [number, number, number];
   scale(sx: number, sy: number, sz?: number): unknown;
@@ -136,7 +136,10 @@ export class TweenManager {
     if (start === undefined) {
       if (prop === 'x') start = entity.position()[0];
       else if (prop === 'y') start = entity.position()[1];
-      else if (prop === 'rotation') start = entity.rotation();
+      else if (prop === 'rotation') {
+        const cur = entity.rotation();
+        start = typeof cur === 'number' ? cur : Math.atan2(2 * (cur[3] * cur[2] + cur[0] * cur[1]), 1 - 2 * (cur[1] * cur[1] + cur[2] * cur[2]));
+      }
       else if (prop === 'scaleX') start = entity.scale()[0];
       else if (prop === 'scaleY') start = entity.scale()[1];
       else start = entity.alpha();
