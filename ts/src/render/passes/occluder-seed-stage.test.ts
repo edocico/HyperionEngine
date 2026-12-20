@@ -278,7 +278,9 @@ describe('every per-type module can cast its shape', () => {
     expect(graph.get('fs_main')?.has(`${l.prefix}fs`)).toBe(true);
     expect(graph.get('fs_occluder')?.has(`${l.prefix}occluder`)).toBe(true);
     // One coverage function behind both, so the shadow is exactly what is drawn.
-    const shade = `${l.prefix}shade`;
+    // msdf-text uses msdf_sampleSds in msdf_fs_body (single sampleTier call site for SwiftShader)
+    // and msdf_shade in msdf_occluder; both share msdf_median3.
+    const shade = l.name === 'msdf-text' ? 'msdf_median3' : `${l.prefix}shade`;
     expect(reachableFrom(src, 'fs_main').has(shade)).toBe(true);
     expect(reachableFrom(src, 'fs_occluder').has(shade)).toBe(true);
   });

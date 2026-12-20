@@ -23,6 +23,9 @@ async () => {
   // (round step 6, ruling R27), plus window.__tabsOnly.
   const KEYS = { 'Primitives': 'primitives', 'Scene Graph': 'scene-graph', 'Input': 'input', 'Audio': 'audio', 'Particles': 'particles', 'Rendering FX': 'rendering-fx', 'Lighting': 'lighting', 'Debug Tools': 'debug-tools', 'Lifecycle': 'lifecycle', '2D Twins': 'twin-2d', 'Physics': 'physics' };
   const ONLY = [].concat(window.__tabsOnly ?? []);
+  const TAB_TIMEOUT_MS = (typeof window.__tabTimeoutMs === 'number' && Number.isFinite(window.__tabTimeoutMs) && window.__tabTimeoutMs > 0)
+    ? window.__tabTimeoutMs
+    : 60000;
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const tabs = [...document.querySelectorAll('.tab')];
   const labels = tabs.map((t) => t.textContent.trim());
@@ -41,7 +44,7 @@ async () => {
     section.setup = async function (...a) { try { return await setup.apply(this, a); } finally { section.setup = setup; done(); } };
     const t0 = performance.now();
     tab.click();
-    const timedOut = await Promise.race([finished.then(() => false), wait(60000).then(() => true)]);
+    const timedOut = await Promise.race([finished.then(() => false), wait(TAB_TIMEOUT_MS).then(() => true)]);
     await wait(600);
     const activeTab = document.querySelector('.tab.active')?.textContent.trim() ?? null;
     const wrongActiveTab = activeTab !== name && !tab.classList.contains('active');

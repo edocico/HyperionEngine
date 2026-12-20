@@ -118,9 +118,14 @@ export async function startHarness(deps: HarnessDeps = {}) {
       w.__hyperionDeviceLost.push(reason);
     }
   };
+  const maxMissedBeatsOverride = (win as unknown as { __hyperionMaxMissedBeats?: unknown }).__hyperionMaxMissedBeats;
+  const maxMissedBeatsOpt =
+    typeof maxMissedBeatsOverride === 'number' && Number.isFinite(maxMissedBeatsOverride) && maxMissedBeatsOverride > 0
+      ? { maxMissedBeats: maxMissedBeatsOverride }
+      : {};
   const createConfig: HyperionConfig = physFlag === '2d'
-    ? { canvas, preferredMode, physics: '2d', physicsConfig: { gravity: { x: 0, y: -20 } }, onDeviceLost }
-    : { canvas, preferredMode, onDeviceLost };
+    ? { canvas, preferredMode, physics: '2d', physicsConfig: { gravity: { x: 0, y: -20 } }, onDeviceLost, ...maxMissedBeatsOpt }
+    : { canvas, preferredMode, onDeviceLost, ...maxMissedBeatsOpt };
 
   let engine: HarnessEngineLike | Hyperion;
   try {

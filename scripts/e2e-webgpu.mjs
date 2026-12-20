@@ -10,8 +10,10 @@
  *   node scripts/e2e-webgpu.mjs --full-matrix [--url http://localhost:5173] [--out target/gpu-check/c11-chrome-metal3.json]
  *
  * Flags:
- *   --ci           Headless SwiftShader WebGPU smoke matrix (`?mode=B&bench`, `?mode=C&bench`, `?mode=A&bench`
- *                  on `Rendering FX`, `Debug Tools`, `Lifecycle`) + `WebGpuUnavailableError` negative check.
+ *   --ci           Headless SwiftShader WebGPU smoke matrix: Mode B (`Rendering FX`, `Debug Tools`,
+ *                  `Lifecycle` — covers all 41 checks incl. C4/C9/C10/C11/C12 without duplicating
+ *                  dedicated-GPUDevice checks), Mode C (`Scene Graph`, `Debug Tools`), Mode A
+ *                  (`Debug Tools`) + `WebGpuUnavailableError` negative check.
  *   --full-matrix  All 6 bench URLs (`?mode=B&bench`, `?mode=C&bench`, `?mode=A&bench`, `?mode=auto&bench`,
  *                  `?physics&mode=B&bench`, `?physics&mode=A&bench`) + `?physics&mode=B` (11th `Physics` tab)
  *                  across EVERY tab + `WebGpuUnavailableError` negative check.
@@ -102,41 +104,71 @@ async function waitForServer(baseUrl, timeoutMs = 45_000) {
   throw new Error(`Timed out waiting for Vite server at ${baseUrl}`);
 }
 
+const START_TIME = Date.now();
+function logProgress(msg) {
+  process.stderr.write(`[e2e-webgpu] [+${Date.now() - START_TIME}ms] ${msg}\n`);
+}
+
+function withTimeout(promise, ms, label) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`Timed out after ${ms}ms waiting for ${label}`)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
 async function startDevServer(port = 5173) {
   const baseUrl = `http://localhost:${port}`;
   const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
   const child = spawn(npmCmd, ['--prefix', 'ts', 'run', 'dev', '--', '--strictPort', '--port', String(port)], {
     cwd: REPO_ROOT,
     stdio: 'pipe',
+    detached: process.platform !== 'win32',
     shell: process.platform === 'win32',
   });
   let stderr = '';
-  child.stderr.on('data', (chunk) => { stderr += String(chunk); });
+  child.stdout?.on('data', () => {});
+  child.stderr?.on('data', (chunk) => { stderr += String(chunk); });
+  const stop = () => {
+    if (process.platform !== 'win32' && child.pid) {
+      try { process.kill(-child.pid, 'SIGKILL'); } catch {
+        try { child.kill('SIGKILL'); } catch { /* ignore */ }
+      }
+    } else {
+      try { child.kill('SIGTERM'); } catch { /* ignore */ }
+    }
+    child.unref();
+  };
   try {
     await waitForServer(baseUrl);
   } catch (err) {
-    child.kill('SIGTERM');
+    stop();
     throw new Error(`${err.message}\n${stderr}`);
   }
-  return { baseUrl, stop: () => child.kill('SIGTERM') };
+  return { baseUrl, stop };
 }
 
-function isFatalConsoleError(msg) {
+function isFatalConsoleError(msg, ciMode = false) {
   if (/favicon\.ico/i.test(msg)) return false;
   // Expected error from C9.3 device.lost recovery test in Lifecycle tab
   if (/\[Hyperion\] GPU device lost: Device was destroyed\./i.test(msg)) return false;
   // Expected warning from negative WebGPU-unavailable check or indirect-first-instance test
   if (/lacks 'indirect-first-instance'/i.test(msg)) return false;
+  // Expected warning when CI intentionally requests --use-webgpu-adapter=swiftshader
+  if (ciMode && /^\[Hyperion\] WebGPU adapter:.*SOFTWARE FALLBACK/i.test(msg)) return false;
   return /WebGPU|validation error|GPUValidationError|LeakDetector/i.test(msg);
 }
 
-async function runPageChecks(browser, baseUrl, query, tabsOnly, antiReloadCode, tabRunnerFnCode) {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+async function runPageChecks(browser, baseUrl, query, tabsOnly, antiReloadCode, tabRunnerFnCode, ciMode) {
+  const viewport = ciMode ? { width: 640, height: 480 } : { width: 1280, height: 800 };
+  const context = await browser.newContext({ viewport });
   const page = await context.newPage();
   const consoleMessages = [];
   const fatalMessages = [];
   const pageErrors = [];
   let adapterLine = null;
+
+  logProgress(`START ${query} (tabs=${tabsOnly ? tabsOnly.join(',') : 'ALL'}, viewport=${viewport.width}x${viewport.height})`);
 
   page.on('console', (msg) => {
     const text = msg.text();
@@ -146,7 +178,7 @@ async function runPageChecks(browser, baseUrl, query, tabsOnly, antiReloadCode, 
     }
     if (type === 'error' || type === 'warning') {
       consoleMessages.push({ type, text: text.slice(0, 400) });
-      if (isFatalConsoleError(text)) {
+      if (isFatalConsoleError(text, ciMode)) {
         fatalMessages.push({ type, text: text.slice(0, 400) });
       }
     }
@@ -156,6 +188,13 @@ async function runPageChecks(browser, baseUrl, query, tabsOnly, antiReloadCode, 
   });
 
   await page.addInitScript({ content: antiReloadCode });
+  if (ciMode) {
+    await page.addInitScript(() => {
+      window.__hyperionProbeTimeoutMs = 25000;
+      window.__hyperionMaxMissedBeats = 30;
+      window.__tabTimeoutMs = 240000;
+    });
+  }
   const url = `${baseUrl}/${query}`;
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60_000 });
   await page.waitForFunction(() => Boolean(window.__hyperion) && document.querySelectorAll('.tab').length >= 10, {
@@ -175,7 +214,11 @@ async function runPageChecks(browser, baseUrl, query, tabsOnly, antiReloadCode, 
     await page.evaluate((only) => { window.__tabsOnly = only; }, tabsOnly);
   }
 
-  const tabs = await page.evaluate(`(${tabRunnerFnCode})()`);
+  const tabs = await withTimeout(
+    page.evaluate(`(${tabRunnerFnCode})()`),
+    ciMode ? 480_000 : 240_000,
+    `tabRunner(${query})`,
+  );
   const wsCloses = await page.evaluate(() => window.__viteWsCloses ?? []);
 
   const failedChecks = [];
@@ -188,7 +231,10 @@ async function runPageChecks(browser, baseUrl, query, tabsOnly, antiReloadCode, 
     }
   }
 
-  await context.close();
+  await withTimeout(context.close(), 15_000, `context.close(${query})`).catch((err) => {
+    logProgress(`WARN ${err.message}`);
+  });
+  logProgress(`DONE ${query} failed=${failedChecks.length} fatal=${fatalMessages.length} pageErr=${pageErrors.length}`);
   return {
     query,
     engineInfo,
@@ -238,34 +284,47 @@ async function main() {
   }
 
   const pw = await loadPlaywrightCore();
+  const customExe = process.env.PLAYWRIGHT_EXECUTABLE_PATH && existsSync(process.env.PLAYWRIGHT_EXECUTABLE_PATH)
+    ? process.env.PLAYWRIGHT_EXECUTABLE_PATH
+    : null;
   const useMacChrome = !opts.ci && process.platform === 'darwin' && existsSync(MAC_CHROME);
+  const useLinuxXvfb = opts.ci && process.platform === 'linux' && Boolean(process.env.DISPLAY);
 
   const launchArgs = opts.ci
     ? [
-        '--headless=new',
         '--enable-unsafe-webgpu',
         '--use-webgpu-adapter=swiftshader',
         '--enable-features=Vulkan',
         '--disable-gpu-sandbox',
+        '--disable-gpu-watchdog',
         '--no-sandbox',
       ]
     : useMacChrome
       ? ['--enable-webgpu-developer-features']
       : ['--enable-unsafe-webgpu'];
 
+  const launchOptions = opts.ci
+    ? {
+        headless: !useLinuxXvfb,
+        ...(customExe ? { executablePath: customExe } : { channel: 'chromium' }),
+        args: launchArgs,
+      }
+    : {
+        headless: !useMacChrome,
+        ...(customExe ? { executablePath: customExe } : useMacChrome ? { executablePath: MAC_CHROME } : {}),
+        args: launchArgs,
+      };
+
   let browser;
   try {
-    browser = await pw.chromium.launch({
-      headless: opts.ci ? true : !useMacChrome,
-      ...(useMacChrome ? { executablePath: MAC_CHROME } : {}),
-      args: launchArgs,
-    });
+    logProgress(`Launching Chromium (ci=${opts.ci}, headless=${launchOptions.headless}, exe=${launchOptions.executablePath ?? launchOptions.channel ?? 'default'})`);
+    browser = await pw.chromium.launch(launchOptions);
 
     const pages = opts.ci
       ? [
           { query: '?mode=B&bench', tabs: ['Rendering FX', 'Debug Tools', 'Lifecycle'] },
-          { query: '?mode=C&bench', tabs: ['Rendering FX', 'Debug Tools', 'Lifecycle'] },
-          { query: '?mode=A&bench', tabs: ['Rendering FX', 'Debug Tools', 'Lifecycle'] },
+          { query: '?mode=C&bench', tabs: ['Scene Graph', 'Debug Tools'] },
+          { query: '?mode=A&bench', tabs: ['Debug Tools'] },
         ]
       : [
           { query: '?mode=B&bench', tabs: null },
@@ -279,10 +338,12 @@ async function main() {
 
     const results = [];
     for (const p of pages) {
-      results.push(await runPageChecks(browser, baseUrl, p.query, p.tabs, antiReloadCode, tabRunnerFnCode));
+      results.push(await runPageChecks(browser, baseUrl, p.query, p.tabs, antiReloadCode, tabRunnerFnCode, opts.ci));
     }
 
+    logProgress('START negative no-WebGPU check');
     const negativeNoWebGpu = await runNegativeNoWebGpuCheck(browser, baseUrl);
+    logProgress(`DONE negative no-WebGPU check ok=${negativeNoWebGpu.ok}`);
 
     const failures = [];
     for (const r of results) {
@@ -313,11 +374,15 @@ async function main() {
     }
   } finally {
     if (browser) {
-      await browser.close().catch(() => {});
+      await withTimeout(browser.close(), 15_000, 'browser.close').catch((err) => {
+        logProgress(`WARN ${err.message}; killing browser process`);
+        try { browser.process()?.kill('SIGKILL'); } catch { /* ignore */ }
+      });
     }
     if (server) {
       server.stop();
     }
+    process.exit(process.exitCode ?? 0);
   }
 }
 

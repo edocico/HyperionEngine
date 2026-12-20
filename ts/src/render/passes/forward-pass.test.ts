@@ -334,7 +334,7 @@ const libOf = (name: PrimitiveLibraryName): PrimitiveLibrary => {
   return lib;
 };
 const moduleOf = (name: PrimitiveLibraryName): string => stripComments(typeModules[libOf(name).type]);
-const fnOf = (name: PrimitiveLibraryName, suffix: 'vs' | 'fs' | 'occluder' | 'shade'): string => `${libOf(name).prefix}${suffix}`;
+const fnOf = (name: PrimitiveLibraryName, suffix: 'vs' | 'fs' | 'fs_body' | 'occluder' | 'shade'): string => `${libOf(name).prefix}${suffix}`;
 
 /** A function's body; throws when the function is missing. */
 function body(src: string, fn: string): string {
@@ -549,7 +549,7 @@ describe('line: pixel widths, anti-aliasing, the half-open stroke', () => {
       expect(vs).toMatch(/out\.transparent = select\(0u, 1u, \(renderMeta\[entityIdx \* 2u \+ 1u\] & TRANSPARENT_BIT\) != 0u\);/);
       // The opaque pipeline has no blending: there a margin fragment (alpha
       // < 0.5) must be dropped, or opaque lines draw one pixel wider.
-      expect(body(src, fnOf('line', 'fs'))).toMatch(new RegExp(`if \\(in\\.transparent == 0u && !${inside}\\(in\\)\\) \\{\\s*discard;`));
+      expect(body(src, fnOf('line', 'fs_body'))).toMatch(new RegExp(`if \\(in\\.transparent == 0u && !${inside}\\(in\\)\\) \\{\\s*discard;`));
       // The seed is exactly the opaque stroke: same half-open test. A texel
       // with no alpha (a textured line) casts nothing either.
       expect(body(src, fnOf('line', 'occluder'))).toMatch(new RegExp(`if \\((?:!line_dashVisible\\(in, 0\\.0\\) \\|\\| )?color\\.a <= 0\\.0 \\|\\| !${inside}\\(in\\)\\) \\{\\s*discard;`));
@@ -580,10 +580,10 @@ const reachesLight = (src: string, entry: string): string[] => {
   return LIGHT_NAMES.filter((name) => reached.has(name));
 };
 
-/** The uber's fs_main: primitive type → the function its case returns. */
+/** The uber's fs_main: primitive type → the fs_body function its case assigns. */
 function uberFragmentCases(): Map<number, string> {
   const cases = new Map<number, string>();
-  const re = /case\s+(\d+)u\s*(?:,\s*default\s*)?:\s*\{\s*return\s+(\w+)\s*\(\s*in\s*\)\s*;\s*\}/g;
+  const re = /case\s+(\d+)u\s*(?:,\s*default\s*)?:\s*\{\s*color\s*=\s*(\w+)\s*\(\s*in\s*\)\s*;\s*\}/g;
   for (const m of body(uber, 'fs_main').matchAll(re)) cases.set(Number(m[1]), m[2]);
   return cases;
 }
@@ -603,28 +603,30 @@ describe('lit primitives: group 2 is reached from fs_main of the lit types only'
     },
   );
 
-  it('the uber: every case of fs_main returns its library fs, which reaches group 2 exactly when lit; vs_main never', () => {
+  it('the uber: every case of fs_main assigns its library fs_body, and applyPostShade runs once after the switch (all 6 built-ins are lit)', () => {
     const cases = uberFragmentCases();
     expect([...cases.keys()].sort((a, b) => a - b)).toEqual(PRIMITIVE_LIBRARIES.map((l) => l.type));
     for (const l of PRIMITIVE_LIBRARIES) {
-      expect(cases.get(l.type)).toBe(`${l.prefix}fs`);
+      expect(cases.get(l.type)).toBe(`${l.prefix}fs_body`);
+      expect(l.lit, l.name).toBe(true);
       expect(reachesLight(uber, `${l.prefix}fs`).length > 0, l.name).toBe(l.lit);
     }
+    expect(body(uber, 'fs_main').match(/applyPostShade\(in, color\)/g)).toHaveLength(1);
     expect(reachesLight(uber, 'vs_main')).toEqual([]);
   });
 
-  it('applyLighting samples the light buffer gated on lighting.enabled and receivesLight; only the lit fs call it', () => {
-    const fn = body(prelude, 'applyLighting');
-    expect(fn).toMatch(/textureSampleLevel\s*\(\s*lightBuffer\b/);
-    expect(fn).toMatch(/RECEIVES_LIGHT_BIT/);
-    expect(fn).toMatch(/lighting\.enabled/);
+  it('applyLighting and applyPostShade sample the light buffer gated on lighting.enabled and receivesLight; only the lit fs call applyPostShade', () => {
+    for (const name of ['applyLighting', 'applyPostShade']) {
+      const fn = body(prelude, name);
+      expect(fn, name).toMatch(/textureSampleLevel\s*\(\s*lightBuffer\b/);
+      expect(fn, name).toMatch(/RECEIVES_LIGHT_BIT/);
+      expect(fn, name).toMatch(/lighting\.enabled/);
+    }
     const graph = [...callGraph(uber)];
-    expect(graph.filter(([, refs]) => refs.has('lightBuffer') || refs.has('lightSampler')).map(([name]) => name))
-      .toEqual(['applyLighting']);
-    // Never after the uber's switch: the other types would turn lit, which
-    // deriveLightGroups does not model.
-    expect(graph.filter(([, refs]) => refs.has('applyLighting')).map(([name]) => name).sort())
-      .toEqual(PRIMITIVE_LIBRARIES.filter((l) => l.lit).map((l) => `${l.prefix}fs`).sort());
+    expect(graph.filter(([, refs]) => refs.has('lightBuffer') || refs.has('lightSampler')).map(([name]) => name).sort())
+      .toEqual(['applyLighting', 'applyPostShade']);
+    expect(graph.filter(([, refs]) => refs.has('applyPostShade')).map(([name]) => name).sort())
+      .toEqual(['fs_main', ...PRIMITIVE_LIBRARIES.filter((l) => l.lit).map((l) => `${l.prefix}fs`)].sort());
   });
 
   it('the light buffer is a 2d-array, sampled at the layer of the receiver group: lowest mask bit, 4-bit table', () => {

@@ -126,12 +126,8 @@ describe("detectSubgroupSupport v2 (subgroup_id builtins)", () => {
   });
 
   it("returns hasSubgroupId=true when subgroup_id in wgslLanguageFeatures", () => {
-    const origGpu = (navigator as any).gpu;
-    const hadGpu = 'gpu' in navigator;
-    Object.defineProperty(navigator, 'gpu', {
-      value: { wgslLanguageFeatures: new Set(["subgroup_id"]) },
-      writable: true,
-      configurable: true,
+    vi.stubGlobal('navigator', {
+      gpu: { wgslLanguageFeatures: new Set(["subgroup_id"]) },
     });
     try {
       const features = new Set<string>(["subgroups"]);
@@ -139,15 +135,22 @@ describe("detectSubgroupSupport v2 (subgroup_id builtins)", () => {
       expect(result.supported).toBe(true);
       expect(result.hasSubgroupId).toBe(true);
     } finally {
-      if (hadGpu) {
-        Object.defineProperty(navigator, 'gpu', {
-          value: origGpu,
-          writable: true,
-          configurable: true,
-        });
-      } else {
-        delete (navigator as any).gpu;
-      }
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("handles stubbing navigator from undefined (Node 20 compatibility)", () => {
+    try {
+      vi.stubGlobal('navigator', undefined);
+      expect(detectSubgroupSupport(new Set<string>(["subgroups"])).hasSubgroupId).toBe(false);
+      vi.stubGlobal('navigator', {
+        gpu: { wgslLanguageFeatures: new Set(["subgroup_id"]) },
+      });
+      const result = detectSubgroupSupport(new Set<string>(["subgroups"]));
+      expect(result.supported).toBe(true);
+      expect(result.hasSubgroupId).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 

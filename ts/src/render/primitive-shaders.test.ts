@@ -170,16 +170,28 @@ describe('uber module', () => {
     expect(fs.match(/\bdefault\b/g)).toHaveLength(1);
     expect(/default\s*:?\s*\{([^{}]*)\}/.exec(vs)?.[1].trim()).toBe('return culledVertex();');
     // Not a bare `discard;`: its behaviour is {Next}, and fs_main would not compile.
-    expect(/default\s*:?\s*\{([^{}]*)\}/.exec(fs)?.[1].trim()).toMatch(/^return \w+_fs\(in\);$/);
+    expect(/default\s*:?\s*\{([^{}]*)\}/.exec(fs)?.[1].trim()).toMatch(/^color = \w+_fs_body\(in\);$/);
     expect(fs).toMatch(/switch in\.primType \{/);
     for (const l of PRIMITIVE_LIBRARIES) {
-      expect(fs).toMatch(new RegExp(`case ${l.type}u(?:, default)?: \\{ return ${l.prefix}fs\\(in\\); \\}`));
+      expect(fs).toMatch(new RegExp(`case ${l.type}u(?:, default)?: \\{ color = ${l.prefix}fs_body\\(in\\); \\}`));
     }
+    expect(fs.match(/applyPostShade\(in, color\)/g)).toHaveLength(1);
+    expect(fs.trim().endsWith('return applyPostShade(in, color);')).toBe(true);
   });
 
-  it('fs_main calls the libraries\' fs and nothing else: no lighting after the switch', () => {
+  it('fs_main calls each library fs_body inside the switch and applyPostShade once after it', () => {
     const refs = [...callGraph(uber).get('fs_main')!].sort();
-    expect(refs).toEqual(['VertexOutput', ...PRIMITIVE_LIBRARIES.map((l) => `${l.prefix}fs`)].sort());
+    expect(refs).toEqual(['VertexOutput', 'applyPostShade', ...PRIMITIVE_LIBRARIES.map((l) => `${l.prefix}fs_body`)].sort());
+  });
+
+  it('keeps single static auxiliary and MSDF sample call sites to avoid SwiftShader LLVM IR blow-up', () => {
+    const prelude = stripComments(pieces.prelude);
+    expect(functionBody(prelude, 'applyPostShade')!.match(/\bsampleAuxBatch\(/g)).toHaveLength(1);
+    expect(functionBody(prelude, 'applyLighting')!.match(/\bsampleAuxBatch\(/g)).toHaveLength(1);
+    expect(functionBody(prelude, 'sampleAuxBatch')!.match(/\bsampleAuxTexLod\(/g)).toHaveLength(1);
+    const msdf = stripComments(pieces.libraries[RenderPrimitiveType.SDFGlyph]);
+    expect(functionBody(msdf, 'msdf_sampleSds')!.match(/\bsampleTier\(/g)).toHaveLength(1);
+    expect(functionBody(msdf, 'msdf_fs_body')!.match(/\bsampleTier\(/g)).toBeNull();
   });
 });
 
@@ -217,11 +229,13 @@ describe('library contract', () => {
     expect(directives(pieces.prelude)).toEqual([]);
   });
 
-  it.each(PRIMITIVE_LIBRARIES.map((l) => [l.name, l] as const))('%s: only <prefix>fs may call applyLighting, and only if lit', (_name, l) => {
+  it.each(PRIMITIVE_LIBRARIES.map((l) => [l.name, l] as const))('%s: only <prefix>fs may call applyPostShade (and none calls applyLighting directly), and only if lit', (_name, l) => {
     const graph = callGraph(typeModules[l.type]);
     for (const d of topLevelDecls(pieces.libraries[l.type]).filter((x) => x.kind === 'fn')) {
-      const calls = graph.get(d.name)!.has('applyLighting');
-      expect(calls, d.name).toBe(d.name === `${l.prefix}fs` && l.lit);
+      const callsPost = graph.get(d.name)!.has('applyPostShade');
+      const callsLight = graph.get(d.name)!.has('applyLighting');
+      expect(callsPost, `${d.name} applyPostShade`).toBe(d.name === `${l.prefix}fs` && l.lit);
+      expect(callsLight, `${d.name} applyLighting`).toBe(false);
     }
   });
 });
@@ -329,14 +343,15 @@ describe('fragment-only operations stay out of the vertex stage', () => {
 });
 
 describe('coverage: a primitive casts exactly what it draws', () => {
-  it.each(PRIMITIVE_LIBRARIES.map((l) => [l.name, l] as const))('%s: fs and occluder both reach <prefix>shade, first thing', (_name, l) => {
+  it.each(PRIMITIVE_LIBRARIES.map((l) => [l.name, l] as const))('%s: fs_body and occluder both sample before any branch', (_name, l) => {
     const module = typeModules[l.type];
-    for (const fn of [`${l.prefix}fs`, `${l.prefix}occluder`]) {
-      expect(reachableFrom(module, fn).has(`${l.prefix}shade`), fn).toBe(true);
-      // shade holds the derivatives: called before any branch, it runs in
-      // uniform control flow in the per-type module.
+    const target = l.name === 'msdf-text' ? 'msdf_sampleSds' : `${l.prefix}shade`;
+    for (const [fn, expected] of [[`${l.prefix}fs_body`, target], [`${l.prefix}occluder`, `${l.prefix}shade`]] as const) {
+      expect(reachableFrom(module, fn).has(expected), fn).toBe(true);
+      // shade / sampleSds holds the derivatives/sampling: called before any branch,
+      // it runs in uniform control flow in the per-type module.
       const body = functionBody(module, fn)!;
-      const call = body.indexOf(`${l.prefix}shade(`);
+      const call = body.indexOf(`${expected}(`);
       expect(call, fn).toBeGreaterThanOrEqual(0);
       expect(call, fn).toBeLessThan(indexOrInfinity(body.search(BRANCH)));
     }

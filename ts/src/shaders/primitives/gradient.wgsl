@@ -60,8 +60,12 @@ fn gradient_shade(in: VertexOutput) -> vec4f {
     return vec4f(outRgb, outAlpha);
 }
 
+fn gradient_fs_body(in: VertexOutput) -> vec4f {
+    return gradient_shade(in);
+}
+
 fn gradient_fs(in: VertexOutput) -> vec4f {
-    return applyLighting(in, applyEntityCutoutAndMask(in, gradient_shade(in)));
+    return applyPostShade(in, gradient_fs_body(in));
 }
 
 // A seed wherever the gradient is at least half covered.

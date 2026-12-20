@@ -5,7 +5,7 @@
 import { Hyperion } from '../hyperion';
 import type { WorkerRecoveredEvent, DeviceRecoveredEvent } from '../resilience';
 import type { TestReporter } from './types';
-import { fitView, fmt, frames, PROBE_TIMEOUT_MS, type Rgba } from './probe-checks';
+import { effectiveProbeTimeoutMs, fitView, fmt, frames, type Rgba } from './probe-checks';
 
 const activeCanvases = new Set<HTMLCanvasElement>();
 const activeEngines = new Set<Hyperion>();
@@ -60,8 +60,9 @@ async function makeMagentaPngBlobUrl(): Promise<string> {
 async function probeSceneHdr(engine: Hyperion, world: [number, number][]): Promise<Rgba[] | null> {
   if (!engine.debug) return null;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutMs = effectiveProbeTimeoutMs();
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`no frame served the probe within ${PROBE_TIMEOUT_MS} ms`)), PROBE_TIMEOUT_MS);
+    timer = setTimeout(() => reject(new Error(`no frame served the probe within ${timeoutMs} ms`)), timeoutMs);
   });
   try {
     const res = await Promise.race([
@@ -76,8 +77,9 @@ async function probeSceneHdr(engine: Hyperion, world: [number, number][]): Promi
 
 function waitWithTimeout<T>(promise: Promise<T>, label: string, ms = 5000): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const effectiveMs = Math.max(ms, effectiveProbeTimeoutMs());
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`Timed out waiting for ${label} (${ms} ms)`)), ms);
+    timer = setTimeout(() => reject(new Error(`Timed out waiting for ${label} (${effectiveMs} ms)`)), effectiveMs);
   });
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }

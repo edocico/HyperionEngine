@@ -173,7 +173,7 @@ fn line_shade(in: VertexOutput) -> vec4f {
     return vec4f(rgb, color.a * coverage);
 }
 
-fn line_fs(in: VertexOutput) -> vec4f {
+fn line_fs_body(in: VertexOutput) -> vec4f {
     var color = line_shade(in);
     let ext = entityExt0(in.entityIdx);
     if (!line_dashVisible(in, ext.w)) {
@@ -194,7 +194,11 @@ fn line_fs(in: VertexOutput) -> vec4f {
     if (in.transparent == 0u && !line_insideStroke(in)) {
         discard;
     }
-    return applyLighting(in, applyEntityCutoutAndMask(in, color));
+    return color;
+}
+
+fn line_fs(in: VertexOutput) -> vec4f {
+    return applyPostShade(in, line_fs_body(in));
 }
 
 // A seed exactly where the opaque stroke is drawn (line_insideStroke;
