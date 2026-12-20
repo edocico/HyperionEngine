@@ -78,8 +78,12 @@ function modeAEngine(): Hyperion {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('Rendering FX section in Mode A', () => {
-  it('skips all 15 checks (7 Rendering FX + 8 C4) and fails none: there is no main-thread renderer to check', async () => {
-    vi.stubGlobal('document', { getElementById: () => ({ width: 1280, height: 720 }) });
+  it('runs all 18 checks (7 Rendering FX + 8 C4 + 3 C11) and fails none: there is no main-thread renderer to check', async () => {
+    vi.stubGlobal('document', {
+      getElementById: () => ({ width: 1280, height: 720 }),
+      addEventListener() {},
+      removeEventListener() {},
+    });
     vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => setTimeout(() => callback(0), 0));
     const engine = modeAEngine();
     const reporter = createTestReporter();
@@ -104,6 +108,9 @@ describe('Rendering FX section in Mode A', () => {
       ['C4: MSAA 4x + Bloom 2.0', 'skip'],
       ['C4: Outline 2.0 alpha-aware + styles', 'skip'],
       ['C4: Material/Post-FX + WorkerPass plugin', 'skip'],
+      ['C11: Fallback senza indirect-first-instance (multi-bucket + outline)', 'skip'],
+      ['C11: cull.wgsl subgroups multi-width (subgroup_id + wg_sg_counter + atomic)', 'skip'],
+      ['C11: Feature detection reale webgpuInWorker (no UA sniff)', 'pass'],
     ]);
   });
 });
