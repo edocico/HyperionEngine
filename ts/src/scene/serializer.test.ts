@@ -57,6 +57,10 @@ function createEngine() {
       wasmBytes: new Uint8Array([1, 2, 3, 4]),
       entityIds: [1],
     })),
+    snapshotRestore: vi.fn(async () => ({
+      ok: true,
+      entityIds: [1],
+    })),
     latestRenderState: {
       entityCount: 0,
       entityIds: new Uint32Array(0),
@@ -191,14 +195,28 @@ describe('SceneSerializer', () => {
     dst.destroy();
   });
 
-  it('embeds and validates base64 WASM snapshot via saveSceneWithSnapshot', async () => {
+  it('embeds and validates base64 portable snapshot via saveSceneWithSnapshot and restores via loadFromJson', async () => {
     const engine = createEngine();
+    engine.cam.position(7, 9, 0);
+    engine.cam.zoom(1.5);
     engine.spawn().position(1, 2);
     const doc = await saveSceneWithSnapshot(engine, { name: 'snap-level' });
     expect(typeof doc.snapshotBase64).toBe('string');
-    const parsed = parseSceneJson(serializeSceneJson(doc));
+    const json = serializeSceneJson(doc);
+    const parsed = parseSceneJson(json);
     expect(parsed.snapshotBase64).toBe(doc.snapshotBase64);
+
+    const dst = createEngine();
+    const restoreSpy = (dst as unknown as { bridge: EngineBridge }).bridge.snapshotRestore as ReturnType<typeof vi.fn>;
+    await dst.scenes.loadFromJson(json, { restoreSnapshot: true });
+    expect(restoreSpy).toHaveBeenCalledTimes(1);
+    expect(Array.from(restoreSpy.mock.calls[0][0] as Uint8Array)).toEqual([1, 2, 3, 4]);
+    expect(dst.cam.x).toBe(7);
+    expect(dst.cam.y).toBe(9);
+    expect(dst.cam.zoomLevel).toBe(1.5);
+
     engine.destroy();
+    dst.destroy();
   });
 
   it('rejects malformed JSON, unsupported version, and parent cycles', () => {

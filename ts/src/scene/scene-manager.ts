@@ -7,6 +7,7 @@ import type { SpawnOptions } from '../types';
 import {
   deserializeScene,
   parseSceneJson,
+  restoreSceneSnapshot,
   serializeScene,
   serializeSceneJson,
 } from './serializer';
@@ -391,6 +392,9 @@ export class SceneManager {
     opts?: DeserializeSceneOptions,
   ): Promise<EntityHandle[]> {
     const doc = typeof sceneOrJson === 'string' ? parseSceneJson(sceneOrJson) : sceneOrJson;
+    if (opts?.restoreSnapshot && doc.snapshotBase64) {
+      return await restoreSceneSnapshot(this.engine, doc, opts);
+    }
     if (opts?.loadBundles !== false && doc.bundles) {
       for (const b of doc.bundles) {
         await this.engine.assets.loadBundle(b);

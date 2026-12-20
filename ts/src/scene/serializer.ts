@@ -2,7 +2,14 @@ import type { Hyperion } from '../hyperion';
 import type { EntityHandle } from '../entity-handle';
 import type { PrefabNode, PrefabTemplate } from '../prefab/types';
 import { applyPrefabNode, validateTemplate } from '../prefab';
-import { BLEND_MODE_IDS, type BlendModeName, type EntityRenderStateEntry, type TextureHandle } from '../types';
+import {
+  BLEND_MODE_IDS,
+  deserializeSnapshot,
+  serializeSnapshot,
+  type BlendModeName,
+  type EntityRenderStateEntry,
+  type TextureHandle,
+} from '../types';
 import type {
   DeserializeSceneOptions,
   SerializedCamera,
@@ -282,8 +289,65 @@ export async function saveSceneWithSnapshot(
   const snap = await engine.createSnapshot();
   return {
     ...base,
-    snapshotBase64: bytesToBase64(snap.wasmBytes),
+    snapshotBase64: bytesToBase64(serializeSnapshot(snap)),
   };
+}
+
+/**
+ * Restore a scene saved with {@link saveSceneWithSnapshot}: loads bundles,
+ * registers embedded prefabs, restores the full portable binary snapshot
+ * (`"HYPS"` v1), and restores camera/lighting overrides.
+ */
+export async function restoreSceneSnapshot(
+  engine: Hyperion,
+  sceneOrJson: SerializedScene | string,
+  opts?: DeserializeSceneOptions,
+): Promise<EntityHandle[]> {
+  const scene = typeof sceneOrJson === 'string' ? parseSceneJson(sceneOrJson) : sceneOrJson;
+  validateSerializedScene(scene);
+  if (!scene.snapshotBase64) {
+    throw new Error('SerializedScene does not contain snapshotBase64');
+  }
+
+  if (opts?.loadBundles !== false && scene.bundles) {
+    for (const b of scene.bundles) {
+      await engine.assets.loadBundle(b);
+    }
+  }
+  if (opts?.registerPrefabs !== false && scene.prefabs) {
+    for (const [name, tpl] of Object.entries(scene.prefabs)) {
+      if (!engine.prefabs.has(name)) {
+        engine.prefabs.register(name, tpl);
+      }
+    }
+  }
+
+  const snap = deserializeSnapshot(base64ToBytes(scene.snapshotBase64));
+  const ok = await engine.restoreSnapshot(snap);
+  if (!ok) {
+    throw new Error('Failed to restore binary scene snapshot');
+  }
+
+  if (opts?.restoreCamera !== false && scene.camera) {
+    const c = scene.camera;
+    if (c.mode === 'perspective' && c.fov !== undefined && c.aspect !== undefined) {
+      engine.cam.setPerspective(c.fov, c.aspect, c.near, c.far);
+    } else if (c.width !== undefined && c.height !== undefined) {
+      engine.cam.setOrthographic(c.width, c.height, c.near, c.far);
+    }
+    engine.cam.zoom(c.zoom);
+    engine.cam.setRotation(c.rotation);
+    engine.cam.position(c.position[0], c.position[1], c.position[2]);
+  }
+
+  if (opts?.restoreLighting !== false && scene.lighting) {
+    const l = scene.lighting;
+    engine.lighting.setBackend(l.backend);
+    engine.lighting.setAmbient([l.ambient[0], l.ambient[1], l.ambient[2]], l.ambient[3]);
+    engine.lighting.setQuality(l.quality);
+  }
+
+  return engine.getEntities();
 }
 
 /**

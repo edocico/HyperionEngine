@@ -341,6 +341,7 @@ export {
   parseSceneJson,
   validateSerializedScene,
   saveSceneWithSnapshot,
+  restoreSceneSnapshot,
   deserializeScene,
   bytesToBase64,
   base64ToBytes,
