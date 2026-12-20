@@ -18,6 +18,8 @@ function mockBridge(): EngineBridge {
       setVelocity: vi.fn(() => true),
       setRotation: vi.fn(() => true),
       setScale: vi.fn(() => true),
+      setDepth: vi.fn(() => true),
+      setVisible: vi.fn(() => true),
       setTextureLayer: vi.fn(() => true),
       setMeshHandle: vi.fn(() => true),
       setRenderPrimitive: vi.fn(() => true),
@@ -204,6 +206,38 @@ describe('Prefab facade integration', () => {
     expect(bridge.commandBuffer.despawnEntity).toHaveBeenCalledTimes(2);
     expect(() => engine.spawn()).not.toThrow();
 
+    engine.destroy();
+  });
+
+  it('spawns nested prefabs recursively through Hyperion facade and cleans up on destroyAll', () => {
+    const bridge = mockBridge();
+    const engine = Hyperion.fromParts(defaultConfig(), bridge, mockRenderer());
+
+    engine.prefabs.register('wheel', {
+      root: { scale: 0.5, depth: 1 },
+    });
+    engine.prefabs.register('rover', {
+      root: {
+        position: [0, 0],
+        children: {
+          front: { prefab: 'wheel', position: [1, -1] },
+          rear: { prefab: 'wheel', position: [-1, -1] },
+        },
+      },
+    });
+
+    const inst = engine.prefabs.spawn('rover', {
+      x: 4,
+      y: 2,
+      nodes: { front: { visible: false } },
+    });
+    expect(inst.allEntities).toHaveLength(3);
+    expect(inst.child('front')?.visible()).toBe(false);
+    expect(inst.child('rear')?.visible()).toBe(true);
+    expect(engine.stats.entityCount).toBe(3);
+
+    inst.destroyAll();
+    expect(engine.stats.entityCount).toBe(0);
     engine.destroy();
   });
 });
