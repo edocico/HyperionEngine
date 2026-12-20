@@ -221,11 +221,14 @@ jobs:
       - name: Install Playwright Chromium into cache
         run: |
           sudo apt-get update
-          sudo apt-get install -y libvulkan1
+          sudo apt-get install -y libvulkan1 mesa-vulkan-drivers
           mkdir -p target/e2e-cache
           printf '{"name":"hyperion-e2e-cache","private":true,"version":"0.0.0"}\n' > target/e2e-cache/package.json
           npm --prefix target/e2e-cache install --no-save playwright-core
           npx --prefix target/e2e-cache playwright-core install --with-deps chromium
+
+      - name: Diagnose Linux WebGPU SwiftShader / Lavapipe launch flags
+        run: node scripts/diag-ci-webgpu.mjs
 
       - name: Run Playwright WebGPU E2E smoke matrix
         run: node scripts/e2e-webgpu.mjs --ci --out target/gpu-check/e2e-ci.json
