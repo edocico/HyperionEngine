@@ -29,7 +29,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -129,7 +129,7 @@ try {
   const installHyperionInto = (projectDir) => {
     const pkgDir = join(projectDir, 'node_modules/hyperion-engine');
     mkdirSync(pkgDir, { recursive: true });
-    execFileSync('tar', ['-xzf', basename(tgzPath), '--strip-components=1', '-C', pkgDir], {
+    execFileSync('tar', ['-xzf', basename(tgzPath), '--strip-components=1', '-C', relative(tmpRoot, pkgDir).replace(/\\/g, '/')], {
       cwd: tmpRoot,
     });
     return pkgDir;
@@ -158,7 +158,7 @@ try {
     if (!kitTgzPath) return null;
     const pkgDir = join(projectDir, 'node_modules/@hyperion/game-kit');
     mkdirSync(pkgDir, { recursive: true });
-    execFileSync('tar', ['-xzf', basename(kitTgzPath), '--strip-components=1', '-C', pkgDir], {
+    execFileSync('tar', ['-xzf', basename(kitTgzPath), '--strip-components=1', '-C', relative(tmpRoot, pkgDir).replace(/\\/g, '/')], {
       cwd: tmpRoot,
     });
     return pkgDir;

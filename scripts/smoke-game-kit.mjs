@@ -20,7 +20,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -82,11 +82,11 @@ try {
 
   const engineDir = join(consumerDir, 'node_modules/hyperion-engine');
   mkdirSync(engineDir, { recursive: true });
-  execFileSync('tar', ['-xzf', basename(engineTgz), '--strip-components=1', '-C', engineDir], { cwd: tmpRoot });
+  execFileSync('tar', ['-xzf', basename(engineTgz), '--strip-components=1', '-C', relative(tmpRoot, engineDir).replace(/\\/g, '/')], { cwd: tmpRoot });
 
   const kitDir = join(consumerDir, 'node_modules/@hyperion/game-kit');
   mkdirSync(kitDir, { recursive: true });
-  execFileSync('tar', ['-xzf', basename(kitTgz), '--strip-components=1', '-C', kitDir], { cwd: tmpRoot });
+  execFileSync('tar', ['-xzf', basename(kitTgz), '--strip-components=1', '-C', relative(tmpRoot, kitDir).replace(/\\/g, '/')], { cwd: tmpRoot });
 
   // 4. Verify no test or source files leaked into the tarball
   if (existsSync(join(kitDir, 'src'))) {
