@@ -1,0 +1,37 @@
+{
+  "name": "@hyperion/react",
+  "version": "0.1.0",
+  "description": "StrictMode-safe React 18/19 bindings for Hyperion Engine (HyperionCanvas, useHyperion, useEntity, useHyperionHook, useSelection, useHyperionStats).",
+  "license": "MIT",
+  "sideEffects": false,
+  "type": "module",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/types/index.d.ts",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/edocico/HyperionEngine.git",
+    "directory": "packages/react"
+  },
+  "homepage": "https://github.com/edocico/HyperionEngine#readme",
+  "bugs": {
+    "url": "https://github.com/edocico/HyperionEngine/issues"
+  },
+  "keywords": ["hyperion-engine", "react", "webgpu", "canvas", "strictmode", "hooks"],
+  "publishConfig": { "access": "public" },
+  "files": ["dist/", "README.md", "LICENSE"],
+  "exports": {
+    ".": {
+      "types": "./dist/types/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "engines": { "node": ">=20" },
+  "dependencies": {},
+  "peerDependencies": {
+    "hyperion-engine": "^0.1.0",
+    "react": ">=18.0.0",
+    "react-dom": ">=18.0.0"
+  }
+}
