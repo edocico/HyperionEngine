@@ -13,6 +13,9 @@ ts/*.tgz
 examples/*/node_modules/
 examples/*/dist/
 examples/*/src-tauri/target/
+packages/*/dist/
+packages/*/node_modules/
+packages/*/*.tgz
 *.swp
 .DS_Store
 firebase-debug.log

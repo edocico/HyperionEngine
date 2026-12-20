@@ -1,0 +1,85 @@
+{
+  "name": "@hyperion/game-kit",
+  "version": "0.1.0",
+  "description": "High-level 2D game toolkit for Hyperion Engine: sprite/font parsers, animator & state machine, GPU chunked tilemaps (Tiled/LDtk), zero-alloc tweens/timers, camera controller, and 2D skeletal/skinned mesh animation.",
+  "license": "MIT",
+  "sideEffects": false,
+  "type": "module",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/types/index.d.ts",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/edocico/HyperionEngine.git",
+    "directory": "packages/game-kit"
+  },
+  "homepage": "https://github.com/edocico/HyperionEngine#readme",
+  "bugs": {
+    "url": "https://github.com/edocico/HyperionEngine/issues"
+  },
+  "keywords": [
+    "hyperion-engine",
+    "game-kit",
+    "aseprite",
+    "texturepacker",
+    "bmfont",
+    "tilemap",
+    "tiled",
+    "ldtk",
+    "tween",
+    "skeleton",
+    "2d"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "dist/",
+    "README.md",
+    "LICENSE"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/types/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./parsers": {
+      "types": "./dist/types/parsers/index.d.ts",
+      "import": "./dist/parsers.js",
+      "default": "./dist/parsers.js"
+    },
+    "./animation": {
+      "types": "./dist/types/animation/index.d.ts",
+      "import": "./dist/animation.js",
+      "default": "./dist/animation.js"
+    },
+    "./tilemap": {
+      "types": "./dist/types/tilemap/index.d.ts",
+      "import": "./dist/tilemap.js",
+      "default": "./dist/tilemap.js"
+    },
+    "./timing": {
+      "types": "./dist/types/timing/index.d.ts",
+      "import": "./dist/timing.js",
+      "default": "./dist/timing.js"
+    },
+    "./camera": {
+      "types": "./dist/types/camera/index.d.ts",
+      "import": "./dist/camera.js",
+      "default": "./dist/camera.js"
+    },
+    "./skeleton": {
+      "types": "./dist/types/skeleton/index.d.ts",
+      "import": "./dist/skeleton.js",
+      "default": "./dist/skeleton.js"
+    }
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {},
+  "peerDependencies": {
+    "hyperion-engine": "^0.1.0"
+  }
+}
