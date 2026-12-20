@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * Temporary 7-case diagnostic probe for Linux CI WebGPU (SwiftShader / Lavapipe).
- * Runs ONLY on diagnostic branch `fix/ci-linux-webgpu-probe` to capture exact
- * Chromium/Dawn stderr and test isolated compute/subgroups/canvas sub-tests.
+ * Temporary 6-case diagnostic probe for Linux CI WebGPU (SwiftShader / Lavapipe).
+ * Runs ONLY on diagnostic branch `fix/ci-linux-webgpu-probe`.
+ * Every sub-test calls `navigator.gpu.requestAdapter()` fresh so no adapter is consumed.
  */
 import http from 'node:http';
 import os from 'node:os';
@@ -58,32 +58,28 @@ const A_ARGS = [
 
 const CASES = [
   {
-    name: 'A_current_vulkan_swiftshader',
-    launch: { channel: 'chromium', headless: true, dumpio: true, args: A_ARGS },
-  },
-  {
     name: 'B_vulkan_swiftshader_no_angle_vulkan',
     launch: {
       channel: 'chromium',
       headless: true,
-      dumpio: true,
+      dumpio: false,
       args: [...BASE_SWIFTSHADER, '--enable-features=Vulkan', '--use-vulkan=swiftshader'],
     },
   },
   {
     name: 'C_no_vulkan_feature',
-    launch: { channel: 'chromium', headless: true, dumpio: true, args: [...BASE_SWIFTSHADER] },
+    launch: { channel: 'chromium', headless: true, dumpio: false, args: [...BASE_SWIFTSHADER] },
   },
   {
     name: 'D_headless_shell_vulkan_swiftshader',
-    launch: { headless: true, dumpio: true, args: A_ARGS },
+    launch: { headless: true, dumpio: false, args: A_ARGS },
   },
   {
     name: 'E_lavapipe_mesa_vulkan',
     launch: {
       channel: 'chromium',
       headless: true,
-      dumpio: true,
+      dumpio: false,
       args: [
         '--enable-unsafe-webgpu',
         '--ignore-gpu-blocklist',
@@ -102,31 +98,38 @@ const CASES = [
     launch: {
       channel: 'chromium',
       headless: true,
-      dumpio: true,
+      dumpio: false,
       args: [...BASE_SWIFTSHADER, '--use-gl=angle', '--use-angle=swiftshader'],
     },
   },
   {
     name: 'G_in_process_gpu',
-    launch: { channel: 'chromium', headless: true, dumpio: true, args: [...A_ARGS, '--in-process-gpu'] },
+    launch: { channel: 'chromium', headless: true, dumpio: false, args: [...A_ARGS, '--in-process-gpu'] },
   },
 ];
 
 async function runSubTests() {
-  const out = { adapter: null, compute_basic: null, compute_subgroups: null, canvas_render: null };
+  const out = {
+    adapter: null,
+    compute_basic: null,
+    compute_subgroups_full_features: null,
+    canvas_render: null,
+    canvas_swapchain_probe: null,
+  };
   if (typeof navigator === 'undefined' || !navigator.gpu) {
     out.adapter = { ok: false, error: 'navigator.gpu unavailable' };
     return out;
   }
 
-  let adapter = null;
+  async function freshAdapter() {
+    const a = await navigator.gpu.requestAdapter();
+    if (!a) throw new Error('requestAdapter returned null');
+    return a;
+  }
+
   try {
-    adapter = await navigator.gpu.requestAdapter();
-    if (!adapter) {
-      out.adapter = { ok: false, error: 'requestAdapter returned null' };
-      return out;
-    }
-    const info = adapter.info || {};
+    const a = await freshAdapter();
+    const info = a.info || {};
     out.adapter = {
       ok: true,
       vendor: info.vendor ?? null,
@@ -135,7 +138,10 @@ async function runSubTests() {
       isFallbackAdapter: info.isFallbackAdapter ?? null,
       subgroupMinSize: info.subgroupMinSize ?? null,
       subgroupMaxSize: info.subgroupMaxSize ?? null,
-      features: [...adapter.features].sort(),
+      hasSubgroups: a.features.has('subgroups'),
+      hasIndirectFirstInstance: a.features.has('indirect-first-instance'),
+      hasTimestampQuery: a.features.has('timestamp-query'),
+      hasBc: a.features.has('texture-compression-bc'),
     };
   } catch (err) {
     out.adapter = { ok: false, error: err?.message ?? String(err) };
@@ -144,7 +150,8 @@ async function runSubTests() {
 
   // 1. compute_basic
   try {
-    const device = await adapter.requestDevice({ requiredFeatures: [] });
+    const a = await freshAdapter();
+    const device = await a.requestDevice({ requiredFeatures: [] });
     let lost = null;
     device.lost.then((info) => { lost = `${info.reason}:${info.message}`; });
     device.pushErrorScope('validation');
@@ -173,12 +180,14 @@ async function runSubTests() {
     out.compute_basic = { ok: false, error: err?.message ?? String(err) };
   }
 
-  // 2. compute_subgroups
-  if (!adapter.features.has('subgroups')) {
-    out.compute_subgroups = { skipped: true, reason: 'subgroups not in adapter.features' };
-  } else {
-    try {
-      const device = await adapter.requestDevice({ requiredFeatures: ['subgroups'] });
+  // 2. compute_subgroups_full_features (exact Hyperion feature set)
+  try {
+    const a = await freshAdapter();
+    if (!a.features.has('subgroups')) {
+      out.compute_subgroups_full_features = { skipped: true, reason: 'subgroups not in adapter.features' };
+    } else {
+      const want = ['texture-compression-bc', 'subgroups', 'timestamp-query', 'indirect-first-instance'].filter((f) => a.features.has(f));
+      const device = await a.requestDevice({ requiredFeatures: want });
       let lost = null;
       device.lost.then((info) => { lost = `${info.reason}:${info.message}`; });
       device.pushErrorScope('validation');
@@ -202,15 +211,16 @@ async function runSubTests() {
       read.unmap();
       const err = await device.popErrorScope();
       device.destroy();
-      out.compute_subgroups = { ok: val >= 1 && val <= 4 && !err && !lost, val, error: err?.message ?? null, lost };
-    } catch (err) {
-      out.compute_subgroups = { ok: false, error: err?.message ?? String(err) };
+      out.compute_subgroups_full_features = { ok: val >= 1 && val <= 4 && !err && !lost, val, requested: want, error: err?.message ?? null, lost };
     }
+  } catch (err) {
+    out.compute_subgroups_full_features = { ok: false, error: err?.message ?? String(err) };
   }
 
   // 3. canvas_render + offscreen rgba16float readback
   try {
-    const device = await adapter.requestDevice({ requiredFeatures: [] });
+    const a = await freshAdapter();
+    const device = await a.requestDevice({ requiredFeatures: [] });
     let lost = null;
     device.lost.then((info) => { lost = `${info.reason}:${info.message}`; });
     device.pushErrorScope('validation');
@@ -246,6 +256,68 @@ async function runSubTests() {
     out.canvas_render = { ok: nonZero && !err && !lost, format, sampleBytes: [...bytes], error: err?.message ?? null, lost };
   } catch (err) {
     out.canvas_render = { ok: false, error: err?.message ?? String(err) };
+  }
+
+  // 4. canvas_swapchain_probe (configure with TEXTURE_BINDING and textureLoad via compute)
+  try {
+    const a = await freshAdapter();
+    const device = await a.requestDevice({ requiredFeatures: [] });
+    let lost = null;
+    device.lost.then((info) => { lost = `${info.reason}:${info.message}`; });
+    device.pushErrorScope('validation');
+    const canvas = document.createElement('canvas');
+    canvas.width = 64;
+    canvas.height = 64;
+    document.body.appendChild(canvas);
+    const ctx = canvas.getContext('webgpu');
+    if (!ctx) throw new Error('swapchain canvas.getContext("webgpu") returned null');
+    const format = navigator.gpu.getPreferredCanvasFormat();
+    ctx.configure({
+      device,
+      format,
+      alphaMode: 'opaque',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    const swapTex = ctx.getCurrentTexture();
+    const storage = device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+    const read = device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    const mod = device.createShaderModule({
+      code: [
+        '@group(0) @binding(0) var swapTex: texture_2d<f32>;',
+        '@group(0) @binding(1) var<storage, read_write> out: array<vec4f>;',
+        '@compute @workgroup_size(1) fn main() { out[0] = textureLoad(swapTex, vec2i(0, 0), 0); }',
+      ].join('\n'),
+    });
+    const pipe = device.createComputePipeline({ layout: 'auto', compute: { module: mod, entryPoint: 'main' } });
+    const bg = device.createBindGroup({
+      layout: pipe.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: swapTex.createView() },
+        { binding: 1, resource: { buffer: storage } },
+      ],
+    });
+    const enc = device.createCommandEncoder();
+    const rp = enc.beginRenderPass({
+      colorAttachments: [{ view: swapTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: { r: 1, g: 0.5, b: 0, a: 1 } }],
+    });
+    rp.end();
+    const cp = enc.beginComputePass();
+    cp.setPipeline(pipe);
+    cp.setBindGroup(0, bg);
+    cp.dispatchWorkgroups(1);
+    cp.end();
+    enc.copyBufferToBuffer(storage, 0, read, 0, 16);
+    device.queue.submit([enc.finish()]);
+    await read.mapAsync(GPUMapMode.READ);
+    const rgba = [...new Float32Array(read.getMappedRange()).slice(0, 4)];
+    read.unmap();
+    const err = await device.popErrorScope();
+    canvas.remove();
+    device.destroy();
+    const ok = rgba[0] > 0.9 && rgba[1] > 0.4 && rgba[2] < 0.1 && !err && !lost;
+    out.canvas_swapchain_probe = { ok, rgba, format, error: err?.message ?? null, lost };
+  } catch (err) {
+    out.canvas_swapchain_probe = { ok: false, error: err?.message ?? String(err) };
   }
 
   return out;
