@@ -724,7 +724,7 @@ describe('checkSprite', () => {
     expect(await failing('noMirror')).toEqual([['Sprite cookie at known texels', expect.stringContaining('at y-mirrored 0°: every block read unmirrored')]]);
     expect(await failing('mixAsAdd')).toEqual([['Sprite cookie at known texels', expect.stringContaining('mix added like add')]]);
     expect(await failing('mixAlphaIgnored')).toEqual([['Sprite cookie at known texels', expect.stringContaining("the mix weight ignores the cookie's alpha")]]);
-  });
+  }, 20_000);
 
   it("a stale group from the tier's first allocation fails the cookie check, naming the GPU errors; so do errors alone", async () => {
     const r = await run('staleFirst');

@@ -25,7 +25,7 @@ export interface TilemapEntityLike {
   tint(r: number, g: number, b: number, a?: number): this;
   castsShadow(enabled?: boolean): this;
   occluderLayers(mask: number | undefined): this;
-  rigidBody(type: 'dynamic' | 'fixed' | 'kinematic' | 'static'): this;
+  rigidBody(type: 'dynamic' | 'static' | 'kinematic' | 'kinematicVelocity'): this;
   collider(shape: 'box', opts: { width: number; height: number; sensor?: boolean; friction?: number; restitution?: number; groups?: { membership: number; filter: number }; events?: { collision?: boolean; contactForce?: boolean } }): this;
   colliderEx(config: ColliderExConfig): this;
   friction?(f: number): this;
@@ -469,7 +469,7 @@ export class ChunkedTilemap implements Disposable {
         ]);
         const ent = this.engine
           .spawn({ mode: '2d' })
-          .rigidBody('fixed')
+          .rigidBody('static')
           .colliderEx({
             shape: 'polyline',
             p0: 1, // closed loop
@@ -495,7 +495,7 @@ export class ChunkedTilemap implements Disposable {
         const ent = this.engine
           .spawn({ mode: '2d' })
           .position(cx, cy)
-          .rigidBody('fixed')
+          .rigidBody('static')
           .collider('box', {
             width: w,
             height: h,
@@ -522,7 +522,7 @@ export class ChunkedTilemap implements Disposable {
     for (const extra of batches) {
       const ent = this.engine
         .spawn({ mode: '2d' })
-        .rigidBody('fixed')
+        .rigidBody('static')
         .colliderEx({
           shape: 'compound',
           extra,

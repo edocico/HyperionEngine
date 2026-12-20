@@ -1,4 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
+import {
+  createHeadlessRealEngine,
+  destroyTrackedEngines,
+} from '../../../../ts/src/real-wasm.fixture';
 import {
   parseTiledMap,
   parseLDtkProject,
@@ -460,5 +466,69 @@ describe('ChunkedTilemap', () => {
 
     tilemap.destroy();
     expect(engine.destroyMesh).toHaveBeenCalledTimes(2);
+  });
+});
+
+const PHYSICS_WASM_EXISTS = existsSync(resolve(__dirname, '../../../../ts/wasm-physics/hyperion_core.wasm'));
+
+describe.skipIf(!PHYSICS_WASM_EXISTS)('ChunkedTilemap real WASM physics-2d integration', () => {
+  it('stops a falling dynamic body on compound and polyline tilemap colliders', async () => {
+    for (const mode of ['compound', 'polyline'] as const) {
+      const { engine, advance } = await createHeadlessRealEngine({
+        mode: 'C',
+        physics: '2d',
+        physicsConfig: { gravity: { x: 0, y: -25 } },
+      });
+      try {
+        // 6x4 map: bottom row (row 3) is solid floor spanning y in [0, 1], x in [0, 6]
+        const map = parseTiledMap({
+          width: 6,
+          height: 4,
+          tilewidth: 16,
+          tileheight: 16,
+          tilesets: [{ firstgid: 1, name: 't', tilecount: 4, columns: 2, tilewidth: 16, tileheight: 16, imagewidth: 32, imageheight: 32 }],
+          layers: [
+            {
+              type: 'tilelayer',
+              name: 'floor',
+              width: 6,
+              height: 4,
+              properties: [{ name: 'collidable', type: 'bool', value: true }],
+              data: [
+                0, 0, 0, 0, 0, 0,
+                0, 0, 0, 0, 0, 0,
+                0, 0, 0, 0, 0, 0,
+                1, 1, 1, 1, 1, 1,
+              ],
+            },
+          ],
+        });
+
+        const tilemap = new ChunkedTilemap(engine as never, map, new Map(), {
+          chunkSize: 16,
+          tileUnitSize: 1,
+        });
+        const cols = tilemap.buildColliders({ mode, layers: ['floor'] });
+        expect(cols.length).toBeGreaterThanOrEqual(1);
+
+        const body = engine
+          .spawn({ mode: '2d' })
+          .position(3, 3.0)
+          .rigidBody('dynamic')
+          .collider('box', { width: 1, height: 1, restitution: 0 });
+
+        for (let i = 0; i < 60; i++) {
+          await advance();
+        }
+        const [, y] = body.position();
+        // Floor top is at y=1.0, box half-height is 0.5 => body rests near y=1.5
+        expect(y, `mode=${mode} body rested at y=${y}`).toBeGreaterThan(1.3);
+        expect(y, `mode=${mode} body fell cleanly to floor from y=3.0`).toBeLessThan(1.7);
+
+        tilemap.destroy();
+      } finally {
+        destroyTrackedEngines();
+      }
+    }
   });
 });
