@@ -16,6 +16,12 @@ export interface HyperionEventMap {
   'mode:changed': { readonly from: string; readonly to: string; readonly reason: string };
   'device:lost': { readonly reason: string };
   'device:recovered': import('./resilience').DeviceRecoveredEvent;
+  'scene:loading': { readonly name: string; readonly additive: boolean };
+  'scene:loaded': { readonly name: string; readonly additive: boolean };
+  'scene:unloaded': { readonly name: string; readonly additive: boolean };
+  'scene:paused': { readonly name: string };
+  'scene:resumed': { readonly name: string };
+  'scene:transition': { readonly from: string | null; readonly to: string; readonly phase: 'start' | 'end' };
   [event: string]: unknown;
 }
 

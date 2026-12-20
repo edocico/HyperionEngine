@@ -279,9 +279,88 @@ export type {
   WorkerRenderingBridge,
 } from './plugin-context';
 export { EventBus, type HyperionEventMap } from './event-bus';
-export type { PrefabTemplate, PrefabNode, SpawnOverrides } from './prefab/types';
+export type {
+  PrefabTemplate,
+  PrefabNode,
+  PrefabRigidBodySpec,
+  PrefabRigidBodyObjectSpec,
+  PrefabColliderSpec,
+  PrefabColliderModifiers,
+  PrefabJointSpec,
+  PrefabLineSpec,
+  PrefabBoxShadowSpec,
+  PrefabBezierSpec,
+  PrefabCharacterControllerSpec,
+  SpawnOverrides,
+} from './prefab/types';
+export { MAX_PREFAB_DEPTH, validateTemplate, mergePrefabNode } from './prefab/types';
 export { PrefabInstance } from './prefab/instance';
-export { PrefabRegistry } from './prefab/registry';
+export { PrefabRegistry, applyPrefabNode } from './prefab/registry';
+export type { TextureKeyResolver } from './prefab/registry';
+export {
+  AssetManager,
+  Assets,
+  AssetFetchClient,
+  AssetHttpError,
+  inferAssetDescriptor,
+  createAbortError,
+} from './assets';
+export type {
+  AssetHost,
+  FetchBytesOptions,
+  FetchBytesResult,
+  AssetKind,
+  AssetDescriptorBase,
+  TextureAssetDescriptor,
+  Ktx2AssetDescriptor,
+  AudioAssetDescriptor,
+  AudioStreamAssetDescriptor,
+  FontAssetDescriptor,
+  JsonAssetDescriptor,
+  TextAssetDescriptor,
+  BinaryAssetDescriptor,
+  PrefabAssetDescriptor,
+  SceneAssetDescriptor,
+  AssetDescriptor,
+  AssetBundleManifest,
+  AssetManifest,
+  RetryPolicy,
+  HeadersProvider,
+  AssetManagerOptions,
+  AssetProgressEvent,
+  BundleLoadOptions,
+  FontAssetResult,
+} from './assets';
+export {
+  SceneManager,
+  instantTransition,
+  createFadeTransition,
+  createCrossfadeTransition,
+  serializeScene,
+  serializeSceneJson,
+  parseSceneJson,
+  validateSerializedScene,
+  saveSceneWithSnapshot,
+  deserializeScene,
+  bytesToBase64,
+  base64ToBytes,
+} from './scene';
+export type {
+  FadeTransitionOptions,
+  CrossfadeTransitionOptions,
+  SceneState,
+  SceneContext,
+  SceneDefinition,
+  SceneLoadOptions,
+  AdditiveSceneOptions,
+  SceneTransition,
+  SerializedCamera,
+  SerializedLighting,
+  SerializedEntity,
+  SerializedScene,
+  SerializeSceneOptions,
+  DeserializeSceneOptions,
+} from './scene';
 export { PRIM_PARAMS_SCHEMA, resolvePrimParams, packRgb24 } from './prim-params-schema';
 export { fpsCounterPlugin } from './plugins/fps-counter';
 
