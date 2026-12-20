@@ -49,12 +49,20 @@ async () => {
     const activeTab = document.querySelector('.tab.active')?.textContent.trim() ?? null;
     const wrongActiveTab = activeTab !== name && !tab.classList.contains('active');
     const leaves = [...document.querySelectorAll('*')].filter((n) => n.children.length === 0);
+    const formatItem = (iconEl, maxLen) => {
+      const item = iconEl.parentElement;
+      const base = item ? item.textContent.trim() : iconEl.textContent.trim();
+      const next = item?.nextElementSibling;
+      const detail = next && next.classList.contains('check-detail') ? next.textContent.trim() : '';
+      return (detail ? `${base} — ${detail}` : base).slice(0, maxLen);
+    };
     out[name] = {
       summary: leaves.map((n) => n.textContent.trim()).filter((t) => /\d+\/\d+ passed/.test(t)).at(-1) ?? null,
       failed: [
         ...(wrongActiveTab ? [`wrong active tab: expected '${name}', got '${activeTab ?? 'none'}'`] : []),
-        ...leaves.filter((n) => /^✕/.test(n.textContent.trim())).map((n) => n.parentElement.textContent.trim().slice(0, 100)),
+        ...leaves.filter((n) => /^✕/.test(n.textContent.trim())).map((n) => formatItem(n, 240)),
       ],
+      skipped: leaves.filter((n) => /^⊘/.test(n.textContent.trim())).map((n) => formatItem(n, 180)),
       pending: leaves.filter((n) => /^⏳/.test(n.textContent.trim())).map((n) => n.parentElement.textContent.trim().slice(0, 60)),
       setupMs: Math.round(performance.now() - t0),
       timedOut,
