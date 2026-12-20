@@ -168,7 +168,7 @@ function uberEntryPoints(): string {
   // the last case takes it. Unreachable anyway: the vertex stage culls type 6.
   const last = PRIMITIVE_LIBRARIES.length - 1;
   const fsCases = PRIMITIVE_LIBRARIES
-    .map((l, i) => `        case ${l.type}u${i === last ? ', default' : ''}: { return ${l.prefix}fs(in); }`)
+    .map((l, i) => `        case ${l.type}u${i === last ? ', default' : ''}: { color = ${l.prefix}fs_body(in); }`)
     .join('\n');
   return `@vertex
 fn vs_main(@location(0) position: vec3f, @builtin(instance_index) instanceIdx: u32) -> VertexOutput {
@@ -184,9 +184,11 @@ ${vsCases}
 }
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4f {
+    var color: vec4f;
     switch in.primType {
 ${fsCases}
     }
+    return applyPostShade(in, color);
 }
 `;
 }

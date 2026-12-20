@@ -731,9 +731,27 @@ fn sampleAuxTexLod(in: VertexOutput, handle: u32, lod: f32) -> vec4f {
     return sampleTierOrWhiteLod(auxIn, lod);
 }
 
+// Batch up to 3 auxiliary texture lookups (mask, normal, emissive) through a
+// single sampleAuxTexLod call site so backends like SwiftShader LLVM Reactor do
+// not inline multiple copies of the 84-branch sampleTierLod switch.
+fn sampleAuxBatch(in: VertexOutput, h0: u32, h1: u32, h2: u32) -> array<vec4f, 3> {
+    var out: array<vec4f, 3>;
+    out[0] = vec4f(1.0);
+    out[1] = vec4f(1.0);
+    out[2] = vec4f(1.0);
+    var handles = array<u32, 3>(h0, h1, h2);
+    for (var i = 0u; i < 3u; i = i + 1u) {
+        let handle = handles[i];
+        if (handle != 0u) {
+            out[i] = sampleAuxTexLod(in, handle, 0.0);
+        }
+    }
+    return out;
+}
+
 // The light buffer applied to a receiver's colour, plus optional C5.3 normal mapping,
 // Blinn-Phong specular (reading dominant light direction MRT layer) and post-lighting HDR emissive.
-// Only *_fs wrappers call it — never *_shade or *_occluder.
+// Kept for vector-shaders.ts and custom materials; built-in primitives use applyPostShade().
 fn applyLighting(in: VertexOutput, color: vec4f) -> vec4f {
     let meta1 = renderMeta[in.entityIdx * 2u + 1u];
     let ext1 = entityExt1(in.entityIdx);
@@ -742,18 +760,22 @@ fn applyLighting(in: VertexOutput, color: vec4f) -> vec4f {
     let specularPacked = bitcast<u32>(ext1.z);
     let emissiveIntensity = ext1.w;
 
+    let isLit = lighting.enabled == 1u && (meta1 & RECEIVES_LIGHT_BIT) != 0u;
+    let dirOffset = textureNumLayers(lightBuffer) / 2u;
+    let effectiveNormalHandle = select(0u, normalHandle, isLit && dirOffset > 0u);
+    let aux = sampleAuxBatch(in, 0u, effectiveNormalHandle, emissiveHandle);
+
     var litRgb = color.rgb;
     // entityIdx is flat, so the branch is uniform across the quad. Unlit
     // entities skip the light-buffer lookup and keep their full colour.
-    if (lighting.enabled == 1u && (meta1 & RECEIVES_LIGHT_BIT) != 0u) {
+    if (isLit) {
         let group = lightGroupOf((meta1 >> LIGHT_MASK_SHIFT) & LIGHT_MASK_MASK);
-        let dirOffset = textureNumLayers(lightBuffer) / 2u;
         // A subtractive light can push the buffer below zero: clamp before tinting.
         var irradiance = max(textureSampleLevel(lightBuffer, lightSampler, in.screenUV, group, 0.0).rgb, vec3f(0.0));
         var specAdd = vec3f(0.0);
 
-        if (normalHandle != 0u && dirOffset > 0u) {
-            let nTex = sampleAuxTexLod(in, normalHandle, 0.0).xyz * 2.0 - vec3f(1.0);
+        if (effectiveNormalHandle != 0u) {
+            let nTex = aux[1].xyz * 2.0 - vec3f(1.0);
             let nLen = max(length(nTex), 1e-4);
             let N = nTex / nLen;
             let dirSample = textureSampleLevel(lightBuffer, lightSampler, in.screenUV, group + dirOffset, 0.0);
@@ -780,9 +802,8 @@ fn applyLighting(in: VertexOutput, color: vec4f) -> vec4f {
     }
 
     if (emissiveHandle != 0u) {
-        let emTex = sampleAuxTexLod(in, emissiveHandle, 0.0);
         let gain = select(1.0, emissiveIntensity, emissiveIntensity > 0.0);
-        litRgb += emTex.rgb * gain * color.a;
+        litRgb += aux[2].rgb * gain * color.a;
     } else if (emissiveIntensity > 0.0) {
         litRgb += color.rgb * emissiveIntensity;
     }
@@ -846,4 +867,78 @@ fn applyEntityCutoutAndMask(in: VertexOutput, color: vec4f) -> vec4f {
         discard;
     }
     return out;
+}
+
+// Combined post-shade stage (alpha mask + cutout + lighting/normal/specular/emissive)
+// with a single sampleAuxBatch call site to avoid multiplying sampleTierLod in WGSL IR.
+fn applyPostShade(in: VertexOutput, color: vec4f) -> vec4f {
+    let ext0 = entityExt0(in.entityIdx);
+    let threshold = ext0.x;
+    let maskHandle = bitcast<u32>(ext0.y);
+
+    let meta1 = renderMeta[in.entityIdx * 2u + 1u];
+    let ext1 = entityExt1(in.entityIdx);
+    let normalHandle = bitcast<u32>(ext1.x);
+    let emissiveHandle = bitcast<u32>(ext1.y);
+    let specularPacked = bitcast<u32>(ext1.z);
+    let emissiveIntensity = ext1.w;
+
+    let isLit = lighting.enabled == 1u && (meta1 & RECEIVES_LIGHT_BIT) != 0u;
+    let dirOffset = textureNumLayers(lightBuffer) / 2u;
+    let effectiveNormalHandle = select(0u, normalHandle, isLit && dirOffset > 0u);
+    let aux = sampleAuxBatch(in, maskHandle, effectiveNormalHandle, emissiveHandle);
+
+    var out = color;
+    if (maskHandle != 0u) {
+        let maskAlpha = aux[0].a;
+        if (in.transparent != 0u || threshold <= 0.0) {
+            out = vec4f(out.rgb * maskAlpha, out.a * maskAlpha);
+        } else {
+            out.a *= maskAlpha;
+        }
+    }
+    if ((meta1 & ALPHA_CUTOUT_BIT) != 0u && threshold > 0.0 && out.a < threshold) {
+        discard;
+    }
+
+    var litRgb = out.rgb;
+    if (isLit) {
+        let group = lightGroupOf((meta1 >> LIGHT_MASK_SHIFT) & LIGHT_MASK_MASK);
+        var irradiance = max(textureSampleLevel(lightBuffer, lightSampler, in.screenUV, group, 0.0).rgb, vec3f(0.0));
+        var specAdd = vec3f(0.0);
+
+        if (effectiveNormalHandle != 0u) {
+            let nTex = aux[1].xyz * 2.0 - vec3f(1.0);
+            let nLen = max(length(nTex), 1e-4);
+            let N = nTex / nLen;
+            let dirSample = textureSampleLevel(lightBuffer, lightSampler, in.screenUV, group + dirOffset, 0.0);
+            let w = max(dirSample.w, 1e-4);
+            let hasDir = dirSample.w > 1e-4;
+            let rawL = select(vec3f(0.0, 0.0, 1.0), dirSample.xyz / w, hasDir);
+            let lLen = max(length(rawL), 1e-4);
+            let L = rawL / lLen;
+            let ndotl = max(dot(N, L), 0.0);
+            let normFactor = select(1.0, 0.25 + 0.75 * ndotl, hasDir);
+            irradiance *= normFactor;
+
+            if (hasDir && specularPacked != 0u) {
+                let specStrength = f32(specularPacked & 0xFFu) / 255.0;
+                let shininess = max(1.0, f32((specularPacked >> 8u) & 0xFFu));
+                let V = vec3f(0.0, 0.0, 1.0);
+                let H = normalize(L + V);
+                let spec = pow(max(dot(N, H), 0.0), shininess) * specStrength;
+                specAdd = irradiance * spec;
+            }
+        }
+        litRgb = out.rgb * irradiance + specAdd * out.a;
+    }
+
+    if (emissiveHandle != 0u) {
+        let gain = select(1.0, emissiveIntensity, emissiveIntensity > 0.0);
+        litRgb += aux[2].rgb * gain * out.a;
+    } else if (emissiveIntensity > 0.0) {
+        litRgb += out.rgb * emissiveIntensity;
+    }
+
+    return vec4f(litRgb, out.a);
 }

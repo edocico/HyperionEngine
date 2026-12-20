@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { Worker } from 'node:worker_threads';
+import ts from 'typescript';
 import {
   computeSharedRenderStateByteLength,
   SharedRenderStateReader,
@@ -605,10 +607,18 @@ describe('SharedRenderState triple-buffered SAB (P8b / C0.3)', () => {
     // [0]=started, [1]=done, [2]=error/abort, [3]=readerObservedDistinctReads, [4]=cadenceYieldSlot
     const control = new Int32Array(new SharedArrayBuffer(20));
     const reader = new SharedRenderStateReader(sab, cap);
-    const moduleUrl = new URL('./shared-render-state.ts', import.meta.url).href;
+    const sourceUrl = new URL('./shared-render-state.ts', import.meta.url);
+    const sourceText = readFileSync(sourceUrl, 'utf8');
+    const transpiled = ts.transpileModule(sourceText, {
+      compilerOptions: {
+        module: ts.ModuleKind.ESNext,
+        target: ts.ScriptTarget.ES2022,
+      },
+    }).outputText;
+    const moduleUrl = `data:text/javascript;base64,${Buffer.from(transpiled, 'utf8').toString('base64')}`;
 
     const workerScript = `
-      import { workerData } from 'node:worker_threads';
+      import { parentPort, workerData } from 'node:worker_threads';
       import { SharedRenderStateWriter } from ${JSON.stringify(moduleUrl)};
 
       const { sab, cap, entityCount, totalTicks, burstSize, controlBuf } = workerData;
@@ -680,6 +690,7 @@ describe('SharedRenderState triple-buffered SAB (P8b / C0.3)', () => {
       const writer = new SharedRenderStateWriter(sab, cap, 64);
       Atomics.store(control, 0, 1);
       Atomics.notify(control, 0);
+      parentPort?.postMessage('ready');
 
       for (let tick = 1; tick <= totalTicks; tick++) {
         // Real WASM C-ABI returns signed i32 for u32 >= 0x80000000 (negative in JS).
@@ -729,8 +740,12 @@ describe('SharedRenderState triple-buffered SAB (P8b / C0.3)', () => {
       Atomics.store(control, 1, 1);
     `;
 
+    const execArgv = process.allowedNodeEnvironmentFlags.has('--no-experimental-strip-types')
+      ? ['--no-experimental-strip-types']
+      : [];
     const worker = new Worker(workerScript, {
       eval: true,
+      execArgv,
       workerData: {
         sab,
         cap,
@@ -741,15 +756,50 @@ describe('SharedRenderState triple-buffered SAB (P8b / C0.3)', () => {
       },
     });
 
-    worker.on('error', () => {
+    let workerError: Error | null = null;
+    worker.on('error', (err) => {
+      workerError = err;
       Atomics.store(control, 2, 1);
       Atomics.store(control, 1, 1);
       Atomics.notify(control, 0);
       Atomics.notify(control, 3);
     });
 
+    const workerReady = new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(new Error('Timed out waiting for contention worker ready signal'));
+      }, 5000);
+      const cleanup = () => {
+        clearTimeout(timer);
+        worker.off('message', onMsg);
+        worker.off('error', onErr);
+        worker.off('exit', onExit);
+      };
+      const onMsg = (msg: unknown) => {
+        if (msg === 'ready') {
+          cleanup();
+          resolve();
+        }
+      };
+      const onErr = (err: Error) => {
+        cleanup();
+        reject(err);
+      };
+      const onExit = (code: number) => {
+        cleanup();
+        if (code !== 0) {
+          reject(new Error(`Contention worker exited early with code ${code}`));
+        } else {
+          resolve();
+        }
+      };
+      worker.on('message', onMsg);
+      worker.on('error', onErr);
+      worker.on('exit', onExit);
+    });
+
     try {
-      Atomics.wait(control, 0, 0, 5000);
+      await workerReady;
 
       let observedReads = 0;
       let lastTick = 0;
@@ -757,7 +807,7 @@ describe('SharedRenderState triple-buffered SAB (P8b / C0.3)', () => {
 
       while (Atomics.load(control, 1) === 0 || lastTick < totalTicks) {
         if (Atomics.load(control, 2) !== 0) {
-          throw new Error('Contention worker errored');
+          throw workerError ?? new Error('Contention worker errored');
         }
         if (Date.now() - startTime > 10_000) {
           throw new Error(`Timed out waiting for contention test (lastTick=${lastTick})`);

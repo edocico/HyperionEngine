@@ -142,8 +142,12 @@ fn bezier_shade(in: VertexOutput) -> vec4f {
     return vec4f(rgb, color.a * coverage);
 }
 
+fn bezier_fs_body(in: VertexOutput) -> vec4f {
+    return bezier_shade(in);
+}
+
 fn bezier_fs(in: VertexOutput) -> vec4f {
-    return applyLighting(in, applyEntityCutoutAndMask(in, bezier_shade(in)));
+    return applyPostShade(in, bezier_fs_body(in));
 }
 
 // A seed wherever the stroke is at least half covered.

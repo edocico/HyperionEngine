@@ -24,6 +24,19 @@ export type ReadSort = () => Promise<TransparentSortReadback>;
  */
 export const PROBE_TIMEOUT_MS = 3000;
 
+/**
+ * Returns the active probe timeout in milliseconds.
+ * CI SwiftShader runs may set `globalThis.__hyperionProbeTimeoutMs` (>= `PROBE_TIMEOUT_MS`)
+ * so initial LLVM shader JIT stalls do not trip the hardware-tuned 3 s deadline.
+ */
+export function effectiveProbeTimeoutMs(): number {
+  const override = (globalThis as { __hyperionProbeTimeoutMs?: unknown }).__hyperionProbeTimeoutMs;
+  if (typeof override === 'number' && Number.isFinite(override) && override >= PROBE_TIMEOUT_MS) {
+    return override;
+  }
+  return PROBE_TIMEOUT_MS;
+}
+
 /** Probe rejections that mean "no probe here", not "wrong pixels". */
 const UNAVAILABLE = /main-thread renderer|DebugProbe destroyed|TransparentSortProbe destroyed/;
 
@@ -56,8 +69,9 @@ export async function pixelCheck(
   }
   const guarded = async <T>(request: Promise<T>): Promise<T> => {
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeoutMs = effectiveProbeTimeoutMs();
     const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`no frame served the probe within ${PROBE_TIMEOUT_MS} ms`)), PROBE_TIMEOUT_MS);
+      timer = setTimeout(() => reject(new Error(`no frame served the probe within ${timeoutMs} ms`)), timeoutMs);
     });
     try {
       return await Promise.race([request, timeout]);

@@ -107,12 +107,15 @@ fn boxshadow_shade(in: VertexOutput) -> vec4f {
     return boxshadow_shade_ext(in, 0.0, false);
 }
 
-fn boxshadow_fs(in: VertexOutput) -> vec4f {
+fn boxshadow_fs_body(in: VertexOutput) -> vec4f {
     let baseColor = boxshadow_shade(in);
     let ext = entityExt0(in.entityIdx);
     let extColor = boxshadow_shade_ext(in, ext.z, ext.w > 0.5);
-    let color = select(baseColor, extColor, ext.z != 0.0 || ext.w > 0.5);
-    return applyLighting(in, applyEntityCutoutAndMask(in, color));
+    return select(baseColor, extColor, ext.z != 0.0 || ext.w > 0.5);
+}
+
+fn boxshadow_fs(in: VertexOutput) -> vec4f {
+    return applyPostShade(in, boxshadow_fs_body(in));
 }
 
 // A seed wherever the box shadow is at least half covered.
