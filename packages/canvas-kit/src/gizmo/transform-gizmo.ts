@@ -60,7 +60,10 @@ export interface GizmoOverlayHandleLike {
 }
 
 export interface GizmoEngineLike {
-  readonly selection: { readonly selectedIds: IterableIterator<number> } | null;
+  readonly selection: {
+    readonly selectedIds: IterableIterator<number>;
+    getStyle?(id: number): number;
+  } | null;
   readonly cam: { readonly height: number };
   readonly viewportSize: readonly [number, number];
   getEntity(id: number): {
@@ -113,7 +116,10 @@ export function createEngineTransformAdapter(
       if (!engine.selection) return [];
       const out: number[] = [];
       for (const id of engine.selection.selectedIds) {
-        if (!excludeIds?.has(id)) out.push(id);
+        if (excludeIds?.has(id)) continue;
+        // Remote peer JFA outlines use styleIndex >= 2; keep local gizmo bound to style 1.
+        if (engine.selection.getStyle && engine.selection.getStyle(id) !== 1) continue;
+        out.push(id);
       }
       return out;
     },
@@ -235,22 +241,22 @@ export class TransformGizmoController {
   }
 
   private buildOverlay(): void {
-    // 4 bounding box edges
+    // Negative depth sits in front of 2D content (`systems.rs:70`: `z = -depth`).
     this.boxEdges = [
-      this.spawnOverlay(0.75, 0.22, 0.74, 0.97, 0.95),
-      this.spawnOverlay(0.75, 0.22, 0.74, 0.97, 0.95),
-      this.spawnOverlay(0.75, 0.22, 0.74, 0.97, 0.95),
-      this.spawnOverlay(0.75, 0.22, 0.74, 0.97, 0.95),
+      this.spawnOverlay(-0.75, 0.22, 0.74, 0.97, 0.95),
+      this.spawnOverlay(-0.75, 0.22, 0.74, 0.97, 0.95),
+      this.spawnOverlay(-0.75, 0.22, 0.74, 0.97, 0.95),
+      this.spawnOverlay(-0.75, 0.22, 0.74, 0.97, 0.95),
     ];
     for (const h of SCALE_HANDLES) {
-      this.handleQuads.set(h, this.spawnOverlay(0.80, 0.96, 0.98, 1.0, 1.0));
+      this.handleQuads.set(h, this.spawnOverlay(-0.80, 0.96, 0.98, 1.0, 1.0));
     }
-    this.rotateStem = this.spawnOverlay(0.75, 0.22, 0.74, 0.97, 0.9);
-    this.handleQuads.set('rotate', this.spawnOverlay(0.81, 0.22, 0.74, 0.97, 1.0));
-    this.pivotH = this.spawnOverlay(0.82, 0.98, 0.75, 0.14, 0.95);
-    this.pivotV = this.spawnOverlay(0.82, 0.98, 0.75, 0.14, 0.95);
+    this.rotateStem = this.spawnOverlay(-0.75, 0.22, 0.74, 0.97, 0.9);
+    this.handleQuads.set('rotate', this.spawnOverlay(-0.81, 0.22, 0.74, 0.97, 1.0));
+    this.pivotH = this.spawnOverlay(-0.82, 0.98, 0.75, 0.14, 0.95);
+    this.pivotV = this.spawnOverlay(-0.82, 0.98, 0.75, 0.14, 0.95);
     for (let i = 0; i < MAX_GUIDE_LINES; i++) {
-      this.guideLines.push(this.spawnOverlay(0.72, 0.96, 0.25, 0.62, 0.92));
+      this.guideLines.push(this.spawnOverlay(-0.72, 0.96, 0.25, 0.62, 0.92));
     }
   }
 

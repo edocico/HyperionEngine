@@ -1,0 +1,68 @@
+{
+  "ok": true,
+  "adapter": "apple / metal-3",
+  "consoleErrors": [],
+  "pageErrors": [],
+  "canvasChecks": {
+    "initial": {
+      "mode": "A",
+      "transport": "sab",
+      "entityCount": 32,
+      "gridStyle": "lines",
+      "snapEnabled": true,
+      "undoCount": 0,
+      "redoCount": 0,
+      "stressCount": 0,
+      "nodeCount": 6,
+      "selectedCount": 1
+    },
+    "gridToggle": [
+      "dots",
+      "lines"
+    ],
+    "gizmoMove": {
+      "beforeX": -3.200000047683716,
+      "afterX": -1.7000000476837158,
+      "movedDelta": 1.5,
+      "didUndo": true,
+      "didRedo": true,
+      "undoCount": 1
+    },
+    "crdt": {
+      "peerNodeCount": 7,
+      "localNodeCount": 7,
+      "converged": true
+    },
+    "exports": {
+      "svgValid": true,
+      "svgLength": 7552,
+      "pdfValid": true,
+      "pdfBytes": 2593,
+      "pngValid": true,
+      "pngBytes": 131976
+    },
+    "stress": {
+      "added": 10000,
+      "peakEntities": 10033,
+      "cleared": 0
+    }
+  },
+  "swarmBench": {
+    "frames": 120,
+    "avgFps": 60.01,
+    "minFps": 53.29,
+    "avgFrameMs": 16.66,
+    "p95FrameMs": 17.31,
+    "p99FrameMs": 17.7,
+    "state": {
+      "mode": "A",
+      "transport": "sab",
+      "entityCount": 100000,
+      "targetCount": 100000,
+      "spawnedCount": 100000,
+      "overflowCount": 0,
+      "tier": "ULTRA",
+      "predatorCount": 8
+    }
+  }
+}

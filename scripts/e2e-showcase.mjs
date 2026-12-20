@@ -96,7 +96,7 @@ async function loadPlaywright() {
   for (const p of candidates) {
     if (existsSync(p)) {
       const mod = await import(pathToFileURL(p).href);
-      return mod.chromium ? mod : mod.default;
+      return mod.chromium ?? mod.default?.chromium;
     }
   }
   throw new Error(`playwright-core not found in ${E2E_CACHE}`);
@@ -231,7 +231,8 @@ try {
     const pngSig = Array.from(png.slice(0, 8));
     const pngValid = pngSig[0] === 0x89 && pngSig[1] === 0x50 && pngSig[2] === 0x4e && pngSig[3] === 0x47;
 
-    // +10K culling stress check
+    // Undo back to pristine layout before capturing the showcase screenshot
+    api.undo();
     const stressAdded = api.toggleStress10k();
     await new Promise((r) => setTimeout(r, 350));
     const stressState = api.getState();

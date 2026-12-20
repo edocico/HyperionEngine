@@ -91,7 +91,7 @@ window.setInterval(() => {
   if (!activeDemo) return;
   const s = activeDemo.engine.stats;
   hudFps.textContent = String(Math.round(s.fps || 0));
-  hudMs.textContent = `${(s.frameTimeAvg || 0).toFixed(1)}ms`;
+  hudMs.textContent = `${((s.frameTimeAvg || 0) * 1000).toFixed(1)}ms`;
   hudEntities.textContent = s.entityCount.toLocaleString();
   hudMode.textContent = activeDemo.engine.mode;
   hudTransport.textContent = activeDemo.engine.transport;

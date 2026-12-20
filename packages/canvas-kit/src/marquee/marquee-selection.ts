@@ -102,7 +102,7 @@ export class MarqueeSelectionController {
     if (options.renderOverlay !== false) {
       const col = options.overlayColor ?? [0.22, 0.74, 0.97, 0.16];
       this.overlay = engine.spawn({ mode: '2d' })
-        .depth(options.overlayDepth ?? 0.85)
+        .depth(options.overlayDepth ?? -0.85)
         .tint(col[0], col[1], col[2], col[3])
         .transparent()
         .receivesLight(false)

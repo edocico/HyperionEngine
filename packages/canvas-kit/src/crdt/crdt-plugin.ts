@@ -124,16 +124,19 @@ export class CrdtBridge {
         ],
       });
     } else if (node.kind === 'boxShadow' && node.shadow) {
-      handle.scale(node.scaleX, node.scaleY).boxShadow(
-        node.width,
-        node.height,
-        node.radius ?? 0.2,
-        node.shadow.blur,
-        node.shadow.color[0],
-        node.shadow.color[1],
-        node.shadow.color[2],
-        node.shadow.color[3],
-      ).transparent();
+      handle
+        .scale((node.width + node.shadow.blur * 4) * node.scaleX, (node.height + node.shadow.blur * 4) * node.scaleY)
+        .boxShadow(
+          node.width,
+          node.height,
+          node.radius ?? 0.2,
+          node.shadow.blur,
+          node.shadow.color[0],
+          node.shadow.color[1],
+          node.shadow.color[2],
+          node.shadow.color[3],
+        )
+        .transparent();
     } else if (node.kind === 'line') {
       const hw = node.width * 0.5;
       handle.scale(node.scaleX, node.scaleY).line(-hw, 0, hw, 0, node.strokeWidth ?? 0.06);

@@ -161,7 +161,7 @@ export async function startSwarmDemo(
     }
 
     // 2. Adaptive quality controller driven by rolling EMA frame time
-    const frameMs = Math.max(1, engine.stats.frameTimeAvg || dt * 1000);
+    const frameMs = Math.max(1, (engine.stats.frameTimeAvg || dt) * 1000);
     emaFrameMs = emaFrameMs * 0.9 + frameMs * 0.1;
     if (emaFrameMs > 28) tier = 'ECO';
     else if (emaFrameMs > 21) tier = 'BALANCED';

@@ -76,7 +76,7 @@ describe('InfiniteGrid', () => {
 
     expect(grid.entityId).toBe(77);
     expect(entityState.materialId).toBe(101);
-    expect(entityState.depth).toBe(-500);
+    expect(entityState.depth).toBe(500);
     expect(entityState.sx).toBeGreaterThan(Math.hypot(engine.cam.width, engine.cam.height));
 
     const mat = registered.get(101)!;

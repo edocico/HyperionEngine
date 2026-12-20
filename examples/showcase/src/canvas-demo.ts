@@ -50,12 +50,12 @@ export interface CanvasDemoAPI {
 }
 
 const INITIAL_NODES: CanvasNode[] = [
-  { id: 'shadow-main', kind: 'boxShadow', x: -3.2, y: 0.25, width: 6.2, height: 3.6, rotation: 0, scaleX: 1, scaleY: 1, depth: -0.25, opacity: 0.55, radius: 0.28, shadow: { blur: 0.6, color: [0, 0, 0, 0.55] } },
+  { id: 'shadow-main', kind: 'boxShadow', x: -3.2, y: 0.25, width: 6.2, height: 3.6, rotation: 0, scaleX: 1, scaleY: 1, depth: 0.35, opacity: 0.65, radius: 0.28, shadow: { blur: 0.6, color: [0, 0, 0, 0.65] } },
+  { id: 'connector', kind: 'line', x: 0.55, y: 0.5, width: 2.4, height: 0.1, rotation: 0, scaleX: 1, scaleY: 1, depth: 0.15, opacity: 0.9, stroke: [0.65, 0.78, 0.98, 1], strokeWidth: 0.08 },
   { id: 'card-main', kind: 'roundedRect', x: -3.2, y: 0.5, width: 6.2, height: 3.6, rotation: 0, scaleX: 1, scaleY: 1, depth: 0.05, opacity: 1, fill: [0.11, 0.16, 0.27, 1], stroke: [0.28, 0.62, 1.0, 1], strokeWidth: 0.06, radius: 0.28 },
-  { id: 'card-accent', kind: 'gradient', x: 3.6, y: 1.5, width: 4.8, height: 2.6, rotation: 0, scaleX: 1, scaleY: 1, depth: 0.08, opacity: 1, radius: 0.24, gradient: { type: 'linear', angle: 0.55, stops: [{ pos: 0, color: [0.96, 0.31, 0.58, 1] }, { pos: 1, color: [0.26, 0.56, 1.0, 1] }] } },
-  { id: 'card-lower', kind: 'roundedRect', x: 3.6, y: -1.9, width: 4.8, height: 2.2, rotation: 0, scaleX: 1, scaleY: 1, depth: 0.06, opacity: 1, fill: [0.09, 0.21, 0.25, 1], stroke: [0.16, 0.82, 0.64, 1], strokeWidth: 0.05, radius: 0.24 },
-  { id: 'badge-orb', kind: 'circle', x: -3.2, y: -2.4, width: 2.2, height: 2.2, rotation: 0, scaleX: 1, scaleY: 1, depth: 0.12, opacity: 1, fill: [0.22, 0.74, 0.97, 1], stroke: [0.9, 0.97, 1, 1], strokeWidth: 0.06 },
-  { id: 'connector', kind: 'line', x: 0.55, y: 0.5, width: 2.4, height: 0.1, rotation: 0, scaleX: 1, scaleY: 1, depth: 0.02, opacity: 0.9, stroke: [0.65, 0.78, 0.98, 1], strokeWidth: 0.08 },
+  { id: 'card-lower', kind: 'roundedRect', x: 3.6, y: -1.9, width: 4.8, height: 2.2, rotation: 0, scaleX: 1, scaleY: 1, depth: 0.04, opacity: 1, fill: [0.09, 0.21, 0.25, 1], stroke: [0.16, 0.82, 0.64, 1], strokeWidth: 0.05, radius: 0.24 },
+  { id: 'card-accent', kind: 'gradient', x: 3.6, y: 1.5, width: 4.8, height: 2.6, rotation: 0, scaleX: 1, scaleY: 1, depth: 0.02, opacity: 1, radius: 0.24, gradient: { type: 'linear', angle: 0.55, stops: [{ pos: 0, color: [0.96, 0.31, 0.58, 1] }, { pos: 1, color: [0.26, 0.56, 1.0, 1] }] } },
+  { id: 'badge-orb', kind: 'circle', x: -3.2, y: -2.4, width: 2.2, height: 2.2, rotation: 0, scaleX: 1, scaleY: 1, depth: -0.02, opacity: 1, fill: [0.22, 0.74, 0.97, 1], stroke: [0.9, 0.97, 1, 1], strokeWidth: 0.06 },
 ];
 
 export async function startCanvasDemo(
@@ -86,7 +86,7 @@ export async function startCanvasDemo(
     baseSpacing: 1,
     subdivisions: 5,
     showAxes: true,
-    depth: -500,
+    depth: 500,
   });
 
   const localAdapter = new MemoryCrdtAdapter(`local-${Math.random().toString(36).slice(2, 7)}`);
@@ -277,7 +277,7 @@ export async function startCanvasDemo(
       rotation: 0,
       scaleX: 1,
       scaleY: 1,
-      depth: 0.15,
+      depth: -0.04,
       opacity: 1,
       fill: [0.35, 0.14, 0.42, 1],
       stroke: [0.96, 0.35, 0.65, 1],

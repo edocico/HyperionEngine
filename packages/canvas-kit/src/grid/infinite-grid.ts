@@ -179,8 +179,8 @@ export class InfiniteGrid {
     this.subdivisions = options.subdivisions ?? 5;
     this.minPixelSpacing = options.minPixelSpacing ?? 18;
     this.lineWidthPx = options.lineWidthPx ?? 1.0;
-    this.minorColor = options.minorColor ? [...options.minorColor] as [number, number, number, number] : [0.56, 0.64, 0.78, 0.16];
-    this.majorColor = options.majorColor ? [...options.majorColor] as [number, number, number, number] : [0.68, 0.76, 0.90, 0.30];
+    this.minorColor = options.minorColor ? [...options.minorColor] as [number, number, number, number] : [0.58, 0.68, 0.86, 0.22];
+    this.majorColor = options.majorColor ? [...options.majorColor] as [number, number, number, number] : [0.72, 0.82, 0.96, 0.40];
     this.showAxes = options.showAxes ?? true;
 
     this.packUniforms();
@@ -189,8 +189,9 @@ export class InfiniteGrid {
       wgslFragment: INFINITE_GRID_WGSL,
     });
 
+    // In Hyperion 2D, `z = 0.0 - depth` (`systems.rs:70`), so positive depth is farther (background).
     this.entity = this.engine.spawn({ mode: '2d' })
-      .depth(options.depth ?? -500)
+      .depth(options.depth ?? 500)
       .transparent()
       .receivesLight(false)
       .pickable(false)
