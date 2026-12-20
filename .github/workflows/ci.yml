@@ -5,6 +5,7 @@ on:
     branches: [master]
   pull_request:
     branches: [master]
+  workflow_dispatch:
 
 env:
   RUST_VERSION: '1.97.1'
@@ -214,6 +215,7 @@ jobs:
       - name: Install Playwright Chromium into cache
         run: |
           mkdir -p target/e2e-cache
+          printf '{"name":"hyperion-e2e-cache","private":true,"version":"0.0.0"}\n' > target/e2e-cache/package.json
           npm --prefix target/e2e-cache install --no-save playwright-core
           npx --prefix target/e2e-cache playwright-core install --with-deps chromium
 

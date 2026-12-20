@@ -66,13 +66,26 @@ async function loadPlaywrightCore() {
 
   console.log(`[e2e-webgpu] Installing playwright-core into ${E2E_CACHE}...`);
   mkdirSync(E2E_CACHE, { recursive: true });
+  const cachePkg = join(E2E_CACHE, 'package.json');
+  if (!existsSync(cachePkg)) {
+    writeFileSync(
+      cachePkg,
+      JSON.stringify({ name: 'hyperion-e2e-cache', private: true, version: '0.0.0' }, null, 2),
+    );
+  }
   const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
   execFileSync(npmCmd, ['install', '--no-save', '--no-audit', '--no-fund', 'playwright-core'], {
     cwd: E2E_CACHE,
     stdio: 'inherit',
     shell: process.platform === 'win32',
   });
-  const entry = join(E2E_CACHE, 'node_modules/playwright-core/index.mjs');
+  const entry = [
+    join(E2E_CACHE, 'node_modules/playwright-core/index.mjs'),
+    join(E2E_CACHE, 'node_modules/playwright-core/index.js'),
+  ].find((p) => existsSync(p));
+  if (!entry) {
+    throw new Error(`playwright-core installed in ${E2E_CACHE} but neither index.mjs nor index.js found`);
+  }
   const mod = await import(pathToFileURL(entry).href);
   return mod.chromium ? mod : mod.default;
 }
