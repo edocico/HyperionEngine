@@ -35,6 +35,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '..');
 const TS_ROOT = resolve(REPO_ROOT, 'ts');
+const GAME_KIT_ROOT = resolve(REPO_ROOT, 'packages/game-kit');
 const CACHE_DIR = resolve(REPO_ROOT, 'target/bundler-smoke-cache');
 const EXAMPLES_DIR = resolve(REPO_ROOT, 'examples');
 const isWin = process.platform === 'win32';
@@ -129,6 +130,35 @@ try {
     const pkgDir = join(projectDir, 'node_modules/hyperion-engine');
     mkdirSync(pkgDir, { recursive: true });
     execFileSync('tar', ['-xzf', basename(tgzPath), '--strip-components=1', '-C', pkgDir], {
+      cwd: tmpRoot,
+    });
+    return pkgDir;
+  };
+
+  let kitTgzPath = null;
+  if (existsSync(GAME_KIT_ROOT)) {
+    if (!existsSync(join(GAME_KIT_ROOT, 'dist/index.js'))) {
+      execFileSync(process.execPath, [resolve(REPO_ROOT, 'scripts/build-game-kit.mjs')], {
+        cwd: REPO_ROOT,
+        stdio: 'pipe',
+      });
+    }
+    const kitPackStdout = runNpm(
+      ['pack', '--silent', '--pack-destination', tmpRoot],
+      { encoding: 'utf8', cwd: GAME_KIT_ROOT },
+    ).trim();
+    const kitTgzName = kitPackStdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).at(-1);
+    if (!kitTgzName || !kitTgzName.endsWith('.tgz')) {
+      throw new Error(`Unexpected npm pack output for @hyperion/game-kit: ${kitPackStdout}`);
+    }
+    kitTgzPath = resolve(tmpRoot, kitTgzName);
+  }
+
+  const installGameKitInto = (projectDir) => {
+    if (!kitTgzPath) return null;
+    const pkgDir = join(projectDir, 'node_modules/@hyperion/game-kit');
+    mkdirSync(pkgDir, { recursive: true });
+    execFileSync('tar', ['-xzf', basename(kitTgzPath), '--strip-components=1', '-C', pkgDir], {
       cwd: tmpRoot,
     });
     return pkgDir;
@@ -387,8 +417,8 @@ export default function Page() {
     results.vanillaEsm = { ok: true, checkedFiles: files.length };
   }
 
-  // ── 7. Standalone examples (auto-detected when present in C11.5) ─────────
-  const exampleNames = ['game-arcade', 'canvas-editor', 'desktop-tauri'];
+  // ── 7. Standalone examples (auto-detected when present in C11.5 / C13.6) ─
+  const exampleNames = ['game-arcade', 'canvas-editor', 'desktop-tauri', 'platformer-vertical-slice'];
   const exampleResults = {};
   for (const name of exampleNames) {
     const srcExample = join(EXAMPLES_DIR, name);
@@ -398,8 +428,11 @@ export default function Page() {
       recursive: true,
       filter: (p) => !p.includes(`${join('', 'node_modules')}`) && !p.includes(`${join('', 'dist')}`) && !p.includes('src-tauri/target'),
     });
-    linkNodeModules(join(TS_ROOT, 'node_modules'), join(dstExample, 'node_modules'));
+    linkNodeModules(join(TS_ROOT, 'node_modules'), join(dstExample, 'node_modules'), new Set(['@hyperion']));
     installHyperionInto(dstExample);
+    if (name === 'platformer-vertical-slice') {
+      installGameKitInto(dstExample);
+    }
     execFileSync(process.execPath, [join(TS_ROOT, 'node_modules/typescript/bin/tsc'), '--noEmit'], {
       cwd: dstExample,
       stdio: 'pipe',

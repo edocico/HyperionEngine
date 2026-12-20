@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" href="data:," />
+  <title>Hyperion Game Kit — Platformer Vertical Slice (C13)</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #090b14;
+      color: #e2e8f0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    #canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+    }
+    #hud {
+      position: fixed;
+      top: 12px;
+      left: 12px;
+      right: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      pointer-events: none;
+      gap: 12px;
+    }
+    .panel {
+      background: rgba(9, 12, 24, 0.78);
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      border-radius: 8px;
+      padding: 8px 12px;
+      font-size: 12px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      pointer-events: auto;
+      backdrop-filter: blur(6px);
+    }
+    .badge { color: #38bdf8; font-weight: 700; }
+    .gems { color: #fbbf24; font-weight: 700; }
+    button {
+      background: #1e293b;
+      color: #e2e8f0;
+      border: 1px solid rgba(148, 163, 184, 0.35);
+      border-radius: 6px;
+      padding: 4px 10px;
+      font-size: 11px;
+      font-family: inherit;
+      cursor: pointer;
+    }
+    button:hover { background: #334155; }
+    #help {
+      position: fixed;
+      bottom: 12px;
+      left: 12px;
+      background: rgba(9, 12, 24, 0.72);
+      border: 1px solid rgba(148, 163, 184, 0.2);
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-size: 11px;
+      color: #94a3b8;
+    }
+    #banner {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(9, 11, 20, 0.94);
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      text-align: center;
+      font-size: 16px;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="canvas" width="1280" height="720"></canvas>
+  <div id="hud">
+    <div class="panel">
+      <span class="badge" id="levelLabel">LV1 · TILED</span>
+      <span class="gems">GEMS <span id="score">0</span>/<span id="totalGems">0</span></span>
+      <span>STATE <strong id="heroState">idle</strong></span>
+      <span>FPS <strong id="fps">--</strong></span>
+    </div>
+    <div class="panel">
+      <button id="btnSave">Save</button>
+      <button id="btnLoad">Load</button>
+      <button id="btnLv1">Tiled Lv1</button>
+      <button id="btnLv2">LDtk Lv2</button>
+      <button id="btnAudio">Audio: Off</button>
+    </div>
+  </div>
+  <div id="help">A/D or Arrows: Move · Space/W/Up: Jump · Shift: Dash · F5: Save · F9: Load</div>
+  <div id="banner"></div>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

@@ -3761,4 +3761,19 @@ describe('Hyperion.compact() WASM + shadow wiring (Task 18)', () => {
 
     engine.destroy();
   });
+
+  it('initializes default orthographic camera projection on construction without requiring resize()', () => {
+    const canvas = { width: 800, height: 600, clientWidth: 800, clientHeight: 600 } as unknown as HTMLCanvasElement;
+    const engine = Hyperion.fromParts({ ...defaultConfig(), canvas }, mockBridge(), mockRenderer());
+    expect(engine.cam.height).toBeCloseTo(20, 6);
+    expect(engine.cam.width).toBeCloseTo(20 * (800 / 600), 6);
+    expect(engine.cam.viewProjection[0]).toBeGreaterThan(0);
+    expect(engine.cam.viewProjection[5]).toBeGreaterThan(0);
+
+    const vp0Before = engine.cam.viewProjection[0];
+    engine.cam.zoom(2);
+    expect(engine.cam.width).toBeCloseTo(10 * (800 / 600), 6);
+    expect(engine.cam.viewProjection[0]).toBeCloseTo(vp0Before * 2, 6);
+    engine.destroy();
+  });
 });

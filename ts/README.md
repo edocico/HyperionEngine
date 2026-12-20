@@ -128,6 +128,7 @@ Cross-Origin-Embedder-Policy: credentialless
 - [`examples/game-arcade`](examples/game-arcade) — 2D arcade collector with `physics: 'lite'`, `ActionMap`, 2D lighting, and Audio 2.0
 - [`examples/canvas-editor`](examples/canvas-editor) — On-demand infinite vector canvas with `roundedRect`/`circle`/`boxShadow`, `zoomAtPoint`, marquee `queryRect`, outlines, and `ProfilerOverlay`
 - [`examples/desktop-tauri`](examples/desktop-tauri) — Tauri v2 desktop template with live Mode/transport/`probeWebGpuInWorker()` diagnostics HUD
+- [`examples/platformer-vertical-slice`](examples/platformer-vertical-slice) — Full action/platformer vertical slice built on [`@hyperion/game-kit`](packages/game-kit) (`ChunkedTilemap` Tiled/LDtk, `compound` physics colliders, Aseprite/TexturePacker/BMFont, `SkinnedMesh2D` cape + 2-bone IK guardian, 2D lighting & shadows, Audio 2.0, `localStorage` save/load)
 
 ## Documentation & Contributing
 
