@@ -1,6 +1,14 @@
 /// <reference types="@webgpu/types" preserve="true" />
 
+// ── Core Facade & Types ─────────────────────────────────────────────
 export { Hyperion } from './hyperion';
+export {
+  WebGpuUnavailableError,
+  tonemapModeToIndex,
+  FIXED_TIMESTEP,
+  serializeSnapshot,
+  deserializeSnapshot,
+} from './types';
 export type {
   HyperionConfig,
   ResolvedConfig,
@@ -32,11 +40,36 @@ export type {
   HyperionSnapshot,
   WorkerTransport,
   ActiveTransport,
+  BlendModeName,
+  CanvasAlphaMode,
+  ClipRect,
+  StencilConfig,
+  StencilMode,
+  CameraViewport,
+  RenderTargetHandle,
+  RenderTargetOptions,
+  MeshHandle,
+  MeshData,
+  VectorCap,
+  VectorJoin,
+  Gradient2Options,
+  RoundedRectOptions,
+  CircleArcOptions,
+  NineSliceOptions,
+  PolylineOptions,
+  CubicBezierOptions,
+  PolygonOptions,
+  SvgPathOptions,
 } from './types';
+
+// ── Capabilities, Resilience & WASM Loader ──────────────────────────
 export {
   diagnoseCrossOriginIsolation,
+  probeWebGpuInWorker,
+  detectCompressedFormat,
+  detectSizedBindingArrays,
 } from './capabilities';
-export type { CrossOriginDiagnostics } from './capabilities';
+export type { CrossOriginDiagnostics, SizedBindingArraySupport } from './capabilities';
 export {
   GpuStateJournal,
   reconstructWorldFromShadow,
@@ -49,15 +82,7 @@ export type {
   WorkerRecoveredEvent,
   DeviceRecoveredEvent,
 } from './resilience';
-export {
-  WebGpuUnavailableError,
-  tonemapModeToIndex,
-  FIXED_TIMESTEP,
-  serializeSnapshot,
-  deserializeSnapshot,
-} from './types';
 export type { BackpressureMode } from './backpressure';
-export { withNearestFilter, packTextureIndex, unpackTextureIndex } from './texture-manager';
 export {
   WasmBuildError,
   WorkerStartError,
@@ -72,20 +97,26 @@ export type {
   InitializedWasm,
   WasmLoader,
 } from './wasm-loader';
-export type { HyperionPlugin } from './plugin';
-export type { HookPhase, HookFn } from './game-loop';
-export type { SystemViews } from './system-views';
-export { EntityHandle } from './entity-handle';
-export type { GradientStop, GradientOptions, EntityHierarchyHooks, EntityReadbackContext } from './entity-handle';
-export { subRectUv, gridFrameUv, packShelfRects, tileGridLayout } from './sprite-atlas';
-export type { UvRect, PixelRegion, AtlasItemInput, AtlasPlacement, AtlasPackResult, TileGridCell, TileGridLayout } from './sprite-atlas';
+
+// ── ECS, Camera, Input & Picking ────────────────────────────────────
+export { EntityHandle, RenderPrimitiveType } from './entity-handle';
+export type {
+  GradientStop,
+  GradientOptions,
+  EntityHierarchyHooks,
+  EntityReadbackContext,
+  LightOptions,
+  LightType,
+  LightBlendMode,
+} from './entity-handle';
 export { RawAPI } from './raw-api';
 export { CameraAPI } from './camera-api';
 export { perspective, type ProjectionMode } from './camera';
+export { CameraSyncRing } from './camera-sync-ring';
 export { SelectionManager } from './selection';
 export type { SelectionChangeEvent, SelectionChangeCallback, SelectionBounds } from './selection';
-export type { OutlineOptions } from './renderer';
-export { RenderPrimitiveType } from './entity-handle';
+export { ImmediateState } from './immediate-state';
+export type { ImmediateTransformOptions, ImmediateOverrideRecord } from './immediate-state';
 export { InputManager } from './input-manager';
 export type {
   AttachOptions,
@@ -149,9 +180,72 @@ export type {
 } from './picking-system';
 export { GpuPicker, alignBytesPerRow, decodePickReadback } from './render/gpu-picker';
 export type { GpuPickRequest, GpuPickFrame } from './render/gpu-picker';
-export { ImmediateState } from './immediate-state';
-export type { ImmediateTransformOptions, ImmediateOverrideRecord } from './immediate-state';
-export { CameraSyncRing } from './camera-sync-ring';
+
+// ── Textures, Atlases & Color ───────────────────────────────────────
+export { withNearestFilter, packTextureIndex, unpackTextureIndex } from './texture-manager';
+export { subRectUv, gridFrameUv, packShelfRects, tileGridLayout } from './sprite-atlas';
+export type {
+  UvRect,
+  PixelRegion,
+  AtlasItemInput,
+  AtlasPlacement,
+  AtlasPackResult,
+  TileGridCell,
+  TileGridLayout,
+} from './sprite-atlas';
+export {
+  srgbToLinear,
+  linearToSrgb,
+  srgbRgbToLinear,
+  linearRgbToSrgb,
+  premultiplyRgba8Srgb,
+  premultiplyRgba8Linear,
+  SCENE_CLEAR_SRGB,
+  SCENE_CLEAR_LINEAR,
+} from './color';
+export { toSrgbFormat, toUnormFormat, isCompressedFormat, SCENE_HDR_FORMAT, JFA_FORMAT, SDF_SEED_FORMAT, SDF_FORMAT } from './render/formats';
+
+// ── Rendering, Materials, Vectors & Particles ───────────────────────
+export type { OutlineOptions } from './renderer';
+export type { RenderPass, FrameState } from './render/render-pass';
+export type { ResourcePool } from './render/resource-pool';
+export type { BloomConfig } from './render/passes/bloom-pass';
+export type { PassTiming, GpuFrameTiming } from './render/gpu-profiler';
+export { MaterialRegistry, composeMaterialShader, composeCustomPrimitiveShader } from './render/material-registry';
+export type { MaterialDescriptor } from './render/material-registry';
+export { CustomPostProcessPass, composeCustomPostShader } from './render/passes/custom-post-pass';
+export {
+  linearSrgbToOklab,
+  oklabToLinearSrgb,
+  srgbToOklab,
+  packAlphaPair,
+  rasterizeGradientLut,
+} from './vector/gradient-lut';
+export { triangulatePolygon, buildPolygonMesh } from './vector/triangulate';
+export { buildPolylineMesh } from './vector/polyline';
+export {
+  flattenCubicBezier,
+  flattenQuadraticBezier,
+  parseSvgPath,
+  buildSvgPathMesh,
+} from './vector/svg-path';
+export { MeshManager, MESH2D_VERTEX_STRIDE_FLOATS, MESH2D_VERTEX_STRIDE_BYTES } from './render/mesh-manager';
+export type {
+  ParticleAttractor,
+  ParticleBlendMode,
+  ParticleBurst,
+  ParticleColorStop,
+  ParticleEmissionShape,
+  ParticleEmitterConfig,
+  ParticleFlipbookConfig,
+  ParticleHandle,
+  ParticleSizeStop,
+  ParticleSpace,
+  ParticleTurbulence,
+} from './particle-types';
+export { DEFAULT_PARTICLE_CONFIG, PARTICLE_STRIDE_BYTES, PARTICLE_STRIDE_FLOATS } from './particle-types';
+
+// ── Text & MSDF ─────────────────────────────────────────────────────
 export type { FontAtlas, GlyphMetrics } from './text/font-atlas';
 export { loadFontAtlas, parseFontAtlas, getKerning } from './text/font-atlas';
 export { layoutText, layoutRichText, hitTestText, getSelectionRects } from './text/text-layout';
@@ -169,37 +263,41 @@ export { DynamicGlyphAtlas, compute2dEdtSdf, isColorEmojiCodePoint } from './tex
 export type { DynamicGlyphAtlasOptions } from './text/dynamic-glyph-atlas';
 export { TextManager, packMsdfEffects } from './text/text-manager';
 export type { TextOptions, TextGlyphHost, GlyphEntityAdapter } from './text/text-manager';
-export { AudioManager } from './audio-manager';
-export type { AudioState, AudioManagerOptions } from './audio-manager';
-export { AudioMixer, scheduleGainRamp } from './audio-mixer';
-export { PlaybackEngine, computeDopplerRatio } from './playback-engine';
-export type { EntityPositionResolver, PlaybackEngineOptions } from './playback-engine';
-export { SoundRegistry } from './sound-registry';
+
+// ── Plugins, Events & Prefabs ───────────────────────────────────────
+export type { HyperionPlugin, PluginCleanup, PluginUninstallOptions } from './plugin';
+export type { HookPhase, HookFn } from './game-loop';
+export type { SystemViews } from './system-views';
+export { PluginContext } from './plugin-context';
 export type {
-  AudioDecoder,
-  AudioFetcher,
-  MediaElementFactory,
-  StreamVoiceSlot,
-  SoundEntry,
-  BufferSoundEntry,
-  StreamSoundEntry,
-} from './sound-registry';
+  PluginSystemsAPI,
+  PluginRenderingAPI,
+  PluginGpuAPI,
+  PluginStorageAPI,
+  PluginEventAPI,
+  PluginInputAPI,
+  WorkerRenderingBridge,
+} from './plugin-context';
+export { EventBus, type HyperionEventMap } from './event-bus';
+export type { PrefabTemplate, PrefabNode, SpawnOverrides } from './prefab/types';
+export { PrefabInstance } from './prefab/instance';
+export { PrefabRegistry } from './prefab/registry';
+export { PRIM_PARAMS_SCHEMA, resolvePrimParams, packRgb24 } from './prim-params-schema';
+export { fpsCounterPlugin } from './plugins/fps-counter';
+
+// ── Modular Domain Re-Exports (also available via subpath imports) ──
 export {
+  AudioManager,
+  AudioMixer,
+  scheduleGainRamp,
+  PlaybackEngine,
+  computeDopplerRatio,
+  SoundRegistry,
   generateImpulseResponse,
   BiquadFilterEffect,
   ConvolverEffect,
   DynamicsCompressorEffect,
   CustomNodeEffect,
-} from './audio-dsp';
-export type {
-  ProceduralReverbOptions,
-  BiquadFilterOptions,
-  ConvolverOptions,
-  CompressorOptions,
-  CustomNodeEffectOptions,
-  CustomAudioNodePair,
-} from './audio-dsp';
-export {
   HYPERION_DSP_PROCESSOR_NAME,
   HYPERION_DSP_WORKLET_SOURCE,
   processHyperionDspSample,
@@ -209,8 +307,30 @@ export {
   registerHyperionWorklet,
   loadWorkletModule,
   HyperionWorkletEffect,
-} from './audio-worklet';
+  BUILT_IN_BUSES,
+  DEFAULT_PLAYBACK_OPTIONS,
+  DEFAULT_SPATIAL_CONFIG,
+  resolveFullSpatialConfig,
+  resolveEntityRefId,
+} from './subpaths/audio';
 export type {
+  AudioState,
+  AudioManagerOptions,
+  EntityPositionResolver,
+  PlaybackEngineOptions,
+  AudioDecoder,
+  AudioFetcher,
+  MediaElementFactory,
+  StreamVoiceSlot,
+  SoundEntry,
+  BufferSoundEntry,
+  StreamSoundEntry,
+  ProceduralReverbOptions,
+  BiquadFilterOptions,
+  ConvolverOptions,
+  CompressorOptions,
+  CustomNodeEffectOptions,
+  CustomAudioNodePair,
   WorkletBackendMode,
   ActiveWorkletBackend,
   SvfFilterMode,
@@ -218,8 +338,6 @@ export type {
   HyperionDspParams,
   HyperionDspSampleState,
   WorkletMeterData,
-} from './audio-worklet';
-export type {
   SoundHandle,
   PlaybackId,
   BuiltInBusName,
@@ -244,150 +362,94 @@ export type {
   CrossfadeOptions,
   SpatialConfig,
   ResolvedSpatialConfig,
-} from './audio-types';
+} from './subpaths/audio';
 export {
-  BUILT_IN_BUSES,
-  DEFAULT_PLAYBACK_OPTIONS,
-  DEFAULT_SPATIAL_CONFIG,
-  resolveFullSpatialConfig,
-  resolveEntityRefId,
-} from './audio-types';
-
-// Plugin system v3 (C4.5)
-export type { PluginCleanup, PluginUninstallOptions } from './plugin';
-export { PluginContext } from './plugin-context';
+  parseKTX2,
+  isKTX2,
+  VK_FORMAT,
+  BasisTranscoder,
+  BasisWorkerPool,
+  KTX2StreamLoader,
+  StreamingScheduler,
+  DEFAULT_STREAMING_CONFIG,
+} from './subpaths/basis';
 export type {
-  PluginSystemsAPI,
-  PluginRenderingAPI,
-  PluginGpuAPI,
-  PluginStorageAPI,
-  PluginEventAPI,
-  PluginInputAPI,
-  WorkerRenderingBridge,
-} from './plugin-context';
-export { EventBus, type HyperionEventMap } from './event-bus';
-export { MaterialRegistry, composeMaterialShader, composeCustomPrimitiveShader } from './render/material-registry';
-export type { MaterialDescriptor } from './render/material-registry';
-export { CustomPostProcessPass, composeCustomPostShader } from './render/passes/custom-post-pass';
-export type {
-  BlendModeName,
-  CanvasAlphaMode,
-  ClipRect,
-  StencilConfig,
-  StencilMode,
-  CameraViewport,
-  RenderTargetHandle,
-  RenderTargetOptions,
-  MeshHandle,
-  MeshData,
-  VectorCap,
-  VectorJoin,
-  Gradient2Options,
-  RoundedRectOptions,
-  CircleArcOptions,
-  NineSliceOptions,
-  PolylineOptions,
-  CubicBezierOptions,
-  PolygonOptions,
-  SvgPathOptions,
-} from './types';
-
-// 2D Vector Geometry & Mesh2D helpers (C5.1)
+  KTX2Container,
+  TranscodeTarget,
+  TranscodeResult,
+  TranscodeMipResult,
+  KTX2StreamHeader,
+  KTX2LevelInfo,
+  StreamingConfig,
+  TextureStreamState,
+} from './subpaths/basis';
 export {
-  linearSrgbToOklab,
-  oklabToLinearSrgb,
-  srgbToOklab,
-  packAlphaPair,
-  rasterizeGradientLut,
-} from './vector/gradient-lut';
-export { triangulatePolygon, buildPolygonMesh } from './vector/triangulate';
-export { buildPolylineMesh } from './vector/polyline';
-export {
-  flattenCubicBezier,
-  flattenQuadraticBezier,
-  parseSvgPath,
-  buildSvgPathMesh,
-} from './vector/svg-path';
-export { MeshManager, MESH2D_VERTEX_STRIDE_FLOATS, MESH2D_VERTEX_STRIDE_BYTES } from './render/mesh-manager';
-
-// Profiler
-export { ProfilerOverlay } from './profiler';
-export type { ProfilerConfig, ProfilerExtraStats } from './profiler';
-
-// Rendering passes
-export type { RenderPass, FrameState } from './render/render-pass';
-export type { ResourcePool } from './render/resource-pool';
-export type { BloomConfig } from './render/passes/bloom-pass';
-export type { PassTiming, GpuFrameTiming } from './render/gpu-profiler';
-export { SCENE_HDR_FORMAT, JFA_FORMAT, SDF_SEED_FORMAT, SDF_FORMAT } from './render/formats';
-
-// GPU Particle System
+  ProfilerOverlay,
+  boundsVisualizerPlugin,
+  physicsDebugPlugin,
+  debugCameraPlugin,
+  ecsInspectorPlugin,
+  parseTLV,
+  COMPONENT_NAMES,
+  DebugLinePass,
+  LineBatchPass,
+  createHotSystem,
+} from './subpaths/debug';
 export type {
-  ParticleAttractor,
-  ParticleBlendMode,
-  ParticleBurst,
-  ParticleColorStop,
-  ParticleEmissionShape,
-  ParticleEmitterConfig,
-  ParticleFlipbookConfig,
-  ParticleHandle,
-  ParticleSizeStop,
-  ParticleSpace,
-  ParticleTurbulence,
-} from './particle-types';
-export { DEFAULT_PARTICLE_CONFIG, PARTICLE_STRIDE_BYTES, PARTICLE_STRIDE_FLOATS } from './particle-types';
-
-// KTX2 / Compressed Textures
-export { parseKTX2, isKTX2, VK_FORMAT } from './ktx2-parser';
-export type { KTX2Container } from './ktx2-parser';
-export { BasisTranscoder } from './basis-transcoder';
-export type { TranscodeTarget, TranscodeResult, TranscodeMipResult } from './basis-transcoder';
-export { BasisWorkerPool } from './basis-worker-pool';
-export { KTX2StreamLoader } from './ktx2-stream-loader';
-export type { KTX2StreamHeader, KTX2LevelInfo } from './ktx2-stream-loader';
-export { StreamingScheduler, DEFAULT_STREAMING_CONFIG } from './texture-streaming';
-export type { StreamingConfig, TextureStreamState } from './texture-streaming';
-export { detectCompressedFormat, detectSizedBindingArrays } from './capabilities';
-export type { SizedBindingArraySupport } from './capabilities';
-
-// Prefabs
-export type { PrefabTemplate, PrefabNode, SpawnOverrides } from './prefab/types';
-export { PrefabInstance } from './prefab/instance';
-export { PrefabRegistry } from './prefab/registry';
-export { PRIM_PARAMS_SCHEMA, resolvePrimParams, packRgb24 } from './prim-params-schema';
-
-// Example plugins
-export { fpsCounterPlugin } from './plugins/fps-counter';
-
-// Debug tools
-export { boundsVisualizerPlugin } from './debug/bounds-visualizer';
-export { physicsDebugPlugin } from './debug/physics-debug';
-export type { PhysicsDebugOptions } from './debug/physics-debug';
-export { ecsInspectorPlugin, parseTLV, COMPONENT_NAMES } from './debug/ecs-inspector';
-export type { EcsInspectorOptions, ParsedComponent } from './debug/ecs-inspector';
-export { DebugLinePass, LineBatchPass } from './render/passes/debug-line-pass';
-export type { BoundsVisualizerOptions } from './debug/bounds-visualizer';
-
-// Replay / Time-Travel (Phase 10c + C10.1)
+  ProfilerConfig,
+  ProfilerExtraStats,
+  BoundsVisualizerOptions,
+  PhysicsDebugOptions,
+  DebugCameraOptions,
+  EcsInspectorOptions,
+  ParsedComponent,
+  HotSystemConfig,
+  HotSystemHandle,
+  HotSystemEngineTarget,
+  ViteHotModule,
+} from './subpaths/debug';
 export {
   CommandTapeRecorder,
   deserializeCommandTape,
   serializeCommandTapeJson,
   serializeCommandTapeBinary,
   deserializeCommandTapeBinary,
-} from './replay/command-tape';
-export type { CommandTape, TapeEntry, CommandTapeRecorderConfig } from './replay/command-tape';
-export { ReplayPlayer, checkTapeCompatibility, serializeTapeBatch } from './replay/replay-player';
-export type { ReplayCallbacks, TapeMismatch, ReplayPlayerOptions } from './replay/replay-player';
-export { SnapshotManager } from './replay/snapshot-manager';
-export type { SnapshotEntry, SnapshotManagerConfig } from './replay/snapshot-manager';
-
-// HMR State Preservation (Phase 10c + C10.4)
-export { createHotSystem } from './hmr/hot-system';
-export type { HotSystemConfig, HotSystemHandle, HotSystemEngineTarget, ViteHotModule } from './hmr/hot-system';
-
-// Physics API (Phase 15c + C6.2)
-export { PhysicsAPI } from './physics-api';
+  ReplayPlayer,
+  checkTapeCompatibility,
+  serializeTapeBatch,
+  SnapshotManager,
+} from './subpaths/replay';
+export type {
+  CommandTape,
+  TapeEntry,
+  CommandTapeRecorderConfig,
+  ReplayCallbacks,
+  TapeMismatch,
+  ReplayPlayerOptions,
+  SnapshotEntry,
+  SnapshotManagerConfig,
+} from './subpaths/replay';
+export {
+  PhysicsAPI,
+  drainCollisionEvents,
+  drainContactForceEvents,
+  drainDetailedContacts,
+  drainBrokenJoints,
+  drainCharacterDetails,
+  DETAILED_FLAG_STARTED,
+  DETAILED_FLAG_STOPPED,
+  DETAILED_FLAG_SENSOR,
+  DETAILED_FLAG_REMOVED,
+  DETAILED_FLAG_FORCE,
+  DETAILED_FLAG_TICK_DELIMITER,
+  COMBINE_RULE_IDS,
+  MOTOR_MODEL_IDS,
+  EMPTY_PHYSICS_FRAME,
+  DETAILED_CONTACT_RECORD_BYTES,
+  BROKEN_JOINT_RECORD_BYTES,
+  CHARACTER_DETAIL_RECORD_BYTES,
+  PHYSICS_SHAPE_KIND,
+} from './subpaths/physics';
 export type {
   CollisionEvent,
   ContactForceEvent,
@@ -408,45 +470,10 @@ export type {
   JointHandle,
   CharacterControllerConfig,
   PhysicsPort,
-} from './physics-api';
-export {
-  drainCollisionEvents,
-  drainContactForceEvents,
-  drainDetailedContacts,
-  drainBrokenJoints,
-  drainCharacterDetails,
-  DETAILED_FLAG_STARTED,
-  DETAILED_FLAG_STOPPED,
-  DETAILED_FLAG_SENSOR,
-  DETAILED_FLAG_REMOVED,
-  DETAILED_FLAG_FORCE,
-  DETAILED_FLAG_TICK_DELIMITER,
-  COMBINE_RULE_IDS,
-  MOTOR_MODEL_IDS,
-} from './physics-api';
-export {
-  EMPTY_PHYSICS_FRAME,
-  DETAILED_CONTACT_RECORD_BYTES,
-  BROKEN_JOINT_RECORD_BYTES,
-  CHARACTER_DETAIL_RECORD_BYTES,
-  PHYSICS_SHAPE_KIND,
-} from './physics-wire';
-export type { PhysicsFrame, PhysicsQueryOptions, PhysicsQueryRequest, PhysicsQueryResponse } from './physics-wire';
-
-// 2D lighting (Phase 17)
-export { LightingAPI, DEFAULT_LIGHTING_QUALITY } from './lighting-api';
-export type { LightingBackend, LightingQuality } from './lighting-api';
-export type { LightOptions, LightType, LightBlendMode } from './entity-handle';
-
-// Color space & texture format helpers (C3.1)
-export {
-  srgbToLinear,
-  linearToSrgb,
-  srgbRgbToLinear,
-  linearRgbToSrgb,
-  premultiplyRgba8Srgb,
-  premultiplyRgba8Linear,
-  SCENE_CLEAR_SRGB,
-  SCENE_CLEAR_LINEAR,
-} from './color';
-export { toSrgbFormat, toUnormFormat, isCompressedFormat } from './render/formats';
+  PhysicsFrame,
+  PhysicsQueryOptions,
+  PhysicsQueryRequest,
+  PhysicsQueryResponse,
+} from './subpaths/physics';
+export { LightingAPI, DEFAULT_LIGHTING_QUALITY } from './subpaths/lighting';
+export type { LightingBackend, LightingQuality } from './subpaths/lighting';

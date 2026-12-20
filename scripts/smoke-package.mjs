@@ -1,18 +1,17 @@
 #!/usr/bin/env node
 /**
- * External consumer package smoke test for `hyperion-engine` (P9).
+ * Cross-OS external consumer package smoke test for `hyperion-engine` (C11.4).
  *
  * Verifies:
- * 1. `npm --prefix ts pack` produces a clean tarball with `dist-lib/` only
- *    (no `src/`, no `*.test.*`, no `*.fixture.*`, no `demo/`, no `wasm-glue-*`,
- *    no leaked `public/` assets, and non-duplicated `core.wasm` & `physics.wasm`).
- * 2. Strict `tsc --noEmit` in a separate consumer project without manual
- *    `"types": ["@webgpu/types"]` succeeds cleanly.
- * 3. Node 24 ESM imports `'hyperion-engine'` and `'hyperion-engine/asset-pipeline'`,
- *    boots both `core` and `physics` WASM builds, verifies `featuresOf`, and
- *    rejects non-exported internal paths (`ERR_PACKAGE_PATH_NOT_EXPORTED`).
- * 4. Consumer `vite build` (configured with `hyperionVite()`) bundles successfully
- *    and emits both `.wasm` binaries and ES-module workers into `dist/assets/`.
+ * 1. `npm pack` produces a clean public tarball with `dist-lib/` (browser + node + sourcemaps +
+ *    types + declarationMaps + single copy of 5 `.wasm` + `basis_transcoder.wasm`), `LICENSE`,
+ *    and zero leaked `src/`, `*.test.*`, `demo/`, `wasm-glue-*`, or Node built-ins in browser bundles.
+ * 2. Strict `tsc --noEmit` in an isolated consumer project without manual `"types": ["@webgpu/types"]`
+ *    across all 9 JS entrypoints (`.`, 7 subpaths, `./asset-pipeline`).
+ * 3. Node ESM & SSR check across all 9 JS entrypoints + all 5 WASM builds + `BasisTranscoder`
+ *    in Node ESM + `WebGpuUnavailableError` + `{ headless: true }` + `GameLoop` without RAF/document.
+ * 4. Real consumer builds with Vite, esbuild (`platform: 'browser'`), Rollup, plus Vanilla ESM
+ *    module syntax & relative-import validation.
  */
 import { execFileSync } from 'node:child_process';
 import {
@@ -27,7 +26,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -35,18 +34,28 @@ const REPO_ROOT = resolve(__dirname, '..');
 const TS_ROOT = resolve(REPO_ROOT, 'ts');
 const DIST_LIB = resolve(TS_ROOT, 'dist-lib');
 const keepTmp = process.argv.includes('--keep-tmp');
+const isWin = process.platform === 'win32';
+const npmCmd = isWin ? 'npm.cmd' : 'npm';
+
+const SUBPATHS = ['physics', 'physics-lite', 'basis', 'lighting', 'audio', 'replay', 'debug'];
 
 for (const reqPath of [
   resolve(DIST_LIB, 'index.js'),
+  resolve(DIST_LIB, 'node/index.js'),
   resolve(DIST_LIB, 'asset-pipeline.js'),
   resolve(DIST_LIB, 'engine-worker.js'),
   resolve(DIST_LIB, 'render-worker.js'),
+  resolve(DIST_LIB, 'basis-worker.js'),
+  ...SUBPATHS.map((s) => resolve(DIST_LIB, `${s}.js`)),
+  ...SUBPATHS.map((s) => resolve(DIST_LIB, `node/${s}.js`)),
   resolve(DIST_LIB, 'wasm/core.wasm'),
   resolve(DIST_LIB, 'wasm/core-dev.wasm'),
   resolve(DIST_LIB, 'wasm/physics.wasm'),
   resolve(DIST_LIB, 'wasm/physics-lite.wasm'),
   resolve(DIST_LIB, 'wasm/audio.wasm'),
+  resolve(DIST_LIB, 'vendor/basis_transcoder.wasm'),
   resolve(DIST_LIB, 'types/index.d.ts'),
+  resolve(DIST_LIB, 'types/index.d.ts.map'),
   resolve(DIST_LIB, 'types/asset-pipeline/index.d.ts'),
   resolve(DIST_LIB, 'LICENSE'),
 ]) {
@@ -62,40 +71,73 @@ const physicsLiteWasmBytes = statSync(resolve(TS_ROOT, 'wasm-physics/lite/hyperi
 const physicsWasmBytes = statSync(resolve(TS_ROOT, 'wasm-physics/hyperion_core.wasm')).size;
 const audioWasmBytes = statSync(resolve(TS_ROOT, 'wasm-audio/hyperion_audio.wasm')).size;
 
+function runNpm(args, opts = {}) {
+  return execFileSync(npmCmd, args, {
+    shell: isWin,
+    ...opts,
+  });
+}
+
+function runBin(relModuleJs, args, opts = {}) {
+  const full = join(TS_ROOT, 'node_modules', relModuleJs);
+  if (!existsSync(full)) {
+    throw new Error(`Missing local CLI script: ${full}`);
+  }
+  return execFileSync(process.execPath, [full, ...args], opts);
+}
+
 const tmpRoot = mkdtempSync(join(tmpdir(), 'hyperion-pack-smoke-'));
 let succeeded = false;
 
 try {
-  // 1. Pack tarball via npm pack (pin cache inside tmpRoot for sandbox/offline isolation)
+  // 1. Pack tarball via npm pack (isolated cache inside tmpRoot)
   const npmCache = join(tmpRoot, '.npm-cache');
-  const packStdout = execFileSync(
-    'npm',
+  const packStdout = runNpm(
     ['pack', '--silent', '--pack-destination', tmpRoot],
     {
       encoding: 'utf8',
       cwd: TS_ROOT,
-      env: { ...process.env, npm_config_cache: npmCache, HOME: tmpRoot },
+      env: { ...process.env, npm_config_cache: npmCache, HOME: tmpRoot, USERPROFILE: tmpRoot },
     },
   ).trim();
-  const tgzName = packStdout.split('\n').map((l) => l.trim()).filter(Boolean).at(-1);
+  const tgzName = packStdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).at(-1);
   if (!tgzName || !tgzName.endsWith('.tgz')) {
     throw new Error(`Unexpected npm pack output: ${packStdout}`);
   }
   const tgzPath = resolve(tmpRoot, tgzName);
   const tarballBytes = statSync(tgzPath).size;
 
-  // 2. Inspect tarball contents
-  const entries = execFileSync('tar', ['-tzf', tgzPath], { encoding: 'utf8' })
-    .split('\n')
+  // 2. Inspect tarball contents (use relative archive name + cwd for Windows bsdtar safety)
+  const entries = execFileSync('tar', ['-tzf', basename(tgzPath)], {
+    cwd: tmpRoot,
+    encoding: 'utf8',
+  })
+    .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean);
 
   for (const required of [
     'package/package.json',
+    'package/README.md',
+    'package/CHANGELOG.md',
+    'package/LICENSE',
     'package/dist-lib/index.js',
+    'package/dist-lib/index.js.map',
+    'package/dist-lib/node/index.js',
+    'package/dist-lib/node/index.js.map',
     'package/dist-lib/asset-pipeline.js',
+    'package/dist-lib/asset-pipeline.js.map',
     'package/dist-lib/engine-worker.js',
     'package/dist-lib/render-worker.js',
+    'package/dist-lib/basis-worker.js',
+    ...SUBPATHS.flatMap((s) => [
+      `package/dist-lib/${s}.js`,
+      `package/dist-lib/${s}.js.map`,
+      `package/dist-lib/node/${s}.js`,
+      `package/dist-lib/node/${s}.js.map`,
+      `package/dist-lib/types/subpaths/${s}.d.ts`,
+      `package/dist-lib/types/subpaths/${s}.d.ts.map`,
+    ]),
     'package/dist-lib/wasm-asset-core.js',
     'package/dist-lib/wasm-asset-core-dev.js',
     'package/dist-lib/wasm-asset-physics.js',
@@ -108,7 +150,9 @@ try {
     'package/dist-lib/wasm/audio.wasm',
     'package/dist-lib/vendor/basis_transcoder.wasm',
     'package/dist-lib/types/index.d.ts',
+    'package/dist-lib/types/index.d.ts.map',
     'package/dist-lib/types/asset-pipeline/index.d.ts',
+    'package/dist-lib/types/asset-pipeline/index.d.ts.map',
     'package/dist-lib/LICENSE',
   ]) {
     if (!entries.includes(required)) {
@@ -130,10 +174,11 @@ try {
     }
   }
 
-  const coreEntries = entries.filter((e) => e.endsWith('/core.wasm'));
-  const physicsEntries = entries.filter((e) => e.endsWith('/physics.wasm'));
-  if (coreEntries.length !== 1 || physicsEntries.length !== 1) {
-    throw new Error(`Expected single core.wasm and physics.wasm in tarball, got core=${coreEntries.length}, physics=${physicsEntries.length}`);
+  for (const wasmName of ['core.wasm', 'core-dev.wasm', 'physics.wasm', 'physics-lite.wasm', 'audio.wasm', 'basis_transcoder.wasm']) {
+    const matches = entries.filter((e) => e.endsWith(`/${wasmName}`));
+    if (matches.length !== 1) {
+      throw new Error(`Expected single ${wasmName} in tarball, got ${matches.length}: ${matches.join(', ')}`);
+    }
   }
 
   // 3. Extract into isolated external consumer project
@@ -143,7 +188,28 @@ try {
   mkdirSync(pkgInstallDir, { recursive: true });
   mkdirSync(join(consumerDir, 'src'), { recursive: true });
 
-  execFileSync('tar', ['-xzf', tgzPath, '--strip-components=1', '-C', pkgInstallDir]);
+  execFileSync('tar', ['-xzf', basename(tgzPath), '--strip-components=1', '-C', pkgInstallDir], {
+    cwd: tmpRoot,
+  });
+
+  // Verify published package.json contract
+  const packedPkg = JSON.parse(readFileSync(join(pkgInstallDir, 'package.json'), 'utf8'));
+  if (packedPkg.private !== undefined) {
+    throw new Error('Packed package.json must not have "private"');
+  }
+  if (packedPkg.sideEffects !== false) {
+    throw new Error('Packed package.json must have "sideEffects": false');
+  }
+  if (packedPkg.engines?.node !== '>=20') {
+    throw new Error(`Expected engines.node === ">=20", got ${packedPkg.engines?.node}`);
+  }
+  if (Object.keys(packedPkg.dependencies ?? {}).join(',') !== '@webgpu/types') {
+    throw new Error(`Expected strictly @webgpu/types dependency, got ${JSON.stringify(packedPkg.dependencies)}`);
+  }
+  const exportKeys = Object.keys(packedPkg.exports ?? {});
+  if (exportKeys.length !== 14) {
+    throw new Error(`Expected 14 package exports, got ${exportKeys.length}: ${exportKeys.join(', ')}`);
+  }
 
   // Verify published .d.ts files contain no vite/client references or ambient __DEV__
   const verifyTypesDir = (dir) => {
@@ -164,11 +230,33 @@ try {
   };
   verifyTypesDir(join(pkgInstallDir, 'dist-lib/types'));
 
-  // Symlink toolchain/peer packages from ts/node_modules for 100% offline execution
+  // Verify browser dist-lib/*.js has zero node:* / require("fs") / bare imports
+  const STATIC_IMPORT_RE = /(?:^|\n)\s*(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]/g;
+  for (const entry of readdirSync(join(pkgInstallDir, 'dist-lib'))) {
+    if (!entry.endsWith('.js') || entry === 'asset-pipeline.js') continue;
+    const text = readFileSync(join(pkgInstallDir, 'dist-lib', entry), 'utf8');
+    if (
+      text.includes('node:fs')
+      || text.includes('node:path')
+      || text.includes('require("fs")')
+      || /from\s+['"](?:fs|path)['"]/.test(text)
+    ) {
+      throw new Error(`Browser bundle dist-lib/${entry} leaks Node built-in`);
+    }
+    for (const match of text.matchAll(STATIC_IMPORT_RE)) {
+      const spec = match[1];
+      if (!spec.startsWith('./') && !spec.startsWith('../')) {
+        throw new Error(`Browser bundle dist-lib/${entry} contains bare import '${spec}'`);
+      }
+    }
+  }
+
+  // Symlink toolchain/peer packages from ts/node_modules for offline execution (junction on Windows)
   const tsNodeModules = resolve(TS_ROOT, 'node_modules');
+  const linkType = isWin ? 'junction' : 'dir';
   for (const entry of readdirSync(tsNodeModules)) {
     if (entry === '.vite' || entry === 'hyperion-engine') continue;
-    symlinkSync(join(tsNodeModules, entry), join(consumerNodeModules, entry), 'dir');
+    symlinkSync(join(tsNodeModules, entry), join(consumerNodeModules, entry), linkType);
   }
 
   writeFileSync(
@@ -234,11 +322,13 @@ export default defineConfig({
     join(consumerDir, 'src/main.ts'),
     `import {
   Hyperion,
+  WebGpuUnavailableError,
   RenderPrimitiveType,
   FIXED_TIMESTEP,
   loadEngineGlue,
   loadAudioWasmBytes,
   featuresOf,
+  probeWebGpuInWorker,
   type HyperionConfig,
   type RenderPass,
   type FrameState,
@@ -246,6 +336,13 @@ export default defineConfig({
   type LightOptions,
   type PhysicsFrame,
 } from 'hyperion-engine';
+import { PhysicsAPI } from 'hyperion-engine/physics';
+import { loadPhysicsLiteWasm } from 'hyperion-engine/physics-lite';
+import { BasisTranscoder } from 'hyperion-engine/basis';
+import { LightingAPI, type LightGroupsInput } from 'hyperion-engine/lighting';
+import { AudioManager } from 'hyperion-engine/audio';
+import { ReplayPlayer } from 'hyperion-engine/replay';
+import { ecsInspectorPlugin, debugCameraPlugin } from 'hyperion-engine/debug';
 
 const customPass: RenderPass = {
   name: 'smoke-noop',
@@ -261,10 +358,9 @@ const customPass: RenderPass = {
 
 const _lightSample: LightOptions = { type: 'point', color: [1, 1, 1], range: 5 };
 const _prim = RenderPrimitiveType.Quad;
-void _lightSample;
-void _prim;
-void FIXED_TIMESTEP;
-void customPass;
+const _lg: LightGroupsInput | undefined = undefined;
+void [_lightSample, _prim, _lg, FIXED_TIMESTEP, customPass, WebGpuUnavailableError, probeWebGpuInWorker];
+void [PhysicsAPI, loadPhysicsLiteWasm, BasisTranscoder, LightingAPI, AudioManager, ReplayPlayer, ecsInspectorPlugin, debugCameraPlugin];
 
 declare global {
   interface Window {
@@ -282,8 +378,7 @@ window.__smokeRun = async () => {
   const stats = engine.memoryStats;
   const mode = engine.mode;
   const latestPhysics: PhysicsFrame[] | undefined = undefined;
-  void latestPhysics;
-  void e;
+  void [latestPhysics, e];
   engine.destroy();
 
   const physWasm = await loadEngineGlue('physics');
@@ -304,16 +399,42 @@ window.__smokeRun = async () => {
   writeFileSync(
     join(consumerDir, 'src/node-check.mjs'),
     `import assert from 'node:assert/strict';
-import { Hyperion, FIXED_TIMESTEP, RenderPrimitiveType, loadEngineGlue, loadAudioWasmBytes, featuresOf } from 'hyperion-engine';
+import {
+  Hyperion,
+  WebGpuUnavailableError,
+  FIXED_TIMESTEP,
+  RenderPrimitiveType,
+  loadEngineGlue,
+  loadAudioWasmBytes,
+  featuresOf,
+} from 'hyperion-engine';
+import * as physMod from 'hyperion-engine/physics';
+import * as physLiteMod from 'hyperion-engine/physics-lite';
+import { BasisTranscoder } from 'hyperion-engine/basis';
+import * as lightMod from 'hyperion-engine/lighting';
+import * as audioMod from 'hyperion-engine/audio';
+import * as replayMod from 'hyperion-engine/replay';
+import * as debugMod from 'hyperion-engine/debug';
 import { hyperionVite, generateAssetCode } from 'hyperion-engine/asset-pipeline';
 
 assert.equal(typeof Hyperion.create, 'function');
+assert.equal(typeof physMod, 'object');
+assert.equal(typeof physLiteMod, 'object');
+assert.equal(typeof lightMod.LightingAPI, 'function');
+assert.equal(typeof audioMod.AudioManager, 'function');
+assert.equal(typeof replayMod.ReplayPlayer, 'function');
+assert.equal(typeof debugMod.ecsInspectorPlugin, 'function');
+assert.equal(typeof debugMod.debugCameraPlugin, 'function');
 assert.equal(FIXED_TIMESTEP, 1 / 60);
 assert.equal(RenderPrimitiveType.Quad, 0);
 
+// BasisTranscoder loads cleanly in Node ESM via dist-lib/node/basis.js
+const basis = await BasisTranscoder.getInstance();
+assert.equal(typeof basis.transcode, 'function');
+
+// All 5 WASM binaries boot cleanly in Node
 const core = await loadEngineGlue('core');
-const coreFeatures = featuresOf(core.glue);
-assert.equal(coreFeatures.physics2d, false);
+assert.equal(featuresOf(core.glue).physics2d, false);
 core.glue.engine_init();
 core.glue.engine_update(1 / 60);
 assert.equal(core.glue.engine_tick_count(), 1n);
@@ -345,9 +466,9 @@ assert.equal(physicsLite.glue.engine_tick_count(), 1n);
 
 const audioBytes = await loadAudioWasmBytes();
 assert.ok(audioBytes instanceof ArrayBuffer && audioBytes.byteLength > 0);
-const audioMod = new WebAssembly.Module(audioBytes);
-assert.equal(WebAssembly.Module.imports(audioMod).length, 0);
-const audioInst = new WebAssembly.Instance(audioMod, {});
+const audioModWasm = new WebAssembly.Module(audioBytes);
+assert.equal(WebAssembly.Module.imports(audioModWasm).length, 0);
+const audioInst = new WebAssembly.Instance(audioModWasm, {});
 const audioH = audioInst.exports.audio_dsp_create(48000);
 assert.ok(audioH > 0);
 assert.equal(audioInst.exports.audio_dsp_process(audioH, 128), 128);
@@ -368,6 +489,18 @@ const stubCanvas = {
   addEventListener() {},
   removeEventListener() {},
 };
+
+// WebGPU-only contract: non-headless rejects with WebGpuUnavailableError when navigator.gpu is absent
+let gpuErr = null;
+try {
+  await Hyperion.create({ canvas: stubCanvas, preferredMode: 'C' });
+} catch (err) {
+  gpuErr = err;
+}
+assert.ok(gpuErr instanceof WebGpuUnavailableError, 'Expected WebGpuUnavailableError in Node without navigator.gpu');
+assert.equal(gpuErr.reason, 'unsupported');
+
+// Headless contract + internal GameLoop ticking in SSR/Node without requestAnimationFrame / document
 const engine = await Hyperion.create({
   canvas: stubCanvas,
   preferredMode: 'C',
@@ -375,8 +508,12 @@ const engine = await Hyperion.create({
 });
 assert.equal(engine.hasRenderer, false);
 assert.equal(engine.debug, null, 'Production dist-lib build must have engine.debug === null');
+engine.start();
+await new Promise((r) => setTimeout(r, 80));
+assert.ok(engine.stats.tickCount >= 1, 'Headless engine GameLoop must tick without requestAnimationFrame');
 engine.destroy();
 
+// Internal paths blocked by package.json exports
 let blocked = false;
 try {
   await import('hyperion-engine/src/hyperion');
@@ -388,11 +525,10 @@ console.log('NODE_ESM_CHECK_OK');
 `,
   );
 
-  // 4a. Strict TypeScript check in consumer
-  const tscBin = join(consumerNodeModules, '.bin/tsc');
-  execFileSync(tscBin, ['--noEmit'], { cwd: consumerDir, stdio: 'inherit' });
+  // 4a. Strict TypeScript check in consumer across all 9 JS entrypoints
+  runBin('typescript/bin/tsc', ['--noEmit'], { cwd: consumerDir, stdio: 'inherit' });
 
-  // 4b. Node 24 ESM + dual WASM + private export guard check
+  // 4b. Node ESM + SSR + 5 WASMs + Basis + WebGpuUnavailableError check
   const nodeOut = execFileSync(process.execPath, ['src/node-check.mjs'], {
     cwd: consumerDir,
     encoding: 'utf8',
@@ -402,21 +538,76 @@ console.log('NODE_ESM_CHECK_OK');
   }
 
   // 4c. Vite consumer build
-  const viteBin = join(consumerNodeModules, '.bin/vite');
-  execFileSync(viteBin, ['build'], { cwd: consumerDir, stdio: 'pipe' });
+  runBin('vite/bin/vite.js', ['build'], { cwd: consumerDir, stdio: 'pipe' });
 
   const assetsDir = join(consumerDir, 'dist/assets');
   const assetFiles = readdirSync(assetsDir);
   const distWasmSizes = new Set(
     assetFiles.filter((f) => f.endsWith('.wasm')).map((f) => statSync(join(assetsDir, f)).size),
   );
-  if (!distWasmSizes.has(coreWasmBytes) || !distWasmSizes.has(coreDevWasmBytes) || !distWasmSizes.has(physicsLiteWasmBytes) || !distWasmSizes.has(physicsWasmBytes) || !distWasmSizes.has(audioWasmBytes)) {
-    throw new Error(`Consumer dist/assets missing core (${coreWasmBytes}), core-dev (${coreDevWasmBytes}), physics-lite (${physicsLiteWasmBytes}), physics (${physicsWasmBytes}), or audio (${audioWasmBytes}) wasm: ${assetFiles.join(', ')}`);
+  if (
+    !distWasmSizes.has(coreWasmBytes)
+    || !distWasmSizes.has(coreDevWasmBytes)
+    || !distWasmSizes.has(physicsLiteWasmBytes)
+    || !distWasmSizes.has(physicsWasmBytes)
+    || !distWasmSizes.has(audioWasmBytes)
+  ) {
+    throw new Error(`Consumer dist/assets missing one or more WASM binaries: ${assetFiles.join(', ')}`);
   }
   const hasEngineWorker = assetFiles.some((f) => f.includes('engine-worker') && f.endsWith('.js'));
   const hasRenderWorker = assetFiles.some((f) => f.includes('render-worker') && f.endsWith('.js'));
   if (!hasEngineWorker || !hasRenderWorker) {
     throw new Error(`Consumer dist/assets missing worker chunks: ${assetFiles.join(', ')}`);
+  }
+
+  // 4d. esbuild browser consumer build
+  const esbuildEntry = join(consumerDir, 'src/browser-entry.mjs');
+  writeFileSync(
+    esbuildEntry,
+    `export * as core from 'hyperion-engine';
+export * as physics from 'hyperion-engine/physics';
+export * as physicsLite from 'hyperion-engine/physics-lite';
+export * as basis from 'hyperion-engine/basis';
+export * as lighting from 'hyperion-engine/lighting';
+export * as audio from 'hyperion-engine/audio';
+export * as replay from 'hyperion-engine/replay';
+export * as debug from 'hyperion-engine/debug';
+`,
+  );
+  const esbuildMod = await import(new URL(`file://${join(TS_ROOT, 'node_modules/esbuild/lib/main.js').replaceAll('\\', '/')}`).href);
+  await esbuildMod.build({
+    entryPoints: [esbuildEntry],
+    outdir: join(consumerDir, 'dist-esbuild'),
+    bundle: true,
+    splitting: true,
+    format: 'esm',
+    platform: 'browser',
+    target: 'es2022',
+    logLevel: 'silent',
+  });
+
+  // 4e. Rollup browser consumer build (using relative dist-lib/index.js to stay offline without extra plugin)
+  const rollupOut = join(consumerDir, 'dist-rollup');
+  writeFileSync(
+    join(consumerDir, 'src/rollup-entry.js'),
+    `export { Hyperion, FIXED_TIMESTEP, WebGpuUnavailableError } from './../node_modules/hyperion-engine/dist-lib/index.js';
+export { BasisTranscoder } from './../node_modules/hyperion-engine/dist-lib/basis.js';
+`,
+  );
+  runBin(
+    'rollup/dist/bin/rollup',
+    [
+      join(consumerDir, 'src/rollup-entry.js'),
+      '--format', 'es',
+      '--dir', rollupOut,
+      '--silent',
+    ],
+    { cwd: consumerDir, stdio: 'pipe' },
+  );
+
+  // 4f. Vanilla ESM parse check on every browser entry file
+  for (const rel of ['index.js', ...SUBPATHS.map((s) => `${s}.js`), 'engine-worker.js', 'render-worker.js', 'basis-worker.js']) {
+    execFileSync(process.execPath, ['--check', join(pkgInstallDir, 'dist-lib', rel)], { stdio: 'pipe' });
   }
 
   succeeded = true;
@@ -430,6 +621,7 @@ console.log('NODE_ESM_CHECK_OK');
     physicsWasmBytes,
     audioWasmBytes,
     consumerDistAssets: assetFiles.sort(),
+    verified: ['npm-pack', 'types-no-webgpu-ambient', 'node-esm-ssr-5wasm', 'vite', 'esbuild', 'rollup', 'vanilla-esm'],
     ...(keepTmp ? { tmpRoot, consumerDir } : {}),
   }, null, 2));
 } finally {

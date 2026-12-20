@@ -46,12 +46,11 @@ export function detectCapabilities(): Capabilities {
   const nav = typeof navigator !== "undefined" ? navigator : undefined;
   const webgpu = Boolean(nav && "gpu" in nav && nav.gpu);
 
-  // WebGPU in Workers: we can't definitively test this from Main Thread.
-  // Use a known-good heuristic: Chrome/Edge support it, Firefox does not yet.
-  const ua = nav?.userAgent ?? "";
-  const isChromium = /Chrome\//.test(ua) && !/Edg\//.test(ua);
-  const isEdge = /Edg\//.test(ua);
-  const webgpuInWorker = webgpu && offscreenCanvas && (isChromium || isEdge);
+  // WebGPU in Workers: no UA sniffing (enables Mode A on Safari, macOS Tauri WKWebView,
+  // Chromium, Edge, and future Firefox releases). `Hyperion.create()` performs an empirical
+  // probe via `probeWebGpuInWorker()`, and Mode A's two-phase startup verifies real device
+  // acquisition in the Render Worker before calling `transferControlToOffscreen()`.
+  const webgpuInWorker = webgpu && offscreenCanvas && webWorker;
 
   return {
     crossOriginIsolated,
@@ -186,12 +185,100 @@ export interface SubgroupSupport {
  *
  * At `requestDevice()` time, add `'subgroups'` to `requiredFeatures` if supported.
  */
+let cachedWebGpuInWorkerProbe: Promise<boolean> | null = null;
+
+/** Clear the cached result of {@link probeWebGpuInWorker} (intended for tests). */
+export function resetWebGpuInWorkerProbeCache(): void {
+  cachedWebGpuInWorkerProbe = null;
+}
+
+/**
+ * Empirically probe whether WebGPU and `OffscreenCanvas` are exposed inside a
+ * dedicated Web Worker, without relying on user-agent sniffing.
+ *
+ * If Blob workers are blocked by CSP or the runtime exposes a non-standard stub
+ * `Worker`, this resolves to `true` so Mode A's two-phase startup (`render-worker`
+ * `prepare` before `transferControlToOffscreen()`) makes the authoritative decision.
+ */
+export function probeWebGpuInWorker(timeoutMs = 1500): Promise<boolean> {
+  if (cachedWebGpuInWorkerProbe) return cachedWebGpuInWorkerProbe;
+  if (
+    typeof navigator === 'undefined'
+    || !('gpu' in navigator)
+    || !navigator.gpu
+    || typeof OffscreenCanvas === 'undefined'
+    || typeof Worker !== 'function'
+  ) {
+    return Promise.resolve(false);
+  }
+  if (typeof Blob !== 'function' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+    return Promise.resolve(true);
+  }
+
+  cachedWebGpuInWorkerProbe = new Promise<boolean>((resolve) => {
+    let settled = false;
+    let url: string | null = null;
+    let worker: Worker | null = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const cleanup = () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (worker && typeof worker.terminate === 'function') {
+        try { worker.terminate(); } catch { /* ignore */ }
+      }
+      if (url && typeof URL.revokeObjectURL === 'function') {
+        try { URL.revokeObjectURL(url); } catch { /* ignore */ }
+      }
+      worker = null;
+      url = null;
+    };
+
+    const done = (result: boolean) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(result);
+    };
+
+    try {
+      const code = `self.postMessage({ webgpu: typeof navigator !== 'undefined' && Boolean(navigator.gpu), offscreen: typeof OffscreenCanvas !== 'undefined' });`;
+      const blob = new Blob([code], { type: 'text/javascript' });
+      url = URL.createObjectURL(blob);
+      worker = new Worker(url);
+      if (!worker || typeof worker.addEventListener !== 'function') {
+        // Minimal mock Worker (e.g. unit tests) — defer to Mode A two-phase startup.
+        done(true);
+        return;
+      }
+      const onMessage = (ev: Event) => {
+        const data = (ev as MessageEvent<{ webgpu?: boolean; offscreen?: boolean }>).data;
+        done(Boolean(data?.webgpu && data?.offscreen));
+      };
+      const onError = () => {
+        // Blob worker may be blocked by strict CSP (Tauri/Electron); defer to P16 same-origin prepare.
+        done(true);
+      };
+      worker.addEventListener('message', onMessage);
+      worker.addEventListener('error', onError);
+      timer = setTimeout(() => done(true), Math.max(10, timeoutMs));
+    } catch {
+      done(true);
+    }
+  });
+
+  return cachedWebGpuInWorkerProbe;
+}
+
 export function detectSubgroupSupport(
   adapterFeatures: ReadonlySet<string>,
 ): SubgroupSupport {
   const supported = adapterFeatures.has('subgroups');
+  const nav = typeof navigator !== 'undefined' ? navigator : undefined;
   const hasSubgroupId = supported &&
-    !!(navigator as any).gpu?.wgslLanguageFeatures?.has('subgroup_id');
+    Boolean((nav as { gpu?: { wgslLanguageFeatures?: ReadonlySet<string> } } | undefined)?.gpu?.wgslLanguageFeatures?.has('subgroup_id'));
   return { supported, hasSubgroupId };
 }
 
@@ -358,22 +445,30 @@ export function retryDeviceFeatures(requested: readonly GPUFeatureName[]): GPUFe
  */
 export function indirectFirstInstanceWarning(deviceFeatures: ReadonlySet<string>): string | null {
   if (deviceFeatures.has('indirect-first-instance')) return null;
-  return "[Hyperion] The GPU device lacks 'indirect-first-instance': indirect draws with a non-zero "
-    + 'firstInstance are no-ops, so only opaque quads on texture tier 0 (untextured ones included) render among '
-    + 'the opaque entities, and only they cast shadows or get an outline. Lights and transparent entities still draw.';
+  return "[Hyperion] The GPU device lacks 'indirect-first-instance': activating per-bucket storage-offset "
+    + 'fallback (firstInstance = 0 for all opaque draws and outline seeds). All opaque, transparent, outline, '
+    + 'and light draws remain active with full rendering parity.';
 }
 
 /**
- * Whether `cull.wgsl`'s subgroup path is correct on this adapter: only when
- * every subgroup is exactly 32 lanes.
+ * Whether `cull.wgsl`'s multi-width subgroup path is safe on this adapter.
  *
- * The shader derives the subgroup index as `lid / SUBGROUP_SIZE` with a fixed
- * SUBGROUP_SIZE of 32. With any other width, the per-bucket counts stay right
- * but the visible indices are scattered to the wrong slots: some entities are
- * drawn twice, others go missing, and nothing reports an error. An adapter
- * that does not state its range is refused. The atomic path is correct
- * everywhere, and at 50% visibility it was measured faster anyway.
+ * `cull.wgsl` allocates `MAX_SUBGROUPS = 64` (256 / 4) and uses either
+ * `@builtin(subgroup_id)` / `@builtin(num_subgroups)` or dynamic
+ * `wg_sg_counter` + `subgroupBroadcastFirst` so any valid WebGPU subgroup
+ * width in `[4, 128]` (AMD 32-64, GCN 64, Intel 8/16/32, Qualcomm, Mali,
+ * Apple/NVIDIA 32) compacts accurately without assuming 32 contiguous lanes.
  */
 export function subgroupCullSupported(info: GPUAdapterInfo | undefined): boolean {
-  return info?.subgroupMinSize === 32 && info?.subgroupMaxSize === 32;
+  const min = info?.subgroupMinSize;
+  const max = info?.subgroupMaxSize;
+  return (
+    typeof min === 'number'
+    && typeof max === 'number'
+    && Number.isFinite(min)
+    && Number.isFinite(max)
+    && min >= 4
+    && max >= min
+    && max <= 128
+  );
 }

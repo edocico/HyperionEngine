@@ -1,7 +1,7 @@
 import { MAX_STANDALONE_SLOTS, TextureManager } from './texture-manager';
 import { RenderGraph } from './render/render-graph';
 import { ResourcePool } from './render/resource-pool';
-import { CullPass, TOTAL_DRAW_BUCKETS, prepareShaderSource } from './render/passes/cull-pass';
+import { CullPass, TOTAL_DRAW_BUCKETS, alignBucketRegionStride, prepareShaderSource } from './render/passes/cull-pass';
 import { ForwardPass } from './render/passes/forward-pass';
 import { PRIMITIVE_LIBRARIES } from './render/primitive-shaders';
 import { createShaderRegistry } from './render/shader-registry';
@@ -429,6 +429,8 @@ export interface AcquiredWebGpuDevice {
   readonly useSubgroups: boolean;
   readonly hasSubgroupId: boolean;
   readonly timestampSupported: boolean;
+  readonly indirectFirstInstanceSupported?: boolean;
+  readonly storageOffsetAlignmentBytes?: number;
 }
 
 /**
@@ -492,15 +494,17 @@ export async function acquireWebGpuDevice(
   // `createQuerySet({ type: 'timestamp' })` fails inside createRenderer — the
   // whole renderer goes down, not just profiling.
   const timestampSupported = GpuProfiler.isSupported(device.features);
+  const indirectFirstInstanceSupported = device.features.has('indirect-first-instance');
+  const storageOffsetAlignmentBytes = Math.max(256, device.limits?.minStorageBufferOffsetAlignment ?? 256);
 
   const firstInstanceWarning = indirectFirstInstanceWarning(device.features);
   if (firstInstanceWarning) console.warn(firstInstanceWarning);
 
-  // `useSubgroups` drives only the cull shader, whose subgroup path is correct
-  // only at exactly 32 lanes. The device keeps the feature either way.
+  // `useSubgroups` drives only the cull shader, whose multi-width subgroup path
+  // supports valid WebGPU subgroup sizes in [4, 128]. The device keeps the feature either way.
   if (useSubgroups && !subgroupCullSupported(adapter.info)) {
     useSubgroups = false;
-    console.info('[Hyperion] Cull: atomic path (the subgroup path needs subgroups of exactly 32 lanes)');
+    console.info('[Hyperion] Cull: atomic path (adapter reported missing or unsupported subgroup size range)');
   }
 
   return {
@@ -510,6 +514,8 @@ export async function acquireWebGpuDevice(
     useSubgroups,
     hasSubgroupId: subgroupSupport.hasSubgroupId,
     timestampSupported,
+    indirectFirstInstanceSupported,
+    storageOffsetAlignmentBytes,
   };
 }
 
@@ -539,8 +545,16 @@ export async function createRenderer(
 ): Promise<Renderer> {
   const gpuCap = normalizeMaxEntities(maxEntities);
   // --- 1. Initialize WebGPU ---
-  const { device, compressedFormat, useSubgroups, hasSubgroupId, timestampSupported } =
-    preAcquired ?? (await acquireWebGpuDevice(powerPreference));
+  const acquired = preAcquired ?? (await acquireWebGpuDevice(powerPreference));
+  const { device, compressedFormat, useSubgroups, hasSubgroupId, timestampSupported } = acquired;
+  const indirectFirstInstance = acquired.indirectFirstInstanceSupported ?? device.features.has('indirect-first-instance');
+  const storageOffsetAlignmentBytes = Math.max(
+    256,
+    acquired.storageOffsetAlignmentBytes ?? device.limits?.minStorageBufferOffsetAlignment ?? 256,
+  );
+  const bucketRegionStride = indirectFirstInstance
+    ? gpuCap
+    : alignBucketRegionStride(gpuCap, storageOffsetAlignmentBytes);
 
   let destroyed = false;
   let deviceLost = false;
@@ -587,7 +601,7 @@ export async function createRenderer(
   resources.setBuffer('entity-bounds', boundsBuffer);
 
   const visibleIndicesBuffer = device.createBuffer({
-    size: TOTAL_DRAW_BUCKETS * gpuCap * 4,  // 24 regions x gpuCap x u32
+    size: TOTAL_DRAW_BUCKETS * bucketRegionStride * 4,  // 24 regions x bucketRegionStride x u32
     usage: GPUBufferUsage.STORAGE,
   });
   resources.setBuffer('visible-indices', visibleIndicesBuffer);
@@ -706,7 +720,7 @@ export async function createRenderer(
   const shaders = createShaderRegistry({
     cullSubgroupConfig: {
       useSubgroups,
-      subgroupSize: 32, // the only width the subgroup path supports: see subgroupCullSupported
+      subgroupSize: acquired.adapter?.info?.subgroupMinSize ?? 32,
       useSubgroupId: useSubgroups && hasSubgroupId,
     },
   });
@@ -799,12 +813,30 @@ export async function createRenderer(
   let graphRequests: GraphRequests<OutlineOptions, BloomConfig> | undefined;
 
   const makeScatterPass = () => new ScatterPass(shaders.scatter);
-  const makeCullPass = () => new CullPass(gpuCap, { shaderSource: shaders.cull, subgroupConfig: shaders.cullSubgroupConfig });
+  const makeCullPass = () => new CullPass(gpuCap, {
+    shaderSource: shaders.cull,
+    subgroupConfig: shaders.cullSubgroupConfig,
+    indirectFirstInstance,
+    storageOffsetAlignmentBytes,
+    bucketRegionStride,
+  });
   const makeTransparentSortPass = (probeArg: TransparentSortProbe | null) =>
     new TransparentSortPass(probeArg, gpuCap, { gatherSource: shaders.transparentGather, sortSource: shaders.transparentSort });
-  const makeForwardPass = (lit = false) => new ForwardPass({ lit, shaders, sampleCount: activeMsaa });
+  const makeForwardPass = (lit = false) => new ForwardPass({
+    lit,
+    shaders,
+    sampleCount: activeMsaa,
+    indirectFirstInstance,
+    bucketRegionStride,
+  });
   const makeOutlinePass = () =>
-    new OutlinePass({ seedSource: shaders.outlineSeed, jfaSource: shaders.outlineJfa, compositeSource: shaders.outlineComposite });
+    new OutlinePass({
+      seedSource: shaders.outlineSeed,
+      jfaSource: shaders.outlineJfa,
+      compositeSource: shaders.outlineComposite,
+      indirectFirstInstance,
+      bucketRegionStride,
+    });
   const makeBloomPass = (cfg?: BloomConfig) => new BloomPass(cfg, shaders.bloom);
   const makeFxaaPass = () => new FXAATonemapPass(shaders.fxaaTonemap);
   const makeLightGroupsPass = () =>

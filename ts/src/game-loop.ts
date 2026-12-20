@@ -75,6 +75,7 @@ export class GameLoop {
   private frameRequested = false;
   private inFrame = false;
   private rafId = 0;
+  private rafIsTimer = false;
   private lastTime = -1;
   private _fps = 0;
   private frameCount = 0;
@@ -125,7 +126,7 @@ export class GameLoop {
     if (this._renderMode === mode) return;
     this._renderMode = mode;
     if (mode === 'continuous' && this._running && !this._paused && this.rafId === 0 && !this.inFrame) {
-      this.rafId = requestAnimationFrame((t) => this.frame(t));
+      this.scheduleNextFrame();
     }
   }
 
@@ -134,7 +135,7 @@ export class GameLoop {
     if (!this._running || this._paused) return;
     this.frameRequested = true;
     if (!this.inFrame && this.rafId === 0) {
-      this.rafId = requestAnimationFrame((t) => this.frame(t));
+      this.scheduleNextFrame();
     }
   }
 
@@ -187,7 +188,7 @@ export class GameLoop {
     this.dtMax = 0;
     this.tickFailures = 0;
     this.attachVisibilityListener();
-    this.rafId = requestAnimationFrame((t) => this.frame(t));
+    this.scheduleNextFrame();
   }
 
   stop(): void {
@@ -210,7 +211,7 @@ export class GameLoop {
     this._paused = false;
     this.lastTime = -1;
     if (this._running && this.rafId === 0) {
-      this.rafId = requestAnimationFrame((t) => this.frame(t));
+      this.scheduleNextFrame();
     }
   }
 
@@ -245,12 +246,28 @@ export class GameLoop {
     }
   }
 
+  private scheduleNextFrame(): void {
+    if (typeof requestAnimationFrame === 'function') {
+      this.rafIsTimer = false;
+      this.rafId = requestAnimationFrame((t) => this.frame(t));
+      return;
+    }
+    this.rafIsTimer = true;
+    this.rafId = setTimeout(() => {
+      const ts = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      this.frame(ts);
+    }, 16) as unknown as number;
+  }
+
   private cancelScheduledFrame(): void {
     if (this.rafId !== 0) {
-      if (typeof cancelAnimationFrame === 'function') {
+      if (this.rafIsTimer) {
+        clearTimeout(this.rafId as unknown as ReturnType<typeof setTimeout>);
+      } else if (typeof cancelAnimationFrame === 'function') {
         cancelAnimationFrame(this.rafId);
       }
       this.rafId = 0;
+      this.rafIsTimer = false;
     }
   }
 
@@ -351,7 +368,7 @@ export class GameLoop {
 
     const shouldContinue = this._renderMode === 'continuous' || this.frameRequested;
     if (this._running && !this._paused && shouldContinue && this.rafId === 0) {
-      this.rafId = requestAnimationFrame((t) => this.frame(t));
+      this.scheduleNextFrame();
     }
   }
 

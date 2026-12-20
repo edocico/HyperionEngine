@@ -568,6 +568,8 @@ export function wrapWasmExports(rawExports: Record<string, unknown>): Record<str
   return wrapped;
 }
 
+import { isFileUrl, readUrlBytes } from './platform-io';
+
 const compiledModuleCache = new Map<string, Promise<WebAssembly.Module>>();
 
 /** Clear cached compiled `WebAssembly.Module` entries (intended for tests). */
@@ -576,18 +578,8 @@ export function clearWasmModuleCache(): void {
 }
 
 async function compileWasmModuleUncached(url: URL): Promise<WebAssembly.Module> {
-  if (url.protocol === 'file:') {
-    const fsModule = 'node:fs/promises';
-    const { readFile } = (await import(/* @vite-ignore */ fsModule)) as {
-      readFile: (path: URL) => Promise<Uint8Array>;
-    };
-    const raw = await readFile(url);
-    const buffer: ArrayBuffer =
-      raw.buffer instanceof ArrayBuffer &&
-      raw.byteOffset === 0 &&
-      raw.byteLength === raw.buffer.byteLength
-        ? raw.buffer
-        : raw.slice().buffer;
+  if (isFileUrl(url)) {
+    const buffer = await readUrlBytes(url);
     return await WebAssembly.compile(buffer);
   }
 

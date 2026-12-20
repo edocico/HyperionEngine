@@ -4,6 +4,7 @@ import type { DemoSection, TestReporter } from './types';
 import type { EntityHandle } from '../entity-handle';
 import { pixelCheck, near, fmt, frames, canvasExtent } from './probe-checks';
 import { runC4Checks } from './c4-checks';
+import { runC11Checks, teardownC11Checks } from './c11-checks';
 
 const entities: EntityHandle[] = [];
 
@@ -286,6 +287,9 @@ const section: DemoSection = {
     // ── 8..15: Milestone C4 live GPU checks ─────────────────────────────────
     await runC4Checks(engine, reporter, canvas);
 
+    // ── 16..18: Milestone C11 live GPU checks ───────────────────────────────
+    await runC11Checks(engine, reporter);
+
     // Interactive preview: both Bloom and first-quad Outline left active cleanly for visual inspection.
     try {
       engine.selection?.select(entities[0].id);
@@ -297,6 +301,7 @@ const section: DemoSection = {
   },
 
   teardown(engine: Hyperion) {
+    teardownC11Checks();
     try { engine.enablePostProcessing({ fxaa: true, tonemapping: 'none' }); } catch { /* may not have renderer */ }
     try { engine.disableBloom(); } catch { /* may not have renderer */ }
     try { engine.disableOutlines(); } catch { /* may not have renderer */ }

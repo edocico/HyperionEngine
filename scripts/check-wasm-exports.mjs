@@ -1,20 +1,29 @@
 // Verifies compile-time WASM export boundaries for `ts/wasm` (core) and `ts/wasm-physics` (release physics-2d).
-// Uses Node 24 native TypeScript type-stripping on the single canonical export list in `ts/src/physics-exports.ts`.
+// Reads the SSOT directly from `protocol/protocol.json` so it runs cleanly on Node 20, 22, and 24.
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { gzipSync } from 'node:zlib';
-import {
-  CORE_WASM_EXPORTS,
-  PHYSICS_EXPORTS,
-  DEV_TOOLS_EXPORT,
-  PHYSICS_DEBUG_EXPORT,
-} from '../ts/src/physics-exports.ts';
 
 export const PHYSICS_WASM_MAX_GZIP_BYTES = 409_600; // 400 KiB
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '..');
+
+const protocolSchema = JSON.parse(readFileSync(resolve(REPO_ROOT, 'protocol/protocol.json'), 'utf8'));
+const CORE_WASM_EXPORTS = protocolSchema.wasmExports
+  .filter((e) =>
+    e.group === 'core'
+    || e.group === 'coreOptional'
+    || e.group === 'cmdScratch'
+    || e.group === 'staging'
+    || e.group === 'compaction')
+  .map((e) => ({ name: e.name, arity: e.arity }));
+const PHYSICS_EXPORTS = protocolSchema.wasmExports
+  .filter((e) => e.group === 'physicsWiring')
+  .map((e) => ({ name: e.name, arity: e.arity }));
+const DEV_TOOLS_EXPORT = 'engine_debug_entity_count';
+const PHYSICS_DEBUG_EXPORT = 'engine_physics_debug_ptr';
 
 /**
  * Validate export/import lists of both builds against P4/P5b contracts:

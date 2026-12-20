@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Hyperion Game Arcade Example</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #101218; color: #eef2ff; font-family: system-ui, sans-serif; overflow: hidden; }
+      #canvas { display: block; width: 100vw; height: 100vh; }
+      #hud { position: fixed; top: 12px; left: 12px; padding: 8px 12px; background: rgba(16, 18, 24, 0.78); border: 1px solid rgba(255,255,255,0.14); border-radius: 8px; font-size: 13px; }
+      #banner { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; background: #101218; padding: 24px; text-align: center; }
+    </style>
+  </head>
+  <body>
+    <canvas id="canvas"></canvas>
+    <div id="hud">WASD / Arrows to move · Score: <span id="score">0</span></div>
+    <div id="banner"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

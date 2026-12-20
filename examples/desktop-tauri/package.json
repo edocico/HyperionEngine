@@ -1,0 +1,20 @@
+{
+  "name": "hyperion-example-desktop-tauri",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build"
+  },
+  "dependencies": {
+    "hyperion-engine": "^0.1.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.7",
+    "vite": "^6.1"
+  }
+}

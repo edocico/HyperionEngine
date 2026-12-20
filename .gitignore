@@ -8,7 +8,11 @@ ts/loro-spike-wasm/
 ts/rapier-spike-wasm/
 ts/dist/
 ts/dist-lib/
+ts/docs-api/
 ts/*.tgz
+examples/*/node_modules/
+examples/*/dist/
+examples/*/src-tauri/target/
 *.swp
 .DS_Store
 firebase-debug.log

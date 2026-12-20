@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { CullPass, computeWorkgroupSize, prepareShaderSource, NUM_PRIM_TYPES, DRAWABLE_PRIM_TYPES, BUCKETS_PER_TYPE, BLEND_MODES, OPAQUE_DRAW_BUCKETS, TOTAL_DRAW_BUCKETS, TRANSPARENT_BUCKET_OFFSET, extractTransparentFlag, extractHiddenFlag, extractPrimType } from './cull-pass';
+import { CullPass, alignBucketRegionStride, computeWorkgroupSize, prepareShaderSource, NUM_PRIM_TYPES, DRAWABLE_PRIM_TYPES, BUCKETS_PER_TYPE, BLEND_MODES, OPAQUE_DRAW_BUCKETS, TOTAL_DRAW_BUCKETS, TRANSPARENT_BUCKET_OFFSET, extractTransparentFlag, extractHiddenFlag, extractPrimType } from './cull-pass';
 import cullShaderSource from '../../shaders/cull.wgsl?raw';
 import { ResourcePool } from '../resource-pool';
 import type { FrameState } from '../render-pass';
@@ -89,9 +89,13 @@ describe('cull.wgsl agrees with cull-pass.ts on the bucket count', () => {
     expect(cullShaderSource).toContain('array<u32, TOTAL_BUCKETS>');
   });
 
-  it('keeps workgroup storage inside the 16 KiB limit', () => {
-    const MAX_SUBGROUPS = 8;
-    const bytes = (TOTAL_DRAW_BUCKETS * MAX_SUBGROUPS * 2 + TOTAL_DRAW_BUCKETS) * 4;
+  it('keeps workgroup storage inside the 16 KiB limit for MAX_SUBGROUPS=64 (widths 4..128)', () => {
+    const m = cullShaderSource.match(/const\s+MAX_SUBGROUPS\s*:\s*u32\s*=\s*(\d+)u/);
+    expect(m, 'MAX_SUBGROUPS literal').not.toBeNull();
+    const maxSubgroups = Number(m![1]);
+    expect(maxSubgroups).toBe(64);
+    // Unified sg_offsets (TOTAL_DRAW_BUCKETS * MAX_SUBGROUPS u32) + wg_bases (TOTAL_DRAW_BUCKETS u32) + wg_sg_counter (1 u32)
+    const bytes = (TOTAL_DRAW_BUCKETS * maxSubgroups + TOTAL_DRAW_BUCKETS + 1) * 4;
     expect(bytes).toBeLessThan(16 * 1024);
   });
 });
@@ -231,10 +235,12 @@ describe('prepareShaderSource strips subgroup-only code from the real shader', (
     expect(open).toBe(close);
   });
 
-  it('leaves the subgroup path untouched when the feature is present', () => {
+  it('leaves the subgroup path active and strips subgroup_id params when useSubgroupId is false', () => {
     const enabled = prepareShaderSource(cullShaderSource, true);
     expect(enabled).toMatch(SUBGROUP_BUILTIN);
-    expect(enabled).toBe('enable subgroups;\n' + cullShaderSource);
+    expect(enabled.startsWith('enable subgroups;\n')).toBe(true);
+    expect(enabled).toContain('wg_sg_counter');
+    expect(enabled).not.toMatch(/@builtin\(subgroup_id\)/);
   });
 
   it('never emits the enable directive on the stripped path', () => {
@@ -244,6 +250,131 @@ describe('prepareShaderSource strips subgroup-only code from the real shader', (
     expect(prepareShaderSource(cullShaderSource, false).startsWith('enable ')).toBe(false);
     expect(prepareShaderSource(cullShaderSource, false, true).startsWith('enable ')).toBe(false);
     expect(prepareShaderSource(cullShaderSource, true).startsWith('enable subgroups;\n')).toBe(true);
+  });
+
+  it('specialises all 3 subgroup modes cleanly (atomic / wg_sg_counter fallback / subgroup_id builtin)', () => {
+    const atomic = prepareShaderSource(cullShaderSource, false, false);
+    expect(atomic).not.toMatch(/\bsubgroup_id\b/);
+    expect(atomic).not.toMatch(/\bnum_subgroups\b/);
+    expect(atomic).not.toContain('wg_sg_counter');
+    expect(atomic).not.toMatch(/\bsubgroup(Add|Elect|ExclusiveAdd|BroadcastFirst)\s*\(/);
+
+    const fallback = prepareShaderSource(cullShaderSource, true, false);
+    expect(fallback.startsWith('enable subgroups;\n')).toBe(true);
+    expect(fallback).not.toContain('requires subgroup_id;');
+    expect(fallback).not.toMatch(/@builtin\(subgroup_id\)/);
+    expect(fallback).not.toMatch(/@builtin\(num_subgroups\)/);
+    expect(fallback).toContain('wg_sg_counter');
+    expect(fallback).toContain('subgroupBroadcastFirst');
+
+    const withBuiltin = prepareShaderSource(cullShaderSource, true, true);
+    expect(withBuiltin.startsWith('enable subgroups;\nrequires subgroup_id;\n')).toBe(true);
+    expect(withBuiltin).toContain('@builtin(subgroup_id)');
+    expect(withBuiltin).toContain('@builtin(num_subgroups)');
+    expect(withBuiltin).not.toContain('wg_sg_counter');
+    expect(withBuiltin).not.toContain('subgroupBroadcastFirst');
+
+    for (const variant of [atomic, fallback, withBuiltin]) {
+      const open = (variant.match(/\{/g) ?? []).length;
+      const close = (variant.match(/\}/g) ?? []).length;
+      expect(open).toBe(close);
+    }
+  });
+
+  it('multi-width prefix-sum compaction model handles widths 4, 8, 16, 32, 64 and arbitrary lane assignments', () => {
+    const WG = 256;
+    const BK = TOTAL_DRAW_BUCKETS;
+    const MAX_SG = 64;
+
+    const runModel = (subgroupSizes: number[], permute: boolean) => {
+      const buckets = Array.from({ length: WG }, (_, i) => (i * 7 + 3) % BK);
+      const visible = Array.from({ length: WG }, (_, i) => i % 3 !== 0);
+      // Build subgroup membership covering all 256 invocations (variable widths allowed!)
+      const order = Array.from({ length: WG }, (_, i) => i);
+      if (permute) {
+        // Scramble invocation-to-subgroup assignment (models arbitrary hardware dispatch)
+        for (let i = order.length - 1; i > 0; i--) {
+          const j = (i * 37 + 13) % (i + 1);
+          [order[i], order[j]] = [order[j], order[i]];
+        }
+      }
+      const subgroups: number[][] = [];
+      let cursor = 0;
+      let sIdx = 0;
+      while (cursor < WG) {
+        const w = subgroupSizes[sIdx % subgroupSizes.length];
+        subgroups.push(order.slice(cursor, Math.min(WG, cursor + w)));
+        cursor += w;
+        sIdx++;
+      }
+
+      // Dynamic subgroup ID assignment (models wg_sg_counter + subgroupBroadcastFirst)
+      const sgIdOf = new Int32Array(WG);
+      subgroups.forEach((lanes, id) => {
+        for (const lid of lanes) sgIdOf[lid] = id;
+      });
+      const numSg = subgroups.length;
+      expect(numSg).toBeLessThanOrEqual(MAX_SG);
+
+      // Phase 1: unified sg_offsets
+      const sgOffsets = new Uint32Array(BK * MAX_SG);
+      for (let bk = 0; bk < BK; bk++) {
+        for (let id = 0; id < numSg; id++) {
+          let total = 0;
+          for (const lid of subgroups[id]) {
+            if (visible[lid] && buckets[lid] === bk) total++;
+          }
+          sgOffsets[bk * MAX_SG + id] = total;
+        }
+      }
+
+      // Phase 2: in-place exclusive scan per bucket
+      const wgBases = new Uint32Array(BK);
+      const outCounts = new Uint32Array(BK);
+      for (let bk = 0; bk < BK; bk++) {
+        let running = 0;
+        for (let s = 0; s < numSg; s++) {
+          const c = sgOffsets[bk * MAX_SG + s];
+          sgOffsets[bk * MAX_SG + s] = running;
+          running += c;
+        }
+        wgBases[bk] = 0;
+        outCounts[bk] = running;
+      }
+
+      // Phase 3: scatter
+      const out = Array.from({ length: BK }, () => new Array<number>());
+      for (let bk = 0; bk < BK; bk++) {
+        for (let id = 0; id < numSg; id++) {
+          let intra = 0;
+          for (const lid of subgroups[id]) {
+            if (visible[lid] && buckets[lid] === bk) {
+              const dst = wgBases[bk] + sgOffsets[bk * MAX_SG + id] + intra;
+              out[bk][dst] = lid;
+              intra++;
+            }
+          }
+        }
+      }
+
+      // Exact set equality, zero duplicates, zero holes
+      for (let bk = 0; bk < BK; bk++) {
+        const expected = [];
+        for (let lid = 0; lid < WG; lid++) {
+          if (visible[lid] && buckets[lid] === bk) expected.push(lid);
+        }
+        expect(out[bk].length).toBe(outCounts[bk]);
+        expect([...out[bk]].sort((a, b) => a - b)).toEqual(expected);
+      }
+    };
+
+    runModel([4], false);
+    runModel([8], true);
+    runModel([16], true);
+    runModel([32], false);
+    runModel([64], false);
+    runModel([32, 64], true); // AMD RDNA mixed wave32/wave64
+    runModel([8, 16, 32], true); // Intel variable SIMD
   });
 });
 
@@ -446,6 +577,52 @@ describe('CullPass sizes its regions with MAX_GPU_ENTITIES', () => {
     const args = writes.get(indirect) as Uint32Array;
     for (let i = 0; i < TOTAL_DRAW_BUCKETS; i++) {
       expect(args[i * 5 + 4], `bucket ${i}`).toBe(i * 1024);
+    }
+  });
+});
+
+describe('CullPass fallback without indirect-first-instance (C11.1)', () => {
+  it('aligns bucket region stride to minStorageBufferOffsetAlignment (256 B = 64 u32 words)', () => {
+    expect(alignBucketRegionStride(100_000, 256)).toBe(100_032);
+    expect(alignBucketRegionStride(1024, 256)).toBe(1024);
+    expect(alignBucketRegionStride(1, 256)).toBe(64);
+    expect(alignBucketRegionStride(65, 512)).toBe(128);
+  });
+
+  it('sets firstInstance=0 on opaque buckets 0..11 while keeping i*regionStride on transparent buckets 12..23', () => {
+    const stride = alignBucketRegionStride(100_000, 256);
+    const pass = new CullPass(100_000, {
+      shaderSource: cullShaderSource,
+      indirectFirstInstance: false,
+      storageOffsetAlignmentBytes: 256,
+    });
+    const uniform = { label: 'cull-uniform' };
+    const indirect = { label: 'indirect-args' };
+    Object.assign(pass as unknown as Record<string, unknown>, { cullUniformBuffer: uniform, indirectBuffer: indirect });
+    const writes = new Map<unknown, ArrayBuffer | Uint32Array>();
+    const device = {
+      queue: {
+        writeBuffer: (target: unknown, _offset: number, data: ArrayBuffer | Uint32Array) => {
+          writes.set(target, data instanceof ArrayBuffer ? data.slice(0) : data.slice());
+        },
+      },
+    } as unknown as GPUDevice;
+    const identity = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+    pass.prepare(device, { entityCount: 150_000, cameraViewProjection: identity } as unknown as FrameState);
+
+    const uints = new Uint32Array(writes.get(uniform) as ArrayBuffer, 96, 4);
+    // Clamped to real SoA capacity (100_000), NOT padded regionStride (100_032).
+    expect(uints[0]).toBe(100_000);
+    // cull.wgsl region step uses aligned regionStride.
+    expect(uints[1]).toBe(stride);
+
+    const args = writes.get(indirect) as Uint32Array;
+    for (let i = 0; i < OPAQUE_DRAW_BUCKETS; i++) {
+      expect(args[i * 5 + 4], `opaque bucket ${i}`).toBe(0);
+    }
+    for (let i = OPAQUE_DRAW_BUCKETS; i < TOTAL_DRAW_BUCKETS; i++) {
+      // transparent-gather.wgsl reads these offsets as storage buffer indices.
+      expect(args[i * 5 + 4], `transparent bucket ${i}`).toBe(i * stride);
     }
   });
 });

@@ -1,0 +1,10 @@
+* text=auto eol=lf
+*.wasm binary
+*.png binary
+*.jpg binary
+*.webp binary
+*.ktx2 binary
+*.wav binary
+*.ttf binary
+*.ico binary
+*.tgz binary
