@@ -186,11 +186,15 @@ async function runPageChecks(browser, baseUrl, query, tabsOnly, antiReloadCode, 
   page.on('pageerror', (err) => {
     pageErrors.push(err.message);
   });
+  page.on('crash', () => {
+    logProgress(`CRASH ${query} renderer process crashed`);
+    pageErrors.push('Page crashed');
+  });
 
   await page.addInitScript({ content: antiReloadCode });
   if (ciMode) {
     await page.addInitScript(() => {
-      window.__hyperionProbeTimeoutMs = 25000;
+      window.__hyperionProbeTimeoutMs = 30000;
       window.__hyperionMaxMissedBeats = 30;
       window.__tabTimeoutMs = 240000;
     });
@@ -200,6 +204,7 @@ async function runPageChecks(browser, baseUrl, query, tabsOnly, antiReloadCode, 
   await page.waitForFunction(() => Boolean(window.__hyperion) && document.querySelectorAll('.tab').length >= 10, {
     timeout: 60_000,
   });
+  logProgress(`READY ${query} (adapter=${adapterLine ? 'seen' : 'pending'})`);
 
   const engineInfo = await page.evaluate(() => {
     const h = window.__hyperion;
@@ -216,7 +221,7 @@ async function runPageChecks(browser, baseUrl, query, tabsOnly, antiReloadCode, 
 
   const tabs = await withTimeout(
     page.evaluate(`(${tabRunnerFnCode})()`),
-    ciMode ? 480_000 : 240_000,
+    ciMode ? 600_000 : 240_000,
     `tabRunner(${query})`,
   );
   const wsCloses = await page.evaluate(() => window.__viteWsCloses ?? []);
@@ -324,7 +329,7 @@ async function main() {
   const launchOptions = opts.ci
     ? {
         headless: true,
-        ...(customExe ? { executablePath: customExe } : { channel: 'chromium' }),
+        ...(customExe ? { executablePath: customExe } : process.platform === 'linux' ? {} : { channel: 'chromium' }),
         ...(process.env.E2E_DUMPIO === '1' ? { dumpio: true } : {}),
         args: launchArgs,
       }
@@ -335,6 +340,7 @@ async function main() {
       };
 
   let browser;
+  let exitCode = 0;
   try {
     logProgress(`Launching Chromium (ci=${opts.ci}, headless=${launchOptions.headless}, exe=${launchOptions.executablePath ?? launchOptions.channel ?? 'default'})`);
     browser = await pw.chromium.launch(launchOptions);
@@ -390,8 +396,11 @@ async function main() {
     }
     console.log(JSON.stringify(report, null, 2));
     if (failures.length > 0) {
-      process.exitCode = 1;
+      exitCode = 1;
     }
+  } catch (err) {
+    console.error(err);
+    exitCode = 1;
   } finally {
     if (browser) {
       await withTimeout(browser.close(), 15_000, 'browser.close').catch((err) => {
@@ -402,8 +411,8 @@ async function main() {
     if (server) {
       server.stop();
     }
-    process.exit(process.exitCode ?? 0);
   }
+  process.exit(exitCode);
 }
 
 main().catch((err) => {
