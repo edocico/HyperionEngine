@@ -5,7 +5,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and thi
 
 ## [0.1.0] - 2026-12-20
 
-Initial public release of Hyperion Engine covering architecture milestones `C0`–`C12`.
+Initial public release of Hyperion Engine covering architecture milestones `C0`–`C13`.
 
 ### Added
 - **Pure `extern "C"` WASM Architecture & `HyperionStore` (`crates/hyperion-core`):**
@@ -49,3 +49,14 @@ Initial public release of Hyperion Engine covering architecture milestones `C0`�
   - Unified `AssetManager` (`Assets` alias, `engine.assets`): manifest-driven loading (`texture`, `ktx2`, `audio`, `audioStream`, `font`, `json`, `text`, `binary`, `prefab`, `scene`), ref-counted bundles, deduplicated `backgroundLoadBundle`, monotonic multi-type progress, `AbortController` rollback, retry/backoff + jitter, timeout, custom `fetch`/async headers, and SSR-safe Cache API persistence.
   - `SceneManager` (`engine.scenes`): scene lifecycle with automatic entity/prefab/hook/bundle tracking and rollback on error, additive scenes with `pauseUnderlying`, fade/crossfade/custom transitions, validated JSON scene serialization with topological sort, and portable `"HYPS"` v1 base64 snapshot save/restore.
   - Asset Pipeline 2.0 (`hyperion-engine/asset-pipeline`): pure-TS PNG encoder/decoder (`node:zlib`), shelf atlas packer with configurable edge extrusion and power-of-2 sizing, `parseKTX2Metadata`/`buildRgba8Ktx2`, `toktx`/`basisu` build-time encoding wrapper (with pure-TS `rgba8` fallback), recursive multi-asset `scanAssets` grouping `KTX2Variants`, `generateAssetManifestCode`, and `hyperionAssets({ assetDir })`.
+- **Game Kit (`@hyperion/game-kit`, `C13`):**
+  - Standalone zero-runtime-dependency package under `packages/game-kit/` with 7 ESM + `.d.ts` entrypoints compiled strictly against `hyperion-engine`'s public `dist-lib/types/` surface.
+  - Parsers for Aseprite JSON (hash/array, `frameTags`, `slices`, `layers`), TexturePacker JSON (rotated/trimmed/pivot), PixiJS/Phaser 3 (including MultiAtlas), and AngelCode BMFont (`.fnt` text + JSON, `bmfontToFontAtlas`, single-draw-call `BitmapText` `Mesh2D`).
+  - `SpriteAnimator` (`loop`/`once`/`reverse`/`pingpong`/`pingpong_reverse`, finite `repeat`, intermediate frame events, rotated/trimmed compensation) & `AnimationStateMachine`.
+  - GPU `ChunkedTilemap` (`Mesh2D` chunks, frustum culling, parallax, animated tiles, runtime `setTile`) for Tiled (`.tmj`) and LDtk (`.ldtk`), greedy-merged `compound`/`polyline`/`boxes` colliders, and merged shadow occluders.
+  - Zero-alloc SoA-pooled `TweenManager` & pausable `TimerManager` (31 easings + `cubicBezier`/`step`/`spring`), `CameraController` (damping, deadzone, lookahead, zoom-aware bounds, quadratic `trauma²` shake).
+  - 2D skeletal & skinned mesh animation (`Skeleton`, `SkeletonPose`, analytic `solveTwoBoneIK`, `SkeletonAnimator`, `BoneAttachment`, `SkinnedMesh2D`, `createRibbonSkinnedMesh`).
+  - Standalone action/platformer vertical slice (`examples/platformer-vertical-slice/`) validated at locked 60.0 FPS in Mode A on Apple Metal-3 (`scripts/e2e-vertical-slice.mjs`).
+### Fixed
+- Initialize default orthographic camera projection in `Hyperion` constructor when canvas dimensions are already non-zero, so `engine.cam.viewProjection` and `engine.cam.zoom()` work immediately without requiring an explicit `resize()` call.
+- Increase `ts/src/demo/lighting-sprite.test.ts` timeout for the 11-defect sequential test to avoid timeouts on loaded Windows CI runners.
