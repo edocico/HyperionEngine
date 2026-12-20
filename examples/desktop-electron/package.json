@@ -1,0 +1,21 @@
+{
+  "name": "hyperion-desktop-electron",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "electron:start": "npm run build && electron .",
+    "electron:dev": "electron ."
+  },
+  "dependencies": {
+    "hyperion-engine": "^0.1.0"
+  },
+  "devDependencies": {
+    "electron": "^33.0.0",
+    "typescript": "^5.7",
+    "vite": "^6.1"
+  }
+}

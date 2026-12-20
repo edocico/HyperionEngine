@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" href="data:," />
+  <title>Hyperion Engine — Electron Desktop Template</title>
+  <style>
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #090d16; overflow: hidden; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    canvas { width: 100%; height: 100%; display: block; }
+    #diag { position: fixed; top: 14px; left: 14px; padding: 10px 12px; border-radius: 8px; background: rgba(12, 18, 32, 0.85); color: #dbeafe; border: 1px solid rgba(96, 165, 250, 0.25); font-size: 12px; line-height: 1.5; white-space: pre; }
+    #banner { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; background: rgba(9, 13, 22, 0.94); color: #fda4af; font-size: 14px; padding: 24px; text-align: center; }
+  </style>
+</head>
+<body>
+  <canvas id="canvas"></canvas>
+  <div id="diag">Initializing Hyperion...</div>
+  <div id="banner"></div>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

@@ -1,4 +1,4 @@
-import type { HyperionPlugin } from 'hyperion-engine';
+import type { CircleArcOptions, GradientOptions, HyperionPlugin, RoundedRectOptions } from 'hyperion-engine';
 import type { CrdtAdapter } from './adapters';
 import type { CanvasNode, PeerPresence } from './document';
 
@@ -13,9 +13,9 @@ export interface CrdtEntityHandleLike {
   tint(r: number, g: number, b: number, a?: number): CrdtEntityHandleLike;
   transparent(): CrdtEntityHandleLike;
   receivesLight(enabled: boolean): CrdtEntityHandleLike;
-  roundedRect(w: number, h: number, opts?: { radii?: number; fill?: readonly [number, number, number, number]; stroke?: readonly [number, number, number, number]; strokeWidth?: number }): CrdtEntityHandleLike;
-  circle(r: number, opts?: { fill?: readonly [number, number, number, number]; stroke?: readonly [number, number, number, number]; strokeWidth?: number }): CrdtEntityHandleLike;
-  gradient(opts: { type: 'linear' | 'radial'; angle?: number; stops: readonly { pos: number; color: readonly [number, number, number, number] }[] }): CrdtEntityHandleLike;
+  roundedRect(w: number, h: number, opts: RoundedRectOptions): CrdtEntityHandleLike;
+  circle(r: number, opts?: CircleArcOptions): CrdtEntityHandleLike;
+  gradient(opts: GradientOptions): CrdtEntityHandleLike;
   boxShadow(w: number, h: number, radius: number, blur: number, r: number, g: number, b: number, a: number): CrdtEntityHandleLike;
   line(x1: number, y1: number, x2: number, y2: number, thickness: number): CrdtEntityHandleLike;
   destroy(): void;
@@ -104,16 +104,25 @@ export class CrdtBridge {
     if (node.kind === 'roundedRect' || node.kind === 'rect') {
       handle.scale(node.scaleX, node.scaleY).roundedRect(node.width, node.height, {
         radii: node.kind === 'rect' ? 0 : (node.radius ?? 0.15),
-        ...(node.fill ? { fill: node.fill } : {}),
-        ...(node.stroke ? { stroke: node.stroke, strokeWidth: node.strokeWidth ?? 0.04 } : {}),
+        ...(node.fill ? { fill: [...node.fill] as [number, number, number, number] } : {}),
+        ...(node.stroke ? { stroke: [...node.stroke] as [number, number, number, number], strokeWidth: node.strokeWidth ?? 0.04 } : {}),
       });
     } else if (node.kind === 'circle' || node.kind === 'ellipse') {
       handle.scale(node.scaleX, node.scaleY).circle(Math.max(0.05, node.width * 0.5), {
-        ...(node.fill ? { fill: node.fill } : {}),
-        ...(node.stroke ? { stroke: node.stroke, strokeWidth: node.strokeWidth ?? 0.04 } : {}),
+        ...(node.fill ? { fill: [...node.fill] as [number, number, number, number] } : {}),
+        ...(node.stroke ? { stroke: [...node.stroke] as [number, number, number, number], strokeWidth: node.strokeWidth ?? 0.04 } : {}),
       });
-    } else if (node.kind === 'gradient' && node.gradient) {
-      handle.scale(node.width * node.scaleX, node.height * node.scaleY).gradient(node.gradient);
+    } else if (node.kind === 'gradient' && node.gradient && node.gradient.stops.length >= 2) {
+      const s0 = node.gradient.stops[0];
+      const s1 = node.gradient.stops[node.gradient.stops.length - 1];
+      handle.scale(node.width * node.scaleX, node.height * node.scaleY).gradient({
+        type: node.gradient.type,
+        ...(node.gradient.angle !== undefined ? { angle: node.gradient.angle } : {}),
+        stops: [
+          { pos: s0.pos, color: [...s0.color] as [number, number, number, number] },
+          { pos: s1.pos, color: [...s1.color] as [number, number, number, number] },
+        ],
+      });
     } else if (node.kind === 'boxShadow' && node.shadow) {
       handle.scale(node.scaleX, node.scaleY).boxShadow(
         node.width,

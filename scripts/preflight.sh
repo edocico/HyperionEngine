@@ -97,10 +97,16 @@ if [ "$FULL" = 1 ]; then
       "cd ts && npm run build:lib && npm run test:pack-smoke"
   run "Game Kit — build ESM + .d.ts + vitest + pack smoke" \
       "node scripts/build-game-kit.mjs && npx --prefix ts vitest run --config packages/game-kit/vitest.config.ts && node scripts/smoke-game-kit.mjs"
+  run "Canvas Kit — build ESM + .d.ts + vitest + pack smoke + Naga WGSL" \
+      "node scripts/build-canvas-kit.mjs && npx --prefix ts vitest run --config packages/canvas-kit/vitest.config.ts && node scripts/smoke-canvas-kit.mjs"
+  run "Framework Wrappers — build ESM + .d.ts + vitest (react/svelte/vue)" \
+      "node scripts/build-wrappers.mjs && npx --prefix ts vitest run --config packages/react/vitest.config.ts && npx --prefix ts vitest run --config packages/svelte/vitest.config.ts && npx --prefix ts vitest run --config packages/vue/vitest.config.ts"
 else
   run "TypeScript — vitest"         "cd ts && npm test"
   run "TypeScript — vite build"     "cd ts && npm run build"
   run "Game Kit — vitest"           "npx --prefix ts vitest run --config packages/game-kit/vitest.config.ts"
+  run "Canvas Kit — vitest"         "npx --prefix ts vitest run --config packages/canvas-kit/vitest.config.ts"
+  run "Framework Wrappers — vitest" "npx --prefix ts vitest run --config packages/react/vitest.config.ts && npx --prefix ts vitest run --config packages/svelte/vitest.config.ts && npx --prefix ts vitest run --config packages/vue/vitest.config.ts"
 fi
 
 # ── Shader WGSL (Naga su tutti gli shader attivi e composti) ───

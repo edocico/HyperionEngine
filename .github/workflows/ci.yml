@@ -155,12 +155,12 @@ jobs:
         uses: actions/cache@v4
         with:
           path: target/bundler-smoke-cache
-          key: bundler-smoke-${{ runner.os }}-${{ hashFiles('scripts/smoke-bundlers.mjs') }}
+          key: bundler-smoke-${{ runner.os }}-${{ hashFiles('scripts/smoke-bundlers.mjs', 'scripts/smoke-wrappers.mjs') }}
 
       - name: Install TypeScript dependencies
         run: npm --prefix ts ci
 
-      - name: Build library & smoke-test 6 bundlers + 3 standalone examples
+      - name: Build library & smoke-test 6 bundlers + wrappers + 6 standalone examples
         run: |
           npm --prefix ts run build:lib
           npm --prefix ts run test:bundlers
