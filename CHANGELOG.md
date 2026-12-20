@@ -5,7 +5,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and thi
 
 ## [0.1.0] - 2026-12-20
 
-Initial public release of Hyperion Engine covering architecture milestones `C0`–`C13`.
+Initial public release of Hyperion Engine covering architecture milestones `C0`–`C14`.
 
 ### Added
 - **Pure `extern "C"` WASM Architecture & `HyperionStore` (`crates/hyperion-core`):**
@@ -42,7 +42,12 @@ Initial public release of Hyperion Engine covering architecture milestones `C0`�
   - Multi-width `cull.wgsl` subgroups (`[4, 128]`) with `@builtin(subgroup_id)` and `wg_sg_counter` fallback.
   - Real `probeWebGpuInWorker()` feature detection without user-agent sniffing (enabling Mode A on Safari & macOS Tauri WKWebView).
   - Public npm package (`sideEffects: false`, `engines.node >= 20`, conditional `browser`/`node` exports, 7 modular subpaths, sourcemaps + `declarationMap`, SSR guards, zero `node:*` in browser bundles).
-  - Smoke tests for Vite 6, Webpack 5, Rollup 4, esbuild, Next.js 15 App Router, and Vanilla ESM, plus 3 standalone examples (`game-arcade`, `canvas-editor`, `desktop-tauri`).
+  - Smoke tests for Vite 6, Webpack 5, Rollup 4, esbuild, Next.js 15 App Router, and Vanilla ESM, plus 6 standalone examples (`game-arcade`, `canvas-editor`, `desktop-tauri`, `desktop-electron`, `platformer-vertical-slice`, `showcase`).
+- **Canvas Kit (`@hyperion/canvas-kit`), Framework Wrappers & Tech Showcase (`C14`):**
+  - Zero-runtime-dep `@hyperion/canvas-kit` (`8` ESM entrypoints): `InfiniteViewportController`, WGSL `InfiniteGrid` shader (lines/dots, axes, Naga-validated), `MarqueeSelectionController`, `TransformGizmoController` with snap & smart guides, `CommandHistory` (transactions/coalescing), CRDT adapters (Memory LWW, Yjs, Loro, `BroadcastChannel`), and PNG/SVG/PDF exporters.
+  - Zero-runtime-dep framework wrappers: `@hyperion/react` (`StrictMode`-safe `<HyperionCanvas>` + hooks), `@hyperion/svelte` (`hyperionCanvas` action + readable stores), and `@hyperion/vue` (`<HyperionCanvas>` + composables).
+  - Unified Tech Showcase (`examples/showcase`): **Hyperion Canvas** and **Swarm 100K** (100,000 autonomous boids @ 60 FPS with adaptive quality), plus hardened `examples/desktop-electron` template (Electron 33+ with COOP/COEP header injection).
+  - Cross-OS CI fix: POSIX relative paths for `tar -C` across smoke/E2E scripts on Windows MSYS2.
   - Public docs (`README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, updated `docs/deployment-guide.md`), TypeDoc + `cargo doc -D warnings`, WASM size/bench regression tracking, Playwright WebGPU E2E runner, and 3-OS GitHub Actions CI (`ubuntu-latest`, `macos-latest`, `windows-latest`, Node `20`/`22`/`24`).
 - **Prefab 2.0, SceneManager, Unified AssetManager & Asset Pipeline 2.0 (`C12`):**
   - `Prefab 2.0`: recursive `children` hierarchies, nested `prefab` references with cycle detection (`MAX_PREFAB_DEPTH = 32`), full C5/C6/C7 component coverage (vectors, lighting, MSDF text, physics bodies/colliders/joints/character controllers, picking, `depth`, `transparent`, `textureKey`), arbitrary spawn-time overrides (`root`, dot-path `nodes`, `children`), strict validation, bottom-up `destroyAll()`, `Disposable`, and shared `applyPrefabNode`.

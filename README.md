@@ -123,12 +123,22 @@ Cross-Origin-Embedder-Policy: credentialless
 
 (`require-corp` is also supported.) Without COOP/COEP headers, Hyperion automatically uses **Mode B-Transferable** (off-main-thread Worker over pooled `ArrayBuffer` transfers) and reports diagnostics via `engine.crossOriginDiagnostics`. See [`docs/deployment-guide.md`](docs/deployment-guide.md) for Vercel, Netlify, Cloudflare Pages, GitHub Pages, Electron, Tauri v2, Nginx, and Apache.
 
+## Companion Packages
+
+- [`@hyperion/game-kit`](packages/game-kit) — Aseprite/TexturePacker/Pixi/Phaser/BMFont parsers, `SpriteAnimator`/FSM, GPU `ChunkedTilemap` (Tiled/LDtk + colliders/occluders), zero-alloc tweens/timers, `CameraController`, and 2D skeletal/skinned mesh animation (`0` runtime deps)
+- [`@hyperion/canvas-kit`](packages/canvas-kit) — Infinite pan/zoom viewport, WGSL `InfiniteGrid` shader, marquee select, `TransformGizmoController` with snap & smart guides, undo/redo history, CRDT adapters (Memory/Yjs/Loro + `BroadcastChannel`), and PNG/SVG/PDF export (`0` runtime deps)
+- [`@hyperion/react`](packages/react) — `StrictMode`-safe React 18/19 `<HyperionCanvas>` & hooks (`0` runtime deps)
+- [`@hyperion/svelte`](packages/svelte) — Svelte 4/5 `hyperionCanvas` action & readable stores (`0` runtime deps)
+- [`@hyperion/vue`](packages/vue) — Vue 3 `<HyperionCanvas>` & composables (`0` runtime deps)
+
 ## Standalone Examples
 
 - [`examples/game-arcade`](examples/game-arcade) — 2D arcade collector with `physics: 'lite'`, `ActionMap`, 2D lighting, and Audio 2.0
 - [`examples/canvas-editor`](examples/canvas-editor) — On-demand infinite vector canvas with `roundedRect`/`circle`/`boxShadow`, `zoomAtPoint`, marquee `queryRect`, outlines, and `ProfilerOverlay`
 - [`examples/desktop-tauri`](examples/desktop-tauri) — Tauri v2 desktop template with live Mode/transport/`probeWebGpuInWorker()` diagnostics HUD
+- [`examples/desktop-electron`](examples/desktop-electron) — Hardened Electron 33+ desktop template with COOP/COEP header injection and live diagnostics HUD
 - [`examples/platformer-vertical-slice`](examples/platformer-vertical-slice) — Full action/platformer vertical slice built on [`@hyperion/game-kit`](packages/game-kit) (`ChunkedTilemap` Tiled/LDtk, `compound` physics colliders, Aseprite/TexturePacker/BMFont, `SkinnedMesh2D` cape + 2-bone IK guardian, 2D lighting & shadows, Audio 2.0, `localStorage` save/load)
+- [`examples/showcase`](examples/showcase) — Public Tech Showcase (Masterplan §18): **Hyperion Canvas** (`@hyperion/canvas-kit` collaborative infinite canvas with CRDT & PNG/SVG/PDF export) + **Swarm 100K** (100,000 autonomous boids @ 60 FPS with adaptive quality)
 
 ## Documentation & Contributing
 

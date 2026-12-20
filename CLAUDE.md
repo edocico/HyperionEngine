@@ -88,11 +88,17 @@ fnm exec --using=24 node -e "const m=new WebAssembly.Module(require('fs').readFi
 
 ```bash
 cd ts && npm test                            # All vitest tests (3028 passed + 7 skipped = 3035 across 182 files with HYPERION_REQUIRE_REAL_WASM=1)
-cd ts && npm run test:bundlers               # Smoke-test 6 bundlers (Vite/Webpack 5/Rollup 4/esbuild/Next.js 15/Vanilla ESM) + 4 standalone examples (incl. platformer-vertical-slice)
+cd ts && npm run test:bundlers               # Smoke-test 6 bundlers (Vite/Webpack 5/Rollup 4/esbuild/Next.js 15/Vanilla ESM) + 6 standalone examples (incl. showcase, desktop-electron) + 3 wrappers (React 19 StrictMode, Vue 3, Svelte 5)
 node scripts/build-game-kit.mjs              # Build @hyperion/game-kit (7 ESM entrypoints + .d.ts against ts/dist-lib/types)
 npx --prefix ts vitest run --config packages/game-kit/vitest.config.ts  # Game Kit unit + real-WASM physics-2d tests (41/41 across 6 files)
 node scripts/smoke-game-kit.mjs              # Pack & consumer smoke-test @hyperion/game-kit tarball
 node scripts/e2e-vertical-slice.mjs          # Live WebGPU E2E + 60+ FPS benchmark on examples/platformer-vertical-slice
+node scripts/build-canvas-kit.mjs            # Build @hyperion/canvas-kit (8 ESM entrypoints + .d.ts against ts/dist-lib/types)
+npx --prefix ts vitest run --config packages/canvas-kit/vitest.config.ts  # Canvas Kit unit tests (23/23 across 7 files)
+node scripts/smoke-canvas-kit.mjs            # Pack & consumer smoke-test @hyperion/canvas-kit + Naga WGSL InfiniteGrid check
+node scripts/build-wrappers.mjs              # Build @hyperion/react, @hyperion/svelte, @hyperion/vue ESM + .d.ts
+node scripts/smoke-wrappers.mjs              # Real-runtime smoke: React 19 StrictMode, Vue 3, Svelte 5 compiler/action/store + tsc + Vite
+node scripts/e2e-showcase.mjs                # Live WebGPU E2E on examples/showcase (Hyperion Canvas + Swarm 100K)
 cd ts && npm run docs:ts                     # TypeDoc API docs -> ts/docs-api/
 cd ts && npm run docs:rust                   # cargo doc -p hyperion-core -p hyperion-audio --all-features --no-deps (RUSTDOCFLAGS=-D warnings)
 cd ts && npm run bench:track -- --check      # WASM size gates + 10k 2D micro-benchmark vs docs/benchmarks/baseline.json
