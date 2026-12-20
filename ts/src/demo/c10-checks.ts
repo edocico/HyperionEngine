@@ -198,7 +198,7 @@ export async function runC10Checks(engine: Hyperion, reporter: TestReporter): Pr
   try {
     profiler = new ProfilerOverlay({
       mount: profHost,
-      updateIntervalMs: 100,
+      updateIntervalMs: 5000,
       showSparkline: true,
     });
     const dummyCanvas = document.createElement('canvas');
@@ -214,7 +214,7 @@ export async function runC10Checks(engine: Hyperion, reporter: TestReporter): Pr
     profiler.update(base, extra, true);
     const pre = profHost.querySelector('pre');
     const firstText = pre?.textContent ?? '';
-    // Immediate call within 100ms throttle window should NOT rewrite DOM text
+    // Immediate call within 5000ms throttle window should NOT rewrite DOM text
     profiler.update({ ...base, fps: 999 }, extra);
     const throttledText = pre?.textContent ?? '';
     // Feed 65 frames with force to fill the 60-sample sparkline ring

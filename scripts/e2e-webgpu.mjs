@@ -151,12 +151,12 @@ async function startDevServer(port = 5173) {
 function isFatalConsoleError(msg, ciMode = false) {
   if (/favicon\.ico/i.test(msg)) return false;
   // Expected error from C9.3 device.lost recovery test in Lifecycle tab
-  if (/\[Hyperion\] GPU device lost: Device was destroyed\./i.test(msg)) return false;
+  if (/\[Hyperion\] (?:GPU device lost|Device lost callback): (?:Device was destroyed\.?|destroyed)/i.test(msg)) return false;
   // Expected warning from negative WebGPU-unavailable check or indirect-first-instance test
   if (/lacks 'indirect-first-instance'/i.test(msg)) return false;
   // Expected warning when CI intentionally requests --use-webgpu-adapter=swiftshader
   if (ciMode && /^\[Hyperion\] WebGPU adapter:.*SOFTWARE FALLBACK/i.test(msg)) return false;
-  return /WebGPU|validation error|GPUValidationError|LeakDetector/i.test(msg);
+  return /WebGPU|validation error|GPUValidationError|LeakDetector|GPU device lost:|Device lost callback:|\[Invalid (?:Device|Texture|Buffer|CommandBuffer)\]/i.test(msg);
 }
 
 async function runPageChecks(browser, baseUrl, query, tabsOnly, antiReloadCode, tabRunnerFnCode, ciMode) {
@@ -222,9 +222,13 @@ async function runPageChecks(browser, baseUrl, query, tabsOnly, antiReloadCode, 
   const wsCloses = await page.evaluate(() => window.__viteWsCloses ?? []);
 
   const failedChecks = [];
+  const skippedChecks = [];
   for (const [tabName, info] of Object.entries(tabs)) {
     if (info.failed && info.failed.length > 0) {
       for (const f of info.failed) failedChecks.push(`${tabName}: ${f}`);
+    }
+    if (info.skipped && info.skipped.length > 0) {
+      for (const s of info.skipped) skippedChecks.push(`${tabName}: ${s}`);
     }
     if (info.timedOut) {
       failedChecks.push(`${tabName}: timedOut (${info.setupMs}ms)`);
@@ -234,7 +238,8 @@ async function runPageChecks(browser, baseUrl, query, tabsOnly, antiReloadCode, 
   await withTimeout(context.close(), 15_000, `context.close(${query})`).catch((err) => {
     logProgress(`WARN ${err.message}`);
   });
-  logProgress(`DONE ${query} failed=${failedChecks.length} fatal=${fatalMessages.length} pageErr=${pageErrors.length}`);
+  logProgress(`DONE ${query} failed=${failedChecks.length} skipped=${skippedChecks.length} fatal=${fatalMessages.length} pageErr=${pageErrors.length}`);
+  const includeConsole = failedChecks.length > 0 || fatalMessages.length > 0 || pageErrors.length > 0 || (ciMode && skippedChecks.length > 0);
   return {
     query,
     engineInfo,
@@ -242,9 +247,11 @@ async function runPageChecks(browser, baseUrl, query, tabsOnly, antiReloadCode, 
     tabs,
     wsCloses,
     failedChecks,
+    skippedChecks,
     fatalMessages,
     pageErrors,
     consoleCount: consoleMessages.length,
+    ...(includeConsole ? { consoleMessages: consoleMessages.slice(0, 60) } : {}),
   };
 }
 
@@ -288,16 +295,27 @@ async function main() {
     ? process.env.PLAYWRIGHT_EXECUTABLE_PATH
     : null;
   const useMacChrome = !opts.ci && process.platform === 'darwin' && existsSync(MAC_CHROME);
-  const useLinuxXvfb = opts.ci && process.platform === 'linux' && Boolean(process.env.DISPLAY);
+
+  const linuxSwiftShaderArgs = process.platform === 'linux'
+    ? [
+        '--enable-features=Vulkan',
+        '--use-angle=vulkan',
+        '--use-vulkan=swiftshader',
+        '--disable-vulkan-surface',
+      ]
+    : ['--enable-features=Vulkan'];
 
   const launchArgs = opts.ci
     ? [
         '--enable-unsafe-webgpu',
         '--use-webgpu-adapter=swiftshader',
-        '--enable-features=Vulkan',
+        '--enable-unsafe-swiftshader',
+        '--ignore-gpu-blocklist',
         '--disable-gpu-sandbox',
         '--disable-gpu-watchdog',
+        '--disable-dev-shm-usage',
         '--no-sandbox',
+        ...linuxSwiftShaderArgs,
       ]
     : useMacChrome
       ? ['--enable-webgpu-developer-features']
@@ -305,8 +323,9 @@ async function main() {
 
   const launchOptions = opts.ci
     ? {
-        headless: !useLinuxXvfb,
+        headless: true,
         ...(customExe ? { executablePath: customExe } : { channel: 'chromium' }),
+        ...(process.env.E2E_DUMPIO === '1' ? { dumpio: true } : {}),
         args: launchArgs,
       }
     : {
@@ -348,6 +367,7 @@ async function main() {
     const failures = [];
     for (const r of results) {
       if (r.failedChecks.length > 0) failures.push(`${r.query}: failed checks ${r.failedChecks.join('; ')}`);
+      if (opts.ci && r.skippedChecks.length > 0) failures.push(`${r.query}: unexpected skipped checks ${r.skippedChecks.join('; ')}`);
       if (r.fatalMessages.length > 0) failures.push(`${r.query}: fatal console ${r.fatalMessages.map((m) => m.text).join('; ')}`);
       if (r.pageErrors.length > 0) failures.push(`${r.query}: page errors ${r.pageErrors.join('; ')}`);
     }
