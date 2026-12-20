@@ -329,7 +329,7 @@ async function main() {
   const launchOptions = opts.ci
     ? {
         headless: true,
-        ...(customExe ? { executablePath: customExe } : {}),
+        ...(customExe ? { executablePath: customExe } : process.platform === 'linux' ? {} : { channel: 'chromium' }),
         ...(process.env.E2E_DUMPIO === '1' ? { dumpio: true } : {}),
         args: launchArgs,
       }
