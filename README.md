@@ -73,7 +73,7 @@ try {
 
 | Subpath | Description |
 |---|---|
-| `hyperion-engine` | Core `Hyperion` facade, `EntityHandle`, `RawAPI`, `CameraAPI`, Input/Picking 2.0, Texture/Color/Vector/Text/Particle APIs, Plugin System v3 |
+| `hyperion-engine` | Core `Hyperion` facade, `EntityHandle`, `RawAPI`, `CameraAPI`, `PrefabRegistry` 2.0, `SceneManager`, `AssetManager`/`Assets`, Input/Picking 2.0, Texture/Color/Vector/Text/Particle APIs, Plugin System v3 |
 | `hyperion-engine/physics` | Full Rapier2D `PhysicsAPI`, event drainers, wire constants, and `loadPhysicsWasm()` |
 | `hyperion-engine/physics-lite` | Lightweight SAT/trigger/raycast `PhysicsAPI` subset and `loadPhysicsLiteWasm()` |
 | `hyperion-engine/basis` | KTX2 parser, `BasisTranscoder`, `BasisWorkerPool`, `KTX2StreamLoader`, `StreamingScheduler` |
@@ -81,7 +81,7 @@ try {
 | `hyperion-engine/audio` | Audio 2.0 (`AudioManager`, `AudioMixer`, `PlaybackEngine`, DSP effects, `AudioWorklet` WASM bridge) |
 | `hyperion-engine/replay` | Time-Travel 2.0 (`CommandTapeRecorder`, binary `HTAP`/JSON codecs, `ReplayPlayer`, `SnapshotManager`) |
 | `hyperion-engine/debug` | `ProfilerOverlay 2.0`, `ecsInspectorPlugin` (TLV RPC, virtualized 100k), `boundsVisualizerPlugin`, `physicsDebugPlugin`, `createHotSystem 2.0`, `loadCoreDevWasm()` |
-| `hyperion-engine/asset-pipeline` | Node build-time asset scanner, codegen, `hyperionAssets()`, and `hyperionVite()` |
+| `hyperion-engine/asset-pipeline` | Node build-time multi-asset scanner, `KTX2Variants` manifest codegen, pure-TS PNG codec, atlas packer with edge extrusion, KTX2/Basis encoder hook, `hyperionAssets()`, and `hyperionVite()` |
 | `hyperion-engine/wasm` | Default core WASM binary |
 | `hyperion-engine/wasm-dev` | Optional core WASM binary with `dev-tools` TLV exports |
 | `hyperion-engine/wasm-physics` | Rapier2D `physics-2d` WASM binary |

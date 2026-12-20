@@ -5,7 +5,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and thi
 
 ## [0.1.0] - 2026-12-20
 
-Initial public release of Hyperion Engine covering architecture milestones `C0`–`C11`.
+Initial public release of Hyperion Engine covering architecture milestones `C0`–`C12`.
 
 ### Added
 - **Pure `extern "C"` WASM Architecture & `HyperionStore` (`crates/hyperion-core`):**
@@ -44,3 +44,8 @@ Initial public release of Hyperion Engine covering architecture milestones `C0`�
   - Public npm package (`sideEffects: false`, `engines.node >= 20`, conditional `browser`/`node` exports, 7 modular subpaths, sourcemaps + `declarationMap`, SSR guards, zero `node:*` in browser bundles).
   - Smoke tests for Vite 6, Webpack 5, Rollup 4, esbuild, Next.js 15 App Router, and Vanilla ESM, plus 3 standalone examples (`game-arcade`, `canvas-editor`, `desktop-tauri`).
   - Public docs (`README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, updated `docs/deployment-guide.md`), TypeDoc + `cargo doc -D warnings`, WASM size/bench regression tracking, Playwright WebGPU E2E runner, and 3-OS GitHub Actions CI (`ubuntu-latest`, `macos-latest`, `windows-latest`, Node `20`/`22`/`24`).
+- **Prefab 2.0, SceneManager, Unified AssetManager & Asset Pipeline 2.0 (`C12`):**
+  - `Prefab 2.0`: recursive `children` hierarchies, nested `prefab` references with cycle detection (`MAX_PREFAB_DEPTH = 32`), full C5/C6/C7 component coverage (vectors, lighting, MSDF text, physics bodies/colliders/joints/character controllers, picking, `depth`, `transparent`, `textureKey`), arbitrary spawn-time overrides (`root`, dot-path `nodes`, `children`), strict validation, bottom-up `destroyAll()`, `Disposable`, and shared `applyPrefabNode`.
+  - Unified `AssetManager` (`Assets` alias, `engine.assets`): manifest-driven loading (`texture`, `ktx2`, `audio`, `audioStream`, `font`, `json`, `text`, `binary`, `prefab`, `scene`), ref-counted bundles, deduplicated `backgroundLoadBundle`, monotonic multi-type progress, `AbortController` rollback, retry/backoff + jitter, timeout, custom `fetch`/async headers, and SSR-safe Cache API persistence.
+  - `SceneManager` (`engine.scenes`): scene lifecycle with automatic entity/prefab/hook/bundle tracking and rollback on error, additive scenes with `pauseUnderlying`, fade/crossfade/custom transitions, validated JSON scene serialization with topological sort, and portable `"HYPS"` v1 base64 snapshot save/restore.
+  - Asset Pipeline 2.0 (`hyperion-engine/asset-pipeline`): pure-TS PNG encoder/decoder (`node:zlib`), shelf atlas packer with configurable edge extrusion and power-of-2 sizing, `parseKTX2Metadata`/`buildRgba8Ktx2`, `toktx`/`basisu` build-time encoding wrapper (with pure-TS `rgba8` fallback), recursive multi-asset `scanAssets` grouping `KTX2Variants`, `generateAssetManifestCode`, and `hyperionAssets({ assetDir })`.

@@ -87,7 +87,7 @@ fnm exec --using=24 node -e "const m=new WebAssembly.Module(require('fs').readFi
 ### TypeScript
 
 ```bash
-cd ts && npm test                            # All vitest tests (2987 passed + 7 skipped = 2994 across 174 files with HYPERION_REQUIRE_REAL_WASM=1)
+cd ts && npm test                            # All vitest tests (3027 passed + 7 skipped = 3034 across 182 files with HYPERION_REQUIRE_REAL_WASM=1)
 cd ts && npm run test:bundlers               # Smoke-test 6 bundlers (Vite/Webpack 5/Rollup 4/esbuild/Next.js 15/Vanilla ESM) + 3 standalone examples
 cd ts && npm run docs:ts                     # TypeDoc API docs -> ts/docs-api/
 cd ts && npm run docs:rust                   # cargo doc -p hyperion-core -p hyperion-audio --all-features --no-deps (RUSTDOCFLAGS=-D warnings)
