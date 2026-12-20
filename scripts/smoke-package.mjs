@@ -118,6 +118,8 @@ try {
 
   for (const required of [
     'package/package.json',
+    'package/README.md',
+    'package/CHANGELOG.md',
     'package/LICENSE',
     'package/dist-lib/index.js',
     'package/dist-lib/index.js.map',

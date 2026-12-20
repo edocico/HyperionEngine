@@ -1,42 +1,61 @@
 # Hyperion Engine Deployment Guide
 
-This guide covers how to build and deploy Hyperion Engine applications across 7 platforms, with emphasis on the cross-origin isolation headers required for SharedArrayBuffer support.
+This guide covers how to build, configure, and deploy Hyperion Engine applications across web CDNs, iframe/portal environments, Electron, Tauri v2, and self-hosted servers.
 
 ## Table of Contents
 
-- [Overview](#overview)
+- [Execution Modes & Isolation Headers](#execution-modes--isolation-headers)
+- [WebGPU-Only Contract](#webgpu-only-contract)
 - [Building for Production](#building-for-production)
-- [Required HTTP Headers](#required-http-headers)
-- [WASM Caching](#wasm-caching)
+- [WASM Assets & Caching](#wasm-assets--caching)
 - [Platform Configurations](#platform-configurations)
   - [Vercel](#vercel)
   - [Netlify](#netlify)
   - [Cloudflare Pages](#cloudflare-pages)
   - [GitHub Pages](#github-pages)
-  - [Electron](#electron)
-  - [Tauri](#tauri)
+  - [Electron (Modern 33+ / Chromium 130+)](#electron-modern-33--chromium-130)
+  - [Tauri v2](#tauri-v2)
   - [Self-Hosted (Nginx / Apache)](#self-hosted-nginx--apache)
+- [Audio 2.0 & AudioWorklet](#audio-20--audioworklet)
 - [Troubleshooting](#troubleshooting)
 
 ---
 
-## Overview
+## Execution Modes & Isolation Headers
 
-Hyperion Engine uses `SharedArrayBuffer` for lock-free cross-thread communication between the main thread and Web Workers (via a SPSC ring buffer). Modern browsers restrict `SharedArrayBuffer` to **cross-origin isolated** contexts, which requires two HTTP response headers on every HTML page that uses the engine:
+Hyperion selects the highest-isolation execution mode supported by the runtime (`preferredMode: 'auto'`):
 
-- `Cross-Origin-Opener-Policy: same-origin` (COOP)
-- `Cross-Origin-Embedder-Policy: require-corp` (COEP)
+| Mode | Threads | Transport | Requirements |
+|---|---|---|---|
+| **Mode A** (Full Isolation) | Main + ECS Worker + Render Worker | `SharedArrayBuffer` + `MessageChannel` | COOP/COEP + `OffscreenCanvas` + WebGPU in Worker (`probeWebGpuInWorker()` — no UA sniffing, enabling Mode A on Chrome, Edge, Safari, and macOS Tauri WKWebView) |
+| **Mode B-SAB** (Partial Isolation) | Main (Render) + ECS Worker | `SharedArrayBuffer` (lock-free SPSC ring) | COOP/COEP |
+| **Mode B-Transferable** (Non-SAB Worker) | Main (Render) + ECS Worker | Pooled `ArrayBuffer` transfers | Web Worker + WebGPU (works **without** COOP/COEP — ideal for game portals & SaaS iframes) |
+| **Mode C** (Single Thread) | Main thread only | Direct | Fallback when Web Workers are unavailable |
 
-Without these headers, `SharedArrayBuffer` is `undefined` in the global scope, and the engine will fall back to Mode C (single-threaded), losing all multi-threaded performance benefits.
+### Recommended HTTP Headers
 
-**Key files produced by the build:**
+To unlock zero-copy `SharedArrayBuffer` and **Mode A**, send COOP and COEP on every HTML document response:
 
-| File | Description |
-|---|---|
-| `index.html` | Entry point |
-| `assets/*.js` | Bundled TypeScript (ES modules, including ESM worker chunks) |
-| `assets/*.wasm` | Compiled Rust simulation cores (2 `.wasm` binaries: `core` and `physics`) |
-| `assets/*.wgsl` | WebGPU shaders (inlined by Vite) |
+```http
+Cross-Origin-Opener-Policy: same-origin
+Cross-Origin-Embedder-Policy: credentialless
+```
+
+- **`COEP: credentialless`** (recommended for portals, OAuth widgets, and third-party CDNs) grants `crossOriginIsolated === true` without requiring `CORP` headers on no-cors subresources (Chrome 96+, Firefox 119+).
+- **`COEP: require-corp`** is stricter and supported by all cross-origin-isolated browsers including Safari, provided third-party assets send `Cross-Origin-Resource-Policy: cross-origin` or CORS headers.
+- Without COOP/COEP headers, Hyperion **no longer drops to single-threaded Mode C** when Web Workers are available — it runs **Mode B-Transferable** automatically. Inspect `engine.transport` and `engine.crossOriginDiagnostics` at runtime for exact guidance.
+
+---
+
+## WebGPU-Only Contract
+
+Hyperion targets WebGPU exclusively (no WebGL 2 or Canvas 2D fallback):
+
+- When WebGPU or a valid canvas adapter is unavailable, `Hyperion.create()` rejects explicitly with **`WebGpuUnavailableError`** (`err.reason`: `'unsupported' | 'adapter-null' | 'device-error'`).
+- For simulation-only servers, CI, or SSR, opt in explicitly with **`{ headless: true }`** (`engine.hasRenderer === false`).
+- **Universal WebGPU compatibility:**
+  - When a device lacks `'indirect-first-instance'`, Hyperion automatically switches opaque draws and outline seeds to a per-bucket storage-offset fallback (`firstInstance = 0`).
+  - `cull.wgsl` supports any valid WebGPU subgroup width in `[4, 128]` (AMD 32–64, Intel 8/16/32, Qualcomm, Mali, Apple/NVIDIA 32) using `@builtin(subgroup_id)` when available or a dynamic `wg_sg_counter` fallback.
 
 ---
 
@@ -44,78 +63,50 @@ Without these headers, `SharedArrayBuffer` is `undefined` in the global scope, a
 
 ### Prerequisites
 
-```bash
-# Rust toolchain with WASM target
-rustup target add wasm32-unknown-unknown
-cargo install wasm-pack
+- **Rust `1.97.1`** (`rust-toolchain.toml`, installed automatically by `rustup`) with target `wasm32-unknown-unknown`
+- **`binaryen` (`wasm-opt`)** — macOS: `brew install binaryen`, Linux: `sudo apt-get install -y binaryen`
+- **Node.js `>=20`** for consumers (`24` pinned in `.nvmrc` / `.node-version` for repo development)
 
-# Node.js (^24 required; ts/.npmrc sets engine-strict=true)
-cd ts && npm install
+`wasm-pack` and `wasm-bindgen` are **not** required. All WASM binaries are built with pure Cargo via `scripts/build-wasm.mjs` and have **zero host imports**.
+
+### Five Engine WASM Binaries (+ Basis Transcoder)
+
+| Binary | Script | Size (gzip) | Export |
+|---|---|---:|---|
+| `core.wasm` | `npm --prefix ts run build:wasm:release` | `47.93 KiB` | `hyperion-engine/wasm` |
+| `core-dev.wasm` | `npm --prefix ts run build:wasm:dev` | `58.99 KiB` | `hyperion-engine/wasm-dev` |
+| `physics-lite.wasm` | `npm --prefix ts run build:wasm:physics-lite:release` | `81.80 KiB` | `hyperion-engine/wasm-physics-lite` |
+| `physics.wasm` | `npm --prefix ts run build:wasm:physics:release` | `383.14 KiB` | `hyperion-engine/wasm-physics` |
+| `audio.wasm` | `npm --prefix ts run build:wasm:audio:release` | `24.25 KiB` | `hyperion-engine/wasm-audio` |
+
+Plus `basis_transcoder.wasm` (for KTX2 transcoding inside `BasisWorkerPool`).
+
+### Consumer Build (Vite)
+
+Use `hyperionVite()` from `hyperion-engine/asset-pipeline` to configure COOP/COEP dev/preview headers, `__DEV__`, `worker.format: 'es'`, and `optimizeDeps.exclude`:
+
+```ts
+// vite.config.ts
+import { defineConfig } from 'vite';
+import { hyperionVite } from 'hyperion-engine/asset-pipeline';
+
+export default defineConfig({
+  plugins: [hyperionVite()],
+});
 ```
 
-### Build Commands
-
-`vite build` (`npm --prefix ts run build`) bundles workers with `worker: { format: 'es' }` so both WASM builds (standard core `ts/wasm/` and physics `ts/wasm-physics/`) must exist before bundling. The production output in `ts/dist/assets/` contains two distinct hashed `.wasm` binaries:
-
-```bash
-# Step 1: Compile both Rust WASM builds (standard core + physics-2d)
-cd ts && npm run build:wasm:release
-cd ts && npm run build:wasm:physics:release
-
-# Step 2: Build TypeScript + bundle with Vite
-cd ts && npm run build
-```
-
-The production output is written to `ts/dist/`. This is the directory you deploy.
-
-### Preview Locally
-
-```bash
-cd ts && npx vite preview
-```
-
-The preview server is pre-configured with COOP/COEP headers, so you can verify cross-origin isolation works before deploying.
+Webpack 5, Rollup 4, esbuild, Next.js 15 App Router, and Vanilla ESM are also supported directly via conditional `browser`/`node` exports in `package.json`.
 
 ---
 
-## Required HTTP Headers
+## WASM Assets & Caching
 
-Every HTTP response serving your HTML page (and ideally all same-origin resources) must include:
+Serve `.wasm` files with `Content-Type: application/wasm` and immutable caching for content-hashed builds:
 
-```
-Cross-Origin-Opener-Policy: same-origin
-Cross-Origin-Embedder-Policy: require-corp
-```
-
-### What These Headers Do
-
-- **COOP `same-origin`** -- Isolates the browsing context so that cross-origin popups cannot access `window.opener`. This is required for the browser to trust the page with high-resolution timers and `SharedArrayBuffer`.
-
-- **COEP `require-corp`** -- Ensures all subresources are either same-origin or explicitly opted-in via CORS headers (`Cross-Origin-Resource-Policy: cross-origin`). This prevents Spectre-style side-channel attacks.
-
-### Impact on Third-Party Resources
-
-With COEP `require-corp`, loading cross-origin resources (images, fonts, scripts from CDNs) requires them to include a `Cross-Origin-Resource-Policy: cross-origin` header. If a third-party CDN does not send this header, the browser will block the resource.
-
-**Workarounds:**
-
-1. Self-host the resources (recommended).
-2. Use `crossorigin="anonymous"` on tags and ensure the server sends proper CORS headers.
-3. Use `Cross-Origin-Embedder-Policy: credentialless` instead of `require-corp` (Chrome 96+, Firefox 119+). This is more permissive but not supported in all browsers.
-
----
-
-## WASM Caching
-
-WASM files are large (often 500KB-2MB) and change only when the Rust code is recompiled. Serve them with aggressive caching:
-
-```
+```http
+Content-Type: application/wasm
 Cache-Control: public, max-age=31536000, immutable
 ```
-
-This tells browsers and CDNs to cache the `.wasm` file for 1 year. Since Vite adds content hashes to filenames (e.g., `hyperion_core_bg-abc123.wasm`), cache busting happens automatically on rebuild.
-
-Apply this header to all files matching `*.wasm`. Platform-specific examples below show how to configure this.
 
 ---
 
@@ -123,7 +114,7 @@ Apply this header to all files matching `*.wasm`. Platform-specific examples bel
 
 ### Vercel
 
-Create `vercel.json` in your project root (or the directory you deploy from):
+`vercel.json`:
 
 ```json
 {
@@ -131,200 +122,105 @@ Create `vercel.json` in your project root (or the directory you deploy from):
     {
       "source": "/(.*)",
       "headers": [
-        {
-          "key": "Cross-Origin-Opener-Policy",
-          "value": "same-origin"
-        },
-        {
-          "key": "Cross-Origin-Embedder-Policy",
-          "value": "require-corp"
-        }
+        { "key": "Cross-Origin-Opener-Policy", "value": "same-origin" },
+        { "key": "Cross-Origin-Embedder-Policy", "value": "credentialless" }
       ]
     },
     {
       "source": "/(.*)\\.wasm",
       "headers": [
-        {
-          "key": "Cache-Control",
-          "value": "public, max-age=31536000, immutable"
-        },
-        {
-          "key": "Content-Type",
-          "value": "application/wasm"
-        }
+        { "key": "Content-Type", "value": "application/wasm" },
+        { "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }
       ]
     }
   ]
 }
 ```
 
-**Vercel deployment:**
-
-```bash
-# Install Vercel CLI
-npm i -g vercel
-
-# Deploy the dist directory
-cd ts && vercel deploy dist
-```
-
----
-
 ### Netlify
 
-Create a `_headers` file inside `ts/dist/` (or configure your build to copy it there). Alternatively, place it in `ts/public/` so Vite copies it automatically:
+`public/_headers` (or `netlify.toml`):
 
-```
+```text
 /*
   Cross-Origin-Opener-Policy: same-origin
-  Cross-Origin-Embedder-Policy: require-corp
+  Cross-Origin-Embedder-Policy: credentialless
 
 /*.wasm
-  Cache-Control: public, max-age=31536000, immutable
   Content-Type: application/wasm
+  Cache-Control: public, max-age=31536000, immutable
 ```
-
-Alternatively, configure headers in `netlify.toml`:
-
-```toml
-[[headers]]
-  for = "/*"
-  [headers.values]
-    Cross-Origin-Opener-Policy = "same-origin"
-    Cross-Origin-Embedder-Policy = "require-corp"
-
-[[headers]]
-  for = "/*.wasm"
-  [headers.values]
-    Cache-Control = "public, max-age=31536000, immutable"
-    Content-Type = "application/wasm"
-```
-
-**Netlify deployment:**
-
-```bash
-# Install Netlify CLI
-npm i -g netlify-cli
-
-# Deploy the dist directory
-cd ts && netlify deploy --dir=dist --prod
-```
-
----
 
 ### Cloudflare Pages
 
-Create a `_headers` file inside `ts/dist/` (or place it in `ts/public/`):
-
-```
-/*
-  Cross-Origin-Opener-Policy: same-origin
-  Cross-Origin-Embedder-Policy: require-corp
-
-/*.wasm
-  Cache-Control: public, max-age=31536000, immutable
-  Content-Type: application/wasm
-```
-
-Cloudflare Pages uses the same `_headers` format as Netlify.
-
-**Cloudflare Pages deployment:**
-
-```bash
-# Install Wrangler CLI
-npm i -g wrangler
-
-# Deploy the dist directory
-cd ts && wrangler pages deploy dist
-```
-
----
+Use the same `public/_headers` file as Netlify. Replace `credentialless` with `require-corp` if you require strict cross-origin isolation on Safari.
 
 ### GitHub Pages
 
-GitHub Pages does **not** support custom HTTP headers. There is no way to set COOP/COEP headers through GitHub Pages configuration.
+GitHub Pages does not support custom HTTP response headers. You have two options:
 
-**Recommended solution: `coi-serviceworker`**
+1. **Zero-config Mode B-Transferable:** deploy directly — Hyperion automatically runs the ECS/physics Worker over pooled `ArrayBuffer` transfers without COOP/COEP.
+2. **Enable Mode A / SAB with `coi-serviceworker`:** include `coi-serviceworker.min.js` before your app script (adds one reload on first visit).
 
-[coi-serviceworker](https://github.com/nickcernis/coi-serviceworker) is a small service worker that intercepts responses and adds the required cross-origin isolation headers client-side.
+### Electron (Modern 33+ / Chromium 130+)
 
-**Step 1:** Download `coi-serviceworker.js` and place it in `ts/public/` (so Vite copies it to `dist/`):
+Desktop Electron enables WebGPU and `SharedArrayBuffer` by default in modern Chromium builds:
 
-```bash
-curl -O https://raw.githubusercontent.com/nickcernis/coi-serviceworker/main/coi-serviceworker.min.js
-mv coi-serviceworker.min.js ts/public/
-```
-
-**Step 2:** Add a script tag to `ts/index.html` **before** any other scripts:
-
-```html
-<script src="/coi-serviceworker.min.js"></script>
-```
-
-**Step 3:** Deploy to GitHub Pages:
-
-```bash
-cd ts && npm run build
-# Push dist/ to gh-pages branch, or use gh-pages npm package
-npx gh-pages -d dist
-```
-
-**Caveats:**
-- The service worker requires a page reload on first visit (the SW installs, then reloads the page to apply headers).
-- This adds ~1KB to initial page load.
-- Service worker scope must cover all pages that use `SharedArrayBuffer`.
-
----
-
-### Electron
-
-Electron apps run in a same-origin context by default. `SharedArrayBuffer` is available without any special headers because Electron's main process controls the browsing context.
-
-**BrowserWindow configuration:**
-
-```javascript
-const { app, BrowserWindow } = require("electron");
+```js
+import { app, BrowserWindow, session } from 'electron';
 
 function createWindow() {
+  session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+    callback({
+      responseHeaders: {
+        ...details.responseHeaders,
+        'Cross-Origin-Opener-Policy': ['same-origin'],
+        'Cross-Origin-Embedder-Policy': ['credentialless'],
+      },
+    });
+  });
+
   const win = new BrowserWindow({
     width: 1280,
     height: 720,
     webPreferences: {
-      // Enable SharedArrayBuffer (default in Electron 14+)
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
     },
   });
 
-  // Load your built Hyperion app
-  win.loadFile("dist/index.html");
+  win.loadFile('dist/index.html');
+}
+
+// On Linux hosts where WebGPU is behind a flag:
+if (process.platform === 'linux') {
+  app.commandLine.appendSwitch('enable-unsafe-webgpu');
+  app.commandLine.appendSwitch('enable-features', 'Vulkan');
 }
 
 app.whenReady().then(createWindow);
 ```
 
-**Notes:**
-- Electron 14+ enables `SharedArrayBuffer` by default.
-- If using Electron < 14, set `webPreferences.sharedArrayBuffer: true` (deprecated flag).
-- WebGPU support in Electron requires Chromium 113+ (Electron 25+). Enable it with `app.commandLine.appendSwitch('enable-unsafe-webgpu')` if needed.
-- No HTTP headers need to be configured.
+### Tauri v2
 
----
+See [`examples/desktop-tauri`](../examples/desktop-tauri) for a complete runnable scaffold.
 
-### Tauri
-
-Tauri apps use a custom protocol (`tauri://` or `https://tauri.localhost/`) that is inherently same-origin. `SharedArrayBuffer` is available without any header configuration.
-
-**Tauri configuration (`tauri.conf.json`):**
+`src-tauri/tauri.conf.json`:
 
 ```json
 {
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Hyperion Desktop",
+  "version": "0.1.0",
+  "identifier": "dev.hyperion.desktop",
   "build": {
-    "distDir": "../ts/dist",
-    "devPath": "http://localhost:5173"
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:5173",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
   },
-  "tauri": {
+  "app": {
     "windows": [
       {
         "title": "Hyperion Engine",
@@ -334,217 +230,82 @@ Tauri apps use a custom protocol (`tauri://` or `https://tauri.localhost/`) that
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'"
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' asset: https://asset.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:",
+      "headers": {
+        "Cross-Origin-Opener-Policy": "same-origin",
+        "Cross-Origin-Embedder-Policy": "credentialless"
+      }
     }
   }
 }
 ```
 
-**Notes:**
-- `'wasm-unsafe-eval'` is required in the CSP for WASM execution.
-- Tauri v2 uses WKWebView on macOS, WebView2 on Windows, and WebKitGTK on Linux.
-- WebGPU support depends on the underlying webview engine. As of early 2026, WebGPU is available in WebView2 (Windows) and recent WebKitGTK (Linux). macOS WKWebView support may require enabling experimental features.
-- No HTTP headers need to be configured.
-
----
+Platform WebView notes:
+- **macOS (WKWebView):** Modern macOS/WebKit exposes WebGPU in Workers, enabling **Mode A** via `probeWebGpuInWorker()` without user-agent sniffing. `'wasm-unsafe-eval'` is required for WebAssembly compilation.
+- **Windows (WebView2 / Chromium):** Uses D3D12 hardware WebGPU; supports Mode A when COOP/COEP headers are configured.
+- **Linux (WebKitGTK):** WebGPU availability depends on WebKitGTK build and driver support; verify `engine.hasRenderer` / handle `WebGpuUnavailableError`.
 
 ### Self-Hosted (Nginx / Apache)
 
 #### Nginx
 
-Add the following to your `server` block or `location` block:
-
 ```nginx
 server {
     listen 443 ssl http2;
-    server_name yourdomain.com;
-
+    server_name example.com;
     root /var/www/hyperion/dist;
     index index.html;
 
-    # Cross-origin isolation headers (required for SharedArrayBuffer)
     add_header Cross-Origin-Opener-Policy "same-origin" always;
-    add_header Cross-Origin-Embedder-Policy "require-corp" always;
+    add_header Cross-Origin-Embedder-Policy "credentialless" always;
 
-    # WASM MIME type and caching
     location ~* \.wasm$ {
         types { application/wasm wasm; }
         add_header Cache-Control "public, max-age=31536000, immutable";
-        # Re-add COOP/COEP (add_header in location overrides parent)
         add_header Cross-Origin-Opener-Policy "same-origin" always;
-        add_header Cross-Origin-Embedder-Policy "require-corp" always;
+        add_header Cross-Origin-Embedder-Policy "credentialless" always;
     }
 
-    # JS module caching (Vite content-hashed filenames)
     location ~* \.js$ {
         add_header Cache-Control "public, max-age=31536000, immutable";
         add_header Cross-Origin-Opener-Policy "same-origin" always;
-        add_header Cross-Origin-Embedder-Policy "require-corp" always;
+        add_header Cross-Origin-Embedder-Policy "credentialless" always;
     }
 
-    # SPA fallback
     location / {
         try_files $uri $uri/ /index.html;
     }
 }
 ```
 
-**Important Nginx caveat:** `add_header` directives in a `location` block **replace** (not append to) headers from the parent `server` block. This is why the COOP/COEP headers are repeated in each `location` block. Alternatively, use the `ngx_headers_more` module with `more_set_headers` which does not have this limitation.
+*(Note: `add_header` inside a `location` block replaces parent headers in Nginx, so repeat COOP/COEP there.)*
 
 #### Apache
 
-Add the following to your `.htaccess` file or virtual host configuration:
-
 ```apache
-# Enable mod_headers (required)
-# a2enmod headers
-
-# Cross-origin isolation headers (required for SharedArrayBuffer)
 Header always set Cross-Origin-Opener-Policy "same-origin"
-Header always set Cross-Origin-Embedder-Policy "require-corp"
-
-# WASM MIME type
+Header always set Cross-Origin-Embedder-Policy "credentialless"
 AddType application/wasm .wasm
 
-# WASM caching
-<FilesMatch "\.wasm$">
+<FilesMatch "\.(wasm|js)$">
     Header set Cache-Control "public, max-age=31536000, immutable"
 </FilesMatch>
-
-# JS caching (Vite content-hashed filenames)
-<FilesMatch "\.js$">
-    Header set Cache-Control "public, max-age=31536000, immutable"
-</FilesMatch>
-
-# SPA fallback
-<IfModule mod_rewrite.c>
-    RewriteEngine On
-    RewriteBase /
-    RewriteRule ^index\.html$ - [L]
-    RewriteCond %{REQUEST_FILENAME} !-f
-    RewriteCond %{REQUEST_FILENAME} !-d
-    RewriteRule . /index.html [L]
-</IfModule>
 ```
 
-Make sure `mod_headers` is enabled:
+---
 
-```bash
-sudo a2enmod headers
-sudo systemctl restart apache2
-```
+## Audio 2.0 & AudioWorklet
+
+- `AudioManager` lazily creates the `AudioContext`, handles first-gesture unlock across Chrome and WebKit (`pointerdown`, `keydown`, `touchstart`, `click`, plus WebKit `'interrupted'` recovery), and retries blocked media streams automatically.
+- `HyperionWorkletEffect` loads `hyperion_audio.wasm` (`24.25 KiB` gzip) inside `AudioWorkletProcessor` with automatic JS fallback if WASM loading is restricted by CSP.
+- Streaming music via `HTMLAudioElement` sets `crossOrigin` for COEP safety; ensure external audio hosts send CORS headers or self-host audio files.
 
 ---
 
 ## Troubleshooting
 
-### `SharedArrayBuffer is not defined`
-
-**Cause:** The COOP/COEP headers are missing or misconfigured.
-
-**Diagnosis:** Open browser DevTools, go to the Console, and type:
-
-```javascript
-typeof SharedArrayBuffer
-// Should print "function"
-// If it prints "undefined", headers are missing
-```
-
-Check the response headers in the Network tab for your HTML page. Both headers must be present:
-
-```
-Cross-Origin-Opener-Policy: same-origin
-Cross-Origin-Embedder-Policy: require-corp
-```
-
-**Fix:** Apply the headers for your platform as described above. If using GitHub Pages, add `coi-serviceworker`.
-
-### `crossOriginIsolated` is `false`
-
-**Diagnosis:**
-
-```javascript
-console.log(self.crossOriginIsolated);
-// Should be true
-```
-
-If `crossOriginIsolated` is `false` even though headers appear to be set, check:
-
-1. Both COOP and COEP must be set. Having only one is not enough.
-2. Headers must be on the **HTML page response**, not just on subresources.
-3. If any iframe on the page does not have matching headers, isolation may fail.
-
-### WASM file returns 404 or wrong MIME type
-
-**Cause:** The server does not recognize `.wasm` files or serves them with the wrong `Content-Type`.
-
-**Fix:** Ensure your server sends `Content-Type: application/wasm` for `.wasm` files. See the Nginx/Apache configs above. Most CDN platforms (Vercel, Netlify, Cloudflare) handle this automatically.
-
-If you see a console error like:
-
-```
-Uncaught (in promise) TypeError: Failed to execute 'compile' on 'WebAssembly':
-Incorrect response MIME type. Expected 'application/wasm'.
-```
-
-This confirms the MIME type is wrong. Check the `Content-Type` header in the Network tab.
-
-### Cross-origin resource blocked by COEP
-
-**Error:**
-
-```
-net::ERR_BLOCKED_BY_RESPONSE.NotSameOriginAfterDefaultedToSameOriginByCoep
-```
-
-**Cause:** A cross-origin resource (image, font, script from a CDN) does not include a `Cross-Origin-Resource-Policy` header.
-
-**Fix options:**
-
-1. **Self-host the resource** (copy it into your `dist/` or `public/` directory).
-2. **Add CORS headers** to the external server and use `crossorigin="anonymous"` on the HTML tag.
-3. **Use `credentialless` COEP** instead of `require-corp` (less strict, Chrome 96+ / Firefox 119+):
-   ```
-   Cross-Origin-Embedder-Policy: credentialless
-   ```
-
-### WebGPU not available (`requestAdapter()` returns null)
-
-**Cause:** The browser or hardware does not support WebGPU.
-
-**Diagnosis:**
-
-```javascript
-const adapter = await navigator.gpu?.requestAdapter();
-console.log(adapter); // null means no WebGPU
-```
-
-**Common reasons:**
-- Browser does not support WebGPU (Safari < 18, Firefox without flags).
-- Running in headless mode (no GPU adapter available).
-- GPU driver is blocklisted by the browser.
-- Running in a VM without GPU passthrough.
-
-**Note:** Hyperion Engine runs the ECS/WASM simulation regardless of WebGPU availability. Only rendering is disabled when WebGPU is not present.
-
-### Engine falls back to Mode C (single-threaded)
-
-**Diagnosis:** Check the console for capability detection logs. The engine selects:
-
-- **Mode A** if `SharedArrayBuffer` + `OffscreenCanvas` + WebGPU in Workers are all available.
-- **Mode B** if `SharedArrayBuffer` is available but `OffscreenCanvas` or worker WebGPU is not.
-- **Mode C** if `SharedArrayBuffer` is not available (headers missing or unsupported browser).
-
-If you expected Mode A or B but got Mode C, the most likely cause is missing COOP/COEP headers.
-
-### `vite preview` works but production deploy does not
-
-**Cause:** The Vite preview server includes COOP/COEP headers automatically (configured in `vite.config.ts`). Your production server may not.
-
-**Fix:** Apply the platform-specific header configuration from this guide.
-
-### Audio does not play
-
-**Cause:** Browsers require a user gesture (click, tap, keypress) before allowing `AudioContext` to start.
-
-**Fix:** Ensure the first call to `engine.audio.load()` or `engine.audio.play()` happens inside a user-initiated event handler (e.g., a click listener). Hyperion's `AudioManager` lazily creates the `AudioContext` on first use, so this is handled automatically as long as the triggering code runs in response to a user action.
+- **`WebGpuUnavailableError`:** Confirm `navigator.gpu?.requestAdapter()` returns a non-null adapter. On Linux Chromium, ensure Vulkan flags are enabled (`--enable-unsafe-webgpu --enable-features=Vulkan`). For headless Node/SSR tests, pass `{ headless: true }`.
+- **Mode B-Transferable instead of Mode A:** Inspect `engine.crossOriginDiagnostics`. Either COOP/COEP headers are absent (`crossOriginIsolated === false`), or `probeWebGpuInWorker()` reported no Worker WebGPU / `OffscreenCanvas`.
+- **Webpack 5 / Next.js `node:fs` error:** Verify the bundler honors `"browser"` export conditions (default for Webpack `target: 'web'` and Next.js client bundles) so `dist-lib/*.js` is loaded instead of `dist-lib/node/*.js`.
+- **Wrong WASM MIME type:** Serve `.wasm` with `Content-Type: application/wasm`.
+- **`indirect-first-instance` warning:** Informational only — Hyperion automatically activates the per-bucket storage-offset fallback with full rendering parity.

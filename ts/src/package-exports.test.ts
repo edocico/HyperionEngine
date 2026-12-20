@@ -107,4 +107,20 @@ describe('C11.3 public npm package contract, modular subpaths, conditional expor
     expect(tsconfigLib.include ?? []).toContain('src/subpaths/*.ts');
     expect(tsconfigLib.include ?? []).not.toContain('src/vite-env.d.ts');
   });
+
+  it('ships mirrored README.md, CHANGELOG.md, LICENSE and valid typedoc.json in ts/', () => {
+    for (const file of ['README.md', 'CHANGELOG.md', 'LICENSE']) {
+      const rootBuf = readFileSync(join(REPO_ROOT, file));
+      const tsBuf = readFileSync(join(TS_ROOT, file));
+      expect(tsBuf.equals(rootBuf), `ts/${file} must match root ${file} byte-for-byte`).toBe(true);
+    }
+    const typedoc = JSON.parse(readFileSync(join(TS_ROOT, 'typedoc.json'), 'utf8')) as {
+      entryPoints?: string[];
+      tsconfig?: string;
+      out?: string;
+    };
+    expect(typedoc.tsconfig).toBe('tsconfig.lib.json');
+    expect(typedoc.out).toBe('docs-api');
+    expect(typedoc.entryPoints?.length).toBe(9);
+  });
 });

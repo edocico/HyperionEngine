@@ -136,6 +136,7 @@
   },
   "devDependencies": {
     "@types/node": "^24.10.1",
+    "typedoc": "^0.28.20",
     "typescript": "^5.7",
     "vite": "^6.1",
     "vitest": "^4.0.18"

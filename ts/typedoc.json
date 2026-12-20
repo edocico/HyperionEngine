@@ -1,0 +1,21 @@
+{
+  "$schema": "https://typedoc.org/schema.json",
+  "entryPoints": [
+    "src/index.ts",
+    "src/subpaths/physics.ts",
+    "src/subpaths/physics-lite.ts",
+    "src/subpaths/basis.ts",
+    "src/subpaths/lighting.ts",
+    "src/subpaths/audio.ts",
+    "src/subpaths/replay.ts",
+    "src/subpaths/debug.ts",
+    "src/asset-pipeline/index.ts"
+  ],
+  "tsconfig": "tsconfig.lib.json",
+  "out": "docs-api",
+  "name": "Hyperion Engine API",
+  "readme": "../README.md",
+  "excludePrivate": true,
+  "excludeInternal": true,
+  "hideGenerator": true
+}

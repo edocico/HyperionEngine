@@ -93,7 +93,7 @@ pub struct RenderPrimitive(pub u8);
 
 /// Per-entity parameters interpreted by the active RenderPrimitive shader.
 /// 8 f32 (32 bytes) — meaning depends on primitive type:
-///   Quad: [u0, v0, u1, v1, tintR, tintG, tintB, tintA] (all-zero rect -> [0,0,1,1]; all-zero tint -> [1,1,1,1])
+///   Quad: [u0, v0, u1, v1, tintR, tintG, tintB, tintA] (all-zero rect -> `[0,0,1,1]`; all-zero tint -> `[1,1,1,1]`)
 ///   Line: [startX, startY, endX, endY, width, dashLen, gapLen, widthUnit (0 local units, 1 px)]
 ///   SDFGlyph: [atlasU0, atlasV0, atlasU1, atlasV1, screenPxRange, _pad, _pad, _pad]
 ///   Gradient: [type, angle, stop0Pos, stop1Pos, stop0Rgb24, stop1Rgb24, stop0Alpha, stop1Alpha]
