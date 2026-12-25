@@ -1,10 +1,10 @@
 # Hyperion Engine — Piano di Sviluppo Completo
 
-> **Versione**: 1.2 — Documento Unificato
-> **Data**: 27 Febbraio 2026
-> **Stato progetto**: v0.14.0 — Phase 0–9 + Phase 4b + Phase 10a + Phase 10b completate, Phase 10c prossima
-> **Test**: 102 test Rust (7 moduli, con dev-tools) + 493 test TypeScript (50 file)
-> **Scope**: Dalla visione fondativa all'ultimo dettaglio implementativo — passato, presente e futuro
+> **Versione**: 2.0 — Documento Unificato (Esteso a Hyperion 2.0 / Phase 12+)
+> **Data**: 25 Dicembre 2026 *(origine: 27 Febbraio 2026)*
+> **Stato progetto**: v0.1.0 — Phase 0–11, Post-Round P1–P9/P8b, R1–R6 e Roadmap Competitiva C0–C14 completate (`master @ c580511`); Roadmap Hyperion 2.0 WebGPU Advanced Rendering (`W0`–`W8`) approvata dal proprietario il 2026-12-25
+> **Test**: sorgente viva in `CLAUDE.md` e `scripts/preflight.sh --full`
+> **Scope**: Dalla visione fondativa all'ultimo dettaglio implementativo — passato, presente e futuro (2D/2.5D/3D/Next-Gen WebGPU)
 
 ---
 
@@ -117,7 +117,7 @@ Questo elimina: overhead FFI per-call (riduce il crossing a uno per frame) e inv
 
 **Mode C — Single Thread (Fallback)**: Solo WebGPU su Main Thread. Esegue tutto sequenzialmente. Viabile per scene sotto ~10k entità a 60fps.
 
-**Mode C senza WebGPU — Simulation Only**: ECS/WASM gira comunque, rendering disabilitato. Futuro: fallback WebGL 2 o Canvas 2D.
+**Mode C senza WebGPU — Simulation Only**: ECS/WASM gira comunque solo con opt-in esplicito `{ headless: true }` (`engine.hasRenderer === false`); in assenza di WebGPU senza opt-in, `Hyperion.create()` solleva `WebGpuUnavailableError`. *(Decisione `5A`, approvata 2026-12-15 e riconfermata 2026-12-25: strategia **WebGPU-Only**, nessun fallback WebGL 2 o Canvas 2D.)*
 
 ### 4.4 Worker Supervisor e Degradazione Dinamica
 
@@ -941,21 +941,40 @@ Scena modulare dove ogni modulo è un plugin: particelle, meteo con shader custo
 
 ---
 
-## 19. Capacità Future — Post Phase 11 — ⏳ Non iniziate
+## 19. Capacità Future — Phase 12+ / Hyperion 2.0 (`W0`–`W8`) — Approvata 2026-12-25
 
-| Capacità | Complessità | Motivazione | Fase Suggerita |
-|----------|------------|-------------|----------------|
-| Bézier curves (Loop-Blinn cubiche) | Media | Use case più ristretto | Phase 11+ |
-| Stencil clip paths | Alta | Stencil buffer management complesso | Phase 11+ |
-| WebGL 2 fallback renderer | Alta | Copertura browser universale | Phase 11+ |
-| Clustered forward lighting | Alta | Esce dallo scope 2D/2.5D | Phase 12+ |
-| Shadow mapping (CSM + PCF) | Alta | Dipende da clustered forward | Phase 12+ |
-| PBR materials + IBL | Alta | Richiede 3D mesh pipeline | Phase 12+ |
-| Meshlet rendering | Molto Alta | Ottimizzazione scene 3D pesanti | Phase 12+ |
-| glTF loading | Alta | Dipende da PBR + mesh pipeline | Phase 12+ |
-| TAA (Temporal Anti-Aliasing) | Alta | Velocity buffer, jitter, history | Phase 12+ |
-| Vello-style compute 2D renderer | Molto Alta | Sistema completo alternativo | Valutazione futura |
-| Dynamic Binding Arrays (true bindless) | Alta | Quando standardizzate | Post-2027 |
+Con il completamento della Roadmap Competitiva `C0`–`C14` (`v0.1.0`, `master @ c580511`), il proprietario ha formalmente approvato l'espansione **Hyperion 2.0 / Phase 12+** basata sull'analisi integrale delle tecniche moderne e avanzate di rendering 2.5D e 3D su WebGPU. Documento esecutivo autorevole: [`docs/plans/2026-12-25-hyperion-2.0-webgpu-rendering-roadmap.md`](docs/plans/2026-12-25-hyperion-2.0-webgpu-rendering-roadmap.md).
+
+**Stato delle voci storiche Phase 11+:**
+
+| Capacità | Stato | Note |
+|----------|-------|------|
+| Bézier cubiche (Loop-Blinn) | ✅ Completata (`C5.1`) | Primitive vettoriali 2D estese (`7..11`) |
+| Stencil clip paths | ✅ Completata (`C4.1`) | `depth24plus-stencil8` (`stencilMask`/`stencilTest`) |
+| WebGL 2 fallback renderer | ❌ Esclusa (Decisione `5A`) | Strategia WebGPU-Only confermata il `2026-12-15` e `2026-12-25` |
+| Vello-style compute 2D renderer | ⏳ Valutazione futura | Sistema completo alternativo |
+| Dynamic Binding Arrays (`GPUResourceTable`) | ⏳ Post-2027 | Adozione browser 0.14% (ottobre 2025); assente su macOS/Safari e Firefox |
+
+**Roadmap Hyperion 2.0 Approvata — 2 Blocchi, 10 Tappe (`W0`–`W8`):**
+
+Packaging modulare a **costo zero sul core 2D/Canvas**: `crates/hyperion-core` resta `<= 200 KiB` gzip; nuovi crate Rust/WASM zero-import `crates/hyperion-bvh` (`./wasm-bvh`) e `crates/hyperion-meshlet` (`./wasm-meshlet`); nuovi subpath TS opt-in `./3d`, `./gi`, `./postfx`, `./volumetrics`, `./pathtracer`, `./splats`, `./voxel`, `./world`. Pipeline 3D dedicate con propri bind group `0..3` a tutela dei plugin 2D (`@group(3)`).
+
+| Ordine | ID | Blocco | Ambito principale |
+|---:|---|---|---|
+| 1 | **`W0`** | **Blocco 1 — Alto Ritorno Immediato** | `requiredLimits`, `DeviceCapabilityProfile`, FrameGraph 2.0 (aliasing transient, `GPURenderBundle`, `scene-depth`, `motion-vectors`), `Texture3D`, SPD Downsampler multi-dispatch, Wait-Free Radix Sort generico con subgroups, guardrails WGSL |
+| 2 | **`W1`** | **Blocco 1 — Alto Ritorno Immediato** | True Hierarchical RC2D + HRC 2025, Aaltonen 2D, Compute JFA 2D, POM/Relief, Deferred 2.5D + SIBGRAPI, Octahedral Impostors, Sprite Stacking / Hex-Prism, Particelle 2D SDF/flow |
+| 3 | **`W4a`** | **Blocco 1 — Alto Ritorno Immediato** | **SMAA** (`1×` / `4×`, predisposizione `T2x`) con LUT `SearchTex`/`AreaTex` procedurali zero-dep (`./postfx`) |
+| 4 | **`W2`** | Blocco 2 — 3D & Next-Gen Completa | `gpu_prev_transforms` + AABB 3D, Camera 6-DOF/Reversed-Z/Halton, `Mesh3D` mega-buffer + glTF 2.0 zero-dep, **OpenPBR** + IBL, Clustered Deferred / Forward+, CSM+PCSS/EVSM4, WBOIT/PPLL (`./3d`) |
+| 5 | **`W3`** | Blocco 2 — 3D & Next-Gen Completa | Two-Pass Hi-Z Occlusion Culling, `crates/hyperion-meshlet` DAG crack-free, Dual Rasterization HW/SW 64-bit, Visibility Buffer + derivate analitiche, 3-pass Material Binning (`+ opz. W3b` SW-Atlas VSM) |
+| 6 | **`W4b`** | Blocco 2 — 3D & Next-Gen Completa | **TAA**, **SMAA T2x**, **FSR 1** (EASU+RCAS corretto `c/(1+max(c))`), **FSR 2/3-style** Temporal Upscaling Split Dispatch + auto-esposizione (`./postfx`) |
+| 7 | **`W5`** | Blocco 2 — 3D & Next-Gen Completa | GTAO/GTSO/SSILVB 6-pass, Hi-Z SSGI/SSR, Jimenez SSSSS, Froxel Fog 4-pass, Nubis Clouds 1-of-16, `dual-source-blending` (`./volumetrics`) |
+| 8 | **`W6`** | Blocco 2 — 3D & Next-Gen Completa | `crates/hyperion-bvh` (`CWBVH8`), GPU LBVH, `RayScheduler`, DDGI, GI-1.0/SHaRC, Surfel GI, SDFGI/3D JFA, VXGI 3D Clipmaps, Wavefront Path Tracer + ReSTIR DI/GI, SVGF, hook esterno opz. OIDN (`./gi`, `./pathtracer`) |
+| 9 | **`W7`** | Blocco 2 — 3D & Next-Gen Completa | `3DGS`/`4DGS`/`Ex4DGS` WebSplatter + `.ply`/SPZ/SOG/`KHR_gaussian_splatting`, MobileNeRF (opz. SNeRG), SVO/SVDAG/SSVDAG chunk $256^3$ (`./splats`, `./voxel`) |
+| 10 | **`W8`** | Blocco 2 — 3D & Next-Gen Completa | CDLOD + Marching Cubes/Transvoxel + Max-Mipmaps, FFT Ocean (3× Cooley-Tukey IFFT), SWE + caustiche, MLS-MPM + SSFR, Particelle GPU 3D SDF/depth (`./world`) |
+
+> **Esclusioni confermate (motivate integralmente nella §5 della roadmap `W0`–`W8`):**
+> - *Categoria A (limiti WebGPU Browser 2026):* HW Ray Tracing / Inline Ray Queries Tier 2, HW Mesh/Task Shaders, `GPUResourceTable` in produzione (0.14%), algoritmi single-dispatch con spin-wait inter-workgroup (`Onesweep`, SPD singolo), Sparse Hardware Textures per VSM, Geometry Shaders, ricorsione WGSL, Full-grid 3D Radiance Cascades su Tier 1, real-time online NRC / Instant-NGP fully-fused, volumi VXGI densi non-clipmap, MSAA > 4× / Deferred MSAA, `fragment_depth` (7%) e uso senza fallback di feature `< 90%`.
+> - *Categoria B (vincoli architetturali Hyperion):* WebGL 2 fallback (Decisione `5A`), training 3DGS in-browser (authoring ML fuori scope), dipendenze runtime TS esterne, bundling dei pesi neurali OIDN nel core runtime.
 
 ---
 
@@ -963,7 +982,7 @@ Scena modulare dove ogni modulo è un plugin: particelle, meteo con shader custo
 
 ### Dimensione Tecnica
 
-Supporto 3D completo (mesh arbitrarie, PBR, luci dinamiche), text rendering di qualità tipografica (SDF + sub-pixel), rendering vettoriale completo (SVG import, path editing), plugin system maturo.
+Con `C0`–`C14` completate (`Game Kit`, `Canvas Kit`, wrappers `React`/`Svelte`/`Vue`, `Electron`/`Tauri v2`, *Swarm 100K* e *Hyperion Canvas*) e la roadmap Hyperion 2.0 (`W0`–`W8`) approvata, Hyperion evolve verso un motore unificato 2D/2.5D/3D/Next-Gen interamente WebGPU-native e zero-dipendenze. Restano osservati per l'orizzonte **post-2027** (quando standardizzati cross-browser dal W3C GPUWeb WG): `GPUResourceTable` (*Lane C* true bindless), WebGPU Ray Queries hardware (Tier 2) e `subgroup_matrix`.
 
 ### Dimensione Commerciale
 
@@ -971,7 +990,7 @@ Suite di prodotti closed-source che generano ricavi per sostenere lo sviluppo de
 
 ### Dimensione Ecosistema
 
-Integrazioni con framework web (React, Svelte, Vue, Solid), template Electron/Tauri, possibilmente editor visuale leggero per dimostrare le capacità.
+Integrazioni con framework web (`@hyperion/react`, `@hyperion/svelte`, `@hyperion/vue` consegnati in `C14`), kit verticali (`@hyperion/game-kit`, `@hyperion/canvas-kit`), template Electron/Tauri v2, showcase pubblici (*Swarm 100K*, *Hyperion Canvas*) e futura estensione 3D/world-kit sopra i nuovi subpath di Hyperion 2.0.
 
 ---
 
@@ -985,7 +1004,7 @@ Integrazioni con framework web (React, Svelte, Vue, Solid), template Electron/Ta
 
 | Rischio | Probabilità | Impatto | Mitigazione |
 |---------|------------|---------|-------------|
-| WebGPU non disponibile su Safari mobile | Media | Alto | WebGL 2 fallback renderer |
+| WebGPU non disponibile su dispositivi legacy | Media | Alto | Strategia WebGPU-Only (Decisione `5A`, 2026-12-15): errore esplicito `WebGpuUnavailableError` o `{ headless: true }`; Safari WebGPU + Mode A verificati in `C11` |
 | `SharedArrayBuffer` deprecato o ristretto | Bassa | Critico | Mode C come fallback completo |
 | Performance Mode C su mobile mid sotto target | Alta | Alto | Benchmark in Phase 4.5; documenta limiti |
 | `device.lost` recovery non funziona su tutti i browser | Media | Alto | Test Chrome/Firefox/Safari; fallback page reload |
@@ -1115,45 +1134,74 @@ Sinergie:
 | Line rendering — SDF | distance_to_segment per fragment | Futuro | Pianificato |
 | MSDF text | median(r,g,b) + screen-pixel-range | Phase 5.5 | ✅ |
 | Bézier quadratiche — SDF Inigo Quilez | Distanza analitica + Cardano/trig | Phase 9 | ✅ |
-| Bézier cubiche — Loop-Blinn | Classification + canonical coordinates | Phase 11+ | Pianificato |
+| Bézier cubiche — Loop-Blinn | Classification + canonical coordinates | C5.1 | ✅ |
 | Gradienti — 1D LUT | Linear/radial/conic via texture sample | Phase 5.5 | ✅ |
 | Box shadows — Evan Wallace SDF | erf() approximation, O(1)/pixel | Phase 5.5 | ✅ |
-| Clip paths — stencil | IncrementClamp + compare Equal | Phase 11+ | Pianificato |
+| Clip paths — stencil | IncrementClamp + compare Equal | C4.1 | ✅ |
 | Lyon tessellation | CPU monotone polygon decomposition | Disponibile | Rust crate |
 
-### Area 2: Culling e Batching GPU-Driven
+### Area 2: Culling, Batching & Primitivi Compute GPU-Driven
 
 | Tecnica | Metodo | Fase | Stato |
 |---------|--------|------|-------|
 | Compute frustum culling | WGSL compute shader | Phase 4 | ✅ |
 | Prefix sum — Blelloch | Shared memory scan | Phase 4.5 | ✅ |
-| Prefix sum — Subgroups | `subgroupExclusiveAdd` hardware | Phase 11+ | ⏳ |
+| Prefix sum — Subgroups | `subgroupExclusiveAdd` multi-width `[4,128]` | C11 | ✅ |
 | Stream compaction | Prefix sum → compact output | Phase 4.5 | ✅ |
 | Indirect draw single buffer | Pack all args in one GPUBuffer | Phase 4.5 | ✅ |
-| Material sort keys | 64-bit key per draw call | Phase 10+ | Pianificato |
+| Wait-Free GPU Radix Sort (trasparenza) | 3-stage 7-pass LSB (`TransparentSortPass`) | Round 5b | ✅ |
+| Wait-Free GPU Radix Sort generico (32/64-bit) | Estensione w/ subgroups | W0 | Pianificato |
+| Multi-Dispatch SPD Downsampler | 2–3 pass compute max/min/average | W0 | Pianificato |
+| Two-Pass Hi-Z Occlusion Culling | Reversed-Z min-pyramid + re-test falsi negativi | W3 | Pianificato |
 | Temporal culling coherence | Frame-to-frame visibility cache | Phase 13 | ❌ Rimosso 2026-09-26 (beneficio misurato 0 µs) |
 
-### Area 3: Post-Processing
+### Area 3: Post-Processing, Anti-Aliasing & Upscaling
 
 | Tecnica | Metodo | Fase | Stato |
 |---------|--------|------|-------|
 | FXAA (Lottes) | Edge detection + subpixel AA | Phase 5.5 | ✅ |
 | PBR Neutral tonemapping | Khronos standard | Phase 5.5 | ✅ |
 | ACES filmic tonemapping | Filmic curve | Phase 5.5 | ✅ |
-| JFA selection outlines | Jump Flood Algorithm ×10 pass | Phase 5.5 | ✅ |
-| Dual Kawase Bloom | Downsample/upsample chain | Phase 9 | ✅ |
-| TAA | Halton jitter + variance clipping | Phase 12+ | Pianificato |
-| SSAO/GTAO | Visibility bitmask | Phase 12+ | Pianificato |
+| JFA selection outlines | Jump Flood Algorithm (`r32uint` / delta relativi) | Phase 5.5 / C4 | ✅ |
+| Dual Kawase Bloom | Downsample/upsample chain HDR | Phase 9 / C4 | ✅ |
+| SMAA (`1×` / `4×` / `T2x`) | 3 pass + LUT `SearchTex`/`AreaTex` procedurali | W4a / W4b | Pianificato |
+| TAA | Halton jitter + YCoCg variance clipping + Catmull-Rom | W4b | Pianificato |
+| FSR 1 (EASU + RCAS) | Lanczos adattivo + conditioning corretto `c/(1+max(c))` | W4b | Pianificato |
+| FSR 2/3-style Temporal Upscaling | Split Dispatch + negative mip bias + auto-exposure | W4b | Pianificato |
+| GTAO / GTSO / SSILVB | Horizon bitmask 6-pass + multi-bounce | W5 | Pianificato |
+| SSGI / SSR | Hi-Z ray marching (Uludag) + spessore Stachowiak | W5 | Pianificato |
+| SSSSS | Separable SSS Jimenez 2-pass stencil-masked | W5 | Pianificato |
 
-### Area 4: 3D (Futuro)
+### Area 4: 2.5D Avanzato, 3D, GI, Ray Tracing Software & Volumetria
 
 | Tecnica | Metodo | Fase | Stato |
 |---------|--------|------|-------|
-| Cook-Torrance BRDF | GGX NDF + Schlick Fresnel + Smith-GGX G | Phase 12+ | Pianificato |
-| Clustered forward lighting | 3D frustum grid + light assignment | Phase 12+ | Pianificato |
-| Shadow mapping (CSM + PCF) | Cascaded shadow maps | Phase 12+ | Pianificato |
-| glTF loading | Full PBR materials | Phase 12+ | Pianificato |
-| Meshlet rendering | GPU-driven mesh shading | Phase 12+ | Pianificato |
+| True RC2D + HRC 2025 | Direction-First, Bilinear Fix, merge top-down | W1 | Pianificato |
+| Ombre 2D Aaltonen & Compute JFA 2D | Triangolazione analitica penombra + compute `r32uint` | W1 | Pianificato |
+| POM/Relief, Deferred 2.5D & Impostors | MRT tile 2D + SIBGRAPI + Octahedral (`p'_y>=0`) | W1 | Pianificato |
+| OpenPBR BRDF + IBL | Kulla-Conty, anisotropia, clearcoat, sheen, thin-film | W2 | Pianificato |
+| Clustered Shading 3D | Clustered Deferred 64-bit/px + Forward+ | W2 | Pianificato |
+| Ombre 3D (CSM + PCSS / EVSM4) | Cascaded shadow maps + blocker search / variance | W2 | Pianificato |
+| OIT 3D (WBOIT / PPLL K=16) | Order-independent transparency | W2 | Pianificato |
+| glTF 2.0 loader | Zero-dep `.glb`/`.gltf` + `KHR_materials_*` + KTX2 | W2 | Pianificato |
+| Geometria Virtualizzata (Nanite-style) | `hyperion-meshlet` DAG + Dual Raster HW/SW + Visibility Buffer | W3 | Pianificato |
+| Software-Atlas VSM (opzionale) | Page table + physical atlas + SMRT | W3b | Pianificato |
+| Froxel Fog & Volumetric Clouds | Hillaire 4-pass + Nubis 1-of-16 reprojection | W5 | Pianificato |
+| Software RT (`CWBVH8` / `LBVH`) | `hyperion-bvh` + GPU LBVH + `RayScheduler` Wavefront | W6 | Pianificato |
+| GI 3D Off-Screen | DDGI, GI-1.0/SHaRC, Surfel GI, SDFGI/3D JFA, VXGI Clipmaps | W6 | Pianificato |
+| Path Tracer + ReSTIR DI/GI + SVGF | NEE/MIS/VNDF + Pikulsky 2026 + hook esterno OIDN | W6 | Pianificato |
+
+### Area 5: Rappresentazioni Non-Triangolari & Mondi GPU-Driven
+
+| Tecnica | Metodo | Fase | Stato |
+|---------|--------|------|-------|
+| `3DGS` / `4DGS` / `Ex4DGS` | WebSplatter EWA/SH + Radix Sort `W0` + `.ply`/SPZ/SOG | W7 | Pianificato |
+| MobileNeRF (opz. SNeRG) | Rasterizzazione G-Buffer + micro-MLP `f16` | W7 | Pianificato |
+| SVO / SVDAG / SSVDAG | Chunk $256^3$ + foglie bitmap $4\times 4\times 4$ 64-bit | W7 | Pianificato |
+| CDLOD + Marching Cubes / Transvoxel | Geomorphing + caves/overhang + Max-Mipmaps | W8 | Pianificato |
+| FFT Ocean & SWE | Phillips + 3× Cooley-Tukey IFFT + Beer-Lambert/caustiche | W8 | Pianificato |
+| MLS-MPM 3D Fluids & SSFR | P2G/Grid/G2P fixed-point atomics + refraction | W8 | Pianificato |
+| Particelle GPU 3D massive | Collisioni depth/G-Buffer/SDF 3D + flow maps 3D | W8 | Pianificato |
 
 ## D. Insights da GDevelop
 
@@ -1186,10 +1234,13 @@ Le lezioni chiave applicate a Hyperion:
 | `2026-02-18-hyperion-engine-roadmap-v2_1.md` | Roadmap originale v2.1 | Superato |
 | `GDevelop_s_Architecture.md` | Teardown tecnico GDevelop | Riferimento |
 | `hyperion-gdevelop-insights.docx` | Insights da GDevelop per Hyperion | Riferimento |
+| `docs/plans/2026-12-07-post-round-architectural-roadmap.md` | Roadmap architetturale post-round (`P1`–`P9`, `P8b`) | Completato |
+| `docs/plans/2026-12-15-competitive-readiness-roadmap.md` | Roadmap Competitiva (`C0`–`C14`, 5 ondate, Decisioni `1`–`5B`) | Completato (`v0.1.0`) |
+| `docs/plans/2026-12-25-hyperion-2.0-webgpu-rendering-roadmap.md` | Roadmap Hyperion 2.0 WebGPU Advanced Rendering (`W0`–`W8`, Blocco 1 `W0→W1→W4a` poi Blocco 2 `W2–W8`, catalogo 16 esclusioni) | Approvato — attivo |
 
 ---
 
 > **Questo documento è il riferimento unico per l'intero progetto Hyperion Engine.** Ogni decisione tecnica, architetturale e di prioritizzazione viene ricondotta a queste pagine. Quando c'è dubbio, si torna qui.
 >
-> **Ultimo aggiornamento**: 25 Febbraio 2026 — Phase 9 + Phase 4b completate. Aggiornati stati di tutte le sezioni.
-> **Prossimo aggiornamento**: Al completamento di Phase 10 DX (o subset selezionato).
+> **Ultimo aggiornamento**: 25 Dicembre 2026 — Roadmap Competitiva `C0`–`C14` completata; formalizzato Masterplan v2.0 e Roadmap Hyperion 2.0 WebGPU (`W0`–`W8`: Blocco 1 `W0→W1→W4a`, poi Blocco 2 `W2`–`W8`).
+> **Prossimo aggiornamento**: Al completamento dell'Ondata `W0` (Fondamenta WebGPU 2026 & FrameGraph 2.0).
